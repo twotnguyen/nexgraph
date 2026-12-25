@@ -111,6 +111,7 @@ const api: NexGraphApi = {
     cycles: (pid, opts) => call('graph:cycles', pid, opts),
     topoOrder: (pid, order, limit, opts) => call('graph:topo-order', pid, order, limit, opts),
     edgeEvidence: (pid, opts) => call('graph:edge-evidence', pid, opts),
+    evidence: (pid, opts) => call('graph:evidence', pid, opts),
     astSearch: (pid, pattern, opts) => call('graph:ast-search', pid, pattern, opts)
   },
   report: {
@@ -132,7 +133,10 @@ const api: NexGraphApi = {
     deleteTrail: (pid, trailId) => call('study:delete-trail', pid, trailId),
     resolveTrailStep: (pid, trailId, stepIndex, nodeId) => call('study:resolve-trail-step', pid, trailId, stepIndex, nodeId),
     rebindTrail: (pid, trailId) => call('study:rebind-trail', pid, trailId),
-    gradeChallenge: (pid, challengeId, submittedNodeId, opts) => call('study:grade-challenge', pid, challengeId, submittedNodeId, opts)
+    gradeChallenge: (pid, challengeId, submittedNodeId, opts) => call('study:grade-challenge', pid, challengeId, submittedNodeId, opts),
+    listInvestigations: (pid) => call('study:investigations', pid),
+    saveInvestigation: (pid, input) => call('study:save-investigation', pid, input),
+    deleteInvestigation: (pid, investigationId) => call('study:delete-investigation', pid, investigationId)
   },
   arch: {
     delta: (pid, opts) => call('arch:delta', pid, opts),

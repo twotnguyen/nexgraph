@@ -50,6 +50,7 @@ export function transcript(session: StoredSession, clean: (text: string, limit?:
         answer.text = clean(data.text, 200_000)
         answer.citations = Array.isArray(data.citations) ? data.citations : []
         answer.tools = Array.isArray(data.tools) ? data.tools : answer.tools
+        if (Array.isArray(data.claims)) answer.claims = data.claims
         messages.splice(messages.indexOf(answer) + 1)
       }
       continue

@@ -10,7 +10,14 @@ import type {
   ReadingOrderGoal
 } from '@nexgraph/contracts/overview-api'
 import type {
+  InvestigationEvidenceItem,
+  InvestigationEvidenceRole,
+  InvestigationQuestion,
+  InvestigationRevisionPair,
+  InvestigationStatus,
+  SaveStudyInvestigationInput,
   StudyGlossaryEntry,
+  StudyInvestigationItem,
   StudyLessonReturnState,
   StudyNavigationState,
   StudyPlanData,
@@ -82,7 +89,109 @@ type StudyPlanWithChallenges = StudyPlanData & {
   source_revision?: string | null
 }
 
-type LocalStudySubView = StudySubView | 'challenges'
+type LocalStudySubView = StudySubView
+
+export type {
+  InvestigationEvidenceItem,
+  InvestigationEvidenceRole,
+  InvestigationQuestion,
+  InvestigationRevisionPair,
+  InvestigationStatus,
+  SaveStudyInvestigationInput,
+  StudyInvestigationItem
+}
+
+interface InvestigationDraft {
+  id?: string
+  expectedVersion?: number
+  title: string
+  status: InvestigationStatus
+  hypothesis: string
+  oldContent: string
+  newContent: string
+  questions: InvestigationQuestion[]
+  evidence: InvestigationEvidenceItem[]
+  revisions: InvestigationRevisionPair[]
+}
+
+const INVESTIGATION_TEMPLATES: readonly {
+  id: string
+  label: string
+  title: string
+  hypothesis: string
+  question: string
+}[] = [
+  {
+    id: 'data_effect',
+    label: 'Kiểm chứng lưu & hoàn tất dữ liệu',
+    title: 'Kiểm chứng trạng thái lưu và hoàn tất nghiệp vụ',
+    hypothesis: 'Thao tác save() chỉ xác nhận đã lưu bản ghi, chưa tự chứng minh bước tiếp theo đã hoàn tất.',
+    question: 'Dòng save() có chứng minh đã hoàn tất bước nghiệp vụ phía sau hay không?'
+  },
+  {
+    id: 'claim_audit',
+    label: 'Kiểm chứng nhận định & phản chứng',
+    title: 'Đối chiếu nhận định của Nex với mã nguồn',
+    hypothesis: 'Cần tách vị trí trích dẫn hợp lệ khỏi bằng chứng ủng hộ hoặc phản chứng.',
+    question: 'Bằng chứng nào ủng hộ và bằng chứng nào phản bác nhận định này?'
+  },
+  {
+    id: 'flow_verify',
+    label: 'Kiểm chứng nhánh điều kiện luồng',
+    title: 'Kiểm tra điều kiện nhánh và điểm dừng của luồng',
+    hypothesis: 'Xác minh điều kiện rẽ nhánh và tác dụng phụ trước khi kết luận hành vi.',
+    question: 'Nhánh ngoại lệ hoặc guard nào có thể chặn luồng chạy tới đích?'
+  }
+]
+
+function isInvestigationConflictError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const status = 'status' in err ? Number((err as { status?: unknown }).status) : 0
+  const code = 'code' in err ? String((err as { code?: unknown }).code) : ''
+  const message = 'message' in err ? String((err as { message?: unknown }).message) : ''
+  return (
+    status === 409 ||
+    code === 'conflict' ||
+    code === 'version_conflict' ||
+    code === 'investigation_conflict' ||
+    /\b409\b|xung đột|conflict/i.test(message)
+  )
+}
+
+function investigationStatusLabel(status: InvestigationStatus): string {
+  if (status === 'verified') return tr('Đã xác minh')
+  if (status === 'inconclusive') return tr('Chưa kết luận')
+  if (status === 'closed') return tr('Đã đóng')
+  return tr('Đang mở')
+}
+
+function draftFromInvestigation(item: StudyInvestigationItem): InvestigationDraft {
+  return {
+    id: item.id,
+    expectedVersion: item.version,
+    title: item.title,
+    status: item.status,
+    hypothesis: item.hypothesis,
+    oldContent: item.old_content ?? item.hypothesis,
+    newContent: item.new_content ?? item.hypothesis,
+    questions: item.questions ?? [],
+    evidence: item.evidence ?? [],
+    revisions: item.revisions ?? []
+  }
+}
+
+function emptyInvestigationDraft(): InvestigationDraft {
+  return {
+    title: '',
+    status: 'open',
+    hypothesis: '',
+    oldContent: '',
+    newContent: '',
+    questions: [],
+    evidence: [],
+    revisions: []
+  }
+}
 
 const CHALLENGE_EVIDENCE_LABELS: Record<ChallengeEvidenceKind, string> = {
   route: 'Route',
@@ -128,6 +237,9 @@ interface StudyBridge {
   study?: {
     get?: (projectId: string, lang?: 'vi' | 'en') => Promise<StudyPlanData>
     updateProgress?: (projectId: string, input: StudyProgressInput) => Promise<StudyPlanData | StudyProgressResult>
+    listInvestigations?: (projectId: string) => Promise<StudyInvestigationItem[]>
+    saveInvestigation?: (projectId: string, input: SaveStudyInvestigationInput) => Promise<StudyInvestigationItem>
+    deleteInvestigation?: (projectId: string, investigationId: string) => Promise<void>
   }
   memory?: {
     recall?: (projectId: string, q: { node?: string; q?: string; limit?: number }) => Promise<MemoryRecall>
@@ -155,11 +267,17 @@ export interface StudyViewProps {
   projectName?: string
   revision?: number
   currentSourceRevision?: string | null
-  initialSubView?: StudySubView
+  initialSubView?: LocalStudySubView
   navigationState?: StudyNavigationState
   onNavigationStateChange?: Dispatch<SetStateAction<StudyNavigationState>>
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
   data?: StudyPlanWithChallenges | null
+  /** Sổ điều tra H09 truyền trực tiếp hoặc tải qua callback. */
+  investigations?: StudyInvestigationItem[] | null
+  investigationRefreshKey?: number
+  onLoadInvestigations?: (projectId: string) => Promise<StudyInvestigationItem[]>
+  onSaveInvestigation?: (projectId: string, input: SaveStudyInvestigationInput) => Promise<StudyInvestigationItem>
+  onDeleteInvestigation?: (projectId: string, investigationId: string) => Promise<void>
   /** Callback báo dữ liệu study vừa nạp xong (kèm `source_revision`). */
   onDataLoaded?: (data: StudyPlanWithChallenges) => void
   /** Bộ nạp lộ trình học tuỳ chọn; mặc định gọi `window.nexgraph.study.get(projectId, lang)`. */
@@ -351,6 +469,11 @@ export function StudyView({
   navigationState: controlledNav,
   onNavigationStateChange,
   data: injectedData,
+  investigations: injectedInvestigations,
+  investigationRefreshKey = 0,
+  onLoadInvestigations,
+  onSaveInvestigation,
+  onDeleteInvestigation,
   onDataLoaded,
   loadStudy,
   onUpdateProgress,
@@ -390,7 +513,6 @@ export function StudyView({
     [controlledNav, onNavigationStateChange]
   )
   const subView = nav.subView
-  const [challengesTabActive, setChallengesTabActive] = useState(false)
   const selectedStageId = nav.selectedStageId
   const selectedFeatureKey = nav.selectedFeatureKey
   const lessonGoal = nav.lessonGoal
@@ -399,11 +521,6 @@ export function StudyView({
 
   const setSubView = useCallback(
     (next: LocalStudySubView) => {
-      if (next === 'challenges') {
-        setChallengesTabActive(true)
-        return
-      }
-      setChallengesTabActive(false)
       updateNav((cur) => ({ ...cur, subView: next }))
     },
     [updateNav]
@@ -442,6 +559,31 @@ export function StudyView({
     Record<string, { status: 'graded' | 'suspended'; correct: boolean | null; reason?: string | null }>
   >({})
   const [challengeRevealed, setChallengeRevealed] = useState<Record<string, boolean>>({})
+
+  // Sổ điều tra (G018 H09)
+  const [investigationsList, setInvestigationsList] = useState<StudyInvestigationItem[]>(
+    () => injectedInvestigations ?? []
+  )
+  const [invLoading, setInvLoading] = useState(false)
+  const [invLoadError, setInvLoadError] = useState<Message | null>(null)
+  const [invSelectedId, setInvSelectedId] = useState<string | null>(
+    () => injectedInvestigations?.[0]?.id ?? null
+  )
+  const [invDraft, setInvDraft] = useState<InvestigationDraft>(() =>
+    injectedInvestigations?.[0] ? draftFromInvestigation(injectedInvestigations[0]) : emptyInvestigationDraft()
+  )
+  const [invTemplateId, setInvTemplateId] = useState<string>(INVESTIGATION_TEMPLATES[0].id)
+  const [invQuestionText, setInvQuestionText] = useState('')
+  const [invEvidenceRole, setInvEvidenceRole] = useState<'supporting' | 'contradicting'>('supporting')
+  const [invEvidenceLabel, setInvEvidenceLabel] = useState('')
+  const [invEvidenceFile, setInvEvidenceFile] = useState('')
+  const [invEvidenceLine, setInvEvidenceLine] = useState('')
+  const [invEvidenceNote, setInvEvidenceNote] = useState('')
+  const [invSaveBusy, setInvSaveBusy] = useState(false)
+  const [invConflictError, setInvConflictError] = useState<Message | null>(null)
+  const [invLatestServer, setInvLatestServer] = useState<StudyInvestigationItem | null>(null)
+  const [invValidationError, setInvValidationError] = useState<Message | null>(null)
+  const [invReloadSeq, setInvReloadSeq] = useState(0)
 
   // Ghi chú theo nút (ky_uc)
   const [selectedNoteNodeId, setSelectedNoteNodeId] = useState<string>('')
@@ -687,12 +829,16 @@ export function StudyView({
   useEffect(() => {
     if (prevProjectIdRef.current === projectId) return
     prevProjectIdRef.current = projectId
-    setChallengesTabActive(false)
     setSelectedChallengeId(null)
     setChallengeHintLevels({})
     setChallengePickedNodeIds({})
     setChallengeResults({})
     setChallengeRevealed({})
+    setInvSelectedId(null)
+    setInvDraft(emptyInvestigationDraft())
+    setInvConflictError(null)
+    setInvLatestServer(null)
+    setInvValidationError(null)
     updateNav({
       subView: initialSubView ?? 'stages',
       selectedStageId: null,
@@ -703,6 +849,61 @@ export function StudyView({
     })
     setLessonRestoredNotice(null)
   }, [projectId, initialSubView, updateNav])
+
+  const prevRefreshKeyRef = useRef(investigationRefreshKey)
+  const isInvestigationActive = subView === 'investigation'
+
+  useEffect(() => {
+    if (injectedInvestigations !== undefined) {
+      const next = injectedInvestigations ?? []
+      setInvestigationsList(next)
+      setInvLoading(false)
+      setInvLoadError(null)
+      if (next.length > 0) {
+        setInvSelectedId((cur) => (cur && next.some((item) => item.id === cur) ? cur : next[0].id))
+      }
+      return
+    }
+    const refreshTriggered = investigationRefreshKey !== prevRefreshKeyRef.current
+    prevRefreshKeyRef.current = investigationRefreshKey
+    void invReloadSeq
+    void isInvestigationActive
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+    const loader = onLoadInvestigations ?? bridge?.study?.listInvestigations
+    if (!loader) {
+      setInvLoading(false)
+      return
+    }
+    let alive = true
+    setInvLoading(true)
+    setInvLoadError(null)
+    void loader(projectId)
+      .then((items) => {
+        if (!alive) return
+        setInvestigationsList(items)
+        setInvLoading(false)
+        if (items.length > 0) {
+          if (refreshTriggered) {
+            setInvSelectedId(items[0].id)
+            setInvDraft(draftFromInvestigation(items[0]))
+            setInvConflictError(null)
+            setInvLatestServer(null)
+            setInvValidationError(null)
+          } else {
+            setInvSelectedId((cur) => (cur && items.some((item) => item.id === cur) ? cur : items[0].id))
+            setInvDraft((cur) => (cur.id || cur.title || cur.newContent ? cur : draftFromInvestigation(items[0])))
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setInvLoadError(errorMsg(err))
+        setInvLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, injectedInvestigations, onLoadInvestigations, invReloadSeq, isInvestigationActive, investigationRefreshKey])
 
   const stages: StudyStage[] = useMemo(() => {
     if (!rawStudyData) return []
@@ -1150,6 +1351,239 @@ export function StudyView({
     [challengePickedNodeIds, effectiveSourceRevision, isChallengeSuspended, locale, onGradeChallenge]
   )
 
+  const handleSelectInvestigation = useCallback((item: StudyInvestigationItem) => {
+    setInvSelectedId(item.id)
+    setInvDraft(draftFromInvestigation(item))
+    setInvConflictError(null)
+    setInvLatestServer(null)
+    setInvValidationError(null)
+  }, [])
+
+  const handleStartNewInvestigation = useCallback((templateId?: string) => {
+    const tpl = templateId ? INVESTIGATION_TEMPLATES.find((t) => t.id === templateId) : undefined
+    setInvSelectedId(null)
+    setInvConflictError(null)
+    setInvLatestServer(null)
+    setInvValidationError(null)
+    if (tpl) {
+      setInvDraft({
+        title: tpl.title,
+        status: 'open',
+        hypothesis: tpl.hypothesis,
+        oldContent: tpl.hypothesis,
+        newContent: tpl.hypothesis,
+        questions: [{ id: `q-${Date.now().toString(36)}`, text: tpl.question, open: true }],
+        evidence: [],
+        revisions: []
+      })
+    } else {
+      setInvDraft(emptyInvestigationDraft())
+    }
+  }, [])
+
+  const handleAddInvestigationQuestion = useCallback(() => {
+    const clean = invQuestionText.trim()
+    if (!clean) return
+    setInvDraft((cur) => ({
+      ...cur,
+      questions: [...cur.questions, { id: `q-${Date.now().toString(36)}-${cur.questions.length + 1}`, text: clean, open: true }]
+    }))
+    setInvQuestionText('')
+    setInvValidationError(null)
+  }, [invQuestionText])
+
+  const handleToggleInvestigationQuestion = useCallback((qid: string) => {
+    setInvDraft((cur) => ({
+      ...cur,
+      questions: cur.questions.map((q) => (q.id === qid ? { ...q, open: !q.open } : q))
+    }))
+    setInvValidationError(null)
+  }, [])
+
+  const handleAddInvestigationEvidence = useCallback(() => {
+    const cleanLabel = invEvidenceLabel.trim()
+    if (!cleanLabel) return
+    const parsedLine = invEvidenceLine.trim() ? Number(invEvidenceLine.trim()) : null
+    const validLine = parsedLine !== null && Number.isSafeInteger(parsedLine) && parsedLine >= 1 ? parsedLine : null
+    const newItem: InvestigationEvidenceItem = {
+      id: `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      role: invEvidenceRole,
+      label: cleanLabel,
+      file: invEvidenceFile.trim() || null,
+      line: validLine,
+      note: invEvidenceNote.trim() || null
+    }
+    setInvDraft((cur) => ({
+      ...cur,
+      evidence: [...cur.evidence, newItem]
+    }))
+    setInvEvidenceLabel('')
+    setInvEvidenceFile('')
+    setInvEvidenceLine('')
+    setInvEvidenceNote('')
+    setInvValidationError(null)
+  }, [invEvidenceFile, invEvidenceLabel, invEvidenceLine, invEvidenceNote, invEvidenceRole])
+
+  const handleSaveInvestigationSubmit = useCallback(async () => {
+    const cleanTitle = invDraft.title.trim()
+    if (!cleanTitle) {
+      setInvValidationError(msg('Vui lòng nhập tiêu đề điều tra.'))
+      return
+    }
+    if (invDraft.status === 'verified' || invDraft.status === 'closed') {
+      if (invDraft.questions.some((q) => q.open)) {
+        setInvValidationError(msg('Còn câu hỏi mở — chưa thể đóng hoặc đánh dấu đã xác minh.'))
+        return
+      }
+      if (invDraft.evidence.some((e) => e.role === 'contradicting')) {
+        setInvValidationError(msg('Còn bằng chứng phản chứng — chưa thể đóng hoặc đánh dấu đã xác minh.'))
+        return
+      }
+      if (!invDraft.evidence.some((e) => e.role === 'supporting')) {
+        setInvValidationError(msg('Thiếu bằng chứng ủng hộ — chưa thể đóng hoặc đánh dấu đã xác minh.'))
+        return
+      }
+    }
+    setInvValidationError(null)
+    setInvConflictError(null)
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+    const saver = onSaveInvestigation ?? bridge?.study?.saveInvestigation
+    const payload: SaveStudyInvestigationInput = {
+      ...(invDraft.id ? { id: invDraft.id } : {}),
+      title: cleanTitle,
+      status: invDraft.status,
+      ...(invDraft.expectedVersion !== undefined ? { expected_version: invDraft.expectedVersion } : {}),
+      hypothesis: invDraft.hypothesis,
+      questions: invDraft.questions,
+      evidence: invDraft.evidence,
+      old_content: invDraft.oldContent,
+      new_content: invDraft.newContent
+    }
+    if (!saver) {
+      const now = Date.now()
+      const nextVersion = (invDraft.expectedVersion ?? 0) + 1
+      const id = invDraft.id ?? `inv-${now.toString(36)}`
+      const saved: StudyInvestigationItem = {
+        id,
+        project_id: projectId,
+        title: cleanTitle,
+        status: invDraft.status,
+        version: nextVersion,
+        updated_at: now,
+        hypothesis: invDraft.hypothesis,
+        questions: invDraft.questions,
+        evidence: invDraft.evidence,
+        old_content: invDraft.oldContent,
+        new_content: invDraft.newContent,
+        revisions: [
+          ...invDraft.revisions,
+          {
+            version: nextVersion,
+            oldContent: invDraft.oldContent,
+            newContent: invDraft.newContent,
+            updatedAt: now,
+            actor: 'user'
+          }
+        ]
+      }
+      setInvestigationsList((cur) => [saved, ...cur.filter((item) => item.id !== id)])
+      setInvSelectedId(id)
+      setInvDraft(draftFromInvestigation(saved))
+      setNotice(msg('Đã lưu sổ điều tra.'))
+      return
+    }
+    setInvSaveBusy(true)
+    const expectedPid = projectId
+    try {
+      const saved = await saver(expectedPid, payload)
+      if (!mountedRef.current || activeProjectIdRef.current !== expectedPid) return
+      setInvestigationsList((cur) => [saved, ...cur.filter((item) => item.id !== saved.id)])
+      setInvSelectedId(saved.id)
+      setInvDraft(draftFromInvestigation(saved))
+      setInvLatestServer(null)
+      setNotice(msg('Đã lưu sổ điều tra.'))
+    } catch (err: unknown) {
+      if (!mountedRef.current || activeProjectIdRef.current !== expectedPid) return
+      if (isInvestigationConflictError(err)) {
+        // H09: Giữ nguyên bản nháp trên UI khi gặp lỗi 409 xung đột version.
+        setInvConflictError(
+          msg('Xung đột phiên bản (409): Sổ điều tra đã thay đổi ở nơi khác. Bản nháp của bạn vẫn được giữ nguyên — hãy tải lại để so sánh trước khi lưu đè.')
+        )
+      } else {
+        setNotice(errorMsg(err))
+      }
+    } finally {
+      if (mountedRef.current) setInvSaveBusy(false)
+    }
+  }, [invDraft, onSaveInvestigation, projectId])
+
+  const handleReloadLatestInvestigation = useCallback(async () => {
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+    const loader = onLoadInvestigations ?? bridge?.study?.listInvestigations
+    if (!loader) {
+      setInvReloadSeq((n) => n + 1)
+      return
+    }
+    try {
+      const latestItems = await loader(projectId)
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return
+      setInvestigationsList(latestItems)
+      const matched = invDraft.id ? latestItems.find((item) => item.id === invDraft.id) : latestItems[0]
+      if (matched) {
+        setInvLatestServer(matched)
+        setInvDraft((cur) => ({ ...cur, expectedVersion: matched.version }))
+      }
+    } catch (err: unknown) {
+      setNotice(errorMsg(err))
+    }
+  }, [invDraft.id, onLoadInvestigations, projectId])
+
+  const handleDeleteInvestigationItem = useCallback(
+    async (investigationId: string) => {
+      const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+      const deleter = onDeleteInvestigation ?? bridge?.study?.deleteInvestigation
+      try {
+        if (deleter) await deleter(projectId, investigationId)
+        setInvestigationsList((cur) => {
+          const next = cur.filter((item) => item.id !== investigationId)
+          if (invSelectedId === investigationId) {
+            const fallback = next[0]
+            setInvSelectedId(fallback?.id ?? null)
+            setInvDraft(fallback ? draftFromInvestigation(fallback) : emptyInvestigationDraft())
+          }
+          return next
+        })
+        setInvConflictError(null)
+        setInvLatestServer(null)
+      } catch (err: unknown) {
+        setNotice(errorMsg(err))
+      }
+    },
+    [invSelectedId, onDeleteInvestigation, projectId]
+  )
+
+  const handleAskInvestigationNex = useCallback(() => {
+    if (!onAskNex) return
+    const openQuestions = invDraft.questions.filter((q) => q.open).map((q) => q.text)
+    onAskNex({
+      viewId: 'study',
+      title: invDraft.title || tr('Sổ điều tra'),
+      summary: tr(
+        'Hỗ trợ điều tra câu hỏi mở (chế độ chỉ đọc): giả thuyết "{hypothesis}". Câu hỏi mở: {questions}',
+        {
+          hypothesis: invDraft.hypothesis || invDraft.title || projectName || projectId,
+          questions: openQuestions.join('; ') || tr('Chưa rõ')
+        }
+      ),
+      filters: {
+        mode: 'ask',
+        intent: 'investigation',
+        investigationId: invDraft.id ?? ''
+      },
+      entityIds: []
+    })
+  }, [invDraft, onAskNex, projectId, projectName])
+
   if (loading) {
     return (
       <ViewShell viewId="study" title={tr('Học dự án')}>
@@ -1166,13 +1600,21 @@ export function StudyView({
     )
   }
 
-  const isEmpty =
-    !rawStudyData ||
-    (stages.length === 0 && rawStudyData.glossary.length === 0 && featureLessonGroups.length === 0 && challenges.length === 0)
+  const hasInvestigationContext = Boolean(
+    injectedInvestigations !== undefined ||
+      onLoadInvestigations ||
+      onSaveInvestigation ||
+      initialSubView === 'investigation' ||
+      investigationsList.length > 0
+  )
 
-  const effectiveSubView: LocalStudySubView = challengesTabActive
-    ? 'challenges'
-    : subView === 'stages' && stages.length === 0 && featureLessonGroups.length > 0 && !initialSubView
+  const isEmpty =
+    (!rawStudyData ||
+      (stages.length === 0 && rawStudyData.glossary.length === 0 && featureLessonGroups.length === 0 && challenges.length === 0)) &&
+    !hasInvestigationContext
+
+  const effectiveSubView: LocalStudySubView =
+    subView === 'stages' && stages.length === 0 && featureLessonGroups.length > 0 && !initialSubView
       ? 'lessons'
       : subView === 'stages' && stages.length === 0 && featureLessonGroups.length === 0 && challenges.length > 0 && !initialSubView
         ? 'challenges'
@@ -1223,7 +1665,17 @@ export function StudyView({
           onClick={() => setSubView('glossary')}
         >
           <span>{tr('Bảng thuật ngữ')}</span>
-          <span className="study-subtab-count">{rawStudyData.glossary.length}</span>
+          <span className="study-subtab-count">{rawStudyData?.glossary.length ?? 0}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={effectiveSubView === 'investigation'}
+          className="study-subtab"
+          onClick={() => setSubView('investigation')}
+        >
+          <span>{tr('Điều tra')}</span>
+          <span className="study-subtab-count">{investigationsList.length}</span>
         </button>
       </div>
 
@@ -1276,7 +1728,7 @@ export function StudyView({
         icon: 'spark'
       }}
     >
-      {rawStudyData && !isEmpty && (
+      {!isEmpty && (
         <div className="study-root">
           {notice && (
             <p className="study-notice" role="status">
@@ -2008,7 +2460,7 @@ export function StudyView({
             </section>
           )}
 
-          {effectiveSubView === 'glossary' && (
+          {effectiveSubView === 'glossary' && rawStudyData && (
             <section className="study-glossary-section" aria-label={tr('Bảng thuật ngữ')}>
               <div className="study-glossary-controls">
                 <input
@@ -2070,6 +2522,351 @@ export function StudyView({
                   })}
                 </div>
               )}
+            </section>
+          )}
+
+          {effectiveSubView === 'investigation' && (
+            <section className="study-lessons-section" aria-label={tr('Sổ điều tra')}>
+              <div className="study-lessons-layout">
+                <aside className="study-rail" aria-label={tr('Danh sách điều tra')}>
+                  <div className="study-rail-head">
+                    <h3>{tr('Sổ điều tra')}</h3>
+                    <span className="study-muted">{investigationsList.length}</span>
+                  </div>
+                  <div style={{ display: 'grid', gap: 6 }}>
+                    <select
+                      className="study-select"
+                      aria-label={tr('Chọn mẫu điều tra')}
+                      value={invTemplateId}
+                      onChange={(e) => setInvTemplateId(e.target.value)}
+                    >
+                      {INVESTIGATION_TEMPLATES.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tr(tpl.label)}
+                        </option>
+                      ))}
+                    </select>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="study-pill-btn"
+                        onClick={() => handleStartNewInvestigation(invTemplateId)}
+                      >
+                        {tr('Dùng mẫu')}
+                      </button>
+                      <button
+                        type="button"
+                        className="study-pill-btn"
+                        onClick={() => handleStartNewInvestigation()}
+                      >
+                        {tr('Tạo mới')}
+                      </button>
+                    </div>
+                  </div>
+                  {invLoading ? (
+                    <p className="study-muted">{tr('Đang tải sổ điều tra…')}</p>
+                  ) : invLoadError ? (
+                    <p className="study-notice" role="alert">{msgText(invLoadError)}</p>
+                  ) : investigationsList.length === 0 ? (
+                    <p className="study-muted">{tr('Chưa có mục điều tra nào.')}</p>
+                  ) : (
+                    <ul className="study-stage-list">
+                      {investigationsList.map((item) => {
+                        const active = invSelectedId === item.id
+                        return (
+                          <li key={item.id} className={`study-stage-card${active ? ' is-active' : ''}`}>
+                            <button
+                              type="button"
+                              className="study-stage-select"
+                              aria-pressed={active}
+                              onClick={() => handleSelectInvestigation(item)}
+                            >
+                              <span className="study-stage-main">
+                                <span className="study-stage-title">{item.title}</span>
+                                <span className="study-stage-meta">
+                                  <span className="study-kind-chip">{investigationStatusLabel(item.status)}</span>
+                                  <span className="study-kind-chip">v{item.version}</span>
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </aside>
+
+                <div className="study-detail">
+                  <section className="study-card" aria-label={tr('Chi tiết điều tra')}>
+                    <header className="study-detail-head">
+                      <div>
+                        <div className="study-detail-kicker">
+                          <span>{tr('Điều tra giả thuyết & bằng chứng (H09)')}</span>
+                          {invDraft.expectedVersion !== undefined && <span>· v{invDraft.expectedVersion}</span>}
+                        </div>
+                        <h3 className="study-detail-title">{invDraft.title || tr('Mục điều tra mới')}</h3>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {onAskNex && (
+                          <button type="button" className="study-nex-btn" onClick={handleAskInvestigationNex}>
+                            <Icon name="chat" size={14} />
+                            <span>{tr('Hỏi Nex phần chưa rõ')}</span>
+                          </button>
+                        )}
+                        {invDraft.id && (
+                          <button
+                            type="button"
+                            className="study-pill-btn"
+                            onClick={() => void handleDeleteInvestigationItem(invDraft.id as string)}
+                          >
+                            {tr('Xóa mục')}
+                          </button>
+                        )}
+                      </div>
+                    </header>
+
+                    {invConflictError && (
+                      <div className="study-quiz-feedback is-wrong" role="alert" style={{ display: 'grid', gap: 6 }}>
+                        <strong>{msgText(invConflictError)}</strong>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="study-pill-btn"
+                            onClick={() => void handleReloadLatestInvestigation()}
+                          >
+                            {tr('Tải lại bản mới nhất')}
+                          </button>
+                        </div>
+                        {invLatestServer && (
+                          <div style={{ fontSize: 11.5 }}>
+                            <strong>{tr('Bản mới nhất trên hệ thống (v{v}):', { v: invLatestServer.version })}</strong>{' '}
+                            <span>{invLatestServer.new_content ?? invLatestServer.hypothesis}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {invValidationError && (
+                      <p className="study-quiz-feedback is-wrong" role="alert">
+                        {msgText(invValidationError)}
+                      </p>
+                    )}
+
+                    <div style={{ display: 'grid', gap: 8 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        <input
+                          type="text"
+                          className="study-note-input"
+                          aria-label={tr('Tiêu đề điều tra')}
+                          placeholder={tr('Ví dụ: Dòng save() có chứng minh đã ghi danh?')}
+                          value={invDraft.title}
+                          onChange={(e) => setInvDraft((cur) => ({ ...cur, title: e.target.value }))}
+                        />
+                        <select
+                          className="study-select"
+                          aria-label={tr('Trạng thái điều tra')}
+                          value={invDraft.status}
+                          onChange={(e) =>
+                            setInvDraft((cur) => ({ ...cur, status: e.target.value as InvestigationStatus }))
+                          }
+                        >
+                          <option value="open">{tr('Đang mở')}</option>
+                          <option value="inconclusive">{tr('Chưa kết luận')}</option>
+                          <option value="verified">{tr('Đã xác minh')}</option>
+                          <option value="closed">{tr('Đã đóng')}</option>
+                        </select>
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        aria-label={tr('Giả thuyết điều tra')}
+                        placeholder={tr('Nhập giả thuyết hoặc nhận định cần kiểm chứng…')}
+                        value={invDraft.hypothesis}
+                        onChange={(e) => setInvDraft((cur) => ({ ...cur, hypothesis: e.target.value }))}
+                        style={{ padding: 8, borderRadius: 6, border: '1px solid var(--color-border)' }}
+                      />
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
+                        <div style={{ display: 'grid', gap: 4 }}>
+                          <strong style={{ fontSize: 12 }}>{tr('Bản gốc')}</strong>
+                          <textarea
+                            rows={3}
+                            aria-label={tr('Bản gốc')}
+                            value={invDraft.oldContent}
+                            onChange={(e) => setInvDraft((cur) => ({ ...cur, oldContent: e.target.value }))}
+                            style={{ padding: 8, borderRadius: 6, border: '1px solid var(--color-border)' }}
+                          />
+                        </div>
+                        <div style={{ display: 'grid', gap: 4 }}>
+                          <strong style={{ fontSize: 12 }}>{tr('Bản hiệu đính')}</strong>
+                          <textarea
+                            rows={3}
+                            aria-label={tr('Bản hiệu đính')}
+                            value={invDraft.newContent}
+                            onChange={(e) => setInvDraft((cur) => ({ ...cur, newContent: e.target.value }))}
+                            style={{ padding: 8, borderRadius: 6, border: '1px solid var(--color-border)' }}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className="study-note-submit"
+                          disabled={invSaveBusy}
+                          onClick={() => void handleSaveInvestigationSubmit()}
+                        >
+                          {invSaveBusy ? tr('Đang lưu…') : tr('Lưu sổ điều tra')}
+                        </button>
+                      </div>
+                    </div>
+
+                    <section aria-label={tr('Danh sách câu hỏi mở')} style={{ display: 'grid', gap: 6 }}>
+                      <h4>
+                        {tr('Câu hỏi mở')} ({invDraft.questions.filter((q) => q.open).length}/{invDraft.questions.length})
+                      </h4>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          type="text"
+                          className="study-note-input"
+                          aria-label={tr('Thêm câu hỏi mở')}
+                          placeholder={tr('Nhập câu hỏi cần làm rõ…')}
+                          value={invQuestionText}
+                          onChange={(e) => setInvQuestionText(e.target.value)}
+                        />
+                        <button type="button" className="study-pill-btn" onClick={handleAddInvestigationQuestion}>
+                          {tr('Thêm câu hỏi')}
+                        </button>
+                      </div>
+                      {invDraft.questions.length > 0 && (
+                        <ul className="study-focus-list">
+                          {invDraft.questions.map((q) => (
+                            <li key={q.id} className="study-focus-item" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <span>{q.text}</span>
+                              <button
+                                type="button"
+                                className="study-pill-btn"
+                                aria-pressed={!q.open}
+                                onClick={() => handleToggleInvestigationQuestion(q.id)}
+                              >
+                                {q.open ? tr('Đang mở') : tr('Đã giải đáp')}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+
+                    <section aria-label={tr('Bằng chứng ủng hộ và phản bác')} style={{ display: 'grid', gap: 8 }}>
+                      <h4>{tr('Bằng chứng điều tra')}</h4>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        <select
+                          className="study-select"
+                          aria-label={tr('Vai trò bằng chứng')}
+                          value={invEvidenceRole}
+                          onChange={(e) =>
+                            setInvEvidenceRole(e.target.value as 'supporting' | 'contradicting')
+                          }
+                        >
+                          <option value="supporting">{tr('Ủng hộ')}</option>
+                          <option value="contradicting">{tr('Phản chứng')}</option>
+                        </select>
+                        <input
+                          type="text"
+                          className="study-note-input"
+                          aria-label={tr('Nhãn bằng chứng')}
+                          placeholder={tr('Mô tả ngắn bằng chứng…')}
+                          value={invEvidenceLabel}
+                          onChange={(e) => setInvEvidenceLabel(e.target.value)}
+                        />
+                        <input
+                          type="text"
+                          className="study-search"
+                          aria-label={tr('Tệp bằng chứng')}
+                          placeholder="src/orders.ts"
+                          value={invEvidenceFile}
+                          onChange={(e) => setInvEvidenceFile(e.target.value)}
+                        />
+                        <input
+                          type="number"
+                          className="study-select"
+                          aria-label={tr('Dòng bằng chứng')}
+                          placeholder="12"
+                          value={invEvidenceLine}
+                          onChange={(e) => setInvEvidenceLine(e.target.value)}
+                          style={{ width: 76 }}
+                        />
+                        <button type="button" className="study-pill-btn" onClick={handleAddInvestigationEvidence}>
+                          {tr('Gắn bằng chứng')}
+                        </button>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
+                        <div aria-label={tr('Bằng chứng ủng hộ')}>
+                          <strong style={{ fontSize: 12 }}>{tr('Ủng hộ')}</strong>
+                          <ul className="study-focus-list">
+                            {invDraft.evidence
+                              .filter((ev) => ev.role === 'supporting')
+                              .map((ev) => (
+                                <li key={ev.id} className="study-focus-item">
+                                  <span>{ev.label}</span>
+                                  {ev.file && (
+                                    <button
+                                      type="button"
+                                      className="study-file-link"
+                                      onClick={() => onOpenCode(ev.file as string, ev.line ?? 1)}
+                                    >
+                                      {breakablePath(ev.file)}:{ev.line ?? 1}
+                                    </button>
+                                  )}
+                                </li>
+                              ))}
+                          </ul>
+                        </div>
+                        <div aria-label={tr('Bằng chứng phản bác')}>
+                          <strong style={{ fontSize: 12 }}>{tr('Phản chứng')}</strong>
+                          <ul className="study-focus-list">
+                            {invDraft.evidence
+                              .filter((ev) => ev.role === 'contradicting')
+                              .map((ev) => (
+                                <li key={ev.id} className="study-focus-item">
+                                  <span>{ev.label}</span>
+                                  {ev.file && (
+                                    <button
+                                      type="button"
+                                      className="study-file-link"
+                                      onClick={() => onOpenCode(ev.file as string, ev.line ?? 1)}
+                                    >
+                                      {breakablePath(ev.file)}:{ev.line ?? 1}
+                                    </button>
+                                  )}
+                                </li>
+                              ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </section>
+
+                    {invDraft.revisions.length > 0 && (
+                      <section aria-label={tr('Lịch sử hiệu đính')}>
+                        <h4>{tr('Lịch sử hiệu đính')} ({invDraft.revisions.length})</h4>
+                        <ul className="study-focus-list">
+                          {invDraft.revisions.map((rev) => (
+                            <li key={`rev-${rev.version}-${rev.updatedAt}`} className="study-focus-item">
+                              <span className="mono" style={{ fontSize: 11 }}>
+                                v{rev.version} · {rev.actor === 'nex' ? 'Nex' : tr('Người dùng')}
+                              </span>
+                              <span style={{ fontSize: 12 }}>
+                                {tr('Bản gốc')}: {rev.oldContent || '—'} ↔ {tr('Bản hiệu đính')}: {rev.newContent || '—'}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
+                  </section>
+                </div>
+              </div>
             </section>
           )}
         </div>

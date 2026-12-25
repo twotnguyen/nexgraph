@@ -207,6 +207,99 @@ export type ModelInfo = {
 }
 export type LocalModelInfo = { id: string; label: string; contextWindow?: number; supportsTools?: boolean; sizeBytes?: number }
 
+export type PlaybookKind = 'architecture' | 'module' | 'feature' | 'impact' | 'verify' | 'commit'
+
+export interface PlaybookInputSpec {
+  key: string
+  label: string
+  kind: 'symbol' | 'file' | 'flow' | 'commit' | 'scope'
+  required: boolean
+  needsSymbolResolution?: boolean
+}
+
+export interface PlaybookStep {
+  id: string
+  order: number
+  tool: string
+  action: string
+}
+
+export interface PlaybookTemplate {
+  id: PlaybookKind
+  title: string
+  summary: string
+  readOnly: true
+  mode: 'ask'
+  inputs: readonly PlaybookInputSpec[]
+  readingSteps: readonly PlaybookStep[]
+  expectedTargets: readonly string[]
+  template: string
+}
+
+export interface PlaybookSymbolCandidate {
+  id: string
+  label: string
+  kind?: string | null
+  file?: string | null
+  line?: number | null
+  qualifiedName?: string | null
+}
+
+export interface PromptSafetyInspection {
+  safe: boolean
+  hasExcessBlankLines: boolean
+  hasHiddenChars: boolean
+  sanitizedText: string
+  reasons: string[]
+}
+
+export interface PlaybookPreviewResult {
+  kind: PlaybookKind
+  title: string
+  readOnly: true
+  mode: 'ask'
+  autoSwitchToEdit: false
+  modelCalls: 0
+  offlineReady: true
+  inputs: readonly PlaybookInputSpec[]
+  readingSteps: readonly PlaybookStep[]
+  expectedTargets: readonly string[]
+  symbolQuery?: string
+  resolvedSymbols: PlaybookSymbolCandidate[]
+  unresolvedTokens: string[]
+  promptText: string
+  checklistMarkdown: string
+  blocked: boolean
+  warnings: string[]
+  safety: PromptSafetyInspection
+}
+
+export type ClaimRole = 'supporting' | 'contradicting' | 'unknown'
+
+export interface ClaimCitationEvidence {
+  raw: string
+  file: string
+  start: number
+  end: number
+  anchorValid: boolean
+  lineExists?: boolean
+  symbolMatched?: boolean | null
+  role: ClaimRole
+  reason?: string | null
+}
+
+export interface VerifiedClaim {
+  claimId: string
+  text: string
+  anchorValid: boolean
+  lineExists?: boolean
+  claimRole: ClaimRole
+  claimSupported: boolean
+  questionOpen: boolean
+  citations: ClaimCitationEvidence[]
+  reason?: string | null
+}
+
 export type AgentContextItem =
   | { kind: 'file'; file: string; start?: number; end?: number; text?: string; version?: string; dirty?: boolean }
   | { kind: 'node'; nodeId: string; label?: string }
@@ -215,6 +308,8 @@ export type AgentContextItem =
   | { kind: 'database'; tableId: string; label?: string }
   | { kind: 'advisor'; suggestionId: string; label?: string }
   | { kind: 'study_trail'; trailId?: string; label?: string }
+  | { kind: 'investigation'; investigationId?: string; label?: string }
+  | { kind: 'playbook_preview'; playbookKind?: PlaybookKind; label?: string; symbolQuery?: string; selectedSymbolId?: string }
   | { kind: 'tools_policy' }
   | { kind: 'approval_preview'; requestId?: string; feedback?: string }
   | { kind: 'diagram_validate'; source: string; title?: string }
@@ -729,7 +824,7 @@ export type AgentSessionInfo = {
   provider: string; baseUrl: string; model: string; messageCount: number
 }
 export type AgentTranscriptMessage = {
-  id: string; role: 'user' | 'assistant'; text: string; timestamp: number; citations: Citation[]; tools: AgentToolRun[]
+  id: string; role: 'user' | 'assistant'; text: string; timestamp: number; citations: Citation[]; tools: AgentToolRun[]; claims?: VerifiedClaim[]
 }
 export type AgentSessionSnapshot = {
   runtime?: 'nex'
@@ -765,7 +860,7 @@ export type AgentEvent =
   | { type: 'approval'; request: ApprovalRequest }
   | { type: 'approval_closed'; id: string }
   | { type: 'write_conflict'; message: string }
-  | { type: 'done'; text: string; citations: Citation[] }
+  | { type: 'done'; text: string; citations: Citation[]; claims?: VerifiedClaim[] }
   | { type: 'error'; code: string; message: string; /** Thông điệp ngắn của provider (đã che khoá), hiện sau câu theo mã. */ detail?: string }
   | { type: 'task'; task: AgentTask }
   | { type: 'tool_detail'; tool: AgentToolRun }

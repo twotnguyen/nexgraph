@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react'
-import type { AgentContextItem, AgentContextPreviewResult, AgentMode, ContextBudgetBreakdown, ModelInfo } from '@nexgraph/contracts/agent-types'
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react'
+import type { AgentContextItem, AgentContextPreviewResult, AgentMode, ContextBudgetBreakdown, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier, formatSnippetWithPathAnchor, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { tr, vi } from '../../i18n/strings'
@@ -175,6 +175,49 @@ export function AgentComposer({
   const [projectFiles, setProjectFiles] = useState<string[] | null>(null)
   const [fileListError, setFileListError] = useState<Message>('')
   const [copiedAnchorKey, setCopiedAnchorKey] = useState<string | null>(null)
+
+  const { playbookSelectedSymbol, playbookSymbolCandidates } = useMemo(() => {
+    const candidates: PlaybookSymbolCandidate[] = []
+    let selected: PlaybookSymbolCandidate | null = null
+    const seen = new Set<string>()
+    const addCandidate = (cand: PlaybookSymbolCandidate, preferSelected: boolean) => {
+      if (!seen.has(cand.id)) {
+        seen.add(cand.id)
+        candidates.push(cand)
+      }
+      if (preferSelected && !selected) selected = cand
+    }
+    for (const item of attachments) {
+      if (item.kind === 'node') {
+        addCandidate({ id: item.nodeId, label: item.label ?? item.nodeId, qualifiedName: item.nodeId }, true)
+      } else if (item.kind === 'file') {
+        const base = item.file.slice(item.file.lastIndexOf('/') + 1)
+        addCandidate({ id: item.file, label: base || item.file, file: item.file, line: item.start ?? null }, false)
+      }
+    }
+    if (graphContext?.kind === 'node') {
+      addCandidate({ id: graphContext.nodeId, label: graphContext.label ?? graphContext.nodeId, qualifiedName: graphContext.nodeId }, true)
+    }
+    if (fileContext) {
+      const base = fileContext.file.slice(fileContext.file.lastIndexOf('/') + 1)
+      addCandidate({ id: fileContext.file, label: base || fileContext.file, file: fileContext.file, line: fileContext.line }, false)
+    }
+    return { playbookSelectedSymbol: selected, playbookSymbolCandidates: candidates }
+  }, [attachments, fileContext, graphContext])
+
+  const searchPlaybookSymbols = useCallback(async (query: string): Promise<PlaybookSymbolCandidate[]> => {
+    const searchFn = window.nexgraph.graph?.search
+    if (!searchFn) return []
+    const hits = await searchFn(projectId, query, { limit: 8 })
+    return hits.map((hit) => ({
+      id: hit.node.id,
+      label: hit.node.label,
+      kind: hit.node.kind,
+      file: hit.node.file,
+      line: hit.node.line_start,
+      qualifiedName: hit.node.qualified_name
+    }))
+  }, [projectId])
   const simulationItems = useMemo<AgentContextItem[]>(() => [
     ...attachments,
     ...(fileContext ? [{
@@ -297,6 +340,10 @@ export function AgentComposer({
         let newItem: AgentContextItem
         if (picked.item.kind === 'study_trail') {
           newItem = { kind: 'study_trail', label: '@study.trail' }
+        } else if (picked.item.kind === 'investigation') {
+          newItem = { kind: 'investigation', label: '@investigation' }
+        } else if (picked.item.kind === 'playbook_preview') {
+          newItem = { kind: 'playbook_preview', playbookKind: 'architecture', label: '@playbook.preview:architecture' }
         } else if (picked.item.kind === 'tools_policy') {
           newItem = { kind: 'tools_policy' }
         } else {
@@ -665,7 +712,33 @@ export function AgentComposer({
           <button type="button" className="agent-round" aria-label={tr('Đính kèm ảnh')} title={tr('Đính kèm ảnh')} disabled={composerLocked || stagingImages} onClick={() => imageInput.current?.click()}><Icon name="plus" size={17} /></button>
           <button type="button" className="agent-round" aria-label={vi.chat.attachFile} disabled={composerLocked || !activeFile || (!getEditorContext && fileReference(activeFile) === (fileContext && fileReference(fileContext)))}
             title={activeFile ? `${vi.chat.attachFile}: ${fileReference(activeFile)}` : vi.chat.noActiveFile} onClick={onAttachEditor}><Icon name="folder" size={15} /></button>
-          <SavedPrompts open={savedOpen} onOpenChange={onSavedOpenChange} composerText={text} onInsert={insertSaved} />
+          <SavedPrompts
+            open={savedOpen}
+            onOpenChange={onSavedOpenChange}
+            composerText={text}
+            onInsert={insertSaved}
+            selectedSymbol={playbookSelectedSymbol}
+            symbolCandidates={playbookSymbolCandidates}
+            onSearchSymbols={searchPlaybookSymbols}
+            providerConfigured={configured}
+            onPreviewPlaybook={(preview) => {
+              if (preview.blocked) return
+              const newItem: AgentContextItem = {
+                kind: 'playbook_preview',
+                playbookKind: preview.kind,
+                label: `@playbook.preview:${preview.kind}`,
+                ...(preview.symbolQuery ? { symbolQuery: preview.symbolQuery } : {}),
+                ...(preview.resolvedSymbols[0]?.id ? { selectedSymbolId: preview.resolvedSymbols[0].id } : {})
+              }
+              if (!attachments.some((item) => item.kind === 'playbook_preview' && contextLabel(item) === contextLabel(newItem))) {
+                if (attachments.length >= 12) {
+                  onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.'))
+                  return
+                }
+                onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, newItem]))
+              }
+            }}
+          />
           {graphContext && (
             <button type="button" className="agent-chip" disabled={composerLocked || attachments.some((item) => item.kind === graphContext.kind && contextLabel(item) === contextLabel(graphContext))} title={tr('Đính kèm {name}', { name: contextLabel(graphContext) })} aria-label={tr('Đính kèm đồ thị')} onClick={() => onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, { ...graphContext }]))}>
               <Icon name="graph" size={14} />{tr('Đồ thị')}

@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from nexgraph_engine.analysis.arch.cycles import import_cycles
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project
+from nexgraph_engine.analysis.arch.evidence import verify_claims_evidence
 from nexgraph_engine.analysis.changes.model import ChangeSet, FileChange, read_changes
 from nexgraph_engine.analysis.changes.structural_delta import (
     FileSnapshot,
@@ -25,6 +26,7 @@ from nexgraph_engine.analysis.changes.structural_delta import (
 )
 from nexgraph_engine.analysis.impact.analyze import analyze
 from nexgraph_engine.analysis.impact.risk import summarize_risk
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.json_v1 import node_json
 
@@ -75,6 +77,8 @@ def run_verify(
     include_http: bool = True,
     before_snapshots: dict[str, FileSnapshot] | None = None,
     db_path: Path | None = None,
+    claims: Iterable[dict[str, Any] | str] | None = None,
+    source: SourcePolicy | None = None,
 ) -> dict[str, Any]:
     """Execute all 4 deterministic verification layers over the current graph and changes."""
     t0 = time.perf_counter()
@@ -176,7 +180,13 @@ def run_verify(
         "impacted_count": len(impact_report.impacted),
     }
 
+    claim_report: dict[str, Any] | None = None
+    if claims is not None:
+        claim_report = verify_claims_evidence(store, claims, root=root, source=source)
+
     statuses = [l1_status, layer_lsp["status"], l3_status, l4_status]
+    if claim_report is not None and claim_report["question_open"]:
+        statuses.append("warn")
     overall: Literal["pass", "warn", "fail"]
     if "fail" in statuses:
         overall = "fail"
@@ -185,7 +195,7 @@ def run_verify(
     else:
         overall = "pass"
 
-    return {
+    result: dict[str, Any] = {
         "ok": overall != "fail",
         "status": overall,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -195,3 +205,7 @@ def run_verify(
         "targeted_tests": layer_tests,
         "risk_summary": risk.to_dict(),
     }
+    if claim_report is not None:
+        result["claims"] = claim_report["claims"]
+        result["claim_verification"] = claim_report
+    return result

@@ -14,7 +14,16 @@ import {
 } from '@nexgraph/contracts/agent-types'
 import { FsError, resolveInside } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
-import { refreshCitationHashes, snapCitationsToSymbols, verifyCitations, verifySymbolRanges } from './citations'
+import { evaluateCitations, refreshCitationHashes, snapCitationsToSymbols } from './citations'
+import {
+  applyInvestigationProposalWithApproval,
+  proposeInvestigationUpdate,
+  type InvestigationApplyResult,
+  type InvestigationProposalOutcome,
+  type InvestigationProposalPayload,
+  type InvestigationRecord,
+  type InvestigationStoreAdapter
+} from './investigation'
 import type { EngineApi } from '../../platform/engine/api'
 import { commitApprovedWrite, createApprovalGate, formatApprovalPreviewForNex, toProjectRelative, type ApprovalGate } from './approval'
 import { previewWrite, toolsFor } from './tool-profiles'
@@ -445,6 +454,87 @@ export class AgentService {
       status: 'pending',
       feedback,
       fileVersion: binding?.fileVersion
+    })
+  }
+  private investigationStoreAdapter(): InvestigationStoreAdapter {
+    const api = this.deps.api
+    const toRecord = (item: Awaited<ReturnType<EngineApi['listInvestigations']>>[number]): InvestigationRecord => ({
+      id: item.id,
+      project_id: item.project_id ?? '',
+      title: item.title,
+      status: item.status === 'resolved' ? 'verified' : item.status,
+      version: item.version,
+      created_at: item.created_at ?? item.updated_at,
+      updated_at: item.updated_at,
+      session_id: item.session_id ?? null,
+      shared: item.shared,
+      hypothesis: item.hypothesis,
+      claims: (item.claims ?? []).map((c) => ({
+        id: c.claimId,
+        text: c.text,
+        role: c.role,
+        supported: c.claimSupported
+      })),
+      questions: item.questions,
+      evidence: item.evidence,
+      revisions: item.revisions,
+      old_content: item.old_content,
+      new_content: item.new_content
+    })
+    return {
+      async list(projectId: string): Promise<InvestigationRecord[]> {
+        return (await api.listInvestigations(projectId)).map(toRecord)
+      },
+      async get(projectId: string, id: string): Promise<InvestigationRecord | null> {
+        const all = await api.listInvestigations(projectId)
+        const found = all.find((item) => item.id === id)
+        return found ? toRecord(found) : null
+      },
+      async save(projectId: string, input): Promise<InvestigationRecord> {
+        const saved = await api.saveInvestigation(projectId, {
+          ...input,
+          claims: input.claims.map((c) => ({
+            claimId: c.id,
+            text: c.text,
+            role: c.role,
+            anchorValid: c.supported,
+            claimSupported: c.supported,
+            evidenceIds: []
+          }))
+        })
+        return toRecord(saved)
+      }
+    }
+  }
+  async proposeInvestigation(
+    projectId: string,
+    proposal: Omit<InvestigationProposalPayload, 'projectId' | 'sessionId'>
+  ): Promise<InvestigationProposalOutcome> {
+    const entry = this.entries.get(projectId)
+    const sessionId = entry?.stored.record.id ?? 'default'
+    return proposeInvestigationUpdate({
+      getMode: () => this.getMode(projectId),
+      sessionId,
+      store: this.investigationStoreAdapter(),
+      proposal: { ...proposal, projectId, sessionId }
+    })
+  }
+  async applyInvestigationProposal(
+    projectId: string,
+    proposal: Omit<InvestigationProposalPayload, 'projectId' | 'sessionId'>
+  ): Promise<InvestigationApplyResult> {
+    const entry = this.entries.get(projectId)
+    const sessionId = entry?.stored.record.id ?? 'default'
+    const store = this.investigationStoreAdapter()
+    const gate: Pick<ApprovalGate, 'request'> = entry?.gate ?? {
+      request: async () => ({ allow: false, reason: 'No active session gate' })
+    }
+    return applyInvestigationProposalWithApproval({
+      gate,
+      getMode: () => this.getMode(projectId),
+      sessionId,
+      store,
+      proposal: { ...proposal, projectId, sessionId }
     })
   }
   pending(projectId: string): number { return this.entries.get(projectId)?.gate.pending() ?? 0 }
@@ -951,7 +1041,10 @@ export class AgentService {
             }
           }
           if (completed) entry.stored.manager.appendCustomEntry('nexgraph_result', {
-            text: cleanAgentText(result.text, 200_000), citations: result.citations, tools: [...entry.tools.values()]
+            text: cleanAgentText(result.text, 200_000),
+            citations: result.citations,
+            ...(result.claims ? { claims: result.claims } : {}),
+            tools: [...entry.tools.values()]
           })
           this.persistTask(projectId, entry)
           this.deps.emit(projectId, result)
@@ -1033,10 +1126,11 @@ export class AgentService {
         await this.clearExpiredKey(model, failureEvent)
         return failureEvent
       }
-      const verified = await verifyCitations(this.deps.api, projectId, entry.text)
-      const snapped = snapCitationsToSymbols(await verifySymbolRanges(this.deps.api, projectId, verified))
+      const evaluated = await evaluateCitations(this.deps.api, projectId, entry.text)
+      const snapped = snapCitationsToSymbols(evaluated.citations)
       const citations = await refreshCitationHashes(this.deps.api, projectId, snapped)
-      return closed() ? CANCELLED : { type: 'done', text: entry.text, citations }
+      const claims = evaluated.claims
+      return closed() ? CANCELLED : { type: 'done', text: entry.text, citations, ...(claims.length > 0 ? { claims } : {}) }
     } catch (error) {
       if (closed()) return CANCELLED
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED

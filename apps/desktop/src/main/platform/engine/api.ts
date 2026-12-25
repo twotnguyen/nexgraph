@@ -70,9 +70,17 @@ import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem, ViewConfid
 import type {
   BehaviorChallenge,
   GradeChallengeResult,
+  InvestigationClaimItem,
+  InvestigationEvidenceItem,
+  InvestigationEvidenceRole,
+  InvestigationQuestion,
+  InvestigationRevisionPair,
+  InvestigationStatus,
   SavedTrail,
+  SaveStudyInvestigationInput,
   SaveTrailPayload,
   StudyGlossaryEntry,
+  StudyInvestigationItem,
   StudyPlanData,
   StudyProgressInput,
   StudyProgressResult,
@@ -325,6 +333,30 @@ export class EngineApi {
     if (opts.line !== undefined) p.set('line', String(opts.line))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/edge-evidence?${p}`)
   }
+  evidence(
+    pid: string,
+    opts: {
+      fromBlock?: string
+      toBlock?: string
+      edge?: { sourceId: string; targetId: string; line?: number }
+      claim?: Record<string, unknown> | string
+      limit?: number
+    }
+  ): Promise<unknown> {
+    const body: Record<string, unknown> = {}
+    if (opts.fromBlock !== undefined) body.from_block = opts.fromBlock
+    if (opts.toBlock !== undefined) body.to_block = opts.toBlock
+    if (opts.edge !== undefined) {
+      body.edge = {
+        source_id: opts.edge.sourceId,
+        target_id: opts.edge.targetId,
+        ...(opts.edge.line !== undefined ? { line: opts.edge.line } : {})
+      }
+    }
+    if (opts.claim !== undefined) body.claim = opts.claim
+    if (opts.limit !== undefined) body.limit = opts.limit
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/evidence`, body, AbortSignal.timeout(20_000))
+  }
   archPattern(pid: string, lang?: 'vi' | 'en'): Promise<ArchPattern> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/pattern${langQuery(lang)}`)
   }
@@ -401,7 +433,12 @@ export class EngineApi {
   }
   verify(
     pid: string,
-    body?: { files?: string[]; lsp_diagnostics?: VerifyLspDiagnostic[]; include_http?: boolean }
+    body?: {
+      files?: string[]
+      lsp_diagnostics?: VerifyLspDiagnostic[]
+      include_http?: boolean
+      claims?: (Record<string, unknown> | string)[]
+    }
   ): Promise<VerificationReport> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/verify`, body ?? {}, AbortSignal.timeout(30_000))
   }
@@ -738,6 +775,7 @@ export class EngineApi {
     if (q.q) params.set('q', q.q)
     if (q.includeHistory === true) params.set('include_history', 'true')
     if (q.limit !== undefined) params.set('limit', String(q.limit))
+    if (q.scope) params.set('scope', q.scope)
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/memory?${params}`)
   }
   addMemory(pid: string, kind: MemoryKind, text: string, nodeIds: string[], opts?: MemoryAddOptions): Promise<MemoryAddResult> {
@@ -1149,6 +1187,88 @@ export class EngineApi {
         ...(opts?.lang ? { lang: opts.lang } : {})
       },
       AbortSignal.timeout(20_000)
+    )
+  }
+  async listInvestigations(pid: string): Promise<StudyInvestigationItem[]> {
+    const raw = await this.request<{ items?: Record<string, unknown>[] }>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/study/investigations`,
+      undefined,
+      AbortSignal.timeout(20_000)
+    )
+    const items = Array.isArray(raw.items) ? raw.items : []
+    return items.map((item) => mapEngineInvestigation(item))
+  }
+  async saveInvestigation(pid: string, input: SaveStudyInvestigationInput): Promise<StudyInvestigationItem> {
+    const claims: Record<string, unknown>[] = Array.isArray(input.claims)
+      ? input.claims.map((c) => ({
+          claim_id: c.claimId,
+          text: c.text,
+          role: c.role,
+          anchor_valid: c.anchorValid,
+          claim_supported: c.claimSupported,
+          evidence_ids: c.evidenceIds,
+          notes: c.note ?? ''
+        }))
+      : []
+    const seenIds = new Set(claims.map((c) => String(c.claim_id ?? '')))
+    for (const q of input.questions ?? []) {
+      if (seenIds.has(q.id)) continue
+      claims.push({
+        claim_id: q.id,
+        text: q.text,
+        role: q.open ? 'unknown' : 'supporting',
+        claim_supported: !q.open,
+        notes: 'question'
+      })
+      seenIds.add(q.id)
+    }
+    const payload: Record<string, unknown> = {
+      ...(input.id ? { id: input.id } : {}),
+      title: input.title,
+      question: input.title,
+      hypothesis: input.hypothesis,
+      status: input.status,
+      ...(input.expected_version !== undefined ? { expected_version: input.expected_version } : {}),
+      ...(input.session_id !== undefined ? { session_id: input.session_id } : {}),
+      shared: input.shared ?? true,
+      claims,
+      evidence: (input.evidence ?? []).map((ev) => ({
+        evidence_id: ev.id,
+        role: ev.role,
+        label: ev.label,
+        ...(ev.file ? { file: ev.file } : {}),
+        ...(ev.line != null ? { line: ev.line } : {}),
+        ...(ev.endLine != null ? { end_line: ev.endLine } : {}),
+        ...(ev.nodeId ? { node_id: ev.nodeId } : {}),
+        summary: ev.note ?? ''
+      })),
+      notes: input.new_content ?? '',
+      old_content: input.old_content ?? '',
+      new_content: input.new_content ?? '',
+      author: input.actor ?? 'user'
+    }
+    const res = input.id
+      ? await this.request<Record<string, unknown>>(
+          'PUT',
+          `/v1/projects/${encodeURIComponent(pid)}/study/investigations/${encodeURIComponent(input.id)}`,
+          payload,
+          AbortSignal.timeout(15_000)
+        )
+      : await this.request<Record<string, unknown>>(
+          'POST',
+          `/v1/projects/${encodeURIComponent(pid)}/study/investigations`,
+          payload,
+          AbortSignal.timeout(15_000)
+        )
+    return mapEngineInvestigation(res)
+  }
+  async deleteInvestigation(pid: string, investigationId: string): Promise<void> {
+    await this.request(
+      'DELETE',
+      `/v1/projects/${encodeURIComponent(pid)}/study/investigations/${encodeURIComponent(investigationId)}`,
+      undefined,
+      AbortSignal.timeout(15_000)
     )
   }
   localWiki(pid: string, opts?: { changedFiles?: string[]; lang?: 'vi' | 'en' }): Promise<LocalWikiData> {
@@ -1867,5 +1987,103 @@ function normalizeStudyProgressPayload(
       : (input.quiz_score ?? null),
     understood_pct: typeof raw.understood_pct === 'number' ? raw.understood_pct : 0,
     updated_at: typeof matched?.updated_at === 'number' ? matched.updated_at : Date.now()
+  }
+}
+
+function normalizeInvestigationRole(raw: unknown): InvestigationEvidenceRole {
+  return raw === 'supporting' || raw === 'contradicting' ? raw : 'unknown'
+}
+
+function normalizeInvestigationStatus(raw: unknown): InvestigationStatus {
+  return raw === 'inconclusive' || raw === 'resolved' || raw === 'verified' || raw === 'closed' ? raw : 'open'
+}
+
+function mapEngineInvestigation(raw: Record<string, unknown>): StudyInvestigationItem {
+  const rawClaims = Array.isArray(raw.claims) ? (raw.claims as Record<string, unknown>[]) : []
+  const claims: InvestigationClaimItem[] = rawClaims.map((c, idx) => ({
+    claimId: typeof c.claim_id === 'string' && c.claim_id ? c.claim_id : (typeof c.id === 'string' && c.id ? c.id : `claim-${idx + 1}`),
+    text: typeof c.text === 'string' ? c.text : '',
+    role: normalizeInvestigationRole(c.role),
+    anchorValid: Boolean(c.anchor_valid),
+    claimSupported: Boolean(c.claim_supported),
+    evidenceIds: Array.isArray(c.evidence_ids) ? c.evidence_ids.map((id) => String(id)) : [],
+    note: typeof c.notes === 'string' && c.notes ? c.notes : null
+  }))
+  const questionClaims = rawClaims.filter((c) => c.notes === 'question')
+  const questions: InvestigationQuestion[] = Array.isArray(raw.questions)
+    ? (raw.questions as Record<string, unknown>[]).map((q, idx) => ({
+        id: typeof q.id === 'string' && q.id ? q.id : `q-${idx + 1}`,
+        text: typeof q.text === 'string' ? q.text : '',
+        open: typeof q.open === 'boolean' ? q.open : true
+      }))
+    : questionClaims.map((c, idx) => ({
+        id: typeof c.claim_id === 'string' && c.claim_id ? c.claim_id : `q-${idx + 1}`,
+        text: typeof c.text === 'string' ? c.text : '',
+        open: c.role === 'unknown' || c.claim_supported === false
+      }))
+  const rawEvidence = Array.isArray(raw.evidence) ? (raw.evidence as Record<string, unknown>[]) : []
+  const evidence: InvestigationEvidenceItem[] = rawEvidence.map((ev, idx) => {
+    const id = typeof ev.evidence_id === 'string' && ev.evidence_id
+      ? ev.evidence_id
+      : (typeof ev.id === 'string' && ev.id ? ev.id : `ev-${idx + 1}`)
+    const label = typeof ev.label === 'string' && ev.label
+      ? ev.label
+      : (typeof ev.summary === 'string' && ev.summary
+          ? ev.summary
+          : (typeof ev.file === 'string' && ev.file ? ev.file : id))
+    return {
+      id,
+      role: normalizeInvestigationRole(ev.role),
+      label,
+      file: typeof ev.file === 'string' ? ev.file : null,
+      line: typeof ev.line === 'number' ? ev.line : null,
+      endLine: typeof ev.end_line === 'number' ? ev.end_line : null,
+      nodeId: typeof ev.node_id === 'string' ? ev.node_id : null,
+      note: typeof ev.summary === 'string' ? ev.summary : (typeof ev.note === 'string' ? ev.note : null)
+    }
+  })
+  const rawRevisions = Array.isArray(raw.revisions) ? (raw.revisions as Record<string, unknown>[]) : []
+  const revisions: InvestigationRevisionPair[] = rawRevisions.map((rev, idx) => {
+    const oldSnap = rev.old && typeof rev.old === 'object' ? (rev.old as Record<string, unknown>) : null
+    const newSnap = rev.new && typeof rev.new === 'object' ? (rev.new as Record<string, unknown>) : null
+    const oldContent = typeof rev.oldContent === 'string'
+      ? rev.oldContent
+      : (typeof oldSnap?.notes === 'string' && oldSnap.notes
+          ? oldSnap.notes
+          : (typeof oldSnap?.hypothesis === 'string' ? oldSnap.hypothesis : ''))
+    const newContent = typeof rev.newContent === 'string'
+      ? rev.newContent
+      : (typeof newSnap?.notes === 'string' && newSnap.notes
+          ? newSnap.notes
+          : (typeof newSnap?.hypothesis === 'string' ? newSnap.hypothesis : ''))
+    return {
+      version: typeof rev.version === 'number' ? rev.version : idx + 1,
+      oldContent,
+      newContent,
+      updatedAt: typeof rev.edited_at === 'number' ? rev.edited_at : (typeof rev.updatedAt === 'number' ? rev.updatedAt : 0),
+      actor: rev.author === 'nex' || rev.actor === 'nex' ? 'nex' : 'user',
+      note: typeof rev.note === 'string' ? rev.note : null
+    }
+  })
+  const hypothesis = typeof raw.hypothesis === 'string' ? raw.hypothesis : ''
+  const notes = typeof raw.notes === 'string' ? raw.notes : ''
+  const lastRev = revisions.length > 0 ? revisions[revisions.length - 1] : null
+  return {
+    id: typeof raw.id === 'string' ? raw.id : 'inv-1',
+    project_id: typeof raw.project_id === 'string' ? raw.project_id : undefined,
+    session_id: typeof raw.session_id === 'string' && raw.session_id ? raw.session_id : null,
+    title: typeof raw.title === 'string' ? raw.title : (typeof raw.question === 'string' ? raw.question : ''),
+    status: normalizeInvestigationStatus(raw.status),
+    version: typeof raw.version === 'number' ? raw.version : 1,
+    created_at: typeof raw.created_at === 'number' ? raw.created_at : undefined,
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : 0,
+    shared: typeof raw.shared === 'boolean' ? raw.shared : true,
+    hypothesis,
+    claims,
+    questions,
+    evidence,
+    revisions,
+    old_content: typeof raw.old_content === 'string' ? raw.old_content : (lastRev ? lastRev.oldContent : hypothesis),
+    new_content: typeof raw.new_content === 'string' ? raw.new_content : (notes || hypothesis)
   }
 }

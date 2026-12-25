@@ -32,7 +32,11 @@ from nexgraph_engine.analysis.tour.build import (
 from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
-from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore, TrailConflictError
+from nexgraph_engine.storage.store.app_prefs_store import (
+    AppPrefsStore,
+    InvestigationConflictError,
+    TrailConflictError,
+)
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.projects import ProjectInfo
 
@@ -552,3 +556,158 @@ def post_grade_challenge(
             keep_file=keep,
         )
         return model_payload(request, store, info, result)
+
+
+class InvestigationSaveBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str | None = Field(default=None, max_length=128)
+    title: str | None = Field(default=None, max_length=256)
+    question: str | None = Field(default=None, max_length=2000)
+    hypothesis: str | None = None
+    status: str = Field(default="open", max_length=32)
+    claims: list[dict[str, Any]] | None = None
+    questions: list[dict[str, Any]] | None = None
+    evidence: list[dict[str, Any]] | None = None
+    anchors: list[dict[str, Any]] | None = None
+    revisions: list[dict[str, Any]] | None = None
+    shared: bool = True
+    notes: str | None = None
+    old_content: str | None = None
+    new_content: str | None = None
+    author: str | None = None
+    actor: str | None = None
+    note: str | None = None
+    session_id: str | None = Field(default=None, max_length=128)
+    expected_version: int | None = None
+
+
+def _build_investigation_payload(body: InvestigationSaveBody, *, inv_id: str | None = None) -> dict[str, Any]:
+    raw_claims = list(body.claims) if body.claims is not None else []
+    if body.questions is not None:
+        seen_ids = {str(c.get("claim_id") or c.get("id") or "") for c in raw_claims}
+        for idx, q in enumerate(body.questions, start=1):
+            if not isinstance(q, dict):
+                raise ValueError("Mỗi câu hỏi điều tra phải là object")
+            qid = str(q.get("id") or q.get("claim_id") or f"q-{idx}").strip() or f"q-{idx}"
+            if qid in seen_ids:
+                continue
+            q_open = bool(q.get("open", True))
+            raw_claims.append({
+                "claim_id": qid,
+                "text": str(q.get("text") or ""),
+                "role": "unknown" if q_open else "supporting",
+                "claim_supported": not q_open,
+                "notes": "question",
+            })
+            seen_ids.add(qid)
+
+    notes_val = body.notes
+    if notes_val is None and body.new_content is not None:
+        notes_val = body.new_content
+
+    payload: dict[str, Any] = {
+        "title": body.title,
+        "question": body.question,
+        "hypothesis": body.hypothesis if body.hypothesis is not None else "",
+        "status": body.status,
+        "claims": raw_claims,
+        "evidence": list(body.evidence or []),
+        "anchors": list(body.anchors or []),
+        "shared": body.shared,
+        "notes": notes_val if notes_val is not None else "",
+        "author": body.author or body.actor or "user",
+    }
+    if body.session_id is not None:
+        payload["session_id"] = body.session_id
+    if body.revisions is not None:
+        payload["revisions"] = list(body.revisions)
+    effective_id = inv_id or body.id
+    if effective_id is not None:
+        payload["id"] = effective_id
+    return payload
+
+
+@router.get("/study/investigations")
+def list_study_investigations(
+    project_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Liệt kê mục sổ điều tra (`so_dieu_tra`) của dự án (chặn audience model)."""
+    if for_model(request):
+        raise protected_source()
+    try:
+        with _open_prefs(request, project_id, read_only=True) as prefs:
+            items = prefs.list_investigations(project_id) if prefs is not None else []
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/study/investigations")
+def create_study_investigation(
+    project_id: str,
+    body: InvestigationSaveBody,
+    request: Request,
+) -> dict[str, Any]:
+    """Tạo hoặc lưu mục sổ điều tra (`so_dieu_tra`), kiểm tra version xung đột (HTTP 409)."""
+    if for_model(request):
+        raise protected_source()
+    try:
+        payload = _build_investigation_payload(body)
+        with _open_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            return prefs.save_investigation(
+                project_id,
+                payload,
+                expected_version=body.expected_version,
+            )
+    except InvestigationConflictError as exc:
+        raise ApiError(409, "investigation_conflict", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+@router.put("/study/investigations/{inv_id}")
+def update_study_investigation(
+    project_id: str,
+    inv_id: str,
+    body: InvestigationSaveBody,
+    request: Request,
+) -> dict[str, Any]:
+    """Cập nhật mục sổ điều tra (`so_dieu_tra`), kiểm tra version xung đột (HTTP 409)."""
+    if for_model(request):
+        raise protected_source()
+    try:
+        payload = _build_investigation_payload(body, inv_id=inv_id)
+        with _open_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            return prefs.save_investigation(
+                project_id,
+                payload,
+                expected_version=body.expected_version,
+            )
+    except InvestigationConflictError as exc:
+        raise ApiError(409, "investigation_conflict", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+@router.delete("/study/investigations/{inv_id}")
+def delete_study_investigation(
+    project_id: str,
+    inv_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Xoá một mục khỏi sổ điều tra (`so_dieu_tra`)."""
+    if for_model(request):
+        raise protected_source()
+    try:
+        with _open_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            deleted = prefs.delete_investigation(project_id, inv_id)
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+    if not deleted:
+        raise ApiError(404, "unknown_investigation", f"Không tìm thấy mục điều tra {inv_id}")
+    return {"deleted": True, "id": inv_id}

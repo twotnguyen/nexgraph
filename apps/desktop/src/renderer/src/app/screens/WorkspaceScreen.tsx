@@ -103,6 +103,7 @@ export function WorkspaceScreen({
   })
 
   const { pattern: archPattern } = useArchPattern(project.project_id, projectState.revision)
+  const [studyInvRefreshKey, setStudyInvRefreshKey] = useState(0)
 
   const openArchPattern = (layerId?: string) => {
     projectState.markPagesManuallyChosen()
@@ -456,7 +457,7 @@ export function WorkspaceScreen({
                 archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId}
                 flowStepIndex={graph.flowStepIndex} flowSiteByStep={graph.flowSiteByStep} flowReturnAnchor={graph.flowReturnAnchor}
                 graphFocusMode={graph.graphFocusMode} graphFocusBackStack={graph.graphFocusBackStack} graphFocusSelection={graph.graphFocusSelection}
-                studyNav={graph.studyNav}
+                studyNav={graph.studyNav} studyInvRefreshKey={studyInvRefreshKey}
                 focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
                 overlay={graph.overlay} restoreViewport={graph.restoreViewport}
                 onViewportReady={graph.setViewportApi} onOverlayPageChange={graph.changeOverlayPage}
@@ -522,6 +523,11 @@ export function WorkspaceScreen({
             projectState.markPagesManuallyChosen()
             projectState.refreshPagesStatus()
             setFeedback(msg('Đã ghim sơ đồ "{title}" vào thẻ Sơ đồ.', { title: result.title }))
+          }}
+          onOpenStudyInvestigation={() => {
+            setStudyInvRefreshKey((k) => k + 1)
+            graph.setStudyNav((prev) => ({ ...prev, subView: 'investigation' }))
+            selectView('study')
           }} />
       )}>
       <ErrorBoundary name={tr('Bảng phụ')} resetKey={project.project_id}>

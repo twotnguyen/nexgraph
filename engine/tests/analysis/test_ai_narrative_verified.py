@@ -190,3 +190,58 @@ def test_verify_citations_unit_direct(tmp_path):
     ])
     assert [c["verified"] for c in bad_lines] == [False, False, True]
     conn.close()
+
+
+def test_verify_citations_proves_anchor_only_not_claim_proof(tmp_path):
+    """G018 Bước 02: `verify_citations` chỉ xác minh neo có thật;
+    cùng dòng `order.save()` vẫn phải giữ nhận định chưa chứng minh ở `claim_supported=False, question_open=True`.
+    """
+    from nexgraph_engine.analysis.arch.evidence import evidence_for
+    from nexgraph_engine.core.ids import file_node_id, node_id
+    from nexgraph_engine.core.schema.enums import NodeKind
+    from nexgraph_engine.storage.store.models import FileRec, Node
+
+    (tmp_path / "orders.py").write_text(
+        "def save_order(order):\n"
+        "    order.save()\n",
+        encoding="utf-8",
+    )
+    conn = open_graph_db(tmp_path / "g_cit.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("cit_claim", False)
+        run_id = store.begin_run(files_total=1)
+        store.add_file(run_id, FileRec("orders.py", "python", 40, 1, "a" * 64))
+        nid = node_id("orders.py", "save_order", NodeKind.FUNCTION)
+        store.add_nodes([
+            Node(file_node_id("orders.py"), NodeKind.FILE, "orders.py", "orders.py", file="orders.py"),
+            Node(nid, NodeKind.FUNCTION, "save_order", "save_order", file="orders.py", line_start=1, line_end=2),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=1, files_total=1)
+        store.commit()
+
+        cit = {"node_id": nid, "file": "orders.py", "line": 2}
+        assert verify_citations(conn, [cit])[0]["verified"] is True
+
+        ev_save = evidence_for(
+            store,
+            claim={"claim_id": "c-save", "text": "order.save() lưu đơn", "citations": [cit]},
+            root=tmp_path,
+        )
+        assert ev_save["anchor_valid"] is True
+        assert ev_save["claim_role"] == "supporting"
+        assert ev_save["claim_supported"] is True
+        assert ev_save["question_open"] is False
+
+        ev_enroll = evidence_for(
+            store,
+            claim={"claim_id": "c-enroll", "text": "Đã ghi danh thành công", "citations": [cit]},
+            root=tmp_path,
+        )
+        assert ev_enroll["anchor_valid"] is True
+        assert ev_enroll["line_exists"] is True
+        assert ev_enroll["claim_role"] == "unknown"
+        assert ev_enroll["claim_supported"] is False
+        assert ev_enroll["question_open"] is True
+    finally:
+        conn.close()

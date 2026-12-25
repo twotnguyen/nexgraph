@@ -836,10 +836,16 @@ export function registerGraphIpc(ctx: IpcContext): void {
   onFrom('verify:run', async (owner, pid: string, opts?: VerifyOptions) => {
     const files = sanitizeVerifyFiles(opts?.files)
     const lspDiagnostics = collectProjectLspDiagnostics(pid, owner)
+    const claims = Array.isArray(opts?.claims)
+      ? opts.claims.slice(0, 200).filter((c): c is Record<string, unknown> | string =>
+          typeof c === 'string' || (Boolean(c) && typeof c === 'object' && !Array.isArray(c))
+        )
+      : undefined
     return api().verify(pid, {
       ...(files ? { files } : {}),
       lsp_diagnostics: lspDiagnostics,
-      ...(typeof opts?.includeHttp === 'boolean' ? { include_http: opts.includeHttp } : {})
+      ...(typeof opts?.includeHttp === 'boolean' ? { include_http: opts.includeHttp } : {}),
+      ...(claims ? { claims } : {})
     })
   })
   on('graph:explain', (pid: string, nodeId: string, opts?: ExplainOptions) => api().explain(pid, nodeId, opts))
@@ -898,6 +904,48 @@ export function registerGraphIpc(ctx: IpcContext): void {
     return api().topoOrder(pid, t.order, t.limit, sanitizeTopoOpts(opts))
   })
   on('graph:edge-evidence', (pid: string, opts: unknown) => api().edgeEvidence(pid, sanitizeEdgeEvidenceOpts(opts)))
+  on('graph:evidence', (pid: string, opts: unknown) => {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new EngineApiError(400, 'bad_param', 'Tham số bằng chứng không hợp lệ')
+    }
+    const rec = opts as Record<string, unknown>
+    const fromBlock = typeof rec.fromBlock === 'string' && rec.fromBlock.trim() ? rec.fromBlock.trim() : undefined
+    const toBlock = typeof rec.toBlock === 'string' && rec.toBlock.trim() ? rec.toBlock.trim() : undefined
+    const hasBlocks = fromBlock !== undefined || toBlock !== undefined
+    const hasEdge = rec.edge !== undefined
+    const hasClaim = rec.claim !== undefined
+    const selected = Number(hasBlocks) + Number(hasEdge) + Number(hasClaim)
+    if (selected !== 1) {
+      throw new EngineApiError(400, 'bad_param', 'Chỉ cung cấp đúng một trong ba: (fromBlock, toBlock), edge hoặc claim')
+    }
+    const limit = typeof rec.limit === 'number' && Number.isSafeInteger(rec.limit)
+      ? Math.max(1, Math.min(200, rec.limit))
+      : undefined
+    if (hasBlocks) {
+      if (!fromBlock || !toBlock) {
+        throw new EngineApiError(400, 'bad_param', 'Cần cả fromBlock và toBlock')
+      }
+      return api().evidence(assertProjectId(pid), { fromBlock, toBlock, ...(limit ? { limit } : {}) })
+    }
+    if (hasEdge) {
+      return api().evidence(assertProjectId(pid), {
+        edge: sanitizeEdgeEvidenceOpts(rec.edge),
+        ...(limit ? { limit } : {})
+      })
+    }
+    const claim = rec.claim
+    if (typeof claim === 'string') {
+      if (!claim.trim()) throw new EngineApiError(400, 'bad_param', 'claim không được rỗng')
+      return api().evidence(assertProjectId(pid), { claim: claim.trim(), ...(limit ? { limit } : {}) })
+    }
+    if (claim && typeof claim === 'object' && !Array.isArray(claim)) {
+      return api().evidence(assertProjectId(pid), {
+        claim: claim as Record<string, unknown>,
+        ...(limit ? { limit } : {})
+      })
+    }
+    throw new EngineApiError(400, 'bad_param', 'claim không hợp lệ')
+  })
   on('graph:ast-search', (pid: string, pattern: unknown, opts?: AstSearchOptions) => {
     const t = sanitizeAstSearch(pattern, opts)
     return api().astSearch(pid, t.pattern, {
@@ -917,7 +965,13 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('sources:remove', (pid: string, name: string) => api().removeSource(pid, name))
 
   // Bộ nhớ làm việc (W10 / W2.1 bi-temporal): mọi ghi đi qua engine, engine giữ khoá ghi của dự án.
-  on('memory:recall', (pid: string, q: MemoryQuery) => api().recallMemory(pid, q))
+  on('memory:recall', (pid: string, q: MemoryQuery) => {
+    const safeQ = q && typeof q === 'object' ? { ...q } : {}
+    if (safeQ.scope !== undefined && safeQ.scope !== 'memory' && safeQ.scope !== 'investigation' && safeQ.scope !== 'all') {
+      throw new EngineApiError(400, 'bad_param', 'Phạm vi truy hồi không hợp lệ')
+    }
+    return api().recallMemory(pid, safeQ)
+  })
   on('memory:add', (pid: string, kind: MemoryKind, text: string, nodeIds: string[], opts?: MemoryAddOptions) =>
     api().addMemory(pid, kind, text, nodeIds, sanitizeMemoryAddOpts(opts)))
   on('memory:update', (pid: string, id: number, patch: MemoryPatch) => api().updateMemory(pid, id, sanitizeMemoryPatch(patch)))

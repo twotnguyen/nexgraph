@@ -6,6 +6,7 @@ import {
   type AgentMode,
   type AiConsentTarget,
   type ApprovalRequest,
+  type ClaimRole,
   type ModelInfo,
   type ToolPolicyMetadataView
 } from '@nexgraph/contracts/agent-types'
@@ -17,6 +18,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgError, msgText, type Message } from '../../shared/lib/messages'
 import { confirmAction } from '../../shared/ui/ConfirmDialog'
 import { announceAgent } from './agentNotify'
+import type { CreateInvestigationQuestionRequest, MarkClaimStatusRequest } from './AgentMessageList'
 import {
   disposeImageAttachments,
   errorCode,
@@ -82,6 +84,7 @@ export function useAgentController({
   onCloseInspect,
   onHighlight,
   onOpenSettings,
+  onOpenStudyInvestigation,
   ask
 }: AgentPanelProps) {
   const [activated, setActivated] = useState(!lazy || !!ask)
@@ -197,7 +200,14 @@ export function useAgentController({
     if (turn.current || operation.current !== null) return
     setMsgs(snapshot.messages.map((message) => message.role === 'user'
       ? { id: message.id, role: 'user', content: message.text }
-      : { id: message.id, role: 'assistant', content: message.text, citations: message.citations, tools: message.tools.map((item) => item.name) }))
+      : {
+          id: message.id,
+          role: 'assistant',
+          content: message.text,
+          citations: message.citations,
+          tools: message.tools.map((item) => item.name),
+          ...(message.claims ? { claims: message.claims } : {})
+        }))
     setApprovals([])
     setOpenTools(null)
     modeRef.current = snapshot.mode
@@ -430,7 +440,14 @@ export function useAgentController({
       } else if (e.type === 'text') setDraft((d) => d + e.delta)
       else if (e.type === 'done') {
         t.completed = true
-        setMsgs((cur) => [...cur, { id: t.id, role: 'assistant', content: e.text, citations: e.citations, tools: t.tools }])
+        setMsgs((cur) => [...cur, {
+          id: t.id,
+          role: 'assistant',
+          content: e.text,
+          citations: e.citations,
+          tools: t.tools,
+          ...(e.claims ? { claims: e.claims } : {})
+        }])
         end()
         announceAgent('done', alertTitle.current)
       } else if (e.type === 'error') {
@@ -981,6 +998,62 @@ export function useAgentController({
     }))
   }, [])
 
+  const createInvestigationQuestion = useCallback(async (req: CreateInvestigationQuestionRequest): Promise<boolean> => {
+    const saveFn = window.nexgraph.study?.saveInvestigation
+    if (!saveFn) {
+      if (mounted.current) setError(msg('Chưa hỗ trợ lưu sổ điều tra.'))
+      return false
+    }
+    const cleanTitle = req.claimText.trim().slice(0, 120) || 'Câu hỏi điều tra mới'
+    try {
+      await saveFn(req.projectId, {
+        title: cleanTitle,
+        status: 'open',
+        hypothesis: req.claimText,
+        questions: [{ id: req.claimId || 'q-1', text: req.claimText, open: true }],
+        evidence: req.citations.map((cit, idx) => ({
+          id: `ev-${idx + 1}`,
+          role: cit.role,
+          label: `${cit.file}:${cit.start}`,
+          file: cit.file,
+          line: cit.start,
+          endLine: cit.end,
+          note: cit.reason ?? null
+        })),
+        old_content: '',
+        new_content: req.claimText,
+        shared: true
+      })
+      onOpenStudyInvestigation?.()
+      return true
+    } catch (err) {
+      if (mounted.current) setError(errorMessage(err))
+      return false
+    }
+  }, [onOpenStudyInvestigation])
+
+  const markClaimStatus = useCallback((req: MarkClaimStatusRequest) => {
+    const nextRole: ClaimRole = req.status === 'incorrect'
+      ? 'contradicting'
+      : req.status === 'missing'
+        ? 'unknown'
+        : req.status
+    setMsgs((current) => current.map((m) => {
+      if (m.role !== 'assistant' || m.id !== req.messageId || !m.claims) return m
+      return {
+        ...m,
+        claims: m.claims.map((claim) => claim.claimId === req.claimId
+          ? {
+              ...claim,
+              claimRole: nextRole,
+              claimSupported: nextRole === 'supporting',
+              questionOpen: nextRole !== 'supporting'
+            }
+          : claim)
+      }
+    }))
+  }, [])
+
   const sendNow = async (item: QueuedPrompt) => {
     let targetItem = item
     updateQueue((items) => removeQueued(items, targetItem.id))
@@ -1058,6 +1131,7 @@ export function useAgentController({
     profiles, activeProfile, disabledTools, work, effectiveContext, sessionTitle, modeHint, attachedFile,
     contextPreview, contextPreviewLoading, contextPreviewError, summaryGateLocked, removeViewEntity, confirmViewSummary,
     messagesRef, inputRef, modelSelectRef, followMessages,
-    pickProfile, attachEditor, changeModel, stop, sendNow, executeSlash, submit, highlight, decide, reopenApproval, loadToolPolicy, toggleWorkspaceTrust, onConnected
+    pickProfile, attachEditor, changeModel, stop, sendNow, executeSlash, submit, highlight, decide, reopenApproval, loadToolPolicy, toggleWorkspaceTrust, onConnected,
+    createInvestigationQuestion, markClaimStatus
   }
 }

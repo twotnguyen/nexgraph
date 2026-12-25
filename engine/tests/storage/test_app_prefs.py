@@ -11,6 +11,7 @@ from nexgraph_engine.storage.store.app_prefs_store import (
     MAX_STAGE_ID,
     AppPrefsStore,
     DEFAULT_PROJECT_ID,
+    InvestigationConflictError,
     TrailConflictError,
 )
 from nexgraph_engine.storage.store.projects import ProjectRegistry
@@ -495,3 +496,221 @@ def test_trails_crud_project_isolation_stage_limit_and_user_edit_guard(tmp_path)
         assert store2.get_trail(p_b, "trail-b") is not None
     finally:
         conn2.close()
+
+
+def test_investigations_crud_revisions_optimistic_lock_and_isolation(tmp_path):
+    appdata = tmp_path / "appdata"
+    reg = ProjectRegistry(appdata)
+    root_a = tmp_path / "inv_a"
+    root_b = tmp_path / "inv_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    p_a = reg.open_project(root_a).project_id
+    p_b = reg.open_project(root_b).project_id
+
+    conn = open_app_db(appdata / "app.db")
+    try:
+        store = AppPrefsStore(conn)
+        assert store.list_investigations(p_a) == []
+        assert store.get_investigation(p_a, "missing") is None
+
+        created = store.save_investigation(
+            p_a,
+            {
+                "id": "inv-enroll",
+                "title": "Dòng save có chứng minh đã ghi danh thành công không?",
+                "question": "Dòng save có chứng minh đã ghi danh thành công không?",
+                "hypothesis": "order.save() chỉ lưu đơn, chưa chứng minh ghi danh",
+                "status": "open",
+                "claims": [
+                    {
+                        "claim_id": "c-save",
+                        "text": "Hàm lưu đơn bằng order.save()",
+                        "role": "supporting",
+                        "anchor_valid": True,
+                        "claim_supported": True,
+                        "citations": [{"file": "orders.py", "line": 2, "node_id": "orders.py::checkout#function"}],
+                    },
+                    {
+                        "claim_id": "c-enroll",
+                        "text": "Đã ghi danh thành công",
+                        "role": "unknown",
+                        "anchor_valid": True,
+                        "claim_supported": False,
+                        "citations": [{"file": "orders.py", "line": 2}],
+                    },
+                ],
+                "evidence": [
+                    {
+                        "evidence_id": "ev-1",
+                        "claim_id": "c-save",
+                        "role": "supporting",
+                        "file": "orders.py",
+                        "line": 2,
+                        "node_id": "orders.py::checkout#function",
+                        "summary": "order.save()",
+                    },
+                    {
+                        "evidence_id": "ev-2",
+                        "claim_id": "c-enroll",
+                        "role": "contradicting",
+                        "file": "orders.py",
+                        "line": 3,
+                        "anchor": "orders.py:3",
+                        "summary": "Chờ điều kiện PAID trước khi create_enrollment",
+                    },
+                ],
+                "anchors": [{"file": "orders.py", "line": 2, "node_id": "orders.py::checkout#function"}],
+            },
+        )
+        assert created["version"] == 1
+        assert created["status"] == "open"
+        assert created["revisions"] == []
+        assert created["evidence"][1]["role"] == "contradicting"
+
+        # Cô lập theo project_id: p_b không thấy hay xoá được sổ của p_a
+        assert store.list_investigations(p_b) == []
+        assert store.get_investigation(p_b, "inv-enroll") is None
+        assert store.delete_investigation(p_b, "inv-enroll") is False
+        with pytest.raises(ValueError):
+            store.save_investigation(p_b, {"id": "inv-enroll", "title": "Hijack"})
+
+        # Không được đóng trạng thái resolved/verified/closed khi thiếu bằng chứng ủng hộ hoặc còn phản bác/chưa rõ/câu hỏi mở
+        for blocked_status in ("resolved", "verified", "closed"):
+            with pytest.raises(ValueError):
+                store.save_investigation(
+                    p_a,
+                    {**created, "status": blocked_status},
+                    expected_version=1,
+                )
+        with pytest.raises(ValueError):
+            store.save_investigation(
+                p_a,
+                {
+                    "id": "inv-closed-empty",
+                    "title": "Đóng khi chưa có bằng chứng",
+                    "status": "closed",
+                    "evidence": [],
+                },
+            )
+        with pytest.raises(ValueError):
+            store.save_investigation(
+                p_a,
+                {
+                    "id": "inv-closed-open-q",
+                    "title": "Đóng khi còn câu hỏi mở",
+                    "status": "closed",
+                    "evidence": [{"evidence_id": "e1", "role": "supporting", "file": "orders.py", "line": 2}],
+                    "questions": [{"id": "q1", "text": "Còn mở", "open": True}],
+                },
+            )
+
+        # Kiểm tra session_id lưu bền và từ chối giá trị không hợp lệ
+        for bad_sid in ("", "   ", 123, "s" * 129):
+            with pytest.raises(ValueError):
+                store.save_investigation(
+                    p_a,
+                    {"id": "inv-bad-sid", "title": "Bad session", "session_id": bad_sid},
+                )
+
+        with_session = store.save_investigation(
+            p_a,
+            {"id": "inv-sess", "title": "Theo phiên A", "session_id": "session-alpha-1"},
+        )
+        assert with_session["session_id"] == "session-alpha-1"
+        assert store.get_investigation(p_a, "inv-sess")["session_id"] == "session-alpha-1"
+        assert any(
+            it["id"] == "inv-sess" and it["session_id"] == "session-alpha-1"
+            for it in store.list_investigations(p_a)
+        )
+        assert store.delete_investigation(p_a, "inv-sess") is True
+
+        # Cập nhật hợp lệ sang inconclusive ghi lại cặp hiệu đính old <-> new
+        updated = store.save_investigation(
+            p_a,
+            {
+                **created,
+                "status": "inconclusive",
+                "notes": "Cần kiểm thêm nhánh PAID",
+                "author": "reviewer",
+            },
+            expected_version=1,
+        )
+        assert updated["version"] == 2
+        assert updated["status"] == "inconclusive"
+        assert len(updated["revisions"]) == 1
+        rev = updated["revisions"][0]
+        assert rev["version"] == 2
+        assert rev["author"] == "reviewer"
+        assert rev["edited_at"] >= created["created_at"]
+        assert rev["old"]["status"] == "open"
+        assert rev["new"]["status"] == "inconclusive"
+        assert rev["new"]["notes"] == "Cần kiểm thêm nhánh PAID"
+
+        # Sửa dựa trên version cũ (1 != 2) phải ném InvestigationConflictError và giữ nguyên DB + bản nháp
+        stale_draft = {**created, "title": "Bản nháp chưa lưu", "notes": "Draft giữ lại"}
+        with pytest.raises(InvestigationConflictError) as exc_info:
+            store.save_investigation(p_a, stale_draft, expected_version=1)
+        assert exc_info.value.existing is not None
+        assert exc_info.value.existing["version"] == 2
+        assert exc_info.value.draft is not None
+        assert exc_info.value.draft["title"] == "Bản nháp chưa lưu"
+        assert store.get_investigation(p_a, "inv-enroll")["title"] == created["title"]
+
+        # Đóng thành công sang resolved khi mọi nhận định/bằng chứng đều supporting
+        resolved_inv = store.save_investigation(
+            p_a,
+            {
+                "id": "inv-enroll",
+                "title": created["title"],
+                "question": created["question"],
+                "status": "resolved",
+                "claims": [
+                    {
+                        "claim_id": "c-save",
+                        "text": "Hàm lưu đơn bằng order.save()",
+                        "role": "supporting",
+                        "anchor_valid": True,
+                        "claim_supported": True,
+                        "citations": [{"file": "orders.py", "line": 2}],
+                    }
+                ],
+                "evidence": [
+                    {
+                        "evidence_id": "ev-1",
+                        "role": "supporting",
+                        "file": "orders.py",
+                        "line": 2,
+                    }
+                ],
+            },
+            expected_version=2,
+        )
+        assert resolved_inv["version"] == 3
+        assert resolved_inv["status"] == "resolved"
+        assert len(resolved_inv["revisions"]) == 2
+    finally:
+        conn.close()
+
+    # Bền qua gỡ/mở lại dự án
+    assert reg.remove(p_a) is True
+    assert reg.open_project(root_a).project_id == p_a
+    ro = open_app_db(appdata / "app.db", read_only=True)
+    try:
+        ro_store = AppPrefsStore(ro)
+        kept = ro_store.get_investigation(p_a, "inv-enroll")
+        assert kept is not None
+        assert kept["version"] == 3
+        assert kept["status"] == "resolved"
+        assert len(kept["revisions"]) == 2
+    finally:
+        ro.close()
+
+    # Dữ liệu hoàn toàn nằm trong app.db, tách biệt hoàn toàn khỏi graph.db
+    rw = open_app_db(appdata / "app.db")
+    try:
+        rw_store = AppPrefsStore(rw)
+        assert rw_store.delete_investigation(p_a, "inv-enroll") is True
+        assert rw_store.get_investigation(p_a, "inv-enroll") is None
+    finally:
+        rw.close()

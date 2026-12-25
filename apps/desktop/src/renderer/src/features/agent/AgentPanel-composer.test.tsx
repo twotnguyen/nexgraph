@@ -371,4 +371,120 @@ describe('AgentPanel composer', () => {
     expect(nodes.map((n) => n.id)).not.toContain('nodeSecret')
     expect(edges).toEqual([])
   })
+
+  it('J08 UI wiring: gõ OrdersService vào Phân giải @symbol gọi graph.search và chèn mẫu playbook không cần gọi model', async () => {
+    const prompt = vi.fn(async () => {})
+    const search = vi.fn(async (_pid: string, q: string) => q.includes('OrdersService')
+      ? [
+          {
+            score: 1,
+            node: {
+              id: 'src/apps/orders/orders.service.ts::OrdersService#class',
+              kind: 'class' as const,
+              label: 'OrdersService',
+              qualified_name: 'src/apps/orders/orders.service.ts::OrdersService',
+              language: 'typescript',
+              file: 'src/apps/orders/orders.service.ts',
+              line_start: 12,
+              line_end: 80,
+              is_test: false,
+              origin: 'code',
+              signature: null,
+              community: null
+            }
+          }
+        ]
+      : [])
+    installNexgraph({
+      ai,
+      agent: { prompt },
+      graph: { search }
+    })
+
+    render(<AgentPanel {...props} />)
+    const input = await box()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.click(screen.getByRole('tab', { name: /Playbook chỉ đọc/ }))
+
+    const symbolInput = screen.getByRole('textbox', { name: 'Phân giải @symbol' })
+    await userEvent.type(symbolInput, 'OrdersService')
+    await waitFor(() => expect(search).toHaveBeenCalledWith(props.projectId, 'OrdersService', { limit: 8 }))
+
+    // Playbook "Phân tích tác động thay đổi" (index 3) dùng @symbol bắt buộc
+    const insertButtons = screen.getAllByRole('button', { name: 'Chèn mẫu' })
+    await userEvent.click(insertButtons[3])
+
+    await waitFor(() => {
+      expect((input as HTMLTextAreaElement).value).toContain('OrdersService (src/apps/orders/orders.service.ts:12)')
+    })
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('J08 silent failure fix: graph.search lỗi hiện role=alert rõ ràng, không chèn/preview giả và xóa lỗi khi đổi query thành công', async () => {
+    const prompt = vi.fn(async () => {})
+    const search = vi.fn(async (_pid: string, q: string) => {
+      if (q === 'BrokenSymbol') {
+        throw new Error('Engine không phản hồi /Users/secret/path')
+      }
+      return [
+        {
+          score: 1,
+          node: {
+            id: 'src/ok.ts::OkSymbol#function',
+            kind: 'function' as const,
+            label: 'OkSymbol',
+            qualified_name: 'src/ok.ts::OkSymbol',
+            language: 'typescript',
+            file: 'src/ok.ts',
+            line_start: 5,
+            line_end: 15,
+            is_test: false,
+            origin: 'code',
+            signature: null,
+            community: null
+          }
+        }
+      ]
+    })
+    installNexgraph({
+      ai,
+      agent: { prompt },
+      graph: { search }
+    })
+
+    render(<AgentPanel {...props} />)
+    const input = await box()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.click(screen.getByRole('tab', { name: /Playbook chỉ đọc/ }))
+
+    const symbolInput = screen.getByRole('textbox', { name: 'Phân giải @symbol' })
+    await userEvent.type(symbolInput, 'BrokenSymbol')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Không tìm được @symbol từ đồ thị.')
+    expect(alert.textContent).not.toContain('/Users/secret/path')
+
+    // Bấm Chèn mẫu hoặc Xem trước khi search đang lỗi không được chèn hoặc đính kèm giả
+    const insertButtons = screen.getAllByRole('button', { name: 'Chèn mẫu' })
+    await userEvent.click(insertButtons[3])
+    expect((input as HTMLTextAreaElement).value).toBe('')
+    expect(screen.queryByText('@playbook.preview:impact')).toBeNull()
+
+    const previewButtons = screen.getAllByRole('button', { name: 'Xem trước' })
+    await userEvent.click(previewButtons[3])
+    expect(screen.queryByText('@playbook.preview:impact')).toBeNull()
+
+    // Đổi sang query thành công -> xóa lỗi cũ và chèn được mẫu
+    await userEvent.clear(symbolInput)
+    await userEvent.type(symbolInput, 'OkSymbol')
+    await waitFor(() => {
+      expect(screen.queryByText(/Không tìm được @symbol từ đồ thị/)).toBeNull()
+    })
+    await userEvent.click(screen.getAllByRole('button', { name: 'Chèn mẫu' })[3])
+    await waitFor(() => {
+      expect((input as HTMLTextAreaElement).value).toContain('OkSymbol (src/ok.ts:5)')
+    })
+  })
 })

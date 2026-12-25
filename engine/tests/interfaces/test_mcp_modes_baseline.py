@@ -697,3 +697,175 @@ def test_m23_int_mcp_and_http_parity(tmp_path, api):
             json={"submitted_node_id": ch["answer_node_id"]},
         )
         assert graded.status_code == 200 and graded.json()["graded"] is True and graded.json()["correct"] is True
+
+
+def test_mcp_m24_investigations_claims_evidence_and_recall(api, tmp_path):
+    """M2.4: /study/investigations CRUD+409, recall(scope='investigation'), get_evidence(claim=...) XOR, verify_changes(claims=...)."""
+    root = tmp_path / "m24_repo"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (root / "src" / "a.ts").write_text(
+        "export function verifyFlow(flag: boolean): number {\n"
+        "  if (flag) {\n"
+        "    return 1;\n"
+        "  }\n"
+        "  return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.ts").write_text(
+        "export function hiddenSecret(): string {\n  return 'secret';\n}\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+
+    # 1. /study/investigations chặn model + CRUD + validation + 409 conflict
+    assert api.get(f"/v1/projects/{pid}/study/investigations", headers=MODEL_HEADERS).status_code == 403
+    assert api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={"id": "inv-blocked", "title": "Blocked"},
+        headers=MODEL_HEADERS,
+    ).status_code == 403
+
+    created = api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={
+            "id": "inv-1",
+            "title": "Kiểm tra verifyFlow",
+            "hypothesis": "verifyFlow trả 1 khi flag=true",
+            "status": "open",
+            "questions": [{"id": "q1", "text": "Có nhánh trả 0 không?", "open": True}],
+            "evidence": [{"id": "ev1", "role": "supporting", "file": "src/a.ts", "line": 3, "note": "return 1"}],
+            "shared": True,
+            "new_content": "Giả thuyết ban đầu",
+        },
+    )
+    assert created.status_code == 200
+    assert created.json()["version"] == 1
+
+    # Không cho đóng verified khi câu hỏi còn mở -> 400
+    bad_close = api.client.put(
+        f"/v1/projects/{pid}/study/investigations/inv-1",
+        json={
+            "title": "Kiểm tra verifyFlow",
+            "hypothesis": "verifyFlow trả 1 khi flag=true",
+            "status": "verified",
+            "questions": [{"id": "q1", "text": "Có nhánh trả 0 không?", "open": True}],
+            "evidence": [{"id": "ev1", "role": "supporting", "file": "src/a.ts", "line": 3}],
+            "expected_version": 1,
+        },
+        headers=api.headers,
+    )
+    assert bad_close.status_code == 400
+
+    # Sai expected_version -> HTTP 409 investigation_conflict
+    conflict = api.client.put(
+        f"/v1/projects/{pid}/study/investigations/inv-1",
+        json={"title": "Kiểm tra verifyFlow", "status": "open", "expected_version": 99},
+        headers=api.headers,
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "investigation_conflict"
+
+    # Đóng câu hỏi + cập nhật đúng version -> version 2
+    updated = api.client.put(
+        f"/v1/projects/{pid}/study/investigations/inv-1",
+        json={
+            "title": "Kiểm tra verifyFlow",
+            "hypothesis": "verifyFlow xử lý cả 2 nhánh",
+            "status": "verified",
+            "questions": [{"id": "q1", "text": "Có nhánh trả 0 không?", "open": False}],
+            "evidence": [{"id": "ev1", "role": "supporting", "file": "src/a.ts", "line": 3, "note": "return 1"}],
+            "shared": True,
+            "new_content": "Đã xác minh cả 2 nhánh",
+            "expected_version": 1,
+        },
+        headers=api.headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["version"] == 2
+    assert len(updated.json()["revisions"]) == 1
+
+    # Tạo thêm mục riêng tư (shared=False) và mục có evidence trong secret/
+    assert api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={"id": "inv-private", "title": "Riêng tư", "shared": False},
+    ).status_code == 200
+    assert api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={
+            "id": "inv-secret-ev",
+            "title": "Liên quan bí mật",
+            "shared": True,
+            "evidence": [{"id": "ev-sec", "role": "supporting", "file": "secret/hidden.ts", "line": 1}],
+        },
+    ).status_code == 200
+
+    # 2. recall(scope="investigation") không cần query/node_id, đọc app.db chỉ đọc, lọc shared=False & SourcePolicy
+    mcp_inv = payload(call(server, "recall", {"scope": "investigation"}))
+    inv_ids = {it["id"] for it in mcp_inv["investigations"]}
+    assert "inv-1" in inv_ids
+    assert "inv-private" not in inv_ids
+    assert "secret/hidden.ts" not in json.dumps(mcp_inv)
+
+    http_inv_model = api.post(
+        f"/v1/projects/{pid}/memory/recall",
+        json={"scope": "investigation"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_inv_model.status_code == 200
+    assert {it["id"] for it in http_inv_model.json()["investigations"]} == inv_ids
+    assert "secret/hidden.ts" not in json.dumps(http_inv_model.json())
+
+    http_inv_ui = api.get(f"/v1/projects/{pid}/memory", params={"scope": "investigation"})
+    assert http_inv_ui.status_code == 200
+    assert "inv-private" in {it["id"] for it in http_inv_ui.json()["investigations"]}
+
+    # 3. get_evidence strict 3-way XOR + claim mode + POST/GET /evidence
+    assert call(server, "get_evidence", {}).isError is True
+    assert call(server, "get_evidence", {
+        "from_block": "dir:src",
+        "to_block": "dir:src",
+        "claim": "verifyFlow returns 1",
+    }).isError is True
+    assert call(server, "get_evidence", {
+        "edge": {"source_id": "a", "target_id": "b"},
+        "claim": "verifyFlow returns 1",
+    }).isError is True
+    assert api.client.post(
+        f"/v1/projects/{pid}/evidence",
+        json={"from_block": "dir:src", "to_block": "dir:src", "claim": "test"},
+        headers=api.headers,
+    ).status_code == 400
+
+    claim_arg = {
+        "claim_id": "c1",
+        "text": "Hàm verifyFlow(flag)",
+        "citations": [{"file": "src/a.ts", "line": 1}],
+    }
+    mcp_claim_ev = payload(call(server, "get_evidence", {"claim": claim_arg}))
+    http_claim_ev = api.post(
+        f"/v1/projects/{pid}/evidence",
+        json={"claim": claim_arg},
+        headers=MODEL_HEADERS,
+    )
+    assert http_claim_ev.status_code == 200
+    assert mcp_claim_ev["claim_role"] == http_claim_ev.json()["claim_role"]
+    assert mcp_claim_ev["anchor_valid"] is True
+
+    # 4. verify_changes(claims=...) & POST /verify với claims
+    mcp_ver = payload(call(server, "verify_changes", {"claims": [claim_arg]}))
+    http_ver = api.post(f"/v1/projects/{pid}/verify", json={"claims": [claim_arg]}, headers=MODEL_HEADERS)
+    assert http_ver.status_code == 200
+    assert len(mcp_ver["claims"]) == 1
+    assert mcp_ver["claims"][0]["claim_id"] == http_ver.json()["claims"][0]["claim_id"] == "c1"
+    assert mcp_ver["claim_verification"]["question_open"] is False
+
+    # 5. Xoá mục điều tra
+    assert api.delete(f"/v1/projects/{pid}/study/investigations/inv-1").status_code == 200
+    assert api.client.delete(f"/v1/projects/{pid}/study/investigations/inv-1", headers=api.headers).status_code == 404

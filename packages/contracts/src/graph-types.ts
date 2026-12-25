@@ -791,6 +791,7 @@ export interface VerifyLspDiagnostic {
 export interface VerifyOptions {
   files?: string[]
   includeHttp?: boolean
+  claims?: (Record<string, unknown> | string)[]
 }
 
 /** Báo cáo Deterministic Verification 4 lớp (`POST /v1/projects/{id}/verify`, 2D). */
@@ -823,6 +824,8 @@ export interface VerificationReport {
     impacted_count: number
   }
   risk_summary: RiskSummary
+  claims?: Record<string, unknown>[]
+  claim_verification?: Record<string, unknown>
 }
 
 export interface RefreshResult {
@@ -1819,10 +1822,14 @@ export interface MemoryQuery {
   /** Bao gồm cả các phiên bản cũ đã `het_hieu_luc` (W2.1). */
   includeHistory?: boolean
   limit?: number
+  /** Phạm vi truy hồi: `memory` (mặc định), `investigation` (sổ điều tra) hoặc `all`. */
+  scope?: 'memory' | 'investigation' | 'all'
 }
 
 export interface MemoryRecall {
   memories: MemoryItem[]
+  investigations?: Record<string, unknown>[]
+  scope?: 'memory' | 'investigation' | 'all'
   node_id?: string; node_exists?: boolean
   lesson?: (LessonEntry & { status: 'preferred' | 'tentative' | 'contested' }) | null
 }

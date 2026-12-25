@@ -768,3 +768,90 @@ def test_tests_for_and_impact_never_leak_blocked_caller_in_scope_traversed(api, 
         assert "scope_traversed" not in filtered["coverage"]
     finally:
         conn.close()
+
+
+def test_m24_recall_investigation_evidence_claim_and_verify_claims_source_policy(api, tmp_path):
+    """M2.4: SourcePolicy và shared=False lọc sạch qua recall(scope='investigation'), get_evidence(claim=...), verify_changes(claims=...)."""
+    root = tmp_path / "m24_sec"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "src" / "pub.py").write_text("def pub_fn():\n    return 42\n", encoding="utf-8")
+    (root / "secret" / "hidden.py").write_text("def secret_fn():\n    return 99\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    app_dir = api.client.app.state.services.data_dir
+    assert api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={
+            "id": "inv-shared",
+            "title": "Public + Secret evidence",
+            "shared": True,
+            "evidence": [
+                {"id": "ev-pub", "role": "supporting", "file": "src/pub.py", "line": 1},
+                {"id": "ev-sec", "role": "supporting", "file": "secret/hidden.py", "line": 1},
+            ],
+        },
+    ).status_code == 200
+    assert api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={"id": "inv-priv", "title": "Private note", "shared": False},
+    ).status_code == 200
+
+    server = build_server(root, app_dir)
+    recalled = payload(call(server, "recall", {"scope": "investigation"}))
+    assert [it["id"] for it in recalled["investigations"]] == ["inv-shared"]
+    assert [e["file"] for e in recalled["investigations"][0]["evidence"]] == ["src/pub.py"]
+    assert "secret/hidden.py" not in json.dumps(recalled)
+
+    # get_evidence(claim=...) với trích dẫn secret bị loại bởi SourcePolicy
+    claim = {"claim_id": "c-sec", "text": "secret_fn returns 99", "citations": [{"file": "secret/hidden.py", "line": 2}]}
+    ev_mcp = payload(call(server, "get_evidence", {"claim": claim}))
+    assert ev_mcp["anchor_valid"] is False
+    assert ev_mcp["claim_role"] == "unknown"
+    assert "secret/hidden.py" not in json.dumps(ev_mcp)
+
+    # verify_changes(claims=...) với trích dẫn secret bị đánh dấu question_open & không lộ file bí mật
+    ver_http = api.post(f"/v1/projects/{pid}/verify", json={"claims": [claim]}, headers=MODEL)
+    assert ver_http.status_code == 200
+    assert ver_http.json()["claim_verification"]["question_open"] is True
+    assert "secret/hidden.py" not in json.dumps(ver_http.json())
+
+    # HTTP /study/investigations lưu bền session_id và từ chối status="closed" khi thiếu bằng chứng / còn câu hỏi mở
+    r_sess = api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={
+            "id": "inv-http-sess",
+            "title": "Điều tra theo session",
+            "session_id": "sess-ui-42",
+            "status": "open",
+            "evidence": [{"id": "ev-pub", "role": "supporting", "file": "src/pub.py", "line": 1}],
+        },
+    )
+    assert r_sess.status_code == 200, r_sess.text
+    assert r_sess.json()["session_id"] == "sess-ui-42"
+    listed = api.get(f"/v1/projects/{pid}/study/investigations").json()["items"]
+    assert any(it["id"] == "inv-http-sess" and it["session_id"] == "sess-ui-42" for it in listed)
+
+    # Từ chối session_id rỗng/quá dài và status="closed" khi còn câu hỏi mở / thiếu supporting
+    assert api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={"id": "inv-bad-sid", "title": "Bad", "session_id": "   "},
+    ).status_code == 400
+    assert api.client.put(
+        f"/v1/projects/{pid}/study/investigations/inv-http-sess",
+        headers=api.headers,
+        json={
+            "title": "Đóng sớm khi còn câu hỏi mở",
+            "status": "closed",
+            "evidence": [{"id": "ev-pub", "role": "supporting", "file": "src/pub.py", "line": 1}],
+            "questions": [{"id": "q-open", "text": "Chưa xong", "open": True}],
+            "expected_version": 1,
+        },
+    ).status_code == 400
+    assert api.post(
+        f"/v1/projects/{pid}/study/investigations",
+        json={"id": "inv-closed-empty", "title": "Không bằng chứng", "status": "closed"},
+    ).status_code == 400

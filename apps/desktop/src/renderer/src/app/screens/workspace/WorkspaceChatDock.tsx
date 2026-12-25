@@ -42,6 +42,7 @@ interface WorkspaceChatDockProps {
   onOpenSettings: (page?: string) => void
   onToggleDock: () => void
   onDiagramPinned?: (result: PinDiagramResult) => void
+  onOpenStudyInvestigation?: () => void
 }
 
 /** Khung Trợ lý AI dùng chung một controller duy nhất khi di chuyển giữa thanh bên và vùng giữa (J10). */
@@ -65,7 +66,8 @@ export function WorkspaceChatDock({
   onHighlight,
   onOpenSettings,
   onToggleDock,
-  onDiagramPinned
+  onDiagramPinned,
+  onOpenStudyInvestigation
 }: WorkspaceChatDockProps) {
   const placement = useChatPlacement(projectId)
   const dockSlotRef = useRef<HTMLDivElement>(null)
@@ -119,6 +121,7 @@ export function WorkspaceChatDock({
           dock={chatDock}
           onToggleDock={onToggleDock}
           onDiagramPinned={onDiagramPinned}
+          onOpenStudyInvestigation={onOpenStudyInvestigation}
         />
       </ErrorBoundary>
     </>

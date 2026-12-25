@@ -185,7 +185,83 @@ export interface StudyProgressResult {
   updated_at: number
 }
 
-export type StudySubView = 'stages' | 'glossary' | 'lessons' | 'challenges'
+export type StudySubView = 'stages' | 'glossary' | 'lessons' | 'challenges' | 'investigation'
+
+export type InvestigationStatus = 'open' | 'inconclusive' | 'resolved' | 'verified' | 'closed'
+
+export type InvestigationEvidenceRole = 'supporting' | 'contradicting' | 'unknown'
+
+export interface InvestigationEvidenceItem {
+  id: string
+  role: InvestigationEvidenceRole
+  label: string
+  file?: string | null
+  line?: number | null
+  endLine?: number | null
+  nodeId?: string | null
+  note?: string | null
+}
+
+export interface InvestigationQuestion {
+  id: string
+  text: string
+  open: boolean
+}
+
+export interface InvestigationClaimItem {
+  claimId: string
+  text: string
+  role: InvestigationEvidenceRole
+  anchorValid: boolean
+  claimSupported: boolean
+  evidenceIds: string[]
+  note?: string | null
+}
+
+export interface InvestigationRevisionPair {
+  version: number
+  oldContent: string
+  newContent: string
+  updatedAt: number
+  actor: 'user' | 'nex'
+  note?: string | null
+}
+
+export interface StudyInvestigationItem {
+  id: string
+  project_id?: string
+  session_id?: string | null
+  title: string
+  status: InvestigationStatus
+  version: number
+  created_at?: number
+  updated_at: number
+  shared?: boolean
+  hypothesis: string
+  claims?: InvestigationClaimItem[]
+  questions: InvestigationQuestion[]
+  evidence: InvestigationEvidenceItem[]
+  revisions: InvestigationRevisionPair[]
+  old_content?: string
+  new_content?: string
+}
+
+export interface SaveStudyInvestigationInput {
+  id?: string
+  title: string
+  status: InvestigationStatus
+  expected_version?: number
+  session_id?: string | null
+  shared?: boolean
+  hypothesis: string
+  claims?: InvestigationClaimItem[]
+  questions: InvestigationQuestion[]
+  evidence: InvestigationEvidenceItem[]
+  old_content: string
+  new_content: string
+  actor?: 'user' | 'nex'
+  note?: string | null
+}
 
 export type ChallengeEvidenceKind = 'route' | 'event' | 'string' | 'test' | 'data' | 'history' | 'relation'
 

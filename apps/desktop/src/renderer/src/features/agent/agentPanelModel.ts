@@ -5,7 +5,8 @@ import {
   type AiConsentTarget,
   type ApprovalRequest,
   type ContextPreviewKind,
-  type FileApprovalRequest
+  type FileApprovalRequest,
+  type VerifiedClaim
 } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
@@ -66,6 +67,8 @@ export interface AgentPanelProps {
   ask?: AgentAskRequest | null
   /** M0: gọi sau khi người dùng ghim sơ đồ Mermaid từ câu trả lời của Nex vào thẻ Sơ đồ. */
   onDiagramPinned?: (result: PinDiagramResult) => void
+  /** G018: mở thẻ Học › Điều tra sau khi tạo câu hỏi điều tra từ nhận định. */
+  onOpenStudyInvestigation?: () => void
   /** GUI-06: trì hoãn gọi IPC khởi động sidecar AI cho tới khi người dùng tương tác với khung AI. */
   lazy?: boolean
 }
@@ -74,7 +77,7 @@ export type AgentViewMode = 'chat' | 'history' | 'settings'
 export type FileContext = { file: string; line: number; lineEnd?: number }
 export type AgentMsg =
   | { id: number | string; role: 'user'; content: string; context?: FileContext }
-  | { id: number | string; role: 'assistant'; content: string; citations: Citation[]; tools: string[]; error?: boolean; code?: string }
+  | { id: number | string; role: 'assistant'; content: string; citations: Citation[]; tools: string[]; claims?: VerifiedClaim[]; error?: boolean; code?: string }
 export type ImageAttachment = { id: number; name: string; mimeType: string; dataUrl: string; objectUrl?: string }
 
 export function disposeImageAttachments(images: readonly ImageAttachment[]): void {
@@ -110,14 +113,16 @@ export function slashCommands() {
 }
 
 export interface MentionCommandItem {
-  name: 'study.trail' | 'tools.policy' | 'diagram.validate'
-  kind: 'study_trail' | 'tools_policy' | 'diagram_validate'
+  name: 'study.trail' | 'investigation' | 'playbook.preview' | 'tools.policy' | 'diagram.validate'
+  kind: 'study_trail' | 'investigation' | 'playbook_preview' | 'tools_policy' | 'diagram_validate'
   detail: string
 }
 
 export function specialMentions(): MentionCommandItem[] {
   return [
     { name: 'study.trail', kind: 'study_trail', detail: tr('Lộ trình học đã lưu của dự án') },
+    { name: 'investigation', kind: 'investigation', detail: tr('Sổ điều tra đã chia sẻ của dự án') },
+    { name: 'playbook.preview', kind: 'playbook_preview', detail: tr('Xem trước playbook chỉ đọc & phân giải symbol') },
     { name: 'tools.policy', kind: 'tools_policy', detail: tr('Chính sách công cụ & phạm vi truy cập hiện tại') },
     { name: 'diagram.validate', kind: 'diagram_validate', detail: tr('Kiểm tra cú pháp sơ đồ Mermaid') }
   ]
@@ -216,6 +221,8 @@ export const contextLabel = (item: AgentContextItem): string => {
   if (item.kind === 'approval_preview') return '@approval.preview'
   if (item.kind === 'diagram_validate') return escapeDisplayIdentifier(item.title ?? '@diagram.validate')
   if (item.kind === 'study_trail') return escapeDisplayIdentifier(item.label ?? (item.trailId ? `@study.trail:${item.trailId}` : '@study.trail'))
+  if (item.kind === 'investigation') return escapeDisplayIdentifier(item.label ?? (item.investigationId ? `@investigation:${item.investigationId}` : '@investigation'))
+  if (item.kind === 'playbook_preview') return escapeDisplayIdentifier(item.label ?? (item.playbookKind ? `@playbook.preview:${item.playbookKind}` : '@playbook.preview'))
   if (item.label) return escapeDisplayIdentifier(item.label)
   if (item.kind === 'node') return escapeDisplayIdentifier(item.nodeId)
   if (item.kind === 'flow') return tr('Luồng {id}', { id: item.flowId })

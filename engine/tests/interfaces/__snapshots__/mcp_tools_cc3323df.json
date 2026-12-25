@@ -1253,7 +1253,7 @@
         },
         {
           "name": "get_evidence",
-          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`) hoặc chuỗi phân giải của một cạnh (`edge={\"source_id\": ..., \"target_id\": ..., \"line\": ...}`).\n        Bắt buộc truyền đúng một trong hai dạng (XOR).",
+          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`), chuỗi phân giải của một cạnh\n        (`edge={\"source_id\": ..., \"target_id\": ..., \"line\": ...}`), hoặc đối chiếu bằng chứng cho một nhận định (`claim`).\n        Bắt buộc truyền đúng một trong ba dạng (XOR).",
           "required": [],
           "annotations": {
             "title": null,
@@ -1305,6 +1305,22 @@
                 ],
                 "default": null,
                 "title": "Edge"
+              },
+              "claim": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Claim"
               }
             },
             "title": "get_evidenceArguments",
@@ -1763,7 +1779,7 @@
         },
         {
           "name": "verify_changes",
-          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.",
+          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.\n        Khi truyền `claims`, đối chiếu thêm bằng chứng từng nhận định (tách `anchor_valid` vs `claim_role`).",
           "required": [],
           "annotations": {
             "title": null,
@@ -1793,6 +1809,29 @@
                 "default": true,
                 "title": "Include Http",
                 "type": "boolean"
+              },
+              "claims": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": true,
+                          "type": "object"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Claims"
               }
             },
             "title": "verify_changesArguments",
@@ -2423,7 +2462,7 @@
         },
         {
           "name": "recall",
-          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
+          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) hoặc sổ điều tra (`scope=\"investigation\"|\"all\"`) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -2467,6 +2506,18 @@
                 "default": false,
                 "title": "Include History",
                 "type": "boolean"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
               }
             },
             "title": "recallArguments",
@@ -4028,7 +4079,7 @@
         },
         {
           "name": "get_evidence",
-          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`) hoặc chuỗi phân giải của một cạnh (`edge={\"source_id\": ..., \"target_id\": ..., \"line\": ...}`).\n        Bắt buộc truyền đúng một trong hai dạng (XOR).",
+          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`), chuỗi phân giải của một cạnh\n        (`edge={\"source_id\": ..., \"target_id\": ..., \"line\": ...}`), hoặc đối chiếu bằng chứng cho một nhận định (`claim`).\n        Bắt buộc truyền đúng một trong ba dạng (XOR).",
           "required": [],
           "annotations": {
             "title": null,
@@ -4080,6 +4131,22 @@
                 ],
                 "default": null,
                 "title": "Edge"
+              },
+              "claim": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Claim"
               }
             },
             "title": "get_evidenceArguments",
@@ -4538,7 +4605,7 @@
         },
         {
           "name": "verify_changes",
-          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.",
+          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.\n        Khi truyền `claims`, đối chiếu thêm bằng chứng từng nhận định (tách `anchor_valid` vs `claim_role`).",
           "required": [],
           "annotations": {
             "title": null,
@@ -4568,6 +4635,29 @@
                 "default": true,
                 "title": "Include Http",
                 "type": "boolean"
+              },
+              "claims": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": true,
+                          "type": "object"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Claims"
               }
             },
             "title": "verify_changesArguments",
@@ -5198,7 +5288,7 @@
         },
         {
           "name": "recall",
-          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
+          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) hoặc sổ điều tra (`scope=\"investigation\"|\"all\"`) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -5242,6 +5332,18 @@
                 "default": false,
                 "title": "Include History",
                 "type": "boolean"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
               }
             },
             "title": "recallArguments",

@@ -205,7 +205,13 @@ async function evaluateAgentContext(
   let summaryGate: AgentContextPreviewSummary | null = null
   let truncated = false
   const graph = typeof api.forModel === 'function' ? api.forModel() : api
-  const needsScope = items.some((item) => item?.kind === 'file' || item?.kind === 'node' || (item?.kind === 'view' && Array.isArray(item.entityIds) && item.entityIds.length > 0))
+  const needsScope = items.some((item) =>
+    item?.kind === 'file'
+    || item?.kind === 'node'
+    || item?.kind === 'investigation'
+    || item?.kind === 'playbook_preview'
+    || (item?.kind === 'view' && Array.isArray(item.entityIds) && item.entityIds.length > 0)
+  )
   const excludePatterns = needsScope && typeof api.aiSourceExcludes === 'function' ? await api.aiSourceExcludes(projectId) : []
   const excludeMatcher = excludePatterns.length > 0
     ? ignore({ ignorecase: process.platform === 'darwin' || process.platform === 'win32' }).add(excludePatterns)
@@ -637,6 +643,131 @@ async function evaluateAgentContext(
       const title = typeof item.title === 'string' && item.title.trim() ? escapeDisplayIdentifier(item.title).slice(0, 200) : undefined
       normalizedItem = { kind: 'diagram_validate', source: item.source, ...(title ? { title } : {}) }
       allowedEntry = { kind: 'diagram_validate', reference, label: title ?? '@diagram.validate' }
+    } else if (item.kind === 'investigation') {
+      const requestedId = typeof item.investigationId === 'string' && item.investigationId.trim()
+        ? item.investigationId.trim().slice(0, 128)
+        : undefined
+      reference = requestedId ? `investigation:${requestedId}` : 'investigation'
+      let rawInvestigations: Record<string, unknown>[] = []
+      if (typeof graph.recallMemory === 'function') {
+        const recalled = await graph.recallMemory(projectId, { scope: 'investigation', limit: 20 })
+        if (Array.isArray(recalled.investigations)) {
+          rawInvestigations = recalled.investigations
+        }
+      }
+      const sharedOnly = rawInvestigations.filter((inv) => inv && typeof inv === 'object' && inv.shared !== false)
+      const picked = requestedId
+        ? sharedOnly.filter((inv) => String(inv.id ?? '') === requestedId)
+        : sharedOnly.slice(0, 5)
+      if (requestedId && picked.length === 0 && rawInvestigations.some((inv) => String(inv.id ?? '') === requestedId)) {
+        excluded.push({ reference, reason: 'Mục điều tra ở chế độ riêng tư (shared=false)' })
+        continue
+      }
+      const safeInvestigations = picked.map((inv) => {
+        const rawEv = Array.isArray(inv.evidence) ? (inv.evidence as Record<string, unknown>[]) : []
+        const filteredEv = rawEv
+          .filter((ev) => {
+            const f = typeof ev.file === 'string' ? ev.file : null
+            return !f || !isFileBlocked(root, f, excludeMatcher, fileScope)
+          })
+          .map((ev) => ({
+            evidence_id: escapeDisplayIdentifier(String(ev.evidence_id ?? ev.id ?? '')),
+            role: ev.role === 'supporting' || ev.role === 'contradicting' ? ev.role : 'unknown',
+            ...(typeof ev.file === 'string' ? { file: escapeDisplayIdentifier(ev.file) } : {}),
+            ...(typeof ev.line === 'number' ? { line: ev.line } : {}),
+            ...(typeof ev.node_id === 'string' ? { node_id: escapeDisplayIdentifier(ev.node_id) } : {}),
+            ...(typeof ev.summary === 'string' ? { summary: escapeDisplayIdentifier(ev.summary).slice(0, 300) } : {})
+          }))
+        const rawClaims = Array.isArray(inv.claims) ? (inv.claims as Record<string, unknown>[]) : []
+        const filteredClaims = rawClaims.map((c) => ({
+          claim_id: escapeDisplayIdentifier(String(c.claim_id ?? c.id ?? '')),
+          text: escapeDisplayIdentifier(String(c.text ?? '')).slice(0, 300),
+          role: c.role === 'supporting' || c.role === 'contradicting' ? c.role : 'unknown',
+          claim_supported: Boolean(c.claim_supported)
+        }))
+        return {
+          id: escapeDisplayIdentifier(String(inv.id ?? '')),
+          title: escapeDisplayIdentifier(String(inv.title ?? '')).slice(0, 200),
+          question: escapeDisplayIdentifier(String(inv.question ?? inv.title ?? '')).slice(0, 300),
+          hypothesis: escapeDisplayIdentifier(String(inv.hypothesis ?? '')).slice(0, 400),
+          status: typeof inv.status === 'string' ? inv.status : 'open',
+          version: typeof inv.version === 'number' ? inv.version : 1,
+          claims: filteredClaims,
+          evidence: filteredEv
+        }
+      })
+      data = { mention: '@investigation', readOnly: true, investigations: safeInvestigations }
+      const label = safeInvestigations[0]?.title
+        || (typeof item.label === 'string' && item.label.trim() ? escapeDisplayIdentifier(item.label).slice(0, 200) : '@investigation')
+      normalizedItem = { kind: 'investigation', ...(requestedId ? { investigationId: requestedId } : {}), label }
+      allowedEntry = { kind: 'investigation', reference, label }
+    } else if (item.kind === 'playbook_preview') {
+      const validKinds = new Set(['architecture', 'module', 'feature', 'impact', 'verify', 'commit'])
+      const playbookKind = typeof item.playbookKind === 'string' && validKinds.has(item.playbookKind)
+        ? (item.playbookKind as 'architecture' | 'module' | 'feature' | 'impact' | 'verify' | 'commit')
+        : 'architecture'
+      const symbolQuery = typeof item.symbolQuery === 'string' && item.symbolQuery.trim()
+        ? item.symbolQuery.trim().slice(0, 200)
+        : undefined
+      const selectedSymbolId = typeof item.selectedSymbolId === 'string' && item.selectedSymbolId.trim()
+        ? item.selectedSymbolId.trim().slice(0, 512)
+        : undefined
+      reference = `playbook.preview:${playbookKind}`
+      const candidates: { id: string; label: string; kind?: string; file?: string; line?: number }[] = []
+      if (selectedSymbolId && typeof graph.getNode === 'function') {
+        try {
+          const detail = await graph.getNode(projectId, selectedSymbolId)
+          if (!detail.file || !isFileBlocked(root, detail.file, excludeMatcher, fileScope)) {
+            candidates.push({
+              id: escapeDisplayIdentifier(detail.id),
+              label: escapeDisplayIdentifier(detail.label),
+              kind: detail.kind,
+              ...(detail.file ? { file: escapeDisplayIdentifier(detail.file) } : {}),
+              ...(detail.line_start != null ? { line: detail.line_start } : {})
+            })
+          }
+        } catch {
+          // ignore missing/blocked symbol
+        }
+      } else if (symbolQuery && typeof graph.search === 'function') {
+        try {
+          const hits = await graph.search(projectId, symbolQuery, { limit: 5 })
+          for (const hit of hits) {
+            const node = hit.node
+            if (node.file && isFileBlocked(root, node.file, excludeMatcher, fileScope)) continue
+            candidates.push({
+              id: escapeDisplayIdentifier(node.id),
+              label: escapeDisplayIdentifier(node.label),
+              kind: node.kind,
+              ...(node.file ? { file: escapeDisplayIdentifier(node.file) } : {}),
+              ...(node.line_start != null ? { line: node.line_start } : {})
+            })
+          }
+        } catch {
+          // ignore offline/search miss
+        }
+      }
+      data = {
+        mention: '@playbook.preview',
+        readOnly: true,
+        autoSwitchToEdit: false,
+        mode: 'ask',
+        playbookKind,
+        ...(symbolQuery ? { symbolQuery: escapeDisplayIdentifier(symbolQuery) } : {}),
+        ...(selectedSymbolId ? { selectedSymbolId: escapeDisplayIdentifier(selectedSymbolId) } : {}),
+        candidates
+      }
+      const label = typeof item.label === 'string' && item.label.trim()
+        ? escapeDisplayIdentifier(item.label).slice(0, 200)
+        : `@playbook.preview:${playbookKind}`
+      normalizedItem = {
+        kind: 'playbook_preview',
+        playbookKind,
+        label,
+        ...(symbolQuery ? { symbolQuery } : {}),
+        ...(selectedSymbolId ? { selectedSymbolId } : {})
+      }
+      allowedEntry = { kind: 'playbook_preview', reference, label }
     } else throw new FsError('bad_param', 'Loại ngữ cảnh không được hỗ trợ')
 
     normalized.push(normalizedItem)
@@ -861,6 +992,16 @@ export async function simulateContextBudget(
       scopeKey = 'diagram_validate'
       ref = '@diagram.validate'
       est = 80
+    } else if (item.kind === 'investigation') {
+      layerKey = 'neighbors'
+      scopeKey = `investigation:${item.investigationId ?? 'all'}`
+      ref = item.investigationId ? `@investigation:${item.investigationId}` : '@investigation'
+      est = 200
+    } else if (item.kind === 'playbook_preview') {
+      layerKey = 'selection'
+      scopeKey = `playbook_preview:${item.playbookKind ?? 'architecture'}`
+      ref = item.playbookKind ? `@playbook.preview:${item.playbookKind}` : '@playbook.preview'
+      est = 120
     }
 
     const layer = getLayer(layerKey)

@@ -56,7 +56,9 @@ import type {
   ReportBundleExportFormat,
   ReportBundleExportResult,
   SavedTrail,
+  SaveStudyInvestigationInput,
   SaveTrailPayload,
+  StudyInvestigationItem,
   StudyPlanData,
   StudyProgressInput,
   StudyProgressResult
@@ -301,6 +303,14 @@ export interface NexGraphApi {
     topoOrder(projectId: string, order: TopoOrderDirection, limit?: number, opts?: TopoOrderOptions): Promise<TopoOrderResult>
     /** Chuỗi bằng chứng và phương pháp phân giải cho từng cạnh giữa hai nút (`C12`). */
     edgeEvidence(projectId: string, opts: { sourceId: string; targetId: string; line?: number }): Promise<EdgeEvidenceDetail>
+    /** G018: Lấy bằng chứng theo cặp khối `(fromBlock, toBlock)`, `edge` hoặc `claim` (XOR nghiêm ngặt). */
+    evidence?(projectId: string, opts: {
+      fromBlock?: string
+      toBlock?: string
+      edge?: { sourceId: string; targetId: string; line?: number }
+      claim?: Record<string, unknown> | string
+      limit?: number
+    }): Promise<unknown>
     /** Tìm kiếm cấu trúc AST chỉ đọc (W4.1); kết quả đã lọc qua SourcePolicy phía engine. */
     astSearch(projectId: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult>
   }
@@ -336,6 +346,9 @@ export interface NexGraphApi {
       submittedNodeId: string,
       opts?: { currentRevision?: string; lang?: 'vi' | 'en' }
     ): Promise<GradeChallengeResult>
+    listInvestigations?(projectId: string): Promise<StudyInvestigationItem[]>
+    saveInvestigation?(projectId: string, input: SaveStudyInvestigationInput): Promise<StudyInvestigationItem>
+    deleteInvestigation?(projectId: string, investigationId: string): Promise<void>
   }
   /** So sánh biến động kiến trúc giữa hai commit/snapshot (W2.5) và so sánh mô hình phát triển (M2). */
   arch: {

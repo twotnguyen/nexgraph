@@ -299,4 +299,66 @@ describe('citations', () => {
     })).toMatchObject({ ok: false, reason: 'stale' })
     expect(code).toHaveBeenCalledWith('p1', 'src/\u202Ea.ts', 1, 1)
   })
+
+  it('J03 test_citation_is_not_proof: cùng dòng order.save() hợp lệ vị trí nhưng tách rạch ròi neo vs vai trò và không tự chứng minh nhận định chưa đủ chứng cứ', async () => {
+    const snippets: Record<string, string> = {
+      'src/orders.ts': 'export async function saveOrder(order) {\n  return await order.save()\n}',
+      'src/enrollments.ts': 'export async function createEnrollment(order) {\n  throw new Error("enrollment disabled")\n}',
+      'src/orders.spec.ts': 'it("retries callback on timeout", async () => {\n  const retrySpy = vi.fn()\n  expect(retrySpy).toHaveBeenCalled()\n})'
+    }
+    const code = vi.fn(async (_p: string, file: string, start: number, end: number) => {
+      const text = snippets[file]
+      if (!text) throw new EngineApiError(404, 'file_not_found', '')
+      return { file, start, end, text, language: 'typescript', stale: false }
+    })
+
+    const text = [
+      '- Hàm gọi `order.save()` để lưu đơn hàng tại [[src/orders.ts:1-3]].',
+      '- Dòng `order.save()` tại [[src/orders.ts:1-3]] chứng minh đã ghi danh thành công.',
+      '- Test kiểm tra ghi danh thành công tại [[src/orders.spec.ts:1-4]].',
+      '- Hàm `createEnrollment()` luôn tạo ghi danh thành công ngay tại [[src/enrollments.ts:1-3]].'
+    ].join('\n')
+
+    const evaluated = await evaluateCitations({ code }, 'p1', text)
+    expect(evaluated.claims).toHaveLength(4)
+
+    // Nhận định 1: đúng hành vi lưu đơn của order.save() -> neo hợp lệ + ủng hộ
+    expect(evaluated.claims[0]).toMatchObject({
+      claimId: 'claim-1',
+      anchorValid: true,
+      lineExists: true,
+      claimRole: 'supporting',
+      claimSupported: true,
+      questionOpen: false
+    })
+
+    // Nhận định 2 (test_citation_is_not_proof): cùng dòng order.save() hợp lệ vị trí nhưng KHÔNG chứng minh đã ghi danh
+    expect(evaluated.claims[1]).toMatchObject({
+      claimId: 'claim-2',
+      anchorValid: true,
+      lineExists: true,
+      claimRole: 'unknown',
+      claimSupported: false,
+      questionOpen: true
+    })
+
+    // Nhận định 3: test chỉ kiểm tra retry/mock -> không chứng minh ghi danh hoàn tất
+    expect(evaluated.claims[2]).toMatchObject({
+      claimId: 'claim-3',
+      anchorValid: true,
+      lineExists: true,
+      claimSupported: false,
+      questionOpen: true
+    })
+
+    // Nhận định 4: đoạn mã ném lỗi trái ngược khẳng định -> phản chứng
+    expect(evaluated.claims[3]).toMatchObject({
+      claimId: 'claim-4',
+      anchorValid: true,
+      lineExists: true,
+      claimRole: 'contradicting',
+      claimSupported: false,
+      questionOpen: true
+    })
+  })
 })

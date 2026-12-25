@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentEvent, ApprovalRequest } from '@nexgraph/contracts/agent-types'
 import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { SaveStudyInvestigationInput } from '@nexgraph/contracts/m4-views'
 import { installNexgraph } from '../../test-utils'
 import { setLocale } from '../../shared/lib/locale'
 
@@ -819,5 +820,165 @@ describe('AgentPanel', () => {
         }
       )
     )
+  })
+
+  it('M2.4: autocomplete @investigation/@playbook.preview, hiện claims và nút Tạo câu hỏi điều tra lưu vào app.db', async () => {
+    const prompt = pending()
+    const saveInvestigation = vi.fn(async (pid: string, input: SaveStudyInvestigationInput) => ({
+      id: 'inv-created',
+      project_id: pid,
+      title: input.title,
+      status: 'open' as const,
+      version: 1,
+      updated_at: 1_700_000_000_000,
+      hypothesis: input.hypothesis,
+      questions: input.questions,
+      evidence: input.evidence,
+      revisions: []
+    }))
+    const onOpenStudyInvestigation = vi.fn()
+    const emit = installNexgraph({
+      ...consented(),
+      study: { saveInvestigation },
+      agent: { prompt }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} onOpenStudyInvestigation={onOpenStudyInvestigation} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    await userEvent.type(input, '@investigation')
+    await userEvent.click(await screen.findByRole('option', { name: /@investigation/ }))
+    await userEvent.type(input, ' @playbook')
+    await userEvent.click(await screen.findByRole('option', { name: /@playbook\.preview/ }))
+
+    await userEvent.type(input, '{Enter}')
+    await waitFor(() =>
+      expect(prompt).toHaveBeenCalledWith(
+        'p1',
+        expect.any(String),
+        target,
+        {
+          context: [
+            { kind: 'investigation', label: '@investigation' },
+            { kind: 'playbook_preview', playbookKind: 'architecture', label: '@playbook.preview:architecture' }
+          ]
+        }
+      )
+    )
+
+    act(() => {
+      emit('p1', {
+        type: 'done',
+        text: 'Hàm save() chỉ ghi nháp.',
+        citations: [],
+        claims: [
+          {
+            claimId: 'claim-1',
+            text: 'Hàm save() chỉ ghi nháp.',
+            anchorValid: true,
+            lineExists: true,
+            claimRole: 'unknown',
+            claimSupported: false,
+            questionOpen: true,
+            citations: [
+              {
+                raw: '[[src/a.ts:1]]',
+                file: 'src/a.ts',
+                start: 1,
+                end: 1,
+                anchorValid: true,
+                lineExists: true,
+                symbolMatched: true,
+                role: 'unknown',
+                reason: 'Chưa chứng minh ghi danh'
+              }
+            ],
+            reason: 'Chưa chứng minh ghi danh'
+          }
+        ]
+      })
+    })
+
+    const createBtn = await screen.findByRole('button', { name: /Tạo câu hỏi điều tra/ })
+    await userEvent.click(createBtn)
+    await waitFor(() => {
+      expect(saveInvestigation).toHaveBeenCalledWith(
+        'p1',
+        expect.objectContaining({
+          status: 'open',
+          hypothesis: 'Hàm save() chỉ ghi nháp.'
+        })
+      )
+      expect(onOpenStudyInvestigation).toHaveBeenCalled()
+    })
+  })
+
+  it('M2.4 review: không đánh dấu Đã tạo câu hỏi điều tra khi saveInvestigation lỗi và giữ giới hạn 12 mục cho @playbook.preview', async () => {
+    const prompt = pending()
+    const saveInvestigation = vi.fn(async () => {
+      throw new Error('Lỗi lưu app.db')
+    })
+    const onOpenStudyInvestigation = vi.fn()
+    const emit = installNexgraph({
+      ...consented(),
+      fs: { files: vi.fn(async () => ({ files: Array.from({ length: 13 }, (_, i) => `src/f${i}.ts`), truncated: false })) },
+      study: { saveInvestigation },
+      agent: { prompt }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} onOpenStudyInvestigation={onOpenStudyInvestigation} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    // Gửi lượt hỏi để turn.current đang hoạt động, rồi phát done có claims
+    await userEvent.type(input, 'Kiểm tra save{Enter}')
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
+
+    // Khi saveInvestigation reject -> không đổi nhãn thành "Đã tạo câu hỏi điều tra" và hiện lỗi
+    act(() => {
+      emit('p1', {
+        type: 'done',
+        text: 'Hàm save() chỉ ghi nháp.',
+        citations: [],
+        claims: [
+          {
+            claimId: 'claim-err',
+            text: 'Hàm save() chỉ ghi nháp.',
+            anchorValid: true,
+            lineExists: true,
+            claimRole: 'unknown',
+            claimSupported: false,
+            questionOpen: true,
+            citations: [],
+            reason: 'Thiếu chứng cứ'
+          }
+        ]
+      })
+    })
+    const createBtn = await screen.findByRole('button', { name: 'Tạo câu hỏi điều tra' })
+    await userEvent.click(createBtn)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Lỗi lưu app.db')
+    expect(screen.queryByRole('button', { name: 'Đã tạo câu hỏi điều tra' })).toBeNull()
+    expect(onOpenStudyInvestigation).not.toHaveBeenCalled()
+
+    // Nếu prompt bị chặn an toàn (ký tự ẩn/Bidi), bấm Xem trước playbook KHÔNG đính kèm @playbook.preview
+    await userEvent.type(input, 'dong 1\u200Bdong 2')
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.click(screen.getByRole('tab', { name: /Playbook chỉ đọc/ }))
+    await userEvent.click(screen.getAllByRole('button', { name: 'Xem trước' })[0])
+    expect(screen.queryByText('@playbook.preview:architecture')).toBeNull()
+
+    // Xoá prompt lỗi, đính kèm đủ 12 tệp, rồi bấm Xem trước playbook -> vượt trần 12 mục phải gọi onError
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.clear(input)
+    for (let i = 0; i < 12; i++) {
+      await userEvent.type(input, `@src/f${i}`)
+      await userEvent.click(await screen.findByRole('option', { name: new RegExp(`f${i}\\.ts`) }))
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.click(screen.getByRole('tab', { name: /Playbook chỉ đọc/ }))
+    await userEvent.click(screen.getAllByRole('button', { name: 'Xem trước' })[0])
+    expect(await screen.findByText('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')).toBeInTheDocument()
   })
 })

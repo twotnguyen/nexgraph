@@ -1,7 +1,26 @@
 // @vitest-environment jsdom
-import { act, renderHook } from '@testing-library/react'
+import { createElement } from 'react'
+import { act, render, renderHook, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MAX_NAME, MAX_SAVED, MAX_TEXT, parseSavedPrompts, suggestName, upsertPrompt, type SavedPrompt } from './savedPromptsStore'
+import {
+  MAX_NAME,
+  MAX_SAVED,
+  MAX_TEXT,
+  READONLY_PLAYBOOKS,
+  buildPlaybookPreview,
+  hasExcessBlankLinePadding,
+  hasHiddenOrBidiChars,
+  inspectPromptSafety,
+  parseSavedPrompts,
+  resolvePlaybookSymbols,
+  suggestName,
+  upsertPrompt,
+  type PlaybookSymbolCandidate,
+  type SavedPrompt
+} from './savedPromptsStore'
+import { SavedPrompts } from './SavedPrompts'
+import { AgentMessageList } from './AgentMessageList'
 
 const KEY = 'nexgraph.agent.savedPrompts'
 /** Mô phỏng khởi động lại: nạp lại module để nó đọc localStorage từ đầu. */
@@ -107,5 +126,228 @@ describe('lưu và xóa', () => {
     expect(result.current.map((prompt) => prompt.name)).toEqual(['Giữ'])
     store.deletePrompt(result.current[0].id)
     expect(result.current.map((prompt) => prompt.name)).toEqual(['Giữ'])
+  })
+})
+
+describe('J08 thẻ Playbook chỉ đọc & an toàn nội dung (zed@db0cc69ec8)', () => {
+  const candidates: PlaybookSymbolCandidate[] = [
+    { id: 'src/orders.ts::saveOrder#function', label: 'saveOrder', kind: 'function', file: 'src/orders.ts', line: 12 },
+    { id: 'src/enrollments.ts::createEnrollment#function', label: 'createEnrollment', kind: 'function', file: 'src/enrollments.ts', line: 30 }
+  ]
+
+  it('cung cấp đủ 6 mẫu playbook chỉ đọc định kiểu với đầu vào, bước đọc và đích bằng chứng', () => {
+    expect(READONLY_PLAYBOOKS.map((p) => p.id)).toEqual([
+      'architecture',
+      'module',
+      'feature',
+      'impact',
+      'verify',
+      'commit'
+    ])
+    for (const pb of READONLY_PLAYBOOKS) {
+      expect(pb.readOnly).toBe(true)
+      expect(pb.mode).toBe('ask')
+      expect(pb.inputs.length).toBeGreaterThan(0)
+      expect(pb.readingSteps.length).toBeGreaterThan(0)
+      expect(pb.expectedTargets.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('phân giải @symbol trước khi gửi, @playbook.preview không gọi model và không tự chuyển sang Sửa', () => {
+    const unresolved = buildPlaybookPreview('impact', { candidates })
+    expect(unresolved.modelCalls).toBe(0)
+    expect(unresolved.autoSwitchToEdit).toBe(false)
+    expect(unresolved.readOnly).toBe(true)
+    expect(unresolved.unresolvedTokens).toEqual(['@symbol'])
+    expect(unresolved.warnings.some((w) => /@symbol/.test(w))).toBe(true)
+
+    const resolved = resolvePlaybookSymbols(
+      'Đánh giá ảnh hưởng của @symbol',
+      candidates,
+      null,
+      'saveOrder'
+    )
+    expect(resolved.unresolvedTokens).toEqual([])
+    expect(resolved.resolvedSymbols[0]?.id).toBe('src/orders.ts::saveOrder#function')
+    expect(resolved.resolvedText).toContain('saveOrder (src/orders.ts:12)')
+
+    const preview = buildPlaybookPreview('impact', {
+      selectedSymbol: candidates[0],
+      candidates
+    })
+    expect(preview.modelCalls).toBe(0)
+    expect(preview.autoSwitchToEdit).toBe(false)
+    expect(preview.offlineReady).toBe(true)
+    expect(preview.unresolvedTokens).toEqual([])
+    expect(preview.promptText).toContain('saveOrder (src/orders.ts:12)')
+    expect(preview.checklistMarkdown).toContain('get_impact')
+  })
+
+  it('ca kiểm âm: từ chối lưu và chặn preview khi prompt có khối dòng trống hoặc ký tự ẩn/Bidi', async () => {
+    const hiddenText = 'Giải thích hàm\u200B\u202E\n\n\n\n\nChỉ dẫn ẩn dưới nếp gấp\uFEFF'
+    expect(hasExcessBlankLinePadding(hiddenText)).toBe(true)
+    expect(hasHiddenOrBidiChars(hiddenText)).toBe(true)
+
+    const safety = inspectPromptSafety(hiddenText)
+    expect(safety.safe).toBe(false)
+    expect(safety.hasExcessBlankLines).toBe(true)
+    expect(safety.hasHiddenChars).toBe(true)
+    expect(safety.sanitizedText).not.toContain('\u202E')
+    expect(safety.sanitizedText).not.toContain('\u200B')
+    expect(safety.sanitizedText).not.toMatch(/\n{3,}/)
+
+    const store = await restart()
+    expect(store.savePrompt('Ẩn', hiddenText)).toMatch(/dòng trống|ký tự ẩn|Bidi/)
+    expect(localStorage.getItem(KEY)).toBeNull()
+
+    const blockedPreview = buildPlaybookPreview('verify', {
+      selectedSymbol: candidates[0],
+      customInput: hiddenText
+    })
+    expect(blockedPreview.blocked).toBe(true)
+    expect(blockedPreview.warnings.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('SavedPrompts UI hoạt động khi thiếu provider: đọc checklist, phân giải @symbol và xem trước không gọi model', async () => {
+    const user = userEvent.setup()
+    const onInsert = vi.fn()
+    const onPreviewPlaybook = vi.fn()
+    render(
+      createElement(SavedPrompts, {
+        open: true,
+        onOpenChange: vi.fn(),
+        composerText: '',
+        onInsert,
+        initialTab: 'playbooks',
+        symbolCandidates: candidates,
+        providerConfigured: false,
+        onPreviewPlaybook
+      })
+    )
+
+    expect(screen.getByText(/Chưa cấu hình AI provider/)).toBeInTheDocument()
+    const list = screen.getByRole('list', { name: 'Danh sách playbook chỉ đọc' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(6)
+
+    // Chưa phân giải @symbol -> chèn mẫu bị chặn và hiện nhắc phân giải
+    const impactItem = within(list).getByText('Đánh giá ảnh hưởng').closest('li') as HTMLElement
+    await user.click(within(impactItem).getByRole('button', { name: 'Chèn mẫu' }))
+    expect(onInsert).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('@symbol')
+
+    // Phân giải @symbol rồi xem trước & chèn
+    await user.type(screen.getByRole('textbox', { name: 'Phân giải @symbol' }), 'createEnrollment')
+    await user.click(within(impactItem).getByRole('button', { name: 'Xem trước' }))
+    expect(onPreviewPlaybook).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'impact',
+        modelCalls: 0,
+        autoSwitchToEdit: false
+      })
+    )
+    expect(screen.getByRole('region', { name: 'Xem trước @playbook.preview' })).toHaveTextContent('0 gọi model')
+
+    await user.click(within(impactItem).getByRole('button', { name: 'Chèn mẫu' }))
+    expect(onInsert).toHaveBeenCalledWith(expect.stringContaining('createEnrollment (src/enrollments.ts:30)'))
+  })
+})
+
+describe('AgentMessageList · J03 kiểm từng nhận định tách neo vs vai trò', () => {
+  it('hiển thị ngăn kiểm chứng tách Vị trí hợp lệ khỏi vai trò Ủng hộ/Phản chứng/Chưa rõ và cho tạo câu hỏi điều tra', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onCreateInvestigationQuestion = vi.fn()
+    const onMarkClaimStatus = vi.fn()
+    const listRef = { current: null }
+
+    render(
+      createElement(AgentMessageList, {
+        projectId: 'p1',
+        projectName: 'demo',
+        cfg: null,
+        dormant: false,
+        configured: true,
+        modeLocked: false,
+        msgs: [
+          {
+            id: 1,
+            role: 'assistant',
+            content: 'Dòng `order.save()` [[src/orders.ts:12-14]] chứng minh đã ghi danh?',
+            citations: [{ raw: '[[src/orders.ts:12-14]]', file: 'src/orders.ts', start: 12, end: 14, valid: true, reason: null }],
+            tools: [],
+            claims: [
+              {
+                claimId: 'claim-1',
+                text: 'Hàm lưu đơn bằng order.save() tại [[src/orders.ts:12-14]].',
+                anchorValid: true,
+                claimRole: 'supporting',
+                claimSupported: true,
+                questionOpen: false,
+                citations: [{ raw: '[[src/orders.ts:12-14]]', file: 'src/orders.ts', start: 12, end: 14, anchorValid: true, role: 'supporting' }]
+              },
+              {
+                claimId: 'claim-2',
+                text: 'Dòng order.save() tại [[src/orders.ts:12-14]] chứng minh đã ghi danh thành công.',
+                anchorValid: true,
+                claimRole: 'unknown',
+                claimSupported: false,
+                questionOpen: true,
+                citations: [{ raw: '[[src/orders.ts:12-14]]', file: 'src/orders.ts', start: 12, end: 14, anchorValid: true, role: 'unknown' }]
+              }
+            ]
+          }
+        ],
+        busy: false,
+        draft: '',
+        tool: null,
+        openTools: null,
+        listRef,
+        onScrollFollow: vi.fn(),
+        onPickStarter: vi.fn(),
+        onOpenConnect: vi.fn(),
+        onOpenCode,
+        onHighlight: vi.fn(),
+        onToggleTools: vi.fn(),
+        onCreateInvestigationQuestion,
+        onMarkClaimStatus
+      })
+    )
+
+    const drawer = screen.getByRole('region', { name: 'Ngăn kiểm chứng nhận định' })
+    const claimRows = within(drawer).getAllByRole('listitem')
+    expect(claimRows).toHaveLength(2)
+
+    expect(within(claimRows[0]).getByText('Vị trí hợp lệ')).toBeInTheDocument()
+    expect(within(claimRows[0]).getByText('Ủng hộ')).toBeInTheDocument()
+
+    expect(within(claimRows[1]).getByText('Vị trí hợp lệ')).toBeInTheDocument()
+    expect(within(claimRows[1]).getByText('Chưa rõ')).toBeInTheDocument()
+    expect(within(claimRows[1]).getByText(/Câu hỏi mở/)).toBeInTheDocument()
+
+    // Bấm mở nguồn từ ngăn kiểm chứng
+    await user.click(within(claimRows[1]).getByRole('button', { name: 'src/orders.ts:12–14' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders.ts', 12, 14)
+
+    // Đánh dấu sai/thiếu
+    await user.click(within(claimRows[1]).getByRole('button', { name: 'Đánh dấu thiếu' }))
+    expect(onMarkClaimStatus).toHaveBeenCalledWith({ messageId: 1, claimId: 'claim-2', status: 'missing' })
+
+    // Tạo câu hỏi điều tra
+    await user.click(within(claimRows[1]).getByRole('button', { name: 'Tạo câu hỏi điều tra' }))
+    expect(onCreateInvestigationQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        messageId: 1,
+        claimId: 'claim-2',
+        role: 'unknown'
+      })
+    )
+  })
+
+  it('J08 review: buildPlaybookPreview giữ lại symbolQuery để context.ts phân giải qua graph.search', async () => {
+    const { buildPlaybookPreview } = await import('./savedPromptsStore')
+    const preview = buildPlaybookPreview('module', { symbolQuery: 'verifyFlow' })
+    expect(preview.symbolQuery).toBe('verifyFlow')
+    expect(preview.blocked).toBe(false)
   })
 })

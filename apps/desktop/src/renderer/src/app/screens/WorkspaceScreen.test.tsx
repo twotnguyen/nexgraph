@@ -869,7 +869,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     await userEvent.clear(box)
     await userEvent.type(box, 'go')
     fireEvent.click(await screen.findByRole('button', { name: /go/ }))
-    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [a.id, b.id]))
+    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [a.id, b.id], { maxHops: 4, directed: true, alternatives: 5 }))
     expect(await screen.findByText('Không tìm thấy liên kết trực tiếp trong graph')).toBeInTheDocument()
     expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(0)
   })
@@ -1535,7 +1535,7 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     await userEvent.type(searchBox, 'sign')
     const signBtn = await screen.findByRole('button', { name: /sign/ }, { timeout: 2000 })
     await userEvent.click(signBtn)
-    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [fromNode.id, toNode.id], { maxHops: 6, directed: false }))
+    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [fromNode.id, toNode.id], { maxHops: 6, directed: false, alternatives: 5 }))
   })
 
   it('nối tỷ lệ phân giải lời gọi và số chưa phân giải từ graph.stats xuống ChangesPanel', async () => {

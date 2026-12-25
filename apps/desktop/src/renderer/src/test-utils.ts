@@ -367,6 +367,16 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         missing_reason: null,
         resolution_chain: []
       })),
+      evidence: vi.fn(async () => ({
+        claim_id: 'claim-1',
+        text: '',
+        anchor_valid: false,
+        line_exists: false,
+        claim_role: 'unknown',
+        claim_supported: false,
+        question_open: true,
+        citations: []
+      })),
       astSearch: vi.fn(async () => ({ matches: [], truncated: false, lang: null, elapsed_s: 0 })),
       ...over.graph },
     report: {
@@ -480,6 +490,22 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         correct: false,
         reason: null
       })),
+      listInvestigations: vi.fn(async () => []),
+      saveInvestigation: vi.fn(async (pid: string, input: { id?: string; title: string; status: 'open' | 'inconclusive' | 'resolved' | 'verified' | 'closed'; hypothesis: string; questions: unknown[]; evidence: unknown[]; old_content: string; new_content: string }) => ({
+        id: input.id ?? 'inv-1',
+        project_id: pid,
+        title: input.title,
+        status: input.status,
+        version: 1,
+        updated_at: 1_700_000_000_000,
+        hypothesis: input.hypothesis,
+        questions: input.questions as never[],
+        evidence: input.evidence as never[],
+        revisions: [],
+        old_content: input.old_content,
+        new_content: input.new_content
+      })),
+      deleteInvestigation: vi.fn(async () => {}),
       ...over.study
     },
     graphPages: {

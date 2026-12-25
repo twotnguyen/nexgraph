@@ -1,4 +1,4 @@
-"""Kho lưu trữ cá nhân trên `app.db` v7: tuỳ chọn thẻ (`tuy_chon_the`), báo cáo ghim (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`) và lộ trình học (`lo_trinh_hoc`)."""
+"""Kho lưu trữ cá nhân trên `app.db` v7: tuỳ chọn thẻ (`tuy_chon_the`), báo cáo ghim (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`), lộ trình học (`lo_trinh_hoc`) và sổ điều tra (`so_dieu_tra`)."""
 from __future__ import annotations
 
 import json
@@ -17,6 +17,19 @@ MAX_PIN_TITLE = 255
 MAX_STAGE_ID = 128
 MAX_TRAIL_ID = 128
 MAX_TRAIL_TITLE = 255
+MAX_INVESTIGATION_ID = 128
+MAX_INVESTIGATION_TITLE = 255
+MAX_INVESTIGATION_SESSION_ID = 128
+MAX_INVESTIGATION_REVISIONS = 200
+INVESTIGATION_ROLES = ("supporting", "contradicting", "unknown")
+INVESTIGATION_STATUSES = ("open", "inconclusive", "resolved", "verified", "closed")
+_DB_INVESTIGATION_STATUS_MAP = {
+    "open": "open",
+    "inconclusive": "inconclusive",
+    "resolved": "verified",
+    "verified": "verified",
+    "closed": "closed",
+}
 
 
 class TrailConflictError(ValueError):
@@ -25,6 +38,21 @@ class TrailConflictError(ValueError):
     def __init__(self, message: str, *, existing: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.existing = existing
+
+
+class InvestigationConflictError(ValueError):
+    """Xung đột phiên bản (`version`) khi cập nhật sổ điều tra `so_dieu_tra`."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        existing: dict[str, Any] | None = None,
+        draft: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.existing = existing
+        self.draft = draft
 
 
 def _now_ms() -> int:
@@ -485,6 +513,492 @@ class AppPrefsStore:
             return False
         cur = self.conn.execute(
             "DELETE FROM lo_trinh_hoc WHERE id = ? AND project_id = ?",
+            (clean_id, pid),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    # --- Sổ điều tra bền vững (`so_dieu_tra`, G018 H09) -------------------------------
+    @staticmethod
+    def _parse_inv_anchor_str(raw_text: str) -> dict[str, Any]:
+        text = raw_text.strip()
+        if not text:
+            raise ValueError("Neo điều tra không được rỗng")
+        file_part, sep, line_part = text.rpartition(":")
+        line_val: int | None = None
+        file_val: str | None = text.replace("\\", "/")
+        if sep and line_part.isdigit():
+            line_val = max(1, int(line_part))
+            file_val = file_part.replace("\\", "/").lstrip("/") or None
+        return {
+            "file": file_val,
+            "line": line_val,
+            "node_id": None,
+            "anchor": text,
+        }
+
+    @staticmethod
+    def _optional_pos_int(value: object, field_name: str) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{field_name} của neo điều tra phải là số nguyên >= 1")
+        return int(value)
+
+    @staticmethod
+    def _optional_clean_str(value: object, field_name: str, *, normalize_path: bool = False) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"{field_name} của neo điều tra phải là chuỗi")
+        cleaned = value.strip()
+        if normalize_path:
+            cleaned = cleaned.replace("\\", "/").lstrip("/")
+        return cleaned or None
+
+    @staticmethod
+    def _normalize_inv_anchor(raw: object) -> dict[str, Any]:
+        if isinstance(raw, str):
+            return AppPrefsStore._parse_inv_anchor_str(raw)
+        if not isinstance(raw, dict):
+            raise ValueError("Neo điều tra phải là object hoặc chuỗi")
+
+        out: dict[str, Any] = {
+            "file": AppPrefsStore._optional_clean_str(raw.get("file"), "file", normalize_path=True),
+            "line": AppPrefsStore._optional_pos_int(raw.get("line"), "line"),
+            "node_id": AppPrefsStore._optional_clean_str(raw.get("node_id"), "node_id"),
+        }
+        end_line = AppPrefsStore._optional_pos_int(raw.get("end_line"), "end_line")
+        if end_line is not None:
+            out["end_line"] = end_line
+
+        raw_anchor = raw.get("anchor")
+        if isinstance(raw_anchor, dict):
+            nested = AppPrefsStore._normalize_inv_anchor(raw_anchor)
+            out["file"] = out["file"] or nested.get("file")
+            if out["line"] is None:
+                out["line"] = nested.get("line")
+            out["node_id"] = out["node_id"] or nested.get("node_id")
+            out["anchor"] = dict(raw_anchor)
+        elif isinstance(raw_anchor, str):
+            out["anchor"] = raw_anchor.strip() or None
+        elif raw_anchor is not None:
+            raise ValueError("anchor của neo điều tra phải là chuỗi hoặc object")
+        elif out["file"] and out["line"] is not None:
+            out["anchor"] = f"{out['file']}:{out['line']}"
+        else:
+            out["anchor"] = out["file"] or out["node_id"]
+
+        for opt_key in ("label", "content_digest", "kind", "name"):
+            if raw.get(opt_key) is not None:
+                out[opt_key] = raw[opt_key]
+        return out
+
+    @staticmethod
+    def _normalize_inv_claim(raw: object, idx: int) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise ValueError("Mỗi nhận định điều tra phải là object")
+        cid = str(raw.get("claim_id") or raw.get("id") or f"claim-{idx}").strip()
+        if not cid:
+            raise ValueError("claim_id không được rỗng")
+        text = str(raw.get("text") or raw.get("claim") or "").strip()
+        role = str(raw.get("role") or raw.get("claim_role") or "unknown").strip()
+        if role not in INVESTIGATION_ROLES:
+            raise ValueError(f"Vai trò nhận định không hợp lệ: {role!r}")
+
+        raw_cits = raw.get("citations") or []
+        if not isinstance(raw_cits, list):
+            raise ValueError("citations của nhận định phải là mảng")
+        citations = [AppPrefsStore._normalize_inv_anchor(c) for c in raw_cits]
+
+        raw_ev_ids = raw.get("evidence_ids") or []
+        if not isinstance(raw_ev_ids, list):
+            raise ValueError("evidence_ids của nhận định phải là mảng")
+        evidence_ids = [str(eid).strip() for eid in raw_ev_ids if str(eid).strip()]
+
+        anchor_valid = raw.get("anchor_valid")
+        if anchor_valid is not None and not isinstance(anchor_valid, bool):
+            raise ValueError("anchor_valid phải là boolean hoặc None")
+        claim_supported = raw.get("claim_supported")
+        if claim_supported is not None and not isinstance(claim_supported, bool):
+            raise ValueError("claim_supported phải là boolean hoặc None")
+
+        return {
+            "claim_id": cid,
+            "text": text,
+            "role": role,
+            "anchor_valid": anchor_valid,
+            "claim_supported": claim_supported,
+            "citations": citations,
+            "evidence_ids": evidence_ids,
+            "notes": str(raw.get("notes") or ""),
+        }
+
+    @staticmethod
+    def _normalize_inv_evidence(raw: object, idx: int) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise ValueError("Mỗi bằng chứng điều tra phải là object")
+        ev_id = str(raw.get("evidence_id") or raw.get("id") or f"ev-{idx}").strip()
+        if not ev_id:
+            raise ValueError("evidence_id không được rỗng")
+        role = str(raw.get("role") or "unknown").strip()
+        if role not in INVESTIGATION_ROLES:
+            raise ValueError(f"Vai trò bằng chứng không hợp lệ: {role!r}")
+
+        anchor_norm = AppPrefsStore._normalize_inv_anchor(raw)
+        claim_id = raw.get("claim_id")
+        clean_claim_id = str(claim_id).strip() if isinstance(claim_id, str) and claim_id.strip() else None
+        summary = str(raw.get("summary") or raw.get("note") or raw.get("text") or "").strip()
+        out: dict[str, Any] = {
+            "evidence_id": ev_id,
+            "claim_id": clean_claim_id,
+            "role": role,
+            "file": anchor_norm.get("file"),
+            "line": anchor_norm.get("line"),
+            "node_id": anchor_norm.get("node_id"),
+            "anchor": anchor_norm.get("anchor"),
+            "summary": summary,
+        }
+        if "end_line" in anchor_norm:
+            out["end_line"] = anchor_norm["end_line"]
+        if "label" in anchor_norm:
+            out["label"] = anchor_norm["label"]
+        return out
+
+    @staticmethod
+    def _normalize_inv_revisions(raw: object) -> list[dict[str, Any]]:
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise ValueError("revisions phải là mảng")
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw, start=1):
+            if not isinstance(item, dict):
+                raise ValueError("Mỗi mục hiệu đính phải là object")
+            edited_at = item.get("edited_at", 0)
+            if isinstance(edited_at, bool) or not isinstance(edited_at, int) or edited_at < 0:
+                raise ValueError("edited_at của hiệu đính phải là số nguyên >= 0")
+            author = str(item.get("author") or "user").strip() or "user"
+            ver = item.get("version", idx)
+            if isinstance(ver, bool) or not isinstance(ver, int) or ver < 1:
+                ver = idx
+            out.append({
+                "version": ver,
+                "old": item.get("old"),
+                "new": item.get("new"),
+                "edited_at": edited_at,
+                "author": author,
+            })
+        return out[-MAX_INVESTIGATION_REVISIONS:]
+
+    @staticmethod
+    def _normalize_investigation_payload(
+        raw: dict[str, Any],
+        *,
+        clean_title: str,
+        public_status: str,
+    ) -> dict[str, Any]:
+        question = raw.get("question")
+        question_str = clean_title if question is None else str(question).strip()
+        if not question_str:
+            question_str = clean_title
+
+        hypothesis = raw.get("hypothesis")
+        if hypothesis is None:
+            hypothesis_str = ""
+        elif isinstance(hypothesis, str):
+            hypothesis_str = hypothesis.strip()
+        else:
+            raise ValueError("hypothesis phải là chuỗi")
+
+        raw_claims = raw.get("claims") or []
+        if not isinstance(raw_claims, list):
+            raise ValueError("claims phải là mảng")
+        claims = [AppPrefsStore._normalize_inv_claim(c, i) for i, c in enumerate(raw_claims, start=1)]
+
+        raw_evidence = raw.get("evidence") or []
+        if not isinstance(raw_evidence, list):
+            raise ValueError("evidence phải là mảng")
+        evidence = [AppPrefsStore._normalize_inv_evidence(e, i) for i, e in enumerate(raw_evidence, start=1)]
+
+        raw_anchors = raw.get("anchors") or []
+        if not isinstance(raw_anchors, list):
+            raise ValueError("anchors phải là mảng")
+        anchors = [AppPrefsStore._normalize_inv_anchor(a) for a in raw_anchors]
+
+        revisions = AppPrefsStore._normalize_inv_revisions(raw.get("revisions"))
+
+        shared = raw.get("shared", True)
+        if not isinstance(shared, bool):
+            raise ValueError("shared phải là boolean")
+
+        notes = raw.get("notes")
+        if notes is None:
+            notes_str = ""
+        elif isinstance(notes, str):
+            notes_str = notes
+        else:
+            raise ValueError("notes phải là chuỗi")
+
+        raw_session_id = raw.get("session_id")
+        if raw_session_id is None:
+            session_id_val: str | None = None
+        elif isinstance(raw_session_id, str):
+            session_id_val = _validate_non_empty_text(raw_session_id, "session_id", MAX_INVESTIGATION_SESSION_ID)
+        else:
+            raise ValueError("session_id phải là chuỗi")
+
+        if public_status in ("resolved", "verified", "closed"):
+            roles = [c["role"] for c in claims] + [e["role"] for e in evidence]
+            sup_count = sum(1 for r in roles if r == "supporting")
+            con_count = sum(1 for r in roles if r == "contradicting")
+            unk_count = sum(1 for r in roles if r == "unknown")
+            has_open_q = bool(raw.get("open_questions")) or any(
+                isinstance(q, dict) and q.get("open", True)
+                for q in (raw.get("questions") or [])
+            )
+            has_unproven_claim = any(c.get("claim_supported") is False for c in claims)
+            if sup_count == 0 or con_count > 0 or unk_count > 0 or has_open_q or has_unproven_claim:
+                raise ValueError(
+                    "Không thể đóng trạng thái đã xác minh/kết thúc khi thiếu bằng chứng ủng hộ "
+                    "hoặc còn câu hỏi mở, nhận định phản bác/chưa rõ"
+                )
+
+        return {
+            "question": question_str,
+            "hypothesis": hypothesis_str,
+            "display_status": public_status,
+            "claims": claims,
+            "evidence": evidence,
+            "anchors": anchors,
+            "revisions": revisions,
+            "shared": shared,
+            "notes": notes_str,
+            "session_id": session_id_val,
+        }
+
+    @staticmethod
+    def _investigation_snapshot(
+        *,
+        title: str,
+        question: str,
+        hypothesis: str,
+        status: str,
+        claims: list[dict[str, Any]],
+        evidence: list[dict[str, Any]],
+        anchors: list[dict[str, Any]],
+        notes: str,
+    ) -> dict[str, Any]:
+        return {
+            "title": title,
+            "question": question,
+            "hypothesis": hypothesis,
+            "status": status,
+            "claims": claims,
+            "evidence": evidence,
+            "anchors": anchors,
+            "notes": notes,
+        }
+
+    @staticmethod
+    def _investigation_from_row(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+        payload = json.loads(row[4])
+        db_status = str(row[3])
+        display_status = payload.get("display_status")
+        public_status = (
+            "resolved"
+            if db_status == "verified" and display_status == "resolved"
+            else db_status
+        )
+        raw_sid = payload.get("session_id")
+        session_id_out = str(raw_sid) if isinstance(raw_sid, str) and raw_sid.strip() else None
+        return {
+            "id": str(row[0]),
+            "project_id": str(row[1]),
+            "title": str(row[2]),
+            "question": str(payload.get("question") or row[2]),
+            "hypothesis": str(payload.get("hypothesis") or ""),
+            "status": public_status,
+            "claims": list(payload.get("claims") or []),
+            "evidence": list(payload.get("evidence") or []),
+            "anchors": list(payload.get("anchors") or []),
+            "revisions": list(payload.get("revisions") or []),
+            "shared": bool(payload.get("shared", True)),
+            "notes": str(payload.get("notes") or ""),
+            "session_id": session_id_out,
+            "version": int(row[5]),
+            "updated_at": int(row[6]),
+            "created_at": int(row[7]),
+        }
+
+    def list_investigations(self, project_id: str) -> list[dict[str, Any]]:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "so_dieu_tra"):
+            return []
+        rows = self.conn.execute(
+            "SELECT id, project_id, title, status, payload_json, version, updated_at, created_at"
+            " FROM so_dieu_tra WHERE project_id = ? ORDER BY updated_at DESC, id ASC",
+            (pid,),
+        ).fetchall()
+        return [self._investigation_from_row(r) for r in rows]
+
+    def get_investigation(self, project_id: str, inv_id: str) -> dict[str, Any] | None:
+        pid = _validate_project_id(project_id)
+        clean_id = _validate_non_empty_text(inv_id, "inv_id", MAX_INVESTIGATION_ID)
+        if not _has_table(self.conn, "so_dieu_tra"):
+            return None
+        row = self.conn.execute(
+            "SELECT id, project_id, title, status, payload_json, version, updated_at, created_at"
+            " FROM so_dieu_tra WHERE id = ? AND project_id = ?",
+            (clean_id, pid),
+        ).fetchone()
+        return self._investigation_from_row(row) if row is not None else None
+
+    def save_investigation(
+        self,
+        project_id: str,
+        payload: dict[str, Any],
+        *,
+        expected_version: int | None = None,
+    ) -> dict[str, Any]:
+        pid = _validate_project_id(project_id)
+        if not isinstance(payload, dict):
+            raise ValueError("Payload sổ điều tra phải là object")
+
+        raw_id = payload.get("id")
+        clean_id = (
+            _validate_non_empty_text(raw_id, "inv_id", MAX_INVESTIGATION_ID)
+            if raw_id is not None
+            else f"inv-{uuid.uuid4().hex[:12]}"
+        )
+        raw_title = payload.get("title")
+        if raw_title is None and isinstance(payload.get("question"), str):
+            raw_title = payload["question"].strip()[:MAX_INVESTIGATION_TITLE]
+        clean_title = _validate_non_empty_text(raw_title, "title", MAX_INVESTIGATION_TITLE)
+
+        public_status = str(payload.get("status") or "open").strip()
+        if public_status not in INVESTIGATION_STATUSES:
+            raise ValueError(f"Trạng thái điều tra không hợp lệ: {public_status!r}")
+        db_status = _DB_INVESTIGATION_STATUS_MAP[public_status]
+
+        if expected_version is not None and (
+            isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+            or expected_version < 0
+        ):
+            raise ValueError("expected_version phải là số nguyên >= 0")
+
+        normalized = self._normalize_investigation_payload(
+            payload,
+            clean_title=clean_title,
+            public_status=public_status,
+        )
+        author = str(payload.get("author") or "user").strip() or "user"
+        draft_copy = {
+            "id": clean_id,
+            "project_id": pid,
+            "title": clean_title,
+            "question": normalized["question"],
+            "hypothesis": normalized["hypothesis"],
+            "status": public_status,
+            "claims": normalized["claims"],
+            "evidence": normalized["evidence"],
+            "anchors": normalized["anchors"],
+            "shared": normalized["shared"],
+            "notes": normalized["notes"],
+            "session_id": normalized["session_id"],
+        }
+
+        row = self.conn.execute(
+            "SELECT id, project_id, title, status, payload_json, version, updated_at, created_at"
+            " FROM so_dieu_tra WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        now_ms = _now_ms()
+
+        if row is not None:
+            if str(row[1]) != pid:
+                raise ValueError(f"Sổ điều tra {clean_id!r} thuộc về dự án khác")
+            existing = self._investigation_from_row(row)
+            existing_ver = existing["version"]
+            if expected_version is not None and existing_ver != expected_version:
+                raise InvestigationConflictError(
+                    f"Sổ điều tra đã thay đổi (version={existing_ver}, expected={expected_version})",
+                    existing=existing,
+                    draft=draft_copy,
+                )
+
+            next_ver = existing_ver + 1
+            revisions = list(existing["revisions"])
+            old_snap = self._investigation_snapshot(
+                title=existing["title"],
+                question=existing["question"],
+                hypothesis=existing["hypothesis"],
+                status=existing["status"],
+                claims=existing["claims"],
+                evidence=existing["evidence"],
+                anchors=existing["anchors"],
+                notes=existing["notes"],
+            )
+            new_snap = self._investigation_snapshot(
+                title=clean_title,
+                question=normalized["question"],
+                hypothesis=normalized["hypothesis"],
+                status=public_status,
+                claims=normalized["claims"],
+                evidence=normalized["evidence"],
+                anchors=normalized["anchors"],
+                notes=normalized["notes"],
+            )
+            if old_snap != new_snap:
+                revisions.append({
+                    "version": next_ver,
+                    "old": old_snap,
+                    "new": new_snap,
+                    "edited_at": now_ms,
+                    "author": author,
+                })
+            elif normalized["revisions"] and len(normalized["revisions"]) > len(revisions):
+                revisions = normalized["revisions"]
+            normalized["revisions"] = revisions[-MAX_INVESTIGATION_REVISIONS:]
+
+            payload_str = json.dumps(normalized, ensure_ascii=False, allow_nan=False)
+            created_at = existing["created_at"]
+            self.conn.execute(
+                "UPDATE so_dieu_tra SET title = ?, status = ?, payload_json = ?, version = ?, updated_at = ?"
+                " WHERE id = ? AND project_id = ?",
+                (clean_title, db_status, payload_str, next_ver, now_ms, clean_id, pid),
+            )
+            self.conn.commit()
+            return self._investigation_from_row(
+                (clean_id, pid, clean_title, db_status, payload_str, next_ver, now_ms, created_at)
+            )
+
+        if expected_version is not None and expected_version > 0:
+            raise InvestigationConflictError(
+                f"Không tìm thấy sổ điều tra {clean_id!r} để cập nhật",
+                existing=None,
+                draft=draft_copy,
+            )
+
+        payload_str = json.dumps(normalized, ensure_ascii=False, allow_nan=False)
+        self.conn.execute(
+            "INSERT INTO so_dieu_tra (id, project_id, title, status, payload_json, version, updated_at, created_at)"
+            " VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (clean_id, pid, clean_title, db_status, payload_str, now_ms, now_ms),
+        )
+        self.conn.commit()
+        return self._investigation_from_row(
+            (clean_id, pid, clean_title, db_status, payload_str, 1, now_ms, now_ms)
+        )
+
+    def delete_investigation(self, project_id: str, inv_id: str) -> bool:
+        pid = _validate_project_id(project_id)
+        clean_id = _validate_non_empty_text(inv_id, "inv_id", MAX_INVESTIGATION_ID)
+        if not _has_table(self.conn, "so_dieu_tra"):
+            return False
+        cur = self.conn.execute(
+            "DELETE FROM so_dieu_tra WHERE id = ? AND project_id = ?",
             (clean_id, pid),
         )
         self.conn.commit()

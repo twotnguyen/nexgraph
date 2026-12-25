@@ -48,8 +48,34 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     forModel() { return this }
     listProjects() { return h.projects }
     stats() { return { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 } }
-    aiSourceExcludes() { return [] }
+    aiSourceExcludes() { return ['secret/**'] }
     listTrails() { return [] }
+    listInvestigations() { return [] }
+    saveInvestigation(pid: string, input: Record<string, unknown>) {
+      return { id: input.id ?? 'inv-1', project_id: pid, ...input, version: 1, updated_at: 1000, revisions: [] }
+    }
+    deleteInvestigation() { return undefined }
+    evidence(_pid: string, opts: Record<string, unknown>) { return { ok: true, opts } }
+    recallMemory() {
+      return {
+        memories: [],
+        investigations: [
+          {
+            id: 'inv-shared',
+            title: 'Public Inv',
+            shared: true,
+            status: 'open',
+            version: 1,
+            claims: [],
+            evidence: [
+              { evidence_id: 'e1', role: 'supporting', file: 'src/a.ts', line: 1, summary: 'ok' },
+              { evidence_id: 'e2', role: 'supporting', file: 'secret/hidden.ts', line: 1, summary: 'secret' }
+            ]
+          },
+          { id: 'inv-priv', title: 'Private Inv', shared: false, status: 'open', version: 1, claims: [], evidence: [] }
+        ]
+      }
+    }
     exportGraph(...args: unknown[]) { h.exports.push(args); return { files: [join(args.at(-1) as string, 'a.html')], truncated: false } }
     affected(...args: unknown[]) {
       h.affectedCalls.push(args)
@@ -669,5 +695,56 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
         ]
       }
     })
+
+    // M2.4: study:investigations, study:save-investigation, study:delete-investigation, graph:evidence XOR, @investigation, @playbook.preview
+    expect(await invokeAs({}, 'study:investigations', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'study:investigations', '../bad'))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'study:investigations', 'p1'))
+      .toMatchObject({ ok: true, data: [] })
+    expect(await invokeAs(appEvent, 'study:save-investigation', 'p1', {
+      title: 'Hỏi về verifyFlow',
+      status: 'open',
+      hypothesis: 'verifyFlow trả về 1',
+      questions: [{ id: 'q1', text: 'Có nhánh 0?', open: true }],
+      evidence: [],
+      old_content: '',
+      new_content: 'verifyFlow trả về 1'
+    })).toMatchObject({ ok: true, data: { id: 'inv-1', project_id: 'p1', title: 'Hỏi về verifyFlow' } })
+    expect(await invokeAs(appEvent, 'study:save-investigation', 'p1', null))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'study:delete-investigation', 'p1', ''))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    expect(await invokeAs(appEvent, 'graph:evidence', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:evidence', 'p1', {
+      fromBlock: 'b1',
+      toBlock: 'b2',
+      claim: 'trộn lẫn'
+    })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:evidence', 'p1', {
+      claim: { claim_id: 'c1', text: 'Hàm verifyFlow' }
+    })).toMatchObject({ ok: true, data: { ok: true } })
+
+    const m24Ctx = await invokeAs(appEvent, 'agent:preview-context', 'p1', [
+      { kind: 'investigation' },
+      { kind: 'investigation', investigationId: 'inv-priv' },
+      { kind: 'playbook_preview', playbookKind: 'architecture' }
+    ])
+    expect(m24Ctx).toMatchObject({
+      ok: true,
+      data: {
+        allowed: [
+          { kind: 'investigation', reference: 'investigation', label: 'Public Inv' },
+          { kind: 'playbook_preview', reference: 'playbook.preview:architecture' }
+        ],
+        excluded: [
+          { reference: 'investigation:inv-priv' }
+        ]
+      }
+    })
+    expect(JSON.stringify(m24Ctx)).not.toContain('secret/hidden.ts')
   })
 })

@@ -200,8 +200,77 @@ export async function refreshCitationHashes(
   }))
 }
 
+/**
+ * J03: Vai trò của bằng chứng đối với một nhận định thực tế.
+ * Tách riêng `anchorValid` (`lineExists` — tệp/dòng tồn tại) với `claimRole` & `claimSupported`.
+ */
+export type ClaimRole = 'supporting' | 'contradicting' | 'unknown'
+
+export interface ClaimCitationEvidence {
+  raw: string
+  file: string
+  start: number
+  end: number
+  anchorValid: boolean
+  lineExists: boolean
+  symbolMatched: boolean | null
+  role: ClaimRole
+  reason: string | null
+}
+
+export interface VerifiedClaim {
+  claimId: string
+  text: string
+  anchorValid: boolean
+  lineExists: boolean
+  claimRole: ClaimRole
+  claimSupported: boolean
+  questionOpen: boolean
+  citations: ClaimCitationEvidence[]
+  reason: string | null
+}
+
+export interface ClaimRoleOverride {
+  claimId?: string
+  claimText?: string
+  citationRaw?: string
+  role: ClaimRole
+  reason?: string
+}
+
+export interface EvaluateCitationsOptions {
+  claimRoles?: readonly ClaimRoleOverride[]
+}
+
 const ABSTENTION_RE = /(?:không đủ bằng chứng|chưa đủ bằng chứng|không tìm thấy bằng chứng|chưa tìm thấy bằng chứng|insufficient evidence|not enough evidence|no direct evidence)/i
-const CODE_CLAIM_SIGNAL_RE = /(?:\[\[[^\]]+:\d+|`[^`\n]+`|\b[A-Za-z_][A-Za-z0-9_]*\s*\(|\b(?:hàm|phương thức|lớp|biến|route|endpoint|module|tệp|file|function|method|class|handler|service|controller|calls|gọi|trả về|xử lý|định nghĩa|lưu|ghi|đọc)\b)/i
+const CODE_CLAIM_SIGNAL_RE = /(?:\[\[[^\]]+:\d+|`[^`\n]+`|\b[A-Za-z_][A-Za-z0-9_]*\s*\(|\b(?:hàm|phương thức|lớp|biến|route|endpoint|module|tệp|file|function|method|class|handler|service|controller|calls|gọi|trả về|xử lý|định nghĩa|lưu|ghi|đọc|chứng minh|ghi danh)\b)/i
+const CLAIM_UNCERTAINTY_RE = /(?:\?\s*$|chưa đủ|không đủ|chưa chứng minh|không chứng minh|chưa xác nhận|chưa rõ|chưa chắc|chỉ xác nhận|chỉ kiểm|insufficient|not prove|unproven|unclear|only tests|only checks|\[unknown\]|\[chưa rõ\])/i
+const CLAIM_CONTRADICTION_RE = /(?:phản chứng|mâu thuẫn|trái ngược|không đúng với mã|contradict|\[contradicting\]|\[phản chứng\])/i
+const SNIPPET_CONTRADICTION_RE = /(?:\bthrow\s+new\b|\brollback\b|\bnot_implemented\b|\bdisabled\b|\breturn\s+(?:null|false)\b|\b(?:jest|vi)\.fn\b|\bmock\w*\b|\bstub\w*\b)/i
+const CLAIM_ALLOWS_NEGATIVE_RE = /(?:ném lỗi|throw|rollback|hủy|huỷ|trả về null|trả về false|từ chối|chặn|mock|stub|retry|gọi lại|thất bại|disabled|chưa cài)/i
+
+const CLAIM_CONCEPT_RULES: readonly { label: string; claimRe: RegExp; snippetRe: RegExp }[] = [
+  {
+    label: 'ghi danh',
+    claimRe: /(?:ghi danh|đăng ký khóa|enrollment|\benroll\b)/i,
+    snippetRe: /(?:enroll|enrollment|ghi_danh|dang_ky|registerMember|createEnrollment)/i
+  },
+  {
+    label: 'thanh toán',
+    claimRe: /(?:thanh toán|trả tiền|\bpayment\b|\bpaid\b|\bcharge\b)/i,
+    snippetRe: /(?:pay|paid|payment|thanh_toan|charge|invoice)/i
+  },
+  {
+    label: 'hoàn tất / thành công',
+    claimRe: /(?:hoàn tất|thành công|\bcompleted\b|\bsucceeded\b|\bconfirmed\b)/i,
+    snippetRe: /(?:complete|completed|confirm|confirmed|success|succeed|done|finished|hoan_tat|thanh_cong|paid|enrolled)/i
+  },
+  {
+    label: 'gửi thông báo / email',
+    claimRe: /(?:gửi email|gửi thông báo|\bemail\b|\bnotify\b|\bnotification\b)/i,
+    snippetRe: /(?:email|mail|notify|notification|sendMail|sendMessage)/i
+  }
+]
 
 /** W1.1: Nhận diện câu trả lời tuân thủ quy tắc Abstain khi thiếu bằng chứng trực tiếp. */
 export function isAbstentionResponse(text: string): boolean {
@@ -229,6 +298,254 @@ export function extractFactualClaims(text: string): string[] {
     }
   }
   return claims
+}
+
+/** J03: Tách từng nhận định kèm `claimId` ổn định (`claim-1`, `claim-2`, …) để gắn bằng chứng & kiểm chứng độc lập. */
+export function extractFactualClaimItems(text: string): { claimId: string; text: string; index: number }[] {
+  return extractFactualClaims(text).map((claimText, index) => ({
+    claimId: `claim-${index + 1}`,
+    text: claimText,
+    index
+  }))
+}
+
+function extractClaimCodeIdentifiers(claimText: string): string[] {
+  const withoutCitations = claimText.replace(/\[\[[^\]]+\]\]/g, ' ')
+  const found = new Set<string>()
+  for (const m of withoutCitations.matchAll(/`([A-Za-z_][A-Za-z0-9_.]{1,64})(?:\(\))?`/g)) {
+    found.add(m[1].replace(/\(\)$/, ''))
+  }
+  for (const m of withoutCitations.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/g)) {
+    found.add(m[1])
+  }
+  return [...found]
+}
+
+function snippetSupportsIdentifier(snippet: string, identifier: string): boolean {
+  const lowerSnippet = snippet.toLowerCase()
+  const lowerId = identifier.toLowerCase()
+  if (lowerSnippet.includes(lowerId)) return true
+  const tail = lowerId.split('.').at(-1) ?? lowerId
+  return tail.length >= 2 && lowerSnippet.includes(tail)
+}
+
+function evaluateSingleClaim(
+  claimId: string,
+  claimText: string,
+  citations: readonly Citation[],
+  snippetByCitationKey: ReadonlyMap<string, string>,
+  overrides: readonly ClaimRoleOverride[]
+): VerifiedClaim {
+  const linked = citations.filter((c) => claimText.includes(c.raw))
+  const validAnchorCitations = linked.filter((c) => c.valid && c.symbolMatched !== false)
+  const lineExists = linked.some((c) => c.valid)
+  const anchorValid = validAnchorCitations.length > 0
+
+  const override = overrides.find(
+    (ov) =>
+      (ov.claimId && ov.claimId === claimId) ||
+      (ov.claimText && ov.claimText === claimText) ||
+      (ov.citationRaw && linked.some((c) => c.raw === ov.citationRaw))
+  )
+
+  const buildEvidenceList = (role: ClaimRole, roleReason: string | null): ClaimCitationEvidence[] =>
+    linked.map((c) => {
+      const cAnchorValid = c.valid && c.symbolMatched !== false
+      return {
+        raw: c.raw,
+        file: c.file,
+        start: c.start,
+        end: c.end,
+        anchorValid: cAnchorValid,
+        lineExists: c.valid,
+        symbolMatched: c.symbolMatched ?? null,
+        role: cAnchorValid ? role : 'unknown',
+        reason: cAnchorValid ? roleReason : (c.reason ?? 'symbol_mismatch')
+      }
+    })
+
+  if (!anchorValid) {
+    const reason = linked.length === 0
+      ? 'Nhận định chưa có trích dẫn nguồn kiểm chứng được.'
+      : lineExists
+        ? 'Vị trí dòng tồn tại nhưng không khớp symbol được trích dẫn.'
+        : 'Trích dẫn không tồn tại hoặc vượt quá phạm vi dòng của tệp.'
+    return {
+      claimId,
+      text: claimText,
+      anchorValid: false,
+      lineExists,
+      claimRole: 'unknown',
+      claimSupported: false,
+      questionOpen: true,
+      citations: buildEvidenceList('unknown', reason),
+      reason
+    }
+  }
+
+  if (override) {
+    const supported = override.role === 'supporting'
+    const reason = override.reason ?? null
+    return {
+      claimId,
+      text: claimText,
+      anchorValid: true,
+      lineExists: true,
+      claimRole: override.role,
+      claimSupported: supported,
+      questionOpen: !supported,
+      citations: buildEvidenceList(override.role, reason),
+      reason
+    }
+  }
+
+  const combinedSnippet = validAnchorCitations
+    .map((c) => snippetByCitationKey.get(`${c.file}\0${c.start}\0${c.end}`) ?? '')
+    .filter(Boolean)
+    .join('\n')
+
+  if (CLAIM_CONTRADICTION_RE.test(claimText)) {
+    const reason = 'Nhận định nêu bằng chứng phản bác hoặc mâu thuẫn với khẳng định.'
+    return {
+      claimId,
+      text: claimText,
+      anchorValid: true,
+      lineExists: true,
+      claimRole: 'contradicting',
+      claimSupported: false,
+      questionOpen: true,
+      citations: buildEvidenceList('contradicting', reason),
+      reason
+    }
+  }
+
+  if (CLAIM_UNCERTAINTY_RE.test(claimText)) {
+    const reason = 'Vị trí trích dẫn hợp lệ nhưng nhận định còn câu hỏi mở hoặc chưa đủ chứng cứ kết luận.'
+    return {
+      claimId,
+      text: claimText,
+      anchorValid: true,
+      lineExists: true,
+      claimRole: 'unknown',
+      claimSupported: false,
+      questionOpen: true,
+      citations: buildEvidenceList('unknown', reason),
+      reason
+    }
+  }
+
+  if (combinedSnippet) {
+    if (SNIPPET_CONTRADICTION_RE.test(combinedSnippet) && !CLAIM_ALLOWS_NEGATIVE_RE.test(claimText)) {
+      const reason = 'Đoạn mã tại trích dẫn có nhánh lỗi/ngăn chặn/mock không ủng hộ khẳng định thành công.'
+      return {
+        claimId,
+        text: claimText,
+        anchorValid: true,
+        lineExists: true,
+        claimRole: 'contradicting',
+        claimSupported: false,
+        questionOpen: true,
+        citations: buildEvidenceList('contradicting', reason),
+        reason
+      }
+    }
+
+    const identifiers = extractClaimCodeIdentifiers(claimText)
+    const missingId = identifiers.find((id) => !snippetSupportsIdentifier(combinedSnippet, id))
+    if (missingId) {
+      const reason = `Dòng trích dẫn hợp lệ nhưng đoạn mã không chứa ký hiệu "${missingId}" được khẳng định.`
+      return {
+        claimId,
+        text: claimText,
+        anchorValid: true,
+        lineExists: true,
+        claimRole: 'unknown',
+        claimSupported: false,
+        questionOpen: true,
+        citations: buildEvidenceList('unknown', reason),
+        reason
+      }
+    }
+
+    for (const rule of CLAIM_CONCEPT_RULES) {
+      if (rule.claimRe.test(claimText) && !rule.snippetRe.test(combinedSnippet)) {
+        const reason = `Vị trí dòng tồn tại nhưng đoạn mã chưa có bằng chứng cho "${rule.label}".`
+        return {
+          claimId,
+          text: claimText,
+          anchorValid: true,
+          lineExists: true,
+          claimRole: 'unknown',
+          claimSupported: false,
+          questionOpen: true,
+          citations: buildEvidenceList('unknown', reason),
+          reason
+        }
+      }
+    }
+
+    const hasMatchedIdentifier = identifiers.length > 0
+    const hasMatchedConcept = CLAIM_CONCEPT_RULES.some(
+      (rule) => rule.claimRe.test(claimText) && rule.snippetRe.test(combinedSnippet)
+    )
+    const hasSaveEvidence = /(?:lưu|ghi|\bsave\b|\binsert\b|\bcreate\b)/i.test(claimText) &&
+      /(?:\bsave\b|\binsert\b|\bcreate\b|\bpersist\b|\bwrite\b)/i.test(combinedSnippet)
+    if (!hasMatchedIdentifier && !hasMatchedConcept && !hasSaveEvidence) {
+      const reason = 'Vị trí trích dẫn hợp lệ nhưng chưa đủ bằng chứng trực tiếp cho nội dung nhận định.'
+      return {
+        claimId,
+        text: claimText,
+        anchorValid: true,
+        lineExists: true,
+        claimRole: 'unknown',
+        claimSupported: false,
+        questionOpen: true,
+        citations: buildEvidenceList('unknown', reason),
+        reason
+      }
+    }
+  } else {
+    const reason = 'Chưa đọc được nội dung đoạn mã để xác minh vai trò ủng hộ/phản chứng.'
+    return {
+      claimId,
+      text: claimText,
+      anchorValid: true,
+      lineExists: true,
+      claimRole: 'unknown',
+      claimSupported: false,
+      questionOpen: true,
+      citations: buildEvidenceList('unknown', reason),
+      reason
+    }
+  }
+
+  return {
+    claimId,
+    text: claimText,
+    anchorValid: true,
+    lineExists: true,
+    claimRole: 'supporting',
+    claimSupported: true,
+    questionOpen: false,
+    citations: buildEvidenceList('supporting', null),
+    reason: null
+  }
+}
+
+/**
+ * J03: Đánh giá từng nhận định trong câu trả lời, tách riêng tính hợp lệ vị trí (`anchorValid` / `lineExists`)
+ * với vai trò chứng cứ (`supporting | contradicting | unknown`, `claimSupported`, `questionOpen`).
+ */
+export function evaluateClaims(
+  text: string,
+  citations: readonly Citation[],
+  snippetByCitationKey: ReadonlyMap<string, string> = new Map(),
+  overrides: readonly ClaimRoleOverride[] = []
+): VerifiedClaim[] {
+  const items = extractFactualClaimItems(text)
+  return items.map((item) =>
+    evaluateSingleClaim(item.claimId, item.text, citations, snippetByCitationKey, overrides)
+  )
 }
 
 /**
@@ -263,15 +580,36 @@ export function computeCitationMetrics(text: string, citations: readonly Citatio
   }
 }
 
-/** W1.1: Kiểm chứng toàn diện trích dẫn (tệp/dòng + khoảng dòng symbol trong đồ thị + Precision/Recall). */
+/**
+ * W1.1 + J03: Kiểm chứng toàn diện trích dẫn (tệp/dòng + khoảng dòng symbol trong đồ thị + Precision/Recall
+ * + tách neo vị trí vs vai trò bằng chứng cho từng nhận định).
+ */
 export async function evaluateCitations(
   api: Pick<EngineApi, 'code'> & Partial<Pick<EngineApi, 'locate'>>,
   projectId: string,
-  text: string
-): Promise<{ citations: Citation[]; metrics: CitationMetrics }> {
-  const base = await verifyCitations(api as EngineApi, projectId, text)
+  text: string,
+  opts: EvaluateCitationsOptions = {}
+): Promise<{ citations: Citation[]; metrics: CitationMetrics; claims: VerifiedClaim[] }> {
+  const snippetByKey = new Map<string, string>()
+  const base = await Promise.all(parseCitations(text).map(async (c): Promise<Citation> => {
+    let reason: Citation['reason'] = 'file_not_found'
+    for (const file of candidates(c.file)) {
+      try {
+        const slice = await api.code(projectId, file, c.start, c.end)
+        if (slice.end >= c.end && slice.text !== '') {
+          snippetByKey.set(`${file}\0${c.start}\0${c.end}`, slice.text)
+          return { ...c, file, valid: true, reason: null, snippet_hash: hashSnippet(slice.text) }
+        }
+        reason = 'out_of_range'
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'file_not_found') reason = 'out_of_range'
+      }
+    }
+    return { ...c, valid: false, reason }
+  }))
   const citations = typeof api.locate === 'function'
     ? await verifySymbolRanges(api as Pick<EngineApi, 'locate'>, projectId, base)
     : base
-  return { citations, metrics: computeCitationMetrics(text, citations) }
+  const claims = evaluateClaims(text, citations, snippetByKey, opts.claimRoles ?? [])
+  return { citations, metrics: computeCitationMetrics(text, citations), claims }
 }

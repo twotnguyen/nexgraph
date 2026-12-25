@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { AgentActivityTimeline } from '@nexgraph/contracts/agent-types'
+import type { AgentActivityTimeline, ClaimCitationEvidence, ClaimRole, VerifiedClaim } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
@@ -15,6 +15,26 @@ import './AgentMessageList.css'
 
 export const CHAT_WINDOW_SIZE = 40
 
+export type { ClaimRole }
+export type MessageClaimCitation = ClaimCitationEvidence
+export type MessageClaimVerification = VerifiedClaim
+export type AgentMsgItem = AgentMsg
+
+export interface CreateInvestigationQuestionRequest {
+  projectId: string
+  messageId: number | string
+  claimId: string
+  claimText: string
+  citations: MessageClaimCitation[]
+  role: ClaimRole
+}
+
+export interface MarkClaimStatusRequest {
+  messageId: number | string
+  claimId: string
+  status: 'incorrect' | 'missing' | ClaimRole
+}
+
 export interface AgentMessageListProps {
   projectId: string
   projectName: string
@@ -24,7 +44,7 @@ export interface AgentMessageListProps {
   bootstrapping?: boolean
   configured: boolean
   modeLocked: boolean
-  msgs: AgentMsg[]
+  msgs: AgentMsgItem[]
   busy: boolean
   draft: string
   tool: string | null
@@ -38,6 +58,8 @@ export interface AgentMessageListProps {
   onHighlight: (citations: Citation[]) => void
   onToggleTools: (id: number | string) => void
   onPinDiagram?: (req: PinDiagramRequest) => Promise<boolean> | boolean
+  onCreateInvestigationQuestion?: (req: CreateInvestigationQuestionRequest) => Promise<boolean> | boolean | undefined
+  onMarkClaimStatus?: (req: MarkClaimStatusRequest) => void
 }
 
 function keyedTools(messageId: number | string, tools: string[]): { key: string; name: string }[] {
@@ -59,8 +81,51 @@ function statusBadge(status: string): string {
   }
 }
 
+function claimRoleLabel(role: ClaimRole): string {
+  if (role === 'supporting') return tr('Ủng hộ')
+  if (role === 'contradicting') return tr('Phản chứng')
+  return tr('Chưa rõ')
+}
+
+function buildFallbackClaims(content: string, citations: readonly Citation[]): MessageClaimVerification[] {
+  const withoutFences = content.replace(/```[\s\S]*?```/g, '\n')
+  const claims: MessageClaimVerification[] = []
+  let seq = 0
+  for (const rawLine of withoutFences.split(/\r?\n/)) {
+    const cleaned = rawLine.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '').trim()
+    if (!cleaned || /^#{1,6}\s+/.test(cleaned)) continue
+    const linked = citations.filter((c) => cleaned.includes(c.raw))
+    if (linked.length === 0 && cleaned.length < 12) continue
+    if (linked.length === 0) continue
+    seq += 1
+    const anchorValid = linked.some((c) => c.valid && c.symbolMatched !== false)
+    claims.push({
+      claimId: `claim-${seq}`,
+      text: cleaned,
+      anchorValid,
+      lineExists: linked.some((c) => c.valid),
+      // Neo hợp lệ chỉ xác minh vị trí, không tự kết luận đã chứng minh nhận định.
+      claimRole: 'unknown',
+      claimSupported: false,
+      questionOpen: true,
+      citations: linked.map((c) => ({
+        raw: c.raw,
+        file: c.file,
+        start: c.start,
+        end: c.end,
+        anchorValid: c.valid && c.symbolMatched !== false,
+        lineExists: c.valid,
+        symbolMatched: c.symbolMatched ?? null,
+        role: 'unknown',
+        reason: c.reason
+      }))
+    })
+  }
+  return claims
+}
+
 interface MessageRowProps {
-  m: AgentMsg
+  m: AgentMsgItem
   question: string
   projectId: string
   openTools: number | string | null
@@ -71,6 +136,8 @@ interface MessageRowProps {
   onPinDiagram?: (key: string, req: PinDiagramRequest) => void
   onHighlight: (citations: Citation[]) => void
   onToggleTools: (id: number | string) => void
+  onCreateInvestigationQuestion?: (req: CreateInvestigationQuestionRequest) => Promise<boolean> | boolean | undefined
+  onMarkClaimStatus?: (req: MarkClaimStatusRequest) => void
 }
 
 const MessageRow = memo(function MessageRow({
@@ -84,8 +151,14 @@ const MessageRow = memo(function MessageRow({
   onCitationOpen,
   onPinDiagram,
   onHighlight,
-  onToggleTools
+  onToggleTools,
+  onCreateInvestigationQuestion,
+  onMarkClaimStatus
 }: MessageRowProps) {
+  const [claimsOpen, setClaimsOpen] = useState(false)
+  const [claimMarkings, setClaimMarkings] = useState<Record<string, 'incorrect' | 'missing' | ClaimRole>>({})
+  const [sentQuestionClaims, setSentQuestionClaims] = useState<Record<string, true>>({})
+
   if (m.role === 'user') {
     return (
       <div className="me">
@@ -97,6 +170,18 @@ const MessageRow = memo(function MessageRow({
         )}
       </div>
     )
+  }
+
+  const explicitClaims = Array.isArray(m.claims) && m.claims.length > 0 ? m.claims : null
+  const fallbackClaims = !m.error && !explicitClaims && m.citations.length > 0
+    ? buildFallbackClaims(m.content, m.citations)
+    : []
+  const claimsList = explicitClaims ?? (claimsOpen ? fallbackClaims : [])
+  const hasClaimsToInspect = Boolean(explicitClaims || fallbackClaims.length > 0)
+
+  const handleMark = (claimId: string, status: 'incorrect' | 'missing' | ClaimRole) => {
+    setClaimMarkings((cur) => ({ ...cur, [claimId]: status }))
+    onMarkClaimStatus?.({ messageId: m.id, claimId, status })
   }
 
   return (
@@ -152,12 +237,162 @@ const MessageRow = memo(function MessageRow({
           </div>
         )
       })()}
+      {!m.error && claimsList.length > 0 && (
+        <section
+          className="agent-claim-drawer"
+          aria-label={tr('Ngăn kiểm chứng nhận định')}
+          style={{
+            display: 'grid',
+            gap: 6,
+            marginTop: 8,
+            padding: '8px 10px',
+            border: '1px solid var(--color-border)',
+            borderRadius: 8,
+            fontSize: 12
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <strong>{tr('Kiểm từng nhận định')} ({claimsList.length})</strong>
+            {!explicitClaims && (
+              <button type="button" className="link" onClick={() => setClaimsOpen(false)}>
+                {tr('Thu gọn')}
+              </button>
+            )}
+          </div>
+          <ul style={{ display: 'grid', gap: 6, margin: 0, padding: 0, listStyle: 'none' }}>
+            {claimsList.map((claim) => {
+              const marking = claimMarkings[claim.claimId]
+              const effectiveRole: ClaimRole =
+                marking === 'supporting' || marking === 'contradicting' || marking === 'unknown'
+                  ? marking
+                  : claim.claimRole
+              const effectiveSupported = marking === 'incorrect' || marking === 'missing'
+                ? false
+                : claim.claimSupported && effectiveRole === 'supporting'
+              return (
+                <li
+                  key={claim.claimId}
+                  data-claim-id={claim.claimId}
+                  style={{
+                    display: 'grid',
+                    gap: 4,
+                    padding: '6px 8px',
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 6
+                  }}
+                >
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <span className="mono" style={{ fontSize: 10.5, opacity: 0.75 }}>{claim.claimId}</span>
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 10.5,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        border: '1px solid var(--color-border)'
+                      }}
+                    >
+                      {claim.anchorValid ? tr('Vị trí hợp lệ') : tr('Vị trí chưa xác minh')}
+                    </span>
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 10.5,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        border: '1px solid var(--color-border)'
+                      }}
+                    >
+                      {claimRoleLabel(effectiveRole)}
+                    </span>
+                    {(!effectiveSupported || claim.questionOpen) && (
+                      <span style={{ fontSize: 10.5, color: 'var(--amber)' }}>
+                        {tr('Chưa đủ chứng cứ · Câu hỏi mở')}
+                      </span>
+                    )}
+                    {marking === 'incorrect' && (
+                      <span style={{ fontSize: 10.5, color: 'var(--color-error-red)' }}>{tr('Đã đánh dấu sai')}</span>
+                    )}
+                    {marking === 'missing' && (
+                      <span style={{ fontSize: 10.5, color: 'var(--amber)' }}>{tr('Đã đánh dấu thiếu')}</span>
+                    )}
+                  </div>
+                  <div>{claim.text}</div>
+                  {claim.reason && <div className="muted" style={{ fontSize: 11 }}>{claim.reason}</div>}
+                  {claim.citations.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {claim.citations.map((cit) => (
+                        <button
+                          key={`${claim.claimId}:${cit.raw}:${cit.file}:${cit.start}:${cit.end}`}
+                          type="button"
+                          className={cit.anchorValid ? 'cite' : 'cite bad'}
+                          disabled={!cit.anchorValid}
+                          onClick={() => onCitationOpen(m.citations, cit.file, cit.start, cit.end)}
+                        >
+                          {escapeDisplayIdentifier(`${cit.file}:${cit.start}${cit.end > cit.start ? `–${cit.end}` : ''}`)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => handleMark(claim.claimId, 'incorrect')}
+                    >
+                      {tr('Đánh dấu sai')}
+                    </button>
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => handleMark(claim.claimId, 'missing')}
+                    >
+                      {tr('Đánh dấu thiếu')}
+                    </button>
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        if (!onCreateInvestigationQuestion) return
+                        void (async () => {
+                          try {
+                            const created = await onCreateInvestigationQuestion({
+                              projectId,
+                              messageId: m.id,
+                              claimId: claim.claimId,
+                              claimText: claim.text,
+                              citations: claim.citations,
+                              role: effectiveRole
+                            })
+                            if (created === true) {
+                              setSentQuestionClaims((cur) => ({ ...cur, [claim.claimId]: true }))
+                            }
+                          } catch {
+                            // Giữ nguyên nút khi lưu câu hỏi điều tra thất bại.
+                          }
+                        })()
+                      }}
+                    >
+                      {sentQuestionClaims[claim.claimId] ? tr('Đã tạo câu hỏi điều tra') : tr('Tạo câu hỏi điều tra')}
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
       {!m.error && (
         <div className="foot muted">
           {m.citations.length === 0 ? (
             <span>{vi.chat.noCitations}</span>
           ) : (
             <span>{vi.chat.verified(m.citations.filter((c) => c.valid).length, m.citations.length)}</span>
+          )}
+          {hasClaimsToInspect && !explicitClaims && (
+            <button type="button" className="link" onClick={() => setClaimsOpen((cur) => !cur)}>
+              {claimsOpen ? tr('Ẩn kiểm chứng') : tr('Kiểm từng nhận định')}
+            </button>
           )}
           {m.citations.some((c) => c.valid) && (
             <button type="button" className="link" onClick={() => onHighlight(m.citations)}>
@@ -208,7 +443,9 @@ export function AgentMessageList({
   onOpenCode,
   onHighlight,
   onToggleTools,
-  onPinDiagram
+  onPinDiagram,
+  onCreateInvestigationQuestion,
+  onMarkClaimStatus
 }: AgentMessageListProps) {
   const [pinningKey, setPinningKey] = useState<string | null>(null)
   const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => new Set())
@@ -362,6 +599,8 @@ export function AgentMessageList({
             onPinDiagram={onPinDiagram ? (key, req) => { void handlePinDiagram(key, req) } : undefined}
             onHighlight={onHighlight}
             onToggleTools={onToggleTools}
+            onCreateInvestigationQuestion={onCreateInvestigationQuestion}
+            onMarkClaimStatus={onMarkClaimStatus}
           />
         )
       })}

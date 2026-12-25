@@ -166,3 +166,146 @@ def test_verify_accepts_numeric_ts_lsp_diagnostic_codes_and_normalizes_to_str(ap
             },
         )
         assert bad.status_code == 400, (bad_code, bad.status_code, bad.text)
+
+
+def test_citation_is_not_proof(tmp_path):
+    """G018 J03: 1 trích dẫn có thật trên dòng `order.save()` chỉ chứng minh neo (`anchor_valid=True`),
+    KHÔNG được đánh dấu nhận định chưa chứng minh ("đã ghi danh thành công") là `claim_supported=True`.
+    """
+    from nexgraph_engine.analysis.arch.evidence import evidence_for
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    (tmp_path / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "token.py").write_text("API_KEY = 'secret'\n", encoding="utf-8")
+
+    (tmp_path / "orders.py").write_text(
+        "def checkout(order, user):\n"
+        "    order.save()\n"
+        "    if order.status == 'PAID':\n"
+        "        create_enrollment(user, order)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_orders.py").write_text(
+        "def test_retry_callback():\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+
+    conn = open_graph_db(tmp_path / "graph_j03.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("j03", False, project_id="00000000-0000-0000-0000-000000000018")
+        run_id = store.begin_run(files_total=3)
+        store.add_file(run_id, FileRec("orders.py", "python", 120, 1, "a" * 64))
+        store.add_file(run_id, FileRec("tests/test_orders.py", "python", 50, 1, "b" * 64, is_test=True))
+        store.add_file(run_id, FileRec("secret/token.py", "python", 30, 1, "c" * 64))
+
+        fn_checkout = node_id("orders.py", "checkout", NodeKind.FUNCTION)
+        fn_save = node_id("orders.py", "save", NodeKind.FUNCTION)
+        fn_enroll = node_id("orders.py", "create_enrollment", NodeKind.FUNCTION)
+        fn_test_retry = node_id("tests/test_orders.py", "test_retry_callback", NodeKind.TEST)
+        store.add_nodes([
+            Node(file_node_id("orders.py"), NodeKind.FILE, "orders.py", "orders.py", file="orders.py"),
+            Node(file_node_id("tests/test_orders.py"), NodeKind.FILE, "test_orders.py", "tests/test_orders.py",
+                 file="tests/test_orders.py", is_test=True),
+            Node(file_node_id("secret/token.py"), NodeKind.FILE, "token.py", "secret/token.py", file="secret/token.py"),
+            Node(fn_checkout, NodeKind.FUNCTION, "checkout", "checkout", file="orders.py", line_start=1, line_end=4),
+            Node(fn_save, NodeKind.FUNCTION, "save", "order.save", file="orders.py", line_start=1, line_end=4),
+            Node(fn_enroll, NodeKind.FUNCTION, "create_enrollment", "create_enrollment",
+                 file="orders.py", line_start=1, line_end=4),
+            Node(fn_test_retry, NodeKind.TEST, "test_retry_callback", "test_retry_callback",
+                 file="tests/test_orders.py", line_start=1, line_end=2, is_test=True),
+        ])
+        store.insert_edges([
+            Edge(fn_checkout, fn_save, EdgeType.CALLS, line=2),
+            Edge(fn_checkout, fn_enroll, EdgeType.CALLS, line=4, control_label="if"),
+            Edge(fn_checkout, fn_test_retry, EdgeType.TESTED_BY, subtype="direct"),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=3, files_total=3)
+        store.commit()
+
+        policy = SourcePolicy(tmp_path)
+
+        # Cùng dòng `order.save()` (dòng 2): nhận định lưu đơn ĐÚNG, nhận định đã ghi danh thành công KHÔNG đủ bằng chứng!
+        res = run_verify(
+            store,
+            tmp_path,
+            files=["orders.py"],
+            source=policy,
+            claims=[
+                {
+                    "claim_id": "claim-save",
+                    "text": "Hàm checkout gọi order.save() để lưu đơn",
+                    "citations": [{"file": "orders.py", "line": 2}],
+                },
+                {
+                    "claim_id": "claim-enroll",
+                    "text": "Đã ghi danh thành công",
+                    "citations": [{"file": "orders.py", "line": 2}],
+                },
+                {
+                    "claim_id": "claim-conditional-enroll",
+                    "text": "Đã ghi danh thành công",
+                    "citations": [{"file": "orders.py", "line": 4}],
+                },
+                {
+                    "claim_id": "claim-retry-test",
+                    "text": "Đã ghi danh thành công",
+                    "citations": [{"file": "tests/test_orders.py", "line": 1, "node_id": fn_test_retry}],
+                },
+                {
+                    "claim_id": "claim-contra",
+                    "text": "Đơn chưa thanh toán vẫn ghi danh",
+                    "citations": [{"file": "orders.py", "line": 3, "role": "contradicting"}],
+                },
+            ],
+        )
+
+        by_id = {c["claim_id"]: c for c in res["claims"]}
+        assert by_id["claim-save"]["anchor_valid"] is True
+        assert by_id["claim-save"]["claim_role"] == "supporting"
+        assert by_id["claim-save"]["claim_supported"] is True
+        assert by_id["claim-save"]["question_open"] is False
+
+        # Mốc so sánh G018: {lineExists: true, claimSupported: false, questionOpen: true}
+        enroll_res = by_id["claim-enroll"]
+        assert enroll_res["anchor_valid"] is True
+        assert enroll_res["line_exists"] is True
+        assert enroll_res["claim_role"] == "unknown"
+        assert enroll_res["claim_supported"] is False
+        assert enroll_res["question_open"] is True
+
+        # Nhánh có điều kiện `if order.status == 'PAID'` và test chỉ kiểm gọi lại cũng không chứng minh hoàn tất
+        assert by_id["claim-conditional-enroll"]["anchor_valid"] is True
+        assert by_id["claim-conditional-enroll"]["claim_supported"] is False
+        assert by_id["claim-conditional-enroll"]["question_open"] is True
+        assert by_id["claim-retry-test"]["anchor_valid"] is True
+        assert by_id["claim-retry-test"]["claim_supported"] is False
+
+        # Phản chứng tách riêng vai trò contradicting
+        assert by_id["claim-contra"]["anchor_valid"] is True
+        assert by_id["claim-contra"]["claim_role"] == "contradicting"
+        assert by_id["claim-contra"]["claim_supported"] is False
+        assert by_id["claim-contra"]["question_open"] is True
+
+        summary = res["claim_verification"]
+        assert summary["question_open"] is True
+        assert summary["claim_supported"] is False
+        assert summary["supporting_count"] == 1
+        assert summary["contradicting_count"] == 1
+        assert summary["unknown_count"] == 3
+
+        # SourcePolicy chặn trích dẫn vào tệp bị .gitignore qua evidence_for
+        sec_ev = evidence_for(
+            store,
+            claim={"claim_id": "c-sec", "text": "API_KEY", "citations": [{"file": "secret/token.py", "line": 1}]},
+            root=tmp_path,
+            source=policy,
+        )
+        assert sec_ev["anchor_valid"] is False
+        assert sec_ev["claim_role"] == "unknown"
+        assert sec_ev["claim_supported"] is False
+    finally:
+        conn.close()

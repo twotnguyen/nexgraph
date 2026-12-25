@@ -232,6 +232,7 @@ export const codeErrors: Record<string, string> = {
   install_failed: 'Giải nén gói không thành công.',
   invalid_debug_config: 'Tệp cấu hình gỡ lỗi không phải JSON hợp lệ.',
   invalid_tasks: 'Tệp cấu hình tác vụ không hợp lệ.',
+  investigation_conflict: 'Sổ điều tra đã thay đổi ở nơi khác; hãy tải lại trước khi lưu đè.',
   licenses_missing: 'Không đọc được tệp giấy phép mã nguồn mở đi kèm ứng dụng.',
   missing_task_context: 'Không có ngữ cảnh cho biến trong tác vụ.',
   no_commit: 'Kho chưa có commit nào.',

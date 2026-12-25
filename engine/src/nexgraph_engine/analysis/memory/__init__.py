@@ -15,13 +15,15 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.adapters.graphify.serve import aggregate_lessons
 
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.core.ids import EXTERNAL_FILE
-from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.db import open_app_db, open_graph_db
 from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.publication import GraphWriteBusy, graph_writer
 
@@ -461,46 +463,278 @@ def _lesson_of(agg: dict, node_id: str) -> dict | None:
     return None
 
 
-def recall(conn: sqlite3.Connection, *, query: str | None = None, node_id: str | None = None,
-           node_ids: Iterable[str] | None = None, limit: int = 20,
-           now: datetime | None = None, allows: Callable[[str], bool] | None = None,
-           include_history: bool = False) -> dict:
-    """Ký ức theo node và/hoặc theo từ khoá, mới trước. Node đã mất khỏi graph vẫn giữ, báo ở `missing_node_ids`.
-    Mặc định chỉ trả bản `hieu_luc` + `can_ra_lai`; `include_history=True` trả cả chuỗi `het_hieu_luc`.
-    `allows` (cho AI): node bị loại thì báo protected_source; bỏ mọi ký ức có node bị loại."""
-    wanted_nodes = [n for n in (node_ids or ()) if n]
-    if node_id and node_id not in wanted_nodes:
-        wanted_nodes.insert(0, node_id)
-    if not (query and query.strip()) and not wanted_nodes:
-        raise ValueError("Cần query hoặc node_id")
-    if allows:
-        for nid in wanted_nodes:
-            if not allows(nid):
-                raise protected_source()
-    wanted_set = set(wanted_nodes)
-    terms = _words(query or "")
-    hits: list[tuple[int, dict]] = []
-    where = "" if include_history else " WHERE trang_thai <> 'het_hieu_luc'"
-    for row in conn.execute(
-        "SELECT id, loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon,"
-        " valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai"
-        f" FROM ky_uc{where} ORDER BY tao_luc DESC, id DESC"
-    ):
-        nodes = json.loads(row["node_ids_json"])
-        if (wanted_set and not (wanted_set & set(nodes))) or (allows and not all(allows(n) for n in nodes)):
+_RECALL_SCOPES = (None, "memory", "investigation", "all")
+
+
+def _ref_allowed(
+    ref: dict[str, Any],
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+) -> bool:
+    rel_file = ref.get("file")
+    if isinstance(rel_file, str) and rel_file.strip() and rel_file != EXTERNAL_FILE:
+        cleaned = rel_file.strip().replace("\\", "/").lstrip("/")
+        if source is not None and not source.allows(cleaned):
+            return False
+    node_id = ref.get("node_id")
+    if isinstance(node_id, str) and node_id.strip() and allows is not None and not allows(node_id.strip()):
+        return False
+    anchor = ref.get("anchor")
+    if isinstance(anchor, str) and anchor.strip():
+        cand = anchor.split(":", 1)[0].split("#", 1)[0].strip().replace("\\", "/").lstrip("/")
+        if cand and ("/" in cand or "." in cand) and source is not None and not source.allows(cand):
+            return False
+    elif isinstance(anchor, dict):
+        if not _ref_allowed(anchor, source, allows):
+            return False
+    return True
+
+
+def _filter_snapshot_refs(
+    snap: Any,
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+) -> Any:
+    if not isinstance(snap, dict):
+        return snap
+    out = dict(snap)
+    if isinstance(out.get("anchors"), list):
+        out["anchors"] = [a for a in out["anchors"] if isinstance(a, dict) and _ref_allowed(a, source, allows)]
+    if isinstance(out.get("evidence"), list):
+        out["evidence"] = [e for e in out["evidence"] if isinstance(e, dict) and _ref_allowed(e, source, allows)]
+    if isinstance(out.get("claims"), list):
+        filtered_claims: list[dict[str, Any]] = []
+        for c in out["claims"]:
+            if not isinstance(c, dict):
+                continue
+            raw_cits = c.get("citations") or []
+            kept_cits = [ct for ct in raw_cits if isinstance(ct, dict) and _ref_allowed(ct, source, allows)]
+            if raw_cits and not kept_cits:
+                continue
+            c_copy = dict(c)
+            c_copy["citations"] = kept_cits
+            filtered_claims.append(c_copy)
+        out["claims"] = filtered_claims
+    return out
+
+
+def _filter_investigation(
+    inv: dict[str, Any],
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+) -> tuple[dict[str, Any] | None, set[str]]:
+    raw_anchors = list(inv.get("anchors") or [])
+    raw_evidence = list(inv.get("evidence") or [])
+    raw_claims = list(inv.get("claims") or [])
+    had_refs = (
+        len(raw_anchors)
+        + len(raw_evidence)
+        + sum(len(c.get("citations") or []) for c in raw_claims if isinstance(c, dict))
+    ) > 0
+
+    kept_anchors = [a for a in raw_anchors if isinstance(a, dict) and _ref_allowed(a, source, allows)]
+    kept_evidence = [e for e in raw_evidence if isinstance(e, dict) and _ref_allowed(e, source, allows)]
+    kept_claims: list[dict[str, Any]] = []
+    for c in raw_claims:
+        if not isinstance(c, dict):
             continue
-        item = _row_to_item(row)
-        haystack = " ".join(_words(" ".join(str(v) for v in (item["text"], item.get("answer"), item.get("correction"), *nodes) if v)))
+        raw_cits = c.get("citations") or []
+        kept_cits = [ct for ct in raw_cits if isinstance(ct, dict) and _ref_allowed(ct, source, allows)]
+        if raw_cits and not kept_cits:
+            continue
+        c_copy = dict(c)
+        c_copy["citations"] = kept_cits
+        kept_claims.append(c_copy)
+
+    kept_refs = (
+        len(kept_anchors)
+        + len(kept_evidence)
+        + sum(len(c.get("citations") or []) for c in kept_claims)
+    ) > 0
+    if had_refs and not kept_refs:
+        return None, set()
+
+    kept_revisions: list[dict[str, Any]] = []
+    for rev in inv.get("revisions") or []:
+        if not isinstance(rev, dict):
+            continue
+        rev_copy = dict(rev)
+        rev_copy["old"] = _filter_snapshot_refs(rev.get("old"), source, allows)
+        rev_copy["new"] = _filter_snapshot_refs(rev.get("new"), source, allows)
+        kept_revisions.append(rev_copy)
+
+    node_refs: set[str] = set()
+    for item in [*kept_anchors, *kept_evidence]:
+        nid = item.get("node_id")
+        if isinstance(nid, str) and nid.strip():
+            node_refs.add(nid.strip())
+    for c in kept_claims:
+        for ct in c.get("citations") or []:
+            nid = ct.get("node_id")
+            if isinstance(nid, str) and nid.strip():
+                node_refs.add(nid.strip())
+
+    filtered = dict(inv)
+    filtered["anchors"] = kept_anchors
+    filtered["evidence"] = kept_evidence
+    filtered["claims"] = kept_claims
+    filtered["revisions"] = kept_revisions
+    return filtered, node_refs
+
+
+def _recall_investigations(
+    conn: sqlite3.Connection,
+    *,
+    data_dir: Path | None,
+    project_id: str | None,
+    query: str | None,
+    wanted_set: set[str],
+    limit: int,
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+    include_private: bool,
+) -> list[dict[str, Any]]:
+    pid = project_id
+    if pid is None:
+        row = conn.execute("SELECT ma_du_an FROM du_an LIMIT 1").fetchone()
+        pid = str(row[0]) if row and row[0] else None
+    if not pid or data_dir is None:
+        return []
+    app_db_path = Path(data_dir) / "app.db"
+    if not app_db_path.is_file():
+        return []
+
+    with closing(open_app_db(app_db_path, read_only=True)) as app_conn:
+        raw_items = AppPrefsStore(app_conn).list_investigations(pid)
+
+    allow_private = include_private and source is None and allows is None
+    terms = _words(query or "")
+    hits: list[tuple[int, int, str, dict[str, Any]]] = []
+    for inv in raw_items:
+        if not inv.get("shared", True) and not allow_private:
+            continue
+        filtered, node_refs = _filter_investigation(inv, source, allows)
+        if filtered is None:
+            continue
+        if wanted_set and not (wanted_set & node_refs):
+            continue
+        text_parts: list[str] = [
+            str(filtered.get("title") or ""),
+            str(filtered.get("question") or ""),
+            str(filtered.get("hypothesis") or ""),
+            str(filtered.get("notes") or ""),
+        ]
+        for c in filtered.get("claims") or []:
+            text_parts.append(str(c.get("text") or ""))
+        for e in filtered.get("evidence") or []:
+            text_parts.append(str(e.get("summary") or ""))
+        haystack = " ".join(_words(" ".join(text_parts)))
         score = sum(t in haystack for t in terms)
         if terms and not score:
             continue
-        hits.append((score, item))
-    hits.sort(key=lambda h: -h[0])  # sort ổn định: cùng điểm thì giữ thứ tự mới trước
-    memories = [item for _, item in hits[:max(1, min(limit, 200))]]
-    alive = _existing(conn, sorted({n for m in memories for n in m["node_ids"]} | wanted_set))
-    for m in memories:
-        m["missing_node_ids"] = [n for n in m["node_ids"] if n not in alive]
+        hits.append((score, int(filtered.get("updated_at") or 0), str(filtered.get("id") or ""), filtered))
+
+    hits.sort(key=lambda h: (-h[0], -h[1], h[2]))
+    return [item for _, _, _, item in hits[:max(1, min(limit, 200))]]
+
+
+def recall(conn: sqlite3.Connection, *, query: str | None = None, node_id: str | None = None,
+           node_ids: Iterable[str] | None = None, limit: int = 20,
+           now: datetime | None = None, allows: Callable[[str], bool] | None = None,
+           include_history: bool = False,
+           scope: str | None = None,
+           data_dir: Path | None = None,
+           project_id: str | None = None,
+           source: SourcePolicy | None = None,
+           include_private: bool = False) -> dict:
+    """Ký ức theo node và/hoặc theo từ khoá, mới trước (hoặc sổ điều tra chỉ đọc khi `scope="investigation"`).
+    Mặc định chỉ trả bản `hieu_luc` + `can_ra_lai`; `include_history=True` trả cả chuỗi `het_hieu_luc`.
+    `allows`/`source` (cho AI): node/tệp bị loại thì báo protected_source; lọc mọi mục có nguồn bị loại."""
+    if scope not in _RECALL_SCOPES:
+        raise ValueError(f"scope không hợp lệ: {scope!r}")
+
+    wanted_nodes = [n for n in (node_ids or ()) if n]
+    if node_id and node_id not in wanted_nodes:
+        wanted_nodes.insert(0, node_id)
+
+    effective_allows = allows
+    if source is not None:
+        sf = source_filter(source, conn)
+        if effective_allows is None:
+            effective_allows = sf
+        else:
+            prev_allows = effective_allows
+
+            def _combined_allows(nid: str) -> bool:
+                return bool(prev_allows(nid) and sf(nid))
+
+            effective_allows = _combined_allows
+
+    if effective_allows:
+        for nid in wanted_nodes:
+            if not effective_allows(nid):
+                raise protected_source()
+
+    wanted_set = set(wanted_nodes)
+    has_mem_filter = bool((query and query.strip()) or wanted_nodes)
+    if scope in (None, "memory") and not has_mem_filter:
+        raise ValueError("Cần query hoặc node_id")
+
+    clamped_limit = max(1, min(limit, 200))
+    memories: list[dict] = []
+    alive: dict[str, str] = {}
+    if scope in (None, "memory") or (scope == "all" and has_mem_filter):
+        terms = _words(query or "")
+        hits: list[tuple[int, dict]] = []
+        where = "" if include_history else " WHERE trang_thai <> 'het_hieu_luc'"
+        for row in conn.execute(
+            "SELECT id, loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon,"
+            " valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai"
+            f" FROM ky_uc{where} ORDER BY tao_luc DESC, id DESC"
+        ):
+            nodes = json.loads(row["node_ids_json"])
+            if (wanted_set and not (wanted_set & set(nodes))) or (
+                effective_allows and not all(effective_allows(n) for n in nodes)
+            ):
+                continue
+            item = _row_to_item(row)
+            haystack = " ".join(
+                _words(" ".join(str(v) for v in (item["text"], item.get("answer"), item.get("correction"), *nodes) if v))
+            )
+            score = sum(t in haystack for t in terms)
+            if terms and not score:
+                continue
+            hits.append((score, item))
+        hits.sort(key=lambda h: -h[0])  # sort ổn định: cùng điểm thì giữ thứ tự mới trước
+        memories = [item for _, item in hits[:clamped_limit]]
+        alive = _existing(conn, sorted({n for m in memories for n in m["node_ids"]} | wanted_set))
+        for m in memories:
+            m["missing_node_ids"] = [n for n in m["node_ids"] if n not in alive]
+    elif wanted_set:
+        alive = _existing(conn, sorted(wanted_set))
+
     out: dict = {"memories": memories}
     if node_id:
-        out.update(node_id=node_id, node_exists=node_id in alive, lesson=_lesson_of(lessons(conn, now, allows), node_id))
+        out.update(
+            node_id=node_id,
+            node_exists=node_id in alive,
+            lesson=_lesson_of(lessons(conn, now, effective_allows), node_id),
+        )
+
+    if scope in ("investigation", "all"):
+        investigations = _recall_investigations(
+            conn,
+            data_dir=data_dir,
+            project_id=project_id,
+            query=query,
+            wanted_set=wanted_set,
+            limit=clamped_limit,
+            source=source,
+            allows=effective_allows,
+            include_private=include_private,
+        )
+        out["scope"] = scope
+        out["investigations"] = investigations
+        out["total"] = len(investigations) if scope == "investigation" else len(investigations) + len(memories)
+
     return out

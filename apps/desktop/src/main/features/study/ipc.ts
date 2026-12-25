@@ -1,4 +1,14 @@
-import type { SaveTrailPayload, SavedTrailStep, StudyProgressInput, StudyStageStatus } from '@nexgraph/contracts/m4-views'
+import type {
+  InvestigationEvidenceItem,
+  InvestigationEvidenceRole,
+  InvestigationQuestion,
+  InvestigationStatus,
+  SaveStudyInvestigationInput,
+  SaveTrailPayload,
+  SavedTrailStep,
+  StudyProgressInput,
+  StudyStageStatus
+} from '@nexgraph/contracts/m4-views'
 import type { IpcContext } from '../../platform/ipc-context'
 import { UserError } from '../../platform/user-error'
 
@@ -114,6 +124,105 @@ function validateSaveTrailPayload(raw: unknown): SaveTrailPayload {
   }
 }
 
+const VALID_INVESTIGATION_STATUSES = new Set<InvestigationStatus>([
+  'open',
+  'inconclusive',
+  'resolved',
+  'verified',
+  'closed'
+])
+const VALID_INVESTIGATION_ROLES = new Set<InvestigationEvidenceRole>(['supporting', 'contradicting', 'unknown'])
+
+function validateSaveInvestigationInput(raw: unknown): SaveStudyInvestigationInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new UserError('bad_param', 'Dữ liệu sổ điều tra không hợp lệ.')
+  }
+  const obj = raw as Record<string, unknown>
+  const title = assertNonEmptyId(obj.title, 'Tiêu đề sổ điều tra', 255)
+  const rawStatus = typeof obj.status === 'string' ? obj.status.trim() : 'open'
+  if (!VALID_INVESTIGATION_STATUSES.has(rawStatus as InvestigationStatus)) {
+    throw new UserError('bad_param', 'Trạng thái sổ điều tra không hợp lệ.')
+  }
+  const hypothesis = typeof obj.hypothesis === 'string' ? obj.hypothesis : ''
+  const oldContent = typeof obj.old_content === 'string' ? obj.old_content : ''
+  const newContent = typeof obj.new_content === 'string' ? obj.new_content : ''
+  if (!Array.isArray(obj.questions) || obj.questions.length > 200) {
+    throw new UserError('bad_param', 'Danh sách câu hỏi điều tra không hợp lệ.')
+  }
+  const questions: InvestigationQuestion[] = obj.questions.map((q, idx) => {
+    if (!q || typeof q !== 'object' || Array.isArray(q)) {
+      throw new UserError('bad_param', `Câu hỏi điều tra ${idx + 1} không hợp lệ.`)
+    }
+    const rec = q as Record<string, unknown>
+    return {
+      id: typeof rec.id === 'string' && rec.id.trim() ? assertNonEmptyId(rec.id, 'Mã câu hỏi', 128) : `q-${idx + 1}`,
+      text: typeof rec.text === 'string' ? rec.text : '',
+      open: typeof rec.open === 'boolean' ? rec.open : true
+    }
+  })
+  if (!Array.isArray(obj.evidence) || obj.evidence.length > 200) {
+    throw new UserError('bad_param', 'Danh sách bằng chứng điều tra không hợp lệ.')
+  }
+  const evidence: InvestigationEvidenceItem[] = obj.evidence.map((ev, idx) => {
+    if (!ev || typeof ev !== 'object' || Array.isArray(ev)) {
+      throw new UserError('bad_param', `Bằng chứng điều tra ${idx + 1} không hợp lệ.`)
+    }
+    const rec = ev as Record<string, unknown>
+    const role = typeof rec.role === 'string' ? rec.role.trim() : 'unknown'
+    if (!VALID_INVESTIGATION_ROLES.has(role as InvestigationEvidenceRole)) {
+      throw new UserError('bad_param', 'Vai trò bằng chứng không hợp lệ.')
+    }
+    return {
+      id: typeof rec.id === 'string' && rec.id.trim() ? assertNonEmptyId(rec.id, 'Mã bằng chứng', 128) : `ev-${idx + 1}`,
+      role: role as InvestigationEvidenceRole,
+      label: typeof rec.label === 'string' ? rec.label : '',
+      file: typeof rec.file === 'string' ? rec.file : null,
+      line: typeof rec.line === 'number' && Number.isSafeInteger(rec.line) && rec.line >= 1 ? rec.line : null,
+      endLine: typeof rec.endLine === 'number' && Number.isSafeInteger(rec.endLine) && rec.endLine >= 1 ? rec.endLine : null,
+      nodeId: typeof rec.nodeId === 'string' ? rec.nodeId : null,
+      note: typeof rec.note === 'string' ? rec.note : null
+    }
+  })
+  const expectedVersion = obj.expected_version
+  if (
+    expectedVersion !== undefined &&
+    (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0)
+  ) {
+    throw new UserError('bad_param', 'Phiên bản kỳ vọng của sổ điều tra không hợp lệ.')
+  }
+  let sessionId: string | null | undefined
+  if (obj.session_id !== undefined) {
+    if (obj.session_id === null) {
+      sessionId = null
+    } else if (
+      typeof obj.session_id === 'string' &&
+      obj.session_id.trim() &&
+      obj.session_id.length <= 128 &&
+      !obj.session_id.includes('\0')
+    ) {
+      sessionId = obj.session_id.trim()
+    } else {
+      throw new UserError('bad_param', 'Mã phiên của sổ điều tra không hợp lệ.')
+    }
+  }
+  return {
+    ...(typeof obj.id === 'string' && obj.id.trim() ? { id: assertNonEmptyId(obj.id, 'Mã sổ điều tra', 128) } : {}),
+    title,
+    status: rawStatus as InvestigationStatus,
+    ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+    ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+    ...(typeof obj.shared === 'boolean' ? { shared: obj.shared } : {}),
+    hypothesis,
+    ...(Array.isArray(obj.claims) ? { claims: obj.claims as SaveStudyInvestigationInput['claims'] } : {}),
+    questions,
+    evidence,
+    old_content: oldContent,
+    new_content: newContent,
+    ...(obj.actor === 'nex' || obj.actor === 'user' ? { actor: obj.actor } : {}),
+    ...(typeof obj.note === 'string' ? { note: obj.note } : {})
+  }
+}
+
 /** Kênh IPC cho góc nhìn Học dự án & tiến độ (`tien_do_hoc`, `lo_trinh_hoc` trong `app.db`, M4). */
 export function registerStudyIpc(ctx: IpcContext): void {
   const { onTrusted, api, rootOf } = ctx
@@ -169,5 +278,20 @@ export function registerStudyIpc(ctx: IpcContext): void {
       ...(currentRevision ? { currentRevision } : {}),
       lang: safeLang(rec.lang)
     })
+  })
+  onTrusted('study:investigations', async (pid: string) => {
+    const safePid = assertProjectId(pid)
+    await rootOf(safePid)
+    return api().listInvestigations(safePid)
+  })
+  onTrusted('study:save-investigation', async (pid: string, rawInput: unknown) => {
+    const safePid = assertProjectId(pid)
+    await rootOf(safePid)
+    return api().saveInvestigation(safePid, validateSaveInvestigationInput(rawInput))
+  })
+  onTrusted('study:delete-investigation', async (pid: string, investigationId: unknown) => {
+    const safePid = assertProjectId(pid)
+    await rootOf(safePid)
+    return api().deleteInvestigation(safePid, assertNonEmptyId(investigationId, 'Mã sổ điều tra', 128))
   })
 }

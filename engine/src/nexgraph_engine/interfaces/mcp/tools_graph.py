@@ -20,7 +20,7 @@ from nexgraph_engine.analysis.arch.builder import (
 )
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project
 from nexgraph_engine.analysis.arch.cycles import analyze_cycles
-from nexgraph_engine.analysis.arch.evidence import edge_evidence
+from nexgraph_engine.analysis.arch.evidence import edge_evidence, evidence_for
 from nexgraph_engine.analysis.arch.map import build_community_guide, build_community_view, paginate_neighbors_result
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
@@ -949,9 +949,14 @@ def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return res
 
     @mcp.tool(annotations=READ_ONLY)
-    async def verify_changes(files: list[str] | None = None, include_http: bool = True) -> dict:
+    async def verify_changes(
+        files: list[str] | None = None,
+        include_http: bool = True,
+        claims: list[dict[str, Any] | str] | None = None,
+    ) -> dict:
         """Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,
-        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định."""
+        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.
+        Khi truyền `claims`, đối chiếu thêm bằng chứng từng nhận định (tách `anchor_valid` vs `claim_role`)."""
         def body(s: GraphStore) -> dict:
             policy = SourcePolicy(rt.root, s.last_exclude())
             if files is not None:
@@ -959,13 +964,18 @@ def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     cleaned = rel.replace("\\", "/").lstrip("/")
                     if cleaned and not policy.allows(cleaned):
                         raise protected_source()
-            raw = run_verify(
-                s,
-                rt.root,
-                files=files,
-                include_http=include_http,
-                db_path=rt.graph_db,
-            )
+            try:
+                raw = run_verify(
+                    s,
+                    rt.root,
+                    files=files,
+                    include_http=include_http,
+                    db_path=rt.graph_db,
+                    claims=claims,
+                    source=policy,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
             return _filter_verify_result(raw, policy, ModelGraph(s, rt.root, source=policy))
 
         return await rt.run("verify_changes", body)
@@ -1012,23 +1022,86 @@ async def _run_get_evidence(
     to_block: str | None,
     limit: int,
     edge: dict[str, Any] | None,
+    claim: dict[str, Any] | str | None = None,
 ) -> list[dict] | dict:
     has_from = bool(from_block and str(from_block).strip())
     has_to = bool(to_block and str(to_block).strip())
     has_blocks = has_from or has_to
     has_edge = edge is not None
-    if has_blocks and has_edge:
-        raise ToolError("Chỉ cung cấp (from_block, to_block) hoặc edge, không truyền cả hai")
-    if not has_blocks and not has_edge:
-        raise ToolError("Phải cung cấp đúng một trong hai: (from_block và to_block) hoặc edge")
+    has_claim = claim is not None
+    selected_count = int(has_blocks) + int(has_edge) + int(has_claim)
+    if selected_count > 1:
+        raise ToolError(
+            json.dumps(
+                {
+                    "error": "evidence_selector_conflict",
+                    "message": "Chỉ cung cấp đúng một trong ba: (from_block, to_block), edge hoặc claim",
+                },
+                ensure_ascii=False,
+            )
+        )
+    if selected_count == 0:
+        raise ToolError(
+            json.dumps(
+                {
+                    "error": "evidence_selector_missing",
+                    "message": "Phải cung cấp đúng một trong ba: (from_block và to_block), edge hoặc claim",
+                },
+                ensure_ascii=False,
+            )
+        )
     if has_blocks:
         if not (has_from and has_to):
-            raise ToolError("Cần cả from_block và to_block")
+            raise ToolError(
+                json.dumps(
+                    {
+                        "error": "evidence_block_incomplete",
+                        "message": "Cần cả from_block và to_block",
+                    },
+                    ensure_ascii=False,
+                )
+            )
         assert from_block is not None and to_block is not None
         return await rt.run(
             "get_evidence",
             lambda s: evidence_json(s.conn, from_block, to_block, max(1, min(limit, 200))),
         )
+    if has_claim:
+        if not isinstance(claim, (dict, str)):
+            raise ToolError(
+                json.dumps(
+                    {
+                        "error": "evidence_claim_invalid",
+                        "message": "claim phải là dict hoặc chuỗi",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        if isinstance(claim, str) and not claim.strip():
+            raise ToolError(
+                json.dumps(
+                    {
+                        "error": "evidence_claim_empty",
+                        "message": "claim không được rỗng",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+        def claim_body(s: GraphStore) -> dict:
+            try:
+                return evidence_for(
+                    s,
+                    claim=claim,
+                    limit=max(1, min(limit, 200)),
+                    root=rt.root,
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+
+        return await rt.run("get_evidence", claim_body)
+
     source_id, target_id, line_val = _parse_evidence_edge(edge)
     return await rt.run(
         "get_evidence",
@@ -1304,10 +1377,12 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         to_block: str | None = None,
         limit: int = 50,
         edge: dict[str, Any] | None = None,
+        claim: dict[str, Any] | str | None = None,
     ) -> list[dict] | dict:
-        """Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`) hoặc chuỗi phân giải của một cạnh (`edge={"source_id": ..., "target_id": ..., "line": ...}`).
-        Bắt buộc truyền đúng một trong hai dạng (XOR)."""
-        return await _run_get_evidence(rt, from_block, to_block, limit, edge)
+        """Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`), chuỗi phân giải của một cạnh
+        (`edge={"source_id": ..., "target_id": ..., "line": ...}`), hoặc đối chiếu bằng chứng cho một nhận định (`claim`).
+        Bắt buộc truyền đúng một trong ba dạng (XOR)."""
+        return await _run_get_evidence(rt, from_block, to_block, limit, edge, claim)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_arch_pattern(
@@ -1816,19 +1891,24 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
     @mcp.tool(annotations=READ_ONLY)
     async def recall(query: str | None = None, node_id: str | None = None, limit: int = 20,
-                     include_history: bool = False) -> dict:
-        """Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) theo nút và/hoặc từ khoá.
+                     include_history: bool = False, scope: str | None = None) -> dict:
+        """Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) hoặc sổ điều tra (`scope="investigation"|"all"`) theo nút và/hoặc từ khoá.
         Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại
         (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`."""
         def body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
             try:
                 return memory.recall(
                     s.conn,
                     query=query,
                     node_id=node_id,
                     limit=max(1, min(limit, 200)),
-                    allows=memory.source_filter(SourcePolicy(rt.root, s.last_exclude()), s.conn),
+                    allows=memory.source_filter(policy, s.conn),
                     include_history=include_history,
+                    scope=scope,
+                    data_dir=rt.data_dir,
+                    project_id=s.project_id() or rt.project_id(),
+                    source=policy,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc

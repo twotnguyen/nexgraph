@@ -82,6 +82,7 @@ interface WorkspaceMainViewsProps {
   graphFocusBackStack?: FocusBackEntry[]
   graphFocusSelection?: FocusSelectionState | null
   studyNav?: StudyNavigationState
+  studyInvRefreshKey?: number
   focus: string | null
   highlights: Record<string, HighlightKind>
   changes?: Changes | null
@@ -625,7 +626,11 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           revision={p.revision}
           currentSourceRevision={currentStudySourceRevision}
           navigationState={p.studyNav}
+          investigationRefreshKey={p.studyInvRefreshKey}
           onNavigationStateChange={p.onStudyNavChange}
+          onLoadInvestigations={window.nexgraph.study?.listInvestigations}
+          onSaveInvestigation={window.nexgraph.study?.saveInvestigation}
+          onDeleteInvestigation={window.nexgraph.study?.deleteInvestigation}
           onDataLoaded={(data) => {
             setStudyRevState({
               projectId: p.projectId,

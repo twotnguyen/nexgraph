@@ -796,4 +796,282 @@ describe('StudyView', () => {
       lang: 'vi'
     })
   })
+
+  it('G018 H09: Học › Điều tra chọn mẫu, thêm câu hỏi mở, gắn bằng chứng ủng hộ/phản chứng, xem Bản gốc ↔ Bản hiệu đính và chặn đóng khi thiếu chứng cứ', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onSaveInvestigation = vi.fn(async (_pid, input) => ({
+      id: input.id ?? 'inv-new',
+      project_id: 'p1',
+      title: input.title,
+      status: input.status,
+      version: (input.expected_version ?? 0) + 1,
+      updated_at: 2_000,
+      hypothesis: input.hypothesis,
+      questions: input.questions,
+      evidence: input.evidence,
+      old_content: input.old_content,
+      new_content: input.new_content,
+      revisions: [
+        {
+          version: (input.expected_version ?? 0) + 1,
+          oldContent: input.old_content,
+          newContent: input.new_content,
+          updatedAt: 2_000,
+          actor: 'user' as const
+        }
+      ]
+    }))
+
+    render(
+      <StudyView
+        projectId="p1"
+        data={sampleStudy()}
+        investigations={[]}
+        onSaveInvestigation={onSaveInvestigation}
+        onOpenCode={onOpenCode}
+      />
+    )
+
+    await user.click(screen.getByRole('tab', { name: /Điều tra/ }))
+    const region = screen.getByRole('region', { name: 'Sổ điều tra' })
+
+    // Chọn mẫu điều tra
+    await user.selectOptions(within(region).getByRole('combobox', { name: 'Chọn mẫu điều tra' }), 'data_effect')
+    await user.click(within(region).getByRole('button', { name: 'Dùng mẫu' }))
+    expect(within(region).getByRole('textbox', { name: 'Tiêu đề điều tra' })).toHaveValue(
+      'Kiểm chứng trạng thái lưu và hoàn tất nghiệp vụ'
+    )
+
+    // Gắn bằng chứng ủng hộ và phản chứng
+    await user.selectOptions(within(region).getByRole('combobox', { name: 'Vai trò bằng chứng' }), 'supporting')
+    await user.type(within(region).getByRole('textbox', { name: 'Nhãn bằng chứng' }), 'order.save() lưu đơn')
+    await user.type(within(region).getByRole('textbox', { name: 'Tệp bằng chứng' }), 'src/orders.ts')
+    await user.type(within(region).getByRole('spinbutton', { name: 'Dòng bằng chứng' }), '12')
+    await user.click(within(region).getByRole('button', { name: 'Gắn bằng chứng' }))
+
+    await user.selectOptions(within(region).getByRole('combobox', { name: 'Vai trò bằng chứng' }), 'contradicting')
+    await user.type(within(region).getByRole('textbox', { name: 'Nhãn bằng chứng' }), 'Test chỉ kiểm retry')
+    await user.type(within(region).getByRole('textbox', { name: 'Tệp bằng chứng' }), 'src/orders.spec.ts')
+    await user.type(within(region).getByRole('spinbutton', { name: 'Dòng bằng chứng' }), '40')
+    await user.click(within(region).getByRole('button', { name: 'Gắn bằng chứng' }))
+
+    await user.click(within(region).getByRole('button', { name: /orders\.spec\.ts:40/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders.spec.ts', 40)
+
+    // Chỉnh Bản hiệu đính, thử chuyển verified khi vẫn còn câu hỏi mở -> phải chặn!
+    const revisedBox = within(region).getByRole('textbox', { name: 'Bản hiệu đính' })
+    await user.clear(revisedBox)
+    await user.type(revisedBox, 'Bản hiệu đính: order.save() chưa chứng minh đã ghi danh.')
+    await user.selectOptions(within(region).getByRole('combobox', { name: 'Trạng thái điều tra' }), 'verified')
+    await user.click(within(region).getByRole('button', { name: 'Lưu sổ điều tra' }))
+
+    expect(await within(region).findByRole('alert')).toHaveTextContent(/Còn câu hỏi mở/)
+    expect(onSaveInvestigation).not.toHaveBeenCalled()
+
+    // Giữ trạng thái inconclusive -> lưu thành công và hiện lịch sử Bản gốc ↔ Bản hiệu đính
+    await user.selectOptions(within(region).getByRole('combobox', { name: 'Trạng thái điều tra' }), 'inconclusive')
+    await user.click(within(region).getByRole('button', { name: 'Lưu sổ điều tra' }))
+
+    await waitFor(() => expect(onSaveInvestigation).toHaveBeenCalledTimes(1))
+    expect(within(region).getByRole('region', { name: 'Lịch sử hiệu đính' })).toHaveTextContent(/Bản gốc:.*Bản hiệu đính:/)
+  })
+
+  it('G018 H09: lỗi 409 xung đột version giữ nguyên bản nháp trên UI và cho tải lại bản mới nhất', async () => {
+    const user = userEvent.setup()
+    const existing = {
+      id: 'inv-409',
+      project_id: 'p1',
+      title: 'Sổ điều tra v1',
+      status: 'open' as const,
+      version: 1,
+      updated_at: 1_000,
+      hypothesis: 'Giả thuyết v1',
+      questions: [{ id: 'q1', text: 'Câu hỏi mở 1', open: true }],
+      evidence: [],
+      old_content: 'Nội dung v1',
+      new_content: 'Nội dung v1',
+      revisions: []
+    }
+    const onLoadInvestigations = vi.fn(async () => [
+      { ...existing, version: 2, new_content: 'Nội dung mới từ phiên khác (v2)' }
+    ])
+    const onSaveInvestigation = vi.fn(async () => {
+      throw Object.assign(new Error('409 version conflict'), { status: 409, code: 'conflict' })
+    })
+
+    render(
+      <StudyView
+        projectId="p1"
+        data={sampleStudy()}
+        initialSubView="investigation"
+        investigations={[existing]}
+        onLoadInvestigations={onLoadInvestigations}
+        onSaveInvestigation={onSaveInvestigation}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    const region = screen.getByRole('region', { name: 'Sổ điều tra' })
+    const revisedBox = within(region).getByRole('textbox', { name: 'Bản hiệu đính' })
+    await user.clear(revisedBox)
+    await user.type(revisedBox, 'Bản nháp đang sửa của tôi')
+    await user.click(within(region).getByRole('button', { name: 'Lưu sổ điều tra' }))
+
+    // Hiện cảnh báo xung đột 409 và giữ nguyên bản nháp trên UI
+    expect(await within(region).findByRole('alert')).toHaveTextContent(/Xung đột phiên bản \(409\)/)
+    expect(within(region).getByRole('textbox', { name: 'Bản hiệu đính' })).toHaveValue('Bản nháp đang sửa của tôi')
+
+    // Bấm tải lại bản mới nhất -> vẫn giữ nguyên bản nháp đang sửa để người dùng so sánh
+    await user.click(within(region).getByRole('button', { name: 'Tải lại bản mới nhất' }))
+    expect(await within(region).findByText(/Nội dung mới từ phiên khác \(v2\)/)).toBeInTheDocument()
+    expect(within(region).getByRole('textbox', { name: 'Bản hiệu đính' })).toHaveValue('Bản nháp đang sửa của tôi')
+  })
+
+  it('H09 review: chặn đóng verified khi còn bằng chứng phản chứng và hợp nhất điều hướng investigation qua StudyNavigationState', async () => {
+    const user = userEvent.setup()
+    const onSaveInvestigation = vi.fn()
+    const withContradiction = {
+      id: 'inv-contra',
+      title: 'Kiểm tra nhánh lỗi',
+      status: 'open' as const,
+      version: 1,
+      updated_at: 100,
+      hypothesis: 'Hàm hoàn tất luôn',
+      questions: [{ id: 'q1', text: 'Đã xử lý lỗi?', open: false }],
+      evidence: [
+        { id: 'ev1', role: 'supporting' as const, label: 'src/a.ts:1' },
+        { id: 'ev2', role: 'contradicting' as const, label: 'src/a.ts:5' }
+      ],
+      old_content: 'A',
+      new_content: 'B',
+      revisions: []
+    }
+
+    let currentNav: StudyNavigationState = {
+      subView: 'challenges',
+      selectedStageId: null,
+      selectedFeatureKey: null,
+      lessonGoal: 'learn',
+      lessonStepIndex: 0,
+      lessonReturnState: null
+    }
+    const setNav = vi.fn((next: StudyNavigationState | ((prev: StudyNavigationState) => StudyNavigationState)) => {
+      currentNav = typeof next === 'function' ? next(currentNav) : next
+    })
+
+    const { rerender, unmount } = render(
+      <StudyView
+        projectId="p1"
+        data={sampleStudy()}
+        navigationState={currentNav}
+        onNavigationStateChange={setNav}
+        investigations={[withContradiction]}
+        onLoadInvestigations={async () => [withContradiction]}
+        onSaveInvestigation={onSaveInvestigation}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    // Khi đang ở challenges, chuyển navigationState sang investigation (như WorkspaceScreen khi tạo câu hỏi điều tra) phải mở thẳng Điều tra
+    currentNav = { ...currentNav, subView: 'investigation' }
+    rerender(
+      <StudyView
+        projectId="p1"
+        data={sampleStudy()}
+        navigationState={currentNav}
+        onNavigationStateChange={setNav}
+        investigations={[withContradiction]}
+        onLoadInvestigations={async () => [withContradiction]}
+        onSaveInvestigation={onSaveInvestigation}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    const region = await screen.findByRole('region', { name: 'Sổ điều tra' })
+    const statusSelect = within(region).getByRole('combobox', { name: 'Trạng thái điều tra' })
+    await user.selectOptions(statusSelect, 'verified')
+    await user.click(within(region).getByRole('button', { name: 'Lưu sổ điều tra' }))
+
+    expect(await within(region).findByRole('alert')).toHaveTextContent(/Còn bằng chứng phản chứng/)
+    expect(onSaveInvestigation).not.toHaveBeenCalled()
+
+    // Unmount rồi mount lại với navigationState giữ nguyên 'investigation'
+    unmount()
+    render(
+      <StudyView
+        projectId="p1"
+        data={sampleStudy()}
+        navigationState={currentNav}
+        onNavigationStateChange={setNav}
+        investigations={[withContradiction]}
+        onLoadInvestigations={async () => [withContradiction]}
+        onSaveInvestigation={onSaveInvestigation}
+        onOpenCode={vi.fn()}
+      />
+    )
+    expect(await screen.findByRole('region', { name: 'Sổ điều tra' })).toBeInTheDocument()
+  })
+
+  it('J03->H09 UI wiring: chuyển từ challenges sang investigation và tăng investigationRefreshKey tự tải lại onLoadInvestigations', async () => {
+    const newItem = {
+      id: 'inv-from-chat',
+      title: 'Hàm enroll() đã ghi DB?',
+      status: 'open' as const,
+      version: 1,
+      updated_at: 200,
+      hypothesis: 'Hàm enroll() đã ghi DB?',
+      questions: [{ id: 'q1', text: 'Hàm enroll() đã ghi DB?', open: true }],
+      evidence: [],
+      old_content: '',
+      new_content: 'Hàm enroll() đã ghi DB?',
+      revisions: []
+    }
+    const onLoadInvestigations = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([newItem])
+
+    let nav: StudyNavigationState = {
+      subView: 'challenges',
+      selectedStageId: null,
+      selectedFeatureKey: null,
+      lessonGoal: 'learn',
+      lessonStepIndex: 0,
+      lessonReturnState: null
+    }
+
+    const { rerender } = render(
+      <StudyView
+        projectId="p1"
+        data={sampleStudy()}
+        navigationState={nav}
+        investigationRefreshKey={0}
+        onLoadInvestigations={onLoadInvestigations}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(onLoadInvestigations).toHaveBeenCalledTimes(1))
+    const invTab = screen.getByRole('tab', { name: /Điều tra/ })
+    expect(invTab).toHaveTextContent('0')
+
+    // Người dùng bấm "Tạo câu hỏi điều tra" từ Chat khi StudyView đang mở ở challenges
+    nav = { ...nav, subView: 'investigation' }
+    rerender(
+      <StudyView
+        projectId="p1"
+        data={sampleStudy()}
+        navigationState={nav}
+        investigationRefreshKey={1}
+        onLoadInvestigations={onLoadInvestigations}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(onLoadInvestigations).toHaveBeenCalledTimes(2))
+    const region = await screen.findByRole('region', { name: 'Sổ điều tra' })
+    expect(within(region).getByRole('textbox', { name: 'Tiêu đề điều tra' })).toHaveValue('Hàm enroll() đã ghi DB?')
+    expect(screen.getByRole('tab', { name: /Điều tra/ })).toHaveTextContent('1')
+  })
 })

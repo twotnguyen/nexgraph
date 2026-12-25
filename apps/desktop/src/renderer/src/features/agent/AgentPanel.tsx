@@ -141,6 +141,8 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           onHighlight={(citations) => { void c.highlight(citations) }}
           onToggleTools={(msgId) => c.setOpenTools(c.openTools === msgId ? null : msgId)}
           onPinDiagram={handlePinDiagram}
+          onCreateInvestigationQuestion={c.createInvestigationQuestion}
+          onMarkClaimStatus={c.markClaimStatus}
         />
 
         <div className="agent-workbench-status">
