@@ -3,8 +3,10 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { AffectedResult, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { DocDriftReport, VerifyChanges } from '@nexgraph/contracts/m4-review'
 import { emptyChanges, emptyVerificationReport, installNexgraph } from '../../test-utils'
 import { ChangesPanel } from './ChangesPanel'
+import { DocDriftPanel } from './DocDriftPanel'
 
 const gnode = (id: string, label: string, over: Partial<GraphNode> = {}): GraphNode => ({
   id, kind: 'method', label, qualified_name: label, language: 'dart', file: 'lib/a.dart', line_start: 3, line_end: 9,
@@ -405,5 +407,350 @@ describe('ChangesPanel', () => {
     expect(within(testsRegion).getByText('+1 đường phụ')).toBeInTheDocument()
     expect(within(testsRegion).getByText('Qua caller')).toBeInTheDocument()
     expect(within(testsRegion).getByText('Chỉ import')).toBeInTheDocument()
+  })
+
+  it('G037 G04: hiện hunk, caller cũ từ base khi xoá thuần, fail-closed (__all__.append), taint_delta và không nuốt lỗi verify', async () => {
+    const verifyReport: VerifyChanges = {
+      ...emptyVerificationReport({
+        ok: false,
+        status: 'fail',
+        elapsed_ms: 145
+      }),
+      base_sha: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      head_sha: '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      scope: 'working',
+      comparable: true,
+      hunks: [
+        {
+          file: 'src/pay.py',
+          base_sha: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          head_sha: '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          old_start: 10,
+          old_lines: 5,
+          new_start: 10,
+          new_lines: 0,
+          hunk_digest: 'abcdef1234567890',
+          header: '@@ -10,5 +10,0 @@ def pay(x):'
+        }
+      ],
+      caller_snapshots: [
+        {
+          symbol_id: 'src/pay.py::pay#function',
+          symbol_label: 'pay',
+          file: 'src/pay.py',
+          line: 10,
+          caller_id: 'src/checkout.py::run_checkout#function',
+          caller_label: 'run_checkout',
+          caller_file: 'src/checkout.py',
+          caller_line: 24,
+          snapshot_side: 'base',
+          caller_still_exists: true,
+          target_removed: true,
+          pure_deletion: true
+        },
+        {
+          symbol_id: 'src/pay.py::pay#function',
+          symbol_label: 'pay',
+          file: 'src/pay.py',
+          line: 10,
+          caller_id: 'src/legacy.py::old_caller#function',
+          caller_label: 'old_caller',
+          caller_file: 'src/legacy.py',
+          caller_line: 8,
+          snapshot_side: 'base',
+          caller_still_exists: false,
+          target_removed: true,
+          pure_deletion: true
+        }
+      ],
+      signature_diff: [
+        {
+          node_id: 'src/billing.py::charge#function',
+          label: 'charge',
+          file: 'src/billing.py',
+          line_start: 15,
+          old_signature: 'charge(x)',
+          new_signature: 'charge(x, y)',
+          breaking_kind: 'arity_required_added',
+          fail_closed: false
+        },
+        {
+          node_id: 'src/exports.py::__all__#variable',
+          label: '__all__.append(dynamic_fn)',
+          file: 'src/exports.py',
+          line_start: 3,
+          old_signature: '__all__ = ["pay"]',
+          new_signature: '__all__.append(dynamic_fn)',
+          breaking_kind: 'dynamic_export_unknown',
+          fail_closed: true
+        }
+      ],
+      taint_delta: {
+        comparable: true,
+        rule_version: '2026.1',
+        verdict_before: 'NO_FLOW',
+        verdict_after: 'REACHES_SINK',
+        new_paths: [
+          {
+            id: 'tp-1',
+            source_line: 12,
+            sink_line: 48,
+            steps: [{ order: 1, kind: 'sink', file: 'src/api.py', line: 48, binding_name: 'exec_sql', in_model: true }],
+            sanitizers_hit: [],
+            exclusions_preserved: [],
+            reaches_sink: true,
+            branch_reason: 'Đã bỏ bước làm sạch sanitize_sql trước sink'
+          }
+        ],
+        resolved_paths: [],
+        unchanged_count: 1,
+        gaps: []
+      }
+    }
+
+    const verifyRun = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Không kết nối được engine verify'))
+      .mockResolvedValueOnce(verifyReport)
+      .mockResolvedValueOnce({
+        ...verifyReport,
+        taint_delta: {
+          comparable: false,
+          incomparable_reason: 'Hai lần phân tích khác phạm vi (file vs project)',
+          rule_version: '2026.1',
+          new_paths: [],
+          resolved_paths: [],
+          unchanged_count: 0
+        }
+      })
+
+    installNexgraph({ verify: { run: verifyRun } })
+    const onOpenCode = vi.fn()
+    const onOpenHunk = vi.fn()
+
+    render(
+      <ChangesPanel
+        {...base}
+        projectId="p1"
+        changes={full}
+        onOpenCode={onOpenCode}
+        onOpenHunk={onOpenHunk}
+      />
+    )
+
+    const verifyRegion = screen.getByRole('region', { name: 'Kiểm chứng 4 lớp' })
+
+    // Lỗi verify không bị nuốt
+    await userEvent.click(within(verifyRegion).getByRole('button', { name: 'Chạy kiểm chứng' }))
+    expect(await within(verifyRegion).findByRole('alert')).toHaveTextContent('Không kết nối được engine verify')
+
+    // Lần chạy thứ 2 trả đầy đủ hunk, caller base, fail-closed và taint_delta
+    await userEvent.click(within(verifyRegion).getByRole('button', { name: 'Chạy kiểm chứng' }))
+    expect(await within(verifyRegion).findByLabelText('Hunk liên quan')).toBeInTheDocument()
+
+    const hunksBlock = within(verifyRegion).getByLabelText('Hunk liên quan')
+    expect(hunksBlock).toHaveTextContent('src/pay.py')
+    expect(hunksBlock).toHaveTextContent('Xoá thuần')
+    await userEvent.click(within(hunksBlock).getByRole('button', { name: 'Mở hunk' }))
+    expect(onOpenHunk).toHaveBeenCalledWith(expect.objectContaining({ file: 'src/pay.py', old_lines: 5, new_lines: 0 }))
+
+    const callersBlock = within(verifyRegion).getByLabelText('Caller cũ từ bản base')
+    expect(callersBlock).toHaveTextContent('run_checkout')
+    expect(callersBlock).toHaveTextContent('Caller còn tồn tại')
+    expect(callersBlock).toHaveTextContent('old_caller')
+    expect(callersBlock).toHaveTextContent('Caller cũng đã xoá')
+    await userEvent.click(within(callersBlock).getByRole('button', { name: /src\/checkout\.py:24/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/checkout.py', 24)
+
+    const sigBlock = within(verifyRegion).getByLabelText('Sai khác chữ ký & hợp đồng')
+    expect(sigBlock).toHaveTextContent('charge(x) → charge(x, y)')
+    expect(sigBlock).toHaveTextContent('Thêm tham số bắt buộc')
+    expect(sigBlock).toHaveTextContent('Export động — không chắc chắn (fail-closed)')
+    expect(sigBlock).toHaveTextContent('Fail-closed · Cần kiểm thủ công')
+
+    const taintBlock = within(verifyRegion).getByLabelText('Chênh lệch dòng dữ liệu')
+    expect(taintBlock).toHaveTextContent('Luật v2026.1')
+    expect(taintBlock).toHaveTextContent('Dòng 12 → sink 48')
+    expect(taintBlock).toHaveTextContent('Thiếu / bỏ sanitizer')
+    await userEvent.click(within(taintBlock).getByRole('button', { name: /src\/api\.py:48/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/api.py', 48)
+
+    // Lần chạy thứ 3: hai snapshot khác phạm vi -> báo chưa đối chiếu
+    await userEvent.click(within(verifyRegion).getByRole('button', { name: 'Chạy kiểm chứng' }))
+    expect(await within(verifyRegion).findByText(/Chưa đối chiếu được dòng dữ liệu/)).toBeInTheDocument()
+    expect(within(verifyRegion).getByText(/Hai lần phân tích khác phạm vi/)).toBeInTheDocument()
+  })
+
+  it('G037 G09 DocDriftPanel: hiện đủ 4 trạng thái, lọc trạng thái, che giá trị bí mật YAML/JSON và hiển thị lỗi khi error != null', async () => {
+    const docReport: DocDriftReport = {
+      base_sha: 'aaaa111111111111111111111111111111111111',
+      head_sha: 'bbbb222222222222222222222222222222222222',
+      comparable: true,
+      items: [
+        {
+          id: 'dd-1',
+          kind: 'markdown_link',
+          status: 'missing_target',
+          doc_file: 'docs/api.md',
+          doc_line: 12,
+          target_ref: 'pay(x)',
+          code_file: null,
+          code_line: null,
+          reason: 'Hàm pay đã bị xoá khỏi mã nguồn'
+        },
+        {
+          id: 'dd-2',
+          kind: 'symbol_ref',
+          status: 'renamed',
+          doc_file: 'docs/flow.md',
+          doc_line: 20,
+          target_ref: 'oldHandler',
+          code_file: 'src/old.ts',
+          code_line: 5,
+          candidate_renamed_to: 'src/newHandler.ts',
+          reason: 'Symbol được đổi tên sang newHandler'
+        },
+        {
+          id: 'dd-3',
+          kind: 'diagram_ref',
+          status: 'unindexed',
+          doc_file: 'docs/arch.md',
+          doc_line: 8,
+          target_ref: 'scripts/deploy.sh',
+          code_file: null,
+          code_line: null,
+          reason: 'Tệp ngoài phạm vi lập chỉ mục hiện tại'
+        },
+        {
+          id: 'dd-4',
+          kind: 'yaml_json_key_drift',
+          status: 'conflict',
+          doc_file: 'config/app.yaml',
+          doc_line: 4,
+          target_ref: 'auth.jwt_secret_key',
+          code_file: 'src/config.ts',
+          code_line: 19,
+          reason: 'Khoá cấu hình YAML đổi tên so với mã đọc cấu hình',
+          yaml_json_key_drift: {
+            key_path: 'auth.jwt_secret_key',
+            change: 'renamed',
+            old_key_path: 'auth.secret',
+            new_key_path: 'auth.jwt_secret_key',
+            values_redacted: true
+          }
+        }
+      ],
+      summary: {
+        missing_target: 1,
+        renamed: 1,
+        unindexed: 1,
+        conflict: 1,
+        yaml_json_key_drift: 1
+      }
+    }
+
+    const onOpenCode = vi.fn()
+    const onRetry = vi.fn()
+    const { rerender } = render(
+      <DocDriftPanel
+        projectId="p1"
+        report={docReport}
+        onOpenCode={onOpenCode}
+        onRetry={onRetry}
+      />
+    )
+
+    const panel = screen.getByRole('region', { name: 'Sai lệch tài liệu & cấu hình' })
+    expect(within(panel).getAllByText('Giá trị bí mật đã được che').length).toBeGreaterThanOrEqual(1)
+    expect(within(panel).getByText('auth.secret → auth.jwt_secret_key')).toBeInTheDocument()
+
+    // Lọc từng trạng thái trong 4 trạng thái
+    const filterGroup = within(panel).getByRole('group', { name: 'Lọc trạng thái sai lệch' })
+    await userEvent.click(within(filterGroup).getByRole('button', { name: /Mất đích/ }))
+    expect(within(panel).getByText('Hàm pay đã bị xoá khỏi mã nguồn')).toBeInTheDocument()
+    expect(within(panel).queryByText('Symbol được đổi tên sang newHandler')).not.toBeInTheDocument()
+
+    await userEvent.click(within(filterGroup).getByRole('button', { name: /Đổi tên/ }))
+    expect(within(panel).getByText('Symbol được đổi tên sang newHandler')).toBeInTheDocument()
+
+    await userEvent.click(within(filterGroup).getByRole('button', { name: /Chưa quét/ }))
+    expect(within(panel).getByText(/Nguồn chưa được lập chỉ mục/)).toBeInTheDocument()
+
+    await userEvent.click(within(filterGroup).getByRole('button', { name: /Mâu thuẫn/ }))
+    expect(within(panel).getByText('Khoá cấu hình YAML đổi tên so với mã đọc cấu hình')).toBeInTheDocument()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Mở mã nguồn' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/config.ts', 19)
+
+    // Trạng thái error != null không nuốt lỗi và có nút Thử lại
+    rerender(
+      <DocDriftPanel
+        projectId="p1"
+        report={null}
+        error="Lỗi đọc sai lệch tài liệu"
+        onRetry={onRetry}
+      />
+    )
+    expect(within(panel).getByRole('alert')).toHaveTextContent('Lỗi đọc sai lệch tài liệu')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Thử lại' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+
+  it('VerifyCard: docDrift.comparable=false không báo 0 phát hiện, có nút Thử lại khi lỗi, báo lỗi khi thiếu bridge và bọc dòng flexWrap ở sidebar hẹp', async () => {
+    const verifyIncomparable: VerifyChanges = {
+      ...emptyVerificationReport({ ok: true, status: 'warn', elapsed_ms: 55 }),
+      hunks: [
+        {
+          file: 'src/very/long/path/module.ts',
+          old_start: 1,
+          old_lines: 3,
+          new_start: 1,
+          new_lines: 2,
+          header: '@@ -1,3 +1,2 @@ export function veryLongSymbolNameThatMightClipAt276px()'
+        }
+      ],
+      doc_drift: {
+        comparable: false,
+        reason: 'Thiếu snapshot base để đối chiếu tài liệu',
+        items: [],
+        summary: { missing_target: 0, renamed: 0, unindexed: 0, conflict: 0, yaml_json_key_drift: 0 }
+      }
+    }
+
+    const verifyRun = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Lỗi tạm thời từ engine'))
+      .mockResolvedValueOnce(verifyIncomparable)
+
+    installNexgraph({ verify: { run: verifyRun } })
+    const { rerender } = render(<ChangesPanel {...base} projectId="p1" changes={full} onOpenHunk={vi.fn()} />)
+    const verifyRegion = screen.getByRole('region', { name: 'Kiểm chứng 4 lớp' })
+
+    // Kiểm tra flexWrap & minWidth chống xén chữ trên sidebar ~276px
+    expect(verifyRegion.style.flexDirection).toBe('column')
+    expect(verifyRegion.style.minWidth).toMatch(/^0(px)?$/)
+    const headRow = verifyRegion.querySelector('.verify-layer-head') as HTMLElement
+    expect(headRow.style.flexWrap).toBe('wrap')
+
+    // Lỗi lần đầu: hiện alert kèm nút Thử lại nội tuyến, bấm Thử lại chạy tiếp lần 2
+    await userEvent.click(within(verifyRegion).getByRole('button', { name: 'Chạy kiểm chứng' }))
+    const alertBox = await within(verifyRegion).findByRole('alert')
+    expect(alertBox).toHaveTextContent('Lỗi tạm thời từ engine')
+    await userEvent.click(within(alertBox).getByRole('button', { name: 'Thử lại' }))
+
+    const docSummary = await within(verifyRegion).findByLabelText('Tóm tắt sai lệch tài liệu')
+    expect(docSummary).toHaveTextContent('Chưa đối chiếu được')
+    expect(docSummary).toHaveTextContent('Thiếu snapshot base để đối chiếu tài liệu')
+    expect(docSummary).not.toHaveTextContent('0 phát hiện')
+    expect(docSummary).not.toHaveTextContent('Mất đích 0')
+
+    const hunkRow = within(verifyRegion).getByLabelText('Hunk liên quan').querySelector('.verify-subitem-row') as HTMLElement
+    expect(hunkRow.style.flexWrap).toBe('wrap')
+
+    // Thiếu bridge verify.run -> báo lỗi rõ ràng thay vì return im lặng
+    installNexgraph({ verify: { run: undefined as never } })
+    rerender(<ChangesPanel {...base} projectId="p2" changes={full} />)
+    const verifyRegion2 = screen.getByRole('region', { name: 'Kiểm chứng 4 lớp' })
+    await userEvent.click(within(verifyRegion2).getByRole('button', { name: 'Chạy kiểm chứng' }))
+    expect(await within(verifyRegion2).findByRole('alert')).toHaveTextContent('thiếu bridge verify.run')
   })
 })

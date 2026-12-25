@@ -1,10 +1,12 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import type { GraphReport, HealthBreakdownAxis, HealthScore } from '@nexgraph/contracts/graph-types'
+import type { DocDriftReport } from '@nexgraph/contracts/m4-review'
 import { vi, tr } from '../../i18n/strings'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
+import { DocDriftPanel } from '../changes/DocDriftPanel'
 import { DeadCodeClonesPanel, type DeadCodeData } from './DeadCodeClonesPanel'
 import { LessonsSection } from './LessonsSection'
 import { PinnedReportBundle } from './PinnedReportBundle'
@@ -26,7 +28,73 @@ interface Props {
   onOpenUpgrades?: () => void
   /** Chuyển nhanh về tab gốc của mục đã ghim trong Báo cáo tổng hợp (M4). */
   onOpenView?: (viewId: string) => void
+  /** Chuyển tới góc nhìn con (`overview` | `drift`) khi nhảy từ `VerifyCard` sang `Báo cáo › Sai lệch`. */
+  initialSubView?: 'overview' | 'drift'
+  subViewRequest?: number
+  /** Mở diff hai phía theo ref từ `Báo cáo › Sai lệch`. */
+  onOpenHunk?: (ref: { file: string; base_sha?: string | null; head_sha?: string | null }) => void
 }
+
+const REPORT_VIEW_M4_CSS = `
+.report-view {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+.report-view ul.report-list > li {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.report-view ul.report-list > li > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.report-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.report-subtab-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.report-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.report-subtab[aria-selected='true'] {
+  border-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--blue);
+  font-weight: 650;
+}
+.report-subtab-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--color-muted);
+}
+`
 
 /** Chèn điểm ngắt sau dấu `/` để đường dẫn dài xuống dòng theo đoạn, không bẻ giữa tên tệp. */
 const breakablePath = (file: string) =>
@@ -165,12 +233,31 @@ const healthAxisLabel = (axis: HealthAxisKey): string => {
   }
 }
 
-export function ReportView({ projectId, projectName, revision = 0, onOpenNode, onOpenCode, onAsk, onExportMarkdown, onExportCommunity, onOpenUpgrades, onOpenView }: Props) {
+export function ReportView({
+  projectId,
+  projectName,
+  revision = 0,
+  onOpenNode,
+  onOpenCode,
+  onAsk,
+  onExportMarkdown,
+  onExportCommunity,
+  onOpenUpgrades,
+  onOpenView,
+  initialSubView = 'overview',
+  subViewRequest = 0,
+  onOpenHunk
+}: Props) {
+  const [subView, setSubView] = useState<'overview' | 'drift'>(initialSubView)
   const [report, setReport] = useState<GraphReport | null>(null)
   const [health, setHealth] = useState<ExtendedHealthScore | null>(null)
   const [selectedAxis, setSelectedAxis] = useState<HealthAxisKey | null>(null)
   const [deadCode, setDeadCode] = useState<DeadCodeData | null>(null)
   const [deadCodeError, setDeadCodeError] = useState<Message | null>(null)
+  const [docDrift, setDocDrift] = useState<DocDriftReport | null>(null)
+  const [docDriftLoading, setDocDriftLoading] = useState(false)
+  const [docDriftError, setDocDriftError] = useState<Message | null>(null)
+  const [docDriftRetry, setDocDriftRetry] = useState(0)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const [showAllCommunities, setShowAllCommunities] = useState(false)
@@ -182,6 +269,12 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
     setShowAllCommunities(false)
     setSelectedAxis(null)
   }, [projectId, revision])
+
+  useEffect(() => {
+    if (subViewRequest > 0 || initialSubView === 'drift') {
+      setSubView(initialSubView)
+    }
+  }, [initialSubView, subViewRequest])
 
   useEffect(() => {
     void revision
@@ -215,16 +308,105 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
     }
   }, [projectId, revision, retry, locale])
 
-  if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
-  if (!report) return <CanvasState kind="loading" message={vi.report.loading} />
+  useEffect(() => {
+    void revision
+    void retry
+    void docDriftRetry
+    const loader = window.nexgraph.verify?.docDrift
+    if (typeof loader !== 'function') {
+      setDocDrift(null)
+      setDocDriftLoading(false)
+      setDocDriftError(null)
+      return
+    }
+    let alive = true
+    setDocDriftLoading(true)
+    setDocDriftError(null)
+    loader(projectId)
+      .then((d) => {
+        if (!alive) return
+        setDocDrift(d)
+        setDocDriftLoading(false)
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        setDocDrift(null)
+        setDocDriftError(errorMsg(e))
+        setDocDriftLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, retry, docDriftRetry])
 
-  const maxDegree = Math.max(1, ...report.god_nodes.map((g) => g.degree))
+  if (subView !== 'drift') {
+    if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
+    if (!report) return <CanvasState kind="loading" message={vi.report.loading} />
+  }
+
+  const maxDegree = Math.max(1, ...(report?.god_nodes ?? []).map((g) => g.degree))
+  const driftCount = docDrift?.items.length ?? 0
   return (
     <div className="report-view">
+      <style>{REPORT_VIEW_M4_CSS}</style>
       <header className="report-head">
         <h2>{vi.report.title}</h2>
         <button type="button" onClick={onExportMarkdown}>{vi.report.exportMd}</button>
       </header>
+      <div className="report-subtabs">
+        <div className="report-subtab-list" role="tablist" aria-label={tr('Mục báo cáo')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'overview'}
+            className="report-subtab"
+            onClick={() => setSubView('overview')}
+          >
+            <span>{tr('Tổng quan báo cáo')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'drift'}
+            className="report-subtab"
+            onClick={() => setSubView('drift')}
+          >
+            <span>{tr('Sai lệch')}</span>
+            {driftCount > 0 && <span className="report-subtab-count">{formatNumber(driftCount)}</span>}
+          </button>
+        </div>
+        {subView === 'drift' && onOpenView && (
+          <button
+            type="button"
+            className="link small"
+            onClick={() => onOpenView('changes')}
+          >
+            {tr('Mở Vùng ảnh hưởng →')}
+          </button>
+        )}
+      </div>
+      {subView === 'drift' ? (
+        <DocDriftPanel
+          projectId={projectId}
+          report={docDrift}
+          loading={docDriftLoading}
+          error={docDriftError}
+          onRetry={() => setDocDriftRetry((n) => n + 1)}
+          onOpenCode={onOpenCode}
+          onOpenHunk={onOpenHunk}
+          onAskNex={(item) =>
+            onAsk(
+              tr('Giải thích sai lệch tài liệu/cấu hình tại {file}:{line} ({target}): {reason}', {
+                file: item.doc_file,
+                line: item.doc_line ?? 1,
+                target: item.target_ref,
+                reason: item.reason
+              })
+            )
+          }
+        />
+      ) : report ? (
+        <>
       <div className="report-kpis" aria-hidden="true">
         <div className="report-kpi" style={{ '--kpi-tone': 'var(--blue)' } as CSSProperties}>
           <strong><AnimatedNumber value={report.god_nodes.length} /></strong>
@@ -698,6 +880,8 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
         onOpenCode={onOpenCode}
         onAsk={onAsk}
       />
+        </>
+      ) : null}
     </div>
   )
 }

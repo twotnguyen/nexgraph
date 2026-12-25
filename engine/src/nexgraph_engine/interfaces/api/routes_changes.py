@@ -76,7 +76,7 @@ def refresh(project_id: str, request: Request) -> dict:
 def _filter_structural_delta(delta: dict | None, source: SourcePolicy) -> dict | None:
     if delta is None:
         return None
-    return {
+    out: dict[str, Any] = {
         **delta,
         "touched_files": [p for p in delta.get("touched_files", []) if source.allows(p)],
         "removed_symbols": [s for s in delta.get("removed_symbols", []) if source.allows(s.get("file", ""))],
@@ -97,6 +97,43 @@ def _filter_structural_delta(delta: dict | None, source: SourcePolicy) -> dict |
         "parse_errors": [e for e in delta.get("parse_errors", []) if source.allows(e.get("file", ""))],
         "suppressed_files": [p for p in delta.get("suppressed_files", []) if source.allows(p)],
     }
+    if "pure_deletions" in delta:
+        out["pure_deletions"] = [p for p in delta.get("pure_deletions") or [] if source.allows(str(p))]
+    if "hunks" in delta:
+        out["hunks"] = [
+            h for h in delta.get("hunks") or []
+            if not isinstance(h, dict) or not h.get("file") or source.allows(str(h["file"]))
+        ]
+    if "caller_snapshots" in delta:
+        out["caller_snapshots"] = [
+            c for c in delta.get("caller_snapshots") or []
+            if isinstance(c, dict)
+            and (not c.get("file") or source.allows(str(c["file"])))
+            and (not c.get("caller_file") or source.allows(str(c["caller_file"])))
+        ]
+    if "signature_diff" in delta:
+        kept_sig: list[dict[str, Any]] = []
+        for s in delta.get("signature_diff") or []:
+            if not isinstance(s, dict):
+                continue
+            if s.get("file") and not source.allows(str(s["file"])):
+                continue
+            clean_s = dict(s)
+            if isinstance(clean_s.get("affected_callers"), list):
+                clean_s["affected_callers"] = [
+                    c for c in clean_s["affected_callers"]
+                    if isinstance(c, dict)
+                    and (not c.get("file") or source.allows(str(c["file"])))
+                    and (not c.get("caller_file") or source.allows(str(c["caller_file"])))
+                ]
+            kept_sig.append(clean_s)
+        out["signature_diff"] = kept_sig
+    if "uncertain_contracts" in delta:
+        out["uncertain_contracts"] = [
+            u for u in delta.get("uncertain_contracts") or []
+            if not isinstance(u, dict) or not u.get("file") or source.allows(str(u["file"]))
+        ]
+    return out
 
 
 @router.get("/changes")

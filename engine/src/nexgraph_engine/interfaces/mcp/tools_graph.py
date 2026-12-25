@@ -49,6 +49,12 @@ from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.c4.builder import build_c4
 from nexgraph_engine.analysis.changes.coupling import git_coupling_report
+from nexgraph_engine.analysis.changes.model import read_changes
+from nexgraph_engine.analysis.changes.structural_delta import (
+    collect_git_diff_hunks,
+    is_safe_git_ref,
+    resolve_git_sha,
+)
 from nexgraph_engine.analysis.db.crud_matrix import get_crud_matrix
 from nexgraph_engine.analysis.db.service import ProtectedTableError, get_table_usage
 from nexgraph_engine.analysis.diagnostics.traceback import investigate_traceback
@@ -105,6 +111,7 @@ from nexgraph_engine.analysis.taint.cfg import slice_taint
 from nexgraph_engine.analysis.taint.simulate import simulate_taint
 from nexgraph_engine.analysis.taint.summary import trace_taint as trace_taint_flow
 from nexgraph_engine.analysis.tour.build import build_feature_tour
+from nexgraph_engine.analysis.verify.doc_drift import analyze_doc_drift
 from nexgraph_engine.analysis.verify.runner import run_verify
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
@@ -398,6 +405,126 @@ def _trace_flow_by_id(
     return traced
 
 
+def _caller_snapshot_allowed(item: Any, policy: SourcePolicy, model: ModelGraph | None) -> bool:
+    if not isinstance(item, dict):
+        return False
+    for fkey in ("file", "caller_file"):
+        fval = item.get(fkey)
+        if isinstance(fval, str) and fval and fval != EXTERNAL_FILE and not policy.allows(fval):
+            return False
+    if model is not None:
+        for nkey in ("symbol_id", "caller_id"):
+            nval = item.get(nkey)
+            if isinstance(nval, str) and nval and not model.allows_node(nval):
+                return False
+    return True
+
+
+def _filter_signature_diff_items(
+    items: list[Any],
+    policy: SourcePolicy,
+    model: ModelGraph | None,
+) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        fval = item.get("file")
+        if isinstance(fval, str) and fval and fval != EXTERNAL_FILE and not policy.allows(fval):
+            continue
+        nid = item.get("node_id")
+        if model is not None and isinstance(nid, str) and nid and not model.allows_node(nid):
+            continue
+        clean = dict(item)
+        if isinstance(clean.get("affected_callers"), list):
+            clean["affected_callers"] = [
+                c for c in clean["affected_callers"] if _caller_snapshot_allowed(c, policy, model)
+            ]
+        kept.append(clean)
+    return kept
+
+
+def _filter_taint_delta(td: dict[str, Any], policy: SourcePolicy) -> dict[str, Any]:
+    def _path_ok(p: Any) -> bool:
+        if not isinstance(p, dict):
+            return False
+        steps = p.get("steps")
+        if not isinstance(steps, list):
+            return True
+        return all(
+            not st.get("file") or policy.allows(str(st["file"]))
+            for st in steps
+            if isinstance(st, dict)
+        )
+
+    out = dict(td)
+    for pkey in ("new_paths", "resolved_paths"):
+        if isinstance(out.get(pkey), list):
+            out[pkey] = [p for p in out[pkey] if _path_ok(p)]
+    for fkey in ("removed_sanitizers", "added_sinks", "gaps"):
+        if isinstance(out.get(fkey), list):
+            out[fkey] = [
+                it for it in out[fkey]
+                if isinstance(it, dict) and (not it.get("file") or policy.allows(str(it["file"])))
+            ]
+    return out
+
+
+def _sanitize_yaml_json_key_drift(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    key_path = raw.get("key_path")
+    if not isinstance(key_path, str) or not key_path:
+        return None
+    out: dict[str, Any] = {
+        "key_path": key_path,
+        "change": str(raw.get("change") or "renamed"),
+        "values_redacted": True,
+    }
+    if "old_key_path" in raw:
+        out["old_key_path"] = raw["old_key_path"] if isinstance(raw["old_key_path"], str) else None
+    if "new_key_path" in raw:
+        out["new_key_path"] = raw["new_key_path"] if isinstance(raw["new_key_path"], str) else None
+    return out
+
+
+def _filter_doc_drift_payload(doc_drift: dict[str, Any], policy: SourcePolicy | None) -> dict[str, Any]:
+    raw_items = list(doc_drift.get("items") or [])
+    filtered_items: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        doc_file = item.get("doc_file")
+        code_file = item.get("code_file")
+        renamed_to = item.get("candidate_renamed_to")
+        if policy is not None:
+            if isinstance(doc_file, str) and doc_file and not policy.allows(doc_file):
+                continue
+            if isinstance(code_file, str) and code_file and not policy.allows(code_file):
+                continue
+            if isinstance(renamed_to, str) and renamed_to and not policy.allows(renamed_to):
+                continue
+        clean_item = dict(item)
+        if clean_item.get("yaml_json_key_drift") is not None:
+            clean_item["yaml_json_key_drift"] = _sanitize_yaml_json_key_drift(clean_item["yaml_json_key_drift"])
+        filtered_items.append(clean_item)
+    raw_summary = doc_drift.get("summary")
+    old_summary: dict[str, Any] = raw_summary if isinstance(raw_summary, dict) else {}
+    summary: dict[str, int] = {
+        "missing_target": sum(1 for it in filtered_items if it.get("status") == "missing_target"),
+        "renamed": sum(1 for it in filtered_items if it.get("status") == "renamed"),
+        "unindexed": sum(1 for it in filtered_items if it.get("status") == "unindexed"),
+        "conflict": sum(1 for it in filtered_items if it.get("status") == "conflict"),
+        "yaml_json_key_drift": sum(
+            1 for it in filtered_items
+            if it.get("kind") == "yaml_json_key_drift" or bool(it.get("yaml_json_key_drift"))
+        ),
+    }
+    if "ok" in old_summary:
+        summary["ok"] = int(old_summary["ok"])
+    return {**doc_drift, "items": filtered_items, "summary": summary}
+
+
 def _filter_verify_result(result: dict[str, Any], policy: SourcePolicy, model: ModelGraph) -> dict[str, Any]:
     """Lọc mọi đường dẫn/chu trình thuộc nguồn bị loại khỏi báo cáo kiểm chứng 4 lớp."""
     out = dict(result)
@@ -406,6 +533,19 @@ def _filter_verify_result(result: dict[str, Any], policy: SourcePolicy, model: M
         data = dict(sd["data"])
         data["touched_files"] = [f for f in data.get("touched_files") or [] if policy.allows(str(f))]
         data["suppressed_files"] = [f for f in data.get("suppressed_files") or [] if policy.allows(str(f))]
+        if "pure_deletions" in data:
+            data["pure_deletions"] = [f for f in data.get("pure_deletions") or [] if policy.allows(str(f))]
+        data["removed_symbols"] = [
+            s for s in data.get("removed_symbols") or []
+            if (not s.get("file") or policy.allows(str(s["file"])))
+            and (not s.get("node_id") or model.allows_node(str(s["node_id"])))
+        ]
+        data["renamed_symbols"] = [
+            s for s in data.get("renamed_symbols") or []
+            if (not s.get("file") or policy.allows(str(s["file"])))
+            and (not s.get("old_node_id") or model.allows_node(str(s["old_node_id"])))
+            and (not s.get("new_node_id") or model.allows_node(str(s["new_node_id"])))
+        ]
         data["new_import_cycles"] = [
             c for c in data.get("new_import_cycles") or []
             if all(policy.allows(str(f)) for f in c.get("files") or [])
@@ -422,7 +562,63 @@ def _filter_verify_result(result: dict[str, Any], policy: SourcePolicy, model: M
             if (not item.get("importer_file") or policy.allows(str(item["importer_file"])))
             and (not item.get("target_file") or policy.allows(str(item["target_file"])))
         ]
-        out["structural_delta"] = {**sd, "data": data}
+        data["signature_changes"] = [
+            s for s in data.get("signature_changes") or []
+            if (not s.get("file") or policy.allows(str(s["file"])))
+            and (not s.get("node_id") or model.allows_node(str(s["node_id"])))
+        ]
+        data["parse_errors"] = [
+            e for e in data.get("parse_errors") or []
+            if not e.get("file") or policy.allows(str(e["file"]))
+        ]
+        if "hunks" in data:
+            data["hunks"] = [
+                h for h in data.get("hunks") or []
+                if not isinstance(h, dict) or not h.get("file") or policy.allows(str(h["file"]))
+            ]
+        if "caller_snapshots" in data:
+            data["caller_snapshots"] = [
+                c for c in data.get("caller_snapshots") or []
+                if _caller_snapshot_allowed(c, policy, model)
+            ]
+        if "signature_diff" in data:
+            data["signature_diff"] = _filter_signature_diff_items(
+                list(data.get("signature_diff") or []), policy, model,
+            )
+        if "uncertain_contracts" in data:
+            data["uncertain_contracts"] = [
+                u for u in data.get("uncertain_contracts") or []
+                if not isinstance(u, dict) or not u.get("file") or policy.allows(str(u["file"]))
+            ]
+        breaking_sigs = [
+            item for item in (data.get("signature_diff") or [])
+            if item.get("breaking_kind") in ("arity_required_added", "keyword_changed", "async_changed", "removed")
+            and not item.get("fail_closed")
+        ]
+        uncertain_cnt = len(data.get("uncertain_contracts") or []) + sum(
+            1 for item in (data.get("signature_diff") or []) if item.get("fail_closed")
+        )
+        hard_cnt = (
+            len(data["parse_errors"])
+            + len(data["dangling_callers"])
+            + len(data["dangling_importers"])
+            + len(data["new_import_cycles"])
+            + len(breaking_sigs)
+        )
+        soft_cnt = len(data["signature_changes"]) + len(data["removed_symbols"]) + uncertain_cnt
+        out["structural_delta"] = {**sd, "issue_count": hard_cnt + soft_cnt, "data": data}
+    lsp = out.get("lsp_diagnostics")
+    if isinstance(lsp, dict) and isinstance(lsp.get("items"), list):
+        kept_lsp = [
+            it for it in lsp["items"]
+            if not it.get("file") or policy.allows(str(it["file"]))
+        ]
+        out["lsp_diagnostics"] = {
+            **lsp,
+            "items": kept_lsp,
+            "error_count": sum(1 for it in kept_lsp if it.get("severity") == "error"),
+            "warning_count": sum(1 for it in kept_lsp if it.get("severity") == "warning"),
+        }
     arch = out.get("architecture_rules")
     if isinstance(arch, dict):
         cycles = [
@@ -430,7 +626,23 @@ def _filter_verify_result(result: dict[str, Any], policy: SourcePolicy, model: M
             if all(policy.allows(str(f)) for f in c.get("files") or [])
         ]
         out["architecture_rules"] = {**arch, "new_cycles": cycles}
-    return out
+    if isinstance(out.get("hunks"), list):
+        out["hunks"] = [
+            h for h in out["hunks"]
+            if not isinstance(h, dict) or not h.get("file") or policy.allows(str(h["file"]))
+        ]
+    if isinstance(out.get("caller_snapshots"), list):
+        out["caller_snapshots"] = [
+            c for c in out["caller_snapshots"]
+            if _caller_snapshot_allowed(c, policy, model)
+        ]
+    if isinstance(out.get("signature_diff"), list):
+        out["signature_diff"] = _filter_signature_diff_items(out["signature_diff"], policy, model)
+    if isinstance(out.get("taint_delta"), dict):
+        out["taint_delta"] = _filter_taint_delta(out["taint_delta"], policy)
+    if isinstance(out.get("doc_drift"), dict):
+        out["doc_drift"] = _filter_doc_drift_payload(out["doc_drift"], policy)
+    return model.filter(out)
 
 
 def _vendor_partial_extraction(
@@ -1464,6 +1676,204 @@ def _register_arch_rules_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         )
 
 
+def _normalize_verify_sections_arg(sections: list[str] | str | None) -> list[str] | None:
+    if sections is None:
+        return None
+    if isinstance(sections, str):
+        raw_items = [part.strip() for part in sections.split(",") if part.strip()]
+    else:
+        raw_items = [str(part).strip() for part in sections if str(part).strip()]
+    if not raw_items:
+        raise ToolError("sections không được rỗng")
+    mapped: list[str] = []
+    for item in raw_items:
+        norm = "caller_snapshots" if item == "callers" else item
+        if norm not in mapped:
+            mapped.append(norm)
+    return mapped
+
+
+def _validate_verify_ref(ref: str | None, label: str) -> str | None:
+    if ref is None:
+        return None
+    trimmed = ref.strip()
+    if not trimmed:
+        return None
+    if (
+        not is_safe_git_ref(trimmed)
+        or "//" in trimmed
+        or "@{" in trimmed
+        or trimmed.startswith("/")
+        or trimmed.endswith(("/", ".", ".lock"))
+    ):
+        raise ToolError(f"{label} không hợp lệ: {ref!r}")
+    return trimmed
+
+
+def _sanitize_verify_rel_path(raw: str, label: str) -> str:
+    if not isinstance(raw, str) or "\0" in raw or len(raw) > 2048:
+        raise ToolError(f"{label} không hợp lệ")
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.rstrip("/")
+    if not cleaned or cleaned.startswith("/") or any(seg in ("..", ".") for seg in cleaned.split("/")):
+        raise ToolError(f"{label} phải là đường dẫn tương đối hợp lệ")
+    return cleaned
+
+
+def _validate_verify_scope(scope: str | None, policy: SourcePolicy) -> str | None:
+    if scope is None:
+        return None
+    trimmed = scope.strip()
+    if not trimmed:
+        return None
+    if "\0" in trimmed or len(trimmed) > 512:
+        raise ToolError("Phạm vi kiểm chứng (scope) không hợp lệ")
+    if trimmed in ("working", "session"):
+        return trimmed
+    cleaned = _sanitize_verify_rel_path(trimmed, "scope")
+    if not policy.allows(cleaned) or not policy.allows(cleaned, directory=True):
+        raise protected_source()
+    return cleaned
+
+
+def _matches_verify_scope(rel_path: str, scope_prefix: str) -> bool:
+    return rel_path == scope_prefix or rel_path.startswith(scope_prefix + "/")
+
+
+def _normalize_verify_claims_arg(
+    claims: list[dict[str, Any] | str] | str | None,
+) -> list[dict[str, Any] | str] | None:
+    if claims is None:
+        return None
+    if isinstance(claims, str):
+        cleaned = claims.strip()
+        if not cleaned or "\0" in claims or len(cleaned) > 4000:
+            raise ToolError("claims không hợp lệ")
+        return [cleaned]
+    if len(claims) > 200:
+        raise ToolError("Danh sách claims tối đa 200 mục")
+    return claims
+
+
+def _resolve_verify_files_for_scope(
+    s: GraphStore,
+    root: Path,
+    policy: SourcePolicy,
+    *,
+    safe_files: list[str] | None,
+    norm_scope: str | None,
+    norm_base: str | None,
+    norm_head: str | None,
+) -> tuple[list[str] | None, bool]:
+    path_scoped = norm_scope is not None and norm_scope not in ("working", "session")
+    if not path_scoped or norm_scope is None:
+        return safe_files, False
+    if safe_files is not None:
+        return [f for f in safe_files if _matches_verify_scope(f, norm_scope)], True
+    if norm_base is None and norm_head is None:
+        scoped = [
+            fc.path
+            for fc in read_changes(root, s).files
+            if _matches_verify_scope(fc.path, norm_scope) and policy.allows(fc.path)
+        ]
+        return scoped, True
+    eff_base_sha = resolve_git_sha(root, norm_base or "HEAD")
+    eff_head_sha = (
+        resolve_git_sha(root, norm_head)
+        if norm_head and norm_head not in ("working_tree", "worktree", "INDEX")
+        else None
+    )
+    if eff_base_sha is None:
+        return None, True
+    _, touched_hunks, _ = collect_git_diff_hunks(root, eff_base_sha, eff_head_sha, source=policy)
+    return sorted(f for f in touched_hunks if _matches_verify_scope(f, norm_scope)), True
+
+
+def _run_verify_changes_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    files: list[str] | None,
+    include_http: bool,
+    claims: list[dict[str, Any] | str] | str | None,
+    include_hunks: bool,
+    sections: list[str] | str | None,
+    base: str | None,
+    head: str | None,
+    scope: str | None,
+) -> dict[str, Any]:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    norm_claims = _normalize_verify_claims_arg(claims)
+    norm_sections = _normalize_verify_sections_arg(sections)
+    norm_base = _validate_verify_ref(base, "Mốc base")
+    norm_head = _validate_verify_ref(head, "Mốc head")
+    norm_scope = _validate_verify_scope(scope, policy)
+
+    safe_files: list[str] | None = None
+    if files is not None:
+        safe_files = []
+        for rel in files:
+            cleaned = _sanitize_verify_rel_path(rel, "Đường dẫn tệp")
+            if not policy.allows(cleaned):
+                raise protected_source()
+            if cleaned not in safe_files:
+                safe_files.append(cleaned)
+
+    eff_files, path_scoped = _resolve_verify_files_for_scope(
+        s, rt.root, policy,
+        safe_files=safe_files, norm_scope=norm_scope, norm_base=norm_base, norm_head=norm_head,
+    )
+    try:
+        raw = run_verify(
+            s,
+            rt.root,
+            files=eff_files,
+            include_http=include_http,
+            db_path=rt.graph_db,
+            claims=norm_claims,
+            source=policy,
+            include_hunks=include_hunks,
+            sections=norm_sections,
+            base_ref=norm_base,
+            head_ref=norm_head,
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    if path_scoped and norm_scope is not None and norm_sections and (
+        "doc_drift" in norm_sections or "all" in norm_sections
+    ):
+        full_dd: Any = (
+            analyze_doc_drift(
+                s,
+                rt.root,
+                files=None,
+                base_ref=norm_base,
+                head_ref=norm_head,
+                renamed_symbols=list((raw.get("structural_delta") or {}).get("data", {}).get("renamed_symbols") or []),
+                source=policy,
+            )
+            if files is None
+            else (raw.get("doc_drift") or {})
+        )
+        if isinstance(full_dd, dict):
+            scoped_items = [
+                it for it in full_dd.get("items") or []
+                if isinstance(it, dict) and (
+                    _matches_verify_scope(str(it.get("doc_file") or ""), norm_scope)
+                    or _matches_verify_scope(str(it.get("code_file") or ""), norm_scope)
+                )
+            ]
+            raw["doc_drift"] = _filter_doc_drift_payload({**full_dd, "items": scoped_items}, policy)
+
+    if norm_scope is not None:
+        raw["scope"] = norm_scope
+
+    return _filter_verify_result(raw, policy, ModelGraph(s, rt.root, source=policy))
+
+
 def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture_delta(
@@ -1484,33 +1894,33 @@ def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     async def verify_changes(
         files: list[str] | None = None,
         include_http: bool = True,
-        claims: list[dict[str, Any] | str] | None = None,
+        claims: list[dict[str, Any] | str] | str | None = None,
+        include_hunks: bool = False,
+        sections: list[str] | str | None = None,
+        base: str | None = None,
+        head: str | None = None,
+        scope: str | None = None,
     ) -> dict:
         """Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,
         test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.
-        Khi truyền `claims`, đối chiếu thêm bằng chứng từng nhận định (tách `anchor_valid` vs `claim_role`)."""
-        def body(s: GraphStore) -> dict:
-            policy = SourcePolicy(rt.root, s.last_exclude())
-            if files is not None:
-                for rel in files:
-                    cleaned = rel.replace("\\", "/").lstrip("/")
-                    if cleaned and not policy.allows(cleaned):
-                        raise protected_source()
-            try:
-                raw = run_verify(
-                    s,
-                    rt.root,
-                    files=files,
-                    include_http=include_http,
-                    db_path=rt.graph_db,
-                    claims=claims,
-                    source=policy,
-                )
-            except ValueError as exc:
-                raise ToolError(str(exc)) from exc
-            return _filter_verify_result(raw, policy, ModelGraph(s, rt.root, source=policy))
-
-        return await rt.run("verify_changes", body)
+        Hỗ trợ `include_hunks=True`, `sections` (`doc_drift`, `taint_delta`, `signature_diff`,
+        `caller_snapshots`/`callers`, `hunks`, `contracts`, `all`), `base`/`head`, `scope` (`working`|`session`|path)
+        và `claims` để kiểm chứng nhận định."""
+        return await rt.run(
+            "verify_changes",
+            lambda s: _run_verify_changes_body(
+                s,
+                rt,
+                files=files,
+                include_http=include_http,
+                claims=claims,
+                include_hunks=include_hunks,
+                sections=sections,
+                base=base,
+                head=head,
+                scope=scope,
+            ),
+        )
 
 
     @mcp.tool(annotations=READ_ONLY)

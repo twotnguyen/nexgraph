@@ -478,6 +478,7 @@ export function WorkspaceScreen({
                 onOpenNode={graph.openNode} onOpenNodeId={graph.openNodeId} onOpenCode={editorTabs.openCode}
                 onOpenArch={graph.openArch} onSelectView={selectView} onOpenTour={openTourPanel} onOpenSettings={openWorkspaceSettings}
                 onOpenDiagnostics={() => dockAndTasks.togglePanel('diagnostics')}
+                onOpenDiff={editorTabs.openDiff}
                 onImpactById={(nodeId) => void graph.showImpactById(nodeId)}
                 onImpactNode={(node) => void graph.showImpact(node)} onAskNex={dockAndTasks.askNex}
                 onAskNexView={dockAndTasks.askNexAboutView}

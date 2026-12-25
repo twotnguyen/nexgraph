@@ -178,7 +178,8 @@ const api: NexGraphApi = {
     journeys: (pid, lang) => call('screens:journeys', pid, lang)
   },
   verify: {
-    run: (pid, opts) => call('verify:run', pid, opts)
+    run: (pid, opts) => call('verify:run', pid, opts),
+    docDrift: (pid, opts) => call('verify:doc-drift', pid, opts)
   },
   graphPages: {
     status: (pid) => call('graph-pages:status', pid),

@@ -1564,3 +1564,193 @@ def test_mcp_check_arch_rules_distinguishes_app_db_error_from_unconfigured(api, 
     assert err_schema_res["passed"] is False
     assert err_schema_res["reason"] == "app_db_read_error"
     assert "OperationalError" in err_schema_res["error"]
+
+
+def test_m4_wave2_verify_changes_doc_drift_http_mcp_parity_and_source_policy(api, tmp_path):
+    """M4.2a: đối chiếu parity HTTP /v1 (POST/GET /verify, GET /doc-drift) ↔ MCP verify_changes + SourcePolicy."""
+    import subprocess
+
+    def _git(cwd: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    root = tmp_path / "m4_w2_repo"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    _git(root, "init")
+
+    old_secret = "SECRET_TOKEN_OLD_M42A"
+    new_secret = "SECRET_TOKEN_NEW_M42A"
+    (root / "src" / "svc.py").write_text(
+        "def pay(x):\n    return x * 2\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "caller.py").write_text(
+        "from src.svc import pay\n\ndef checkout():\n    return pay(10)\n",
+        encoding="utf-8",
+    )
+    (root / "README.md").write_text(
+        "# Docs\n"
+        "<!-- # Fake Comment Heading -->\n"
+        "- [Service](src/svc.py)\n"
+        "- [Missing](src/missing.py)\n"
+        "- [FakeAnchor](#fake-comment-heading)\n",
+        encoding="utf-8",
+    )
+    (root / "config.yaml").write_text(
+        f"auth:\n  api_key: \"{old_secret}\"\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.py").write_text(
+        "def secret_fn(x):\n    return x\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "keys.yaml").write_text(
+        f"vault:\n  token: \"{old_secret}\"\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c1: base")
+
+    # Head commit: breaking signature pay(x, y), rename YAML key auth.api_key -> auth.token_key, đổi secret file
+    (root / "src" / "svc.py").write_text(
+        "def pay(x, y):\n    return x + y\n",
+        encoding="utf-8",
+    )
+    (root / "config.yaml").write_text(
+        f"auth:\n  token_key: \"{new_secret}\"\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.py").write_text(
+        "def secret_fn(x, y):\n    return x + y\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "keys.yaml").write_text(
+        f"vault:\n  token_v2: \"{new_secret}\"\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c2: breaking contract and doc/config drift")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    # Thêm .gitignore sau khi index để kiểm tra lọc động qua SourcePolicy/ModelGraph
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+
+    # 1. Không truyền tham số mới -> giữ nguyên 100% tập key mặc định ở cả MCP và HTTP
+    default_keys = {
+        "ok",
+        "status",
+        "elapsed_ms",
+        "structural_delta",
+        "lsp_diagnostics",
+        "architecture_rules",
+        "targeted_tests",
+        "risk_summary",
+    }
+    mcp_def = payload(call(server, "verify_changes", {}))
+    http_def = api.post(f"/v1/projects/{pid}/verify", json={}, headers=MODEL_HEADERS)
+    assert http_def.status_code == 200
+    assert set(mcp_def) == set(http_def.json()) == default_keys
+
+    # 2. Mở rộng đầy đủ: include_hunks + sections + base + head + scope (parity MCP ↔ POST /verify ↔ GET /verify)
+    mcp_ext = payload(call(server, "verify_changes", {
+        "include_hunks": True,
+        "sections": ["doc_drift", "taint_delta", "signature_diff", "callers"],
+        "base": "HEAD~1",
+        "head": "HEAD",
+        "scope": "working",
+    }))
+    http_post_ext = api.post(
+        f"/v1/projects/{pid}/verify",
+        json={
+            "include_hunks": True,
+            "sections": ["doc_drift", "taint_delta", "signature_diff", "callers"],
+            "base": "HEAD~1",
+            "head": "HEAD",
+            "scope": "working",
+        },
+        headers=MODEL_HEADERS,
+    )
+    http_get_ext = api.get(
+        f"/v1/projects/{pid}/verify",
+        params={
+            "include_hunks": "true",
+            "sections": "doc_drift,taint_delta,signature_diff,callers",
+            "base": "HEAD~1",
+            "head": "HEAD",
+            "scope": "working",
+        },
+        headers=MODEL_HEADERS,
+    )
+    assert http_post_ext.status_code == 200
+    assert http_get_ext.status_code == 200
+    for key in (
+        "ok",
+        "status",
+        "scope",
+        "base_sha",
+        "head_sha",
+        "comparable",
+        "hunks",
+        "caller_snapshots",
+        "signature_diff",
+        "taint_delta",
+        "doc_drift",
+    ):
+        if key in ("hunks", "caller_snapshots", "signature_diff", "taint_delta", "doc_drift", "scope", "base_sha", "head_sha", "comparable"):
+            assert mcp_ext[key] == http_post_ext.json()[key] == http_get_ext.json()[key], key
+
+    assert mcp_ext["scope"] == "working"
+    assert mcp_ext["comparable"] is True
+    assert any(h["file"] == "src/svc.py" for h in mcp_ext["hunks"])
+    assert any(s["label"] == "pay" and s["breaking_kind"] == "arity_required_added" for s in mcp_ext["signature_diff"])
+    assert len(mcp_ext["caller_snapshots"]) >= 1
+    assert mcp_ext["taint_delta"]["comparable"] is False  # fail-closed khi chưa truyền sources/sinks
+
+    # 3. Kiểm tra doc_drift + GET /doc-drift parity + không lộ giá trị bí mật YAML
+    http_dd = api.get(
+        f"/v1/projects/{pid}/doc-drift",
+        params={"base": "HEAD~1", "head": "HEAD"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_dd.status_code == 200
+    assert http_dd.json() == mcp_ext["doc_drift"]
+
+    dd_items = mcp_ext["doc_drift"]["items"]
+    dd_targets = {it["target_ref"]: it for it in dd_items}
+    assert dd_targets["src/missing.py"]["status"] == "missing_target"
+    assert dd_targets["#fake-comment-heading"]["status"] == "missing_target"
+    assert dd_targets["auth.api_key"]["status"] == "renamed"
+    assert dd_targets["auth.api_key"]["yaml_json_key_drift"]["values_redacted"] is True
+
+    # 4. SourcePolicy / ModelGraph lọc triệt để tệp bí mật ở mọi field và 0 lộ giá trị cấu hình
+    dumped_mcp = json.dumps(mcp_ext, ensure_ascii=False)
+    dumped_http = json.dumps(http_post_ext.json(), ensure_ascii=False)
+    for forbidden in ("secret/hidden.py", "secret/keys.yaml", "secret_fn", "vault.token", old_secret, new_secret):
+        assert forbidden not in dumped_mcp, forbidden
+        assert forbidden not in dumped_http, forbidden
+
+    # Giao diện người dùng (không có X-NexGraph-Audience: model) thấy secret/hidden.py nhưng VẪN ẩn giá trị YAML
+    ui_dd = api.get(f"/v1/projects/{pid}/doc-drift", params={"base": "HEAD~1", "head": "HEAD"})
+    assert ui_dd.status_code == 200
+    assert "secret/keys.yaml" in json.dumps(ui_dd.json(), ensure_ascii=False)
+    assert old_secret not in json.dumps(ui_dd.json(), ensure_ascii=False)
+    assert new_secret not in json.dumps(ui_dd.json(), ensure_ascii=False)
+
+    # 5. Chặn tệp/scope được bảo vệ và tham số lỗi
+    assert api.post(f"/v1/projects/{pid}/verify", json={"files": ["secret/hidden.py"]}, headers=MODEL_HEADERS).status_code == 403
+    assert api.post(f"/v1/projects/{pid}/verify", json={"scope": "secret"}, headers=MODEL_HEADERS).status_code == 403
+    assert api.post(f"/v1/projects/{pid}/verify", json={"base": "--exec=evil"}, headers=MODEL_HEADERS).status_code == 400
+    assert api.get(f"/v1/projects/{pid}/doc-drift", params={"base": "--bad"}, headers=MODEL_HEADERS).status_code == 400
+    assert call(server, "verify_changes", {"files": ["secret/hidden.py"]}).isError is True
+    assert call(server, "verify_changes", {"scope": "secret"}).isError is True
+    assert call(server, "verify_changes", {"base": "--exec=evil"}).isError is True

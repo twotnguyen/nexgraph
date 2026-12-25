@@ -2226,7 +2226,7 @@
         },
         {
           "name": "verify_changes",
-          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.\n        Khi truyền `claims`, đối chiếu thêm bằng chứng từng nhận định (tách `anchor_valid` vs `claim_role`).",
+          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.\n        Hỗ trợ `include_hunks=True`, `sections` (`doc_drift`, `taint_delta`, `signature_diff`,\n        `caller_snapshots`/`callers`, `hunks`, `contracts`, `all`), `base`/`head`, `scope` (`working`|`session`|path)\n        và `claims` để kiểm chứng nhận định.",
           "required": [],
           "annotations": {
             "title": null,
@@ -2274,11 +2274,73 @@
                     "type": "array"
                   },
                   {
+                    "type": "string"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
                 "default": null,
                 "title": "Claims"
+              },
+              "include_hunks": {
+                "default": false,
+                "title": "Include Hunks",
+                "type": "boolean"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "head": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Head"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
               }
             },
             "title": "verify_changesArguments",
@@ -6152,7 +6214,7 @@
         },
         {
           "name": "verify_changes",
-          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.\n        Khi truyền `claims`, đối chiếu thêm bằng chứng từng nhận định (tách `anchor_valid` vs `claim_role`).",
+          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.\n        Hỗ trợ `include_hunks=True`, `sections` (`doc_drift`, `taint_delta`, `signature_diff`,\n        `caller_snapshots`/`callers`, `hunks`, `contracts`, `all`), `base`/`head`, `scope` (`working`|`session`|path)\n        và `claims` để kiểm chứng nhận định.",
           "required": [],
           "annotations": {
             "title": null,
@@ -6200,11 +6262,73 @@
                     "type": "array"
                   },
                   {
+                    "type": "string"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
                 "default": null,
                 "title": "Claims"
+              },
+              "include_hunks": {
+                "default": false,
+                "title": "Include Hunks",
+                "type": "boolean"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "head": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Head"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
               }
             },
             "title": "verify_changesArguments",

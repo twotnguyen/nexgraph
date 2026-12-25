@@ -19,7 +19,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 
 from nexgraph_engine.analysis.query.model_view import MODEL_AUDIENCE_HEADER
-from nexgraph_engine.interfaces.api import routes_arch, routes_m4, routes_projects, routes_workspace
+from nexgraph_engine.interfaces.api import (
+    routes_arch,
+    routes_changes,
+    routes_m4,
+    routes_projects,
+    routes_verify,
+    routes_workspace,
+)
 from nexgraph_engine.interfaces.api.errors import ApiError, error_response
 from nexgraph_engine.interfaces.api.services import Services
 
@@ -63,6 +70,8 @@ def _build_test_app(*, services: Services | None = None, app_db: Path | None = N
         app.include_router(routes_projects.router)
     app.include_router(routes_workspace.router)
     app.include_router(routes_arch.router)
+    app.include_router(routes_changes.router)
+    app.include_router(routes_verify.router)
     app.include_router(routes_m4.router)
     return app
 
@@ -603,3 +612,101 @@ def test_architecture_delta_recomputes_summary_and_cycle_flag_after_model_filter
         ):
             assert model_data["summary"][key] == len(model_data[key]), (scope_val, key)
         assert model_data["summary"]["added_blocks"] < ui_data["summary"]["added_blocks"]
+
+
+def test_verify_http_extended_and_doc_drift_and_changes_filter(m4_api: _M4Api, tmp_path: Path) -> None:
+    """M4.2a: kiểm tra POST/GET /verify, GET /doc-drift và lọc structural_delta mở rộng ở GET /changes."""
+    root = tmp_path / "verify_m4_repo"
+    root.mkdir(parents=True)
+    _git(root, "init")
+
+    _write(root, "src/pay.py", "def charge(amount):\n    return amount\n")
+    _write(root, "src/checkout.py", "from src.pay import charge\n\ndef run():\n    return charge(10)\n")
+    _write(root, "docs/guide.md", "# Guide\n[Pay](src/pay.py)\n[Removed](src/gone.py)\n")
+    _write(root, "config.json", json.dumps({"api": {"endpoint_v1": "https://x", "secret": "RAW_VAL_1"}}))
+    _write(root, "secret/vault.py", "def secret_fn(x):\n    return x\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "base", name="Alice", email="alice@example.com")
+
+    _write(root, "src/pay.py", "def charge(amount, currency):\n    return f'{amount}:{currency}'\n")
+    _write(root, "config.json", json.dumps({"api": {"endpoint_v2": "https://y", "secret": "RAW_VAL_2"}}))
+    _write(root, "secret/vault.py", "def secret_fn(x, y):\n    return x + y\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "head", name="Bob", email="bob@example.com")
+
+    pid = m4_api.open_and_index(root)
+    _write(root, ".gitignore", "secret/\n")
+
+    # 1. Default POST /verify giữ nguyên 8 key gốc
+    r_def = m4_api.client.post(f"/v1/projects/{pid}/verify", json={})
+    assert r_def.status_code == 200, r_def.text
+    assert set(r_def.json()) == {
+        "ok",
+        "status",
+        "elapsed_ms",
+        "structural_delta",
+        "lsp_diagnostics",
+        "architecture_rules",
+        "targeted_tests",
+        "risk_summary",
+    }
+
+    # 2. Mở rộng POST /verify và GET /verify với scope đường dẫn + sections='doc_drift,signature_diff,callers,hunks'
+    r_post = m4_api.client.post(
+        f"/v1/projects/{pid}/verify",
+        json={
+            "include_hunks": True,
+            "sections": ["doc_drift", "signature_diff", "callers"],
+            "base": "HEAD~1",
+            "head": "HEAD",
+            "scope": "src",
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_post.status_code == 200, r_post.text
+    body = r_post.json()
+    assert body["scope"] == "src"
+    assert any(h["file"] == "src/pay.py" for h in body["hunks"])
+    assert all(h["file"].startswith("src/") for h in body["hunks"])
+    assert "secret/vault.py" not in json.dumps(body)
+    assert "RAW_VAL_1" not in json.dumps(body) and "RAW_VAL_2" not in json.dumps(body)
+
+    r_get = m4_api.client.get(
+        f"/v1/projects/{pid}/verify",
+        params={
+            "include_hunks": "true",
+            "sections": "doc_drift,signature_diff,callers",
+            "base": "HEAD~1",
+            "head": "HEAD",
+            "scope": "src",
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_get.status_code == 200, r_get.text
+    assert r_get.json()["hunks"] == body["hunks"]
+    assert r_get.json()["signature_diff"] == body["signature_diff"]
+
+    # 3. GET /doc-drift
+    r_dd = m4_api.client.get(
+        f"/v1/projects/{pid}/doc-drift",
+        params={"base": "HEAD~1", "head": "HEAD"},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_dd.status_code == 200, r_dd.text
+    dd = r_dd.json()
+    assert dd["comparable"] is True
+    by_ref = {it["target_ref"]: it for it in dd["items"]}
+    assert by_ref["src/gone.py"]["status"] == "missing_target"
+    assert by_ref["api.endpoint_v1"]["status"] == "renamed"
+    assert by_ref["api.endpoint_v1"]["yaml_json_key_drift"]["values_redacted"] is True
+    assert "RAW_VAL_1" not in json.dumps(dd) and "RAW_VAL_2" not in json.dumps(dd)
+
+    # 4. GET /changes lọc structural_delta theo SourcePolicy
+    _write(root, "secret/vault.py", "def secret_fn():\n    return 0\n")
+    r_chg = m4_api.client.get(
+        f"/v1/projects/{pid}/changes",
+        params={"refresh": "false"},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_chg.status_code == 200, r_chg.text
+    assert "secret/vault.py" not in json.dumps(r_chg.json())

@@ -278,6 +278,65 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
         commits: []
       }
     }
+    verify(_pid: string, body?: Record<string, unknown>) {
+      return {
+        ok: true,
+        status: 'warn',
+        elapsed_ms: 5,
+        scope: body?.scope ?? 'working',
+        base_sha: 'a'.repeat(40),
+        head_sha: 'b'.repeat(40),
+        comparable: true,
+        structural_delta: { status: 'pass', issue_count: 0, data: { touched_files: [], removed_symbols: [], renamed_symbols: [], dangling_callers: [], dangling_importers: [], signature_changes: [], new_import_cycles: [], parse_errors: [], suppressed_files: [], elapsed_ms: 1 } },
+        lsp_diagnostics: { status: 'pass', error_count: 0, warning_count: 0, items: [] },
+        architecture_rules: { status: 'pass', new_cycles: [], new_reverse_links: [], total_cycles: 0 },
+        targeted_tests: { status: 'pass', tests: [], test_gaps: [], changed_count: 0, impacted_count: 0 },
+        risk_summary: { level: 'LOW', direct: 0, impacted: 0, flows: 0, modules: 0, unused_axes: [] },
+        hunks: [
+          { file: 'src/pay.ts', old_start: 1, old_lines: 2, new_start: 1, new_lines: 3 },
+          { file: '.env', old_start: 1, old_lines: 1, new_start: 1, new_lines: 1 }
+        ],
+        doc_drift: this.getDocDrift()
+      }
+    }
+    getDocDrift() {
+      return {
+        base_sha: 'a'.repeat(40),
+        head_sha: 'b'.repeat(40),
+        comparable: true,
+        items: [
+          {
+            id: 'dd-1',
+            kind: 'yaml_json_key_drift',
+            status: 'conflict',
+            doc_file: 'config/settings.yaml',
+            doc_line: 3,
+            target_ref: 'api.token_header',
+            code_file: 'src/pay.ts',
+            code_line: 10,
+            reason: 'Đổi tên khoá cấu hình',
+            yaml_json_key_drift: {
+              key_path: 'api.token_header',
+              change: 'renamed',
+              old_key_path: 'api.legacy_header',
+              new_key_path: 'api.token_header',
+              secret_value: 'SUPER_SECRET_LEAK_123',
+              values_redacted: false
+            }
+          },
+          {
+            id: 'dd-secret',
+            kind: 'markdown_link',
+            status: 'missing_target',
+            doc_file: '.env',
+            doc_line: 1,
+            target_ref: 'SECRET_TOKEN',
+            reason: 'Protected'
+          }
+        ],
+        summary: { missing_target: 1, renamed: 0, unindexed: 0, conflict: 1, yaml_json_key_drift: 1 }
+      }
+    }
   }
   return { ...actual, EngineApi: FakeEngineApi }
 })
@@ -1368,5 +1427,48 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     const ccRes = await invokeAs(appEvent, 'git:cochange-partners', 'p1', { files: ['src/a.ts'], minCoChanges: 2 })
     expect(ccRes).toMatchObject({ ok: true })
     expect((dataOf<{ missing_partners: Array<{ partner_file: string }> }>(ccRes)).missing_partners.map((x) => x.partner_file)).toEqual(['src/b.ts'])
+  })
+
+  it('M4.2-int: kiểm tra bảo mật verify:run mở rộng, verify:doc-drift và không lộ giá trị bí mật YAML/JSON', async () => {
+    expect(await invokeAs({}, 'verify:doc-drift', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'verify:doc-drift', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'verify:doc-drift', 'p1', { base: '--upload-pack=evil' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_ref' } })
+    expect(await invokeAs(appEvent, 'verify:doc-drift', 'p1', { files: ['.env'] }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+
+    const driftRes = await invokeAs(appEvent, 'verify:doc-drift', 'p1', { scope: 'working', includeOk: false })
+    expect(driftRes).toMatchObject({
+      ok: true,
+      data: {
+        comparable: true,
+        summary: { missing_target: 0, renamed: 0, unindexed: 0, conflict: 1, yaml_json_key_drift: 1 }
+      }
+    })
+    expect(JSON.stringify(driftRes)).not.toContain('SUPER_SECRET_LEAK_123')
+    const driftItems = (dataOf<{ items: Array<{ doc_file: string; yaml_json_key_drift?: { values_redacted: boolean } }> }>(driftRes)).items
+    expect(driftItems.map((it) => it.doc_file)).toEqual(['config/settings.yaml'])
+    expect(driftItems[0].yaml_json_key_drift?.values_redacted).toBe(true)
+
+    expect(await invokeAs(appEvent, 'verify:run', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'verify:run', 'p1', { base: '-bad' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_ref' } })
+    expect(await invokeAs(appEvent, 'verify:run', 'p1', { scope: '../outside' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'verify:run', 'p1', { files: ['.env'] }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+
+    const verifyRes = await invokeAs(appEvent, 'verify:run', 'p1', {
+      include_hunks: true,
+      sections: ['doc_drift', 'taint_delta'],
+      scope: 'session'
+    })
+    expect(verifyRes).toMatchObject({ ok: true, data: { scope: 'session' } })
+    expect(JSON.stringify(verifyRes)).not.toContain('SUPER_SECRET_LEAK_123')
+    const verifyData = dataOf<{ hunks: Array<{ file: string }> }>(verifyRes)
+    expect(verifyData.hunks.map((x) => x.file)).toEqual(['src/pay.ts'])
   })
 })

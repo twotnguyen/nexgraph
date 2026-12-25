@@ -1,4 +1,5 @@
 import type { AffectedHit, Changes, CompatibilityStatus, GraphNode, StructuralDelta } from '@nexgraph/contracts/graph-types'
+import type { DocDriftReport, VerifyHunkRef } from '@nexgraph/contracts/m4-review'
 import { tr, vi } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -9,6 +10,7 @@ import {
   type ExtendedChanges,
   type TestPathEntry
 } from './ChangesPanelRisk'
+import { DocDriftPanel } from './DocDriftPanel'
 import { VerifyCard } from './VerifyCard'
 import {
   effectiveCompatibilityStatus,
@@ -27,9 +29,16 @@ interface Props {
   error: Message | null
   callResolutionRate?: number | null
   unresolvedRefCount?: number | null
+  docDriftReport?: DocDriftReport | null
+  docDriftLoading?: boolean
+  docDriftError?: Message | null
   onReload: () => void
+  onRetryDocDrift?: () => void
   onOpenNode: (nodeId: string) => void
   onOpenCode?: (file: string, line?: number) => void
+  onOpenFile?: (file: string, line?: number) => void
+  onOpenHunk?: (hunk: VerifyHunkRef) => void
+  onOpenDocDrift?: () => void
   onRunTargetedTests?: () => void
 }
 
@@ -91,9 +100,16 @@ export function ChangesPanel({
   error,
   callResolutionRate,
   unresolvedRefCount,
+  docDriftReport,
+  docDriftLoading,
+  docDriftError,
   onReload,
+  onRetryDocDrift,
   onOpenNode,
   onOpenCode,
+  onOpenFile,
+  onOpenHunk,
+  onOpenDocDrift,
   onRunTargetedTests
 }: Props) {
   const changedNodes = changes?.changed_nodes ?? []
@@ -268,7 +284,35 @@ export function ChangesPanel({
           verifyRequest={verifyRequest}
           onOpenNode={onOpenNode}
           onOpenCode={onOpenCode}
+          onOpenFile={onOpenFile}
+          onOpenHunk={onOpenHunk}
+          onOpenDocDrift={onOpenDocDrift}
           onRunTargetedTests={onRunTargetedTests}
+        />
+      )}
+      {(docDriftReport !== undefined || docDriftLoading || docDriftError != null) && (
+        <DocDriftPanel
+          projectId={projectId}
+          report={docDriftReport ?? null}
+          loading={docDriftLoading}
+          error={docDriftError}
+          embedded
+          onRetry={onRetryDocDrift}
+          onOpenCode={onOpenCode ?? onOpenFile}
+          onOpenHunk={
+            onOpenHunk
+              ? (ref) =>
+                  onOpenHunk({
+                    file: ref.file,
+                    base_sha: ref.base_sha,
+                    head_sha: ref.head_sha,
+                    old_start: 1,
+                    old_lines: 0,
+                    new_start: 1,
+                    new_lines: 0
+                  })
+              : undefined
+          }
         />
       )}
       {nothing && <p className="muted">{vi.changes.none}</p>}

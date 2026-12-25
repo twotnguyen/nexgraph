@@ -58,7 +58,7 @@ import type {
   FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImpactOfOptions, ImplementationsResult, ImportCycles,
   IndexStartResult, PathsOptions, ProjectMap, DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
   NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
-  SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, TestsForResult, VerificationReport, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
+  SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, TestsForResult, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
 } from './graph-types'
 import type { IndexSources } from './graph-types'
 import type {
@@ -101,7 +101,9 @@ import type {
   ArchRuleViolation,
   ArchRulesCheckResult,
   CochangeResult,
-  DeadCodeResult
+  DeadCodeResult,
+  DocDriftReport,
+  VerifyChanges
 } from './m4-review'
 import type {
   GitHistoryData,
@@ -667,7 +669,11 @@ export interface NexGraphApi {
   }
   /** Xác minh tất định 4 lớp sau khi sửa mã nguồn (Structural Delta, LSP, Kiến trúc, Test mục tiêu — 2D). */
   verify: {
-    run(projectId: string, opts?: VerifyOptions): Promise<VerificationReport>
+    run(projectId: string, opts?: VerifyOptions & { includeHunks?: boolean }): Promise<VerifyChanges>
+    docDrift?(
+      projectId: string,
+      opts?: { files?: string[]; base?: string; head?: string; scope?: string; includeOk?: boolean }
+    ): Promise<DocDriftReport | null>
   }
   /** Các trang HTML trong `<project>/.nexgraph/` (Đồ thị/Cây/Luồng gọi, ADR 0024). */
   graphPages: {

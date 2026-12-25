@@ -14,6 +14,7 @@ import { EngineApiError } from '../../platform/engine/api'
 import type { IpcContext } from '../../platform/ipc-context'
 import { isProtectedRel, resolveInside } from '../../platform/project-fs'
 import { normalizeArchDeltaPayload } from '../git/history-delta-ipc'
+import { registerVerifyChangesHelperIpc } from '../indexing/verify-changes-helpers'
 import { collectProjectLspDiagnostics } from '../lsp/ipc'
 import { registerArchMetricsIpc } from './arch-metrics'
 import { registerArchRulesIpc, sanitizeDeadCodeOpts } from './arch-rules-ipc'
@@ -21,7 +22,6 @@ import { registerMemoryG030Ipc } from './memory-ipc'
 import { registerTaintIpc } from './taint-ipc'
 
 const MEMORY_STATUSES = new Set<MemoryStatus>(['hieu_luc', 'can_ra_lai', 'het_hieu_luc'])
-const MAX_VERIFY_FILES = 500
 const MAX_AFFECTED_SEEDS = 100
 const MAX_AFFECTED_RELATIONS = 32
 
@@ -1057,21 +1057,6 @@ function sanitizeMemoryPatch(patch: MemoryPatch): MemoryPatch {
   return out
 }
 
-function sanitizeVerifyFiles(files: unknown): string[] | undefined {
-  if (files === undefined) return undefined
-  if (!Array.isArray(files) || files.length > MAX_VERIFY_FILES) {
-    throw new EngineApiError(400, 'bad_param', 'Danh sách tệp cần kiểm chứng không hợp lệ')
-  }
-  const out: string[] = []
-  for (const item of files) {
-    if (typeof item !== 'string' || !item.trim() || item.includes('\0') || item.length > 2048) {
-      throw new EngineApiError(400, 'bad_param', 'Đường dẫn tệp cần kiểm chứng không hợp lệ')
-    }
-    out.push(item)
-  }
-  return out
-}
-
 /** Truy vấn đồ thị qua engine, cùng nguồn ngoài (W6), bộ nhớ làm việc (W10), graph chung (W8), pull request (W7) và Verification 4 lớp (2D). */
 export function registerGraphIpc(ctx: IpcContext): void {
   const { on, onFrom, onTrusted, api, getWindow, rootOf } = ctx
@@ -1079,6 +1064,7 @@ export function registerGraphIpc(ctx: IpcContext): void {
   registerArchRulesIpc(ctx)
   registerTaintIpc(ctx)
   registerMemoryG030Ipc(ctx)
+  const verifyService = registerVerifyChangesHelperIpc(ctx)
   on('graph:stats', (pid: string, opts?: unknown) => {
     const safeOpts = sanitizeStatsOpts(opts)
     return safeOpts ? api().stats(assertProjectId(pid), safeOpts) : api().stats(pid)
@@ -1137,20 +1123,11 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('report:dead-code', (pid: string, opts?: unknown) =>
     api().reportDeadCode(assertProjectId(pid), opts !== undefined ? sanitizeDeadCodeOpts(opts) : undefined)
   )
-  onFrom('verify:run', async (owner, pid: string, opts?: VerifyOptions) => {
-    const files = sanitizeVerifyFiles(opts?.files)
-    const lspDiagnostics = collectProjectLspDiagnostics(pid, owner)
-    const claims = Array.isArray(opts?.claims)
-      ? opts.claims.slice(0, 200).filter((c): c is Record<string, unknown> | string =>
-          typeof c === 'string' || (Boolean(c) && typeof c === 'object' && !Array.isArray(c))
-        )
-      : undefined
-    return api().verify(pid, {
-      ...(files ? { files } : {}),
-      lsp_diagnostics: lspDiagnostics,
-      ...(typeof opts?.includeHttp === 'boolean' ? { include_http: opts.includeHttp } : {}),
-      ...(claims ? { claims } : {})
-    })
+  onFrom('verify:run', async (owner, pid: string, opts?: VerifyOptions & { includeHunks?: boolean }) => {
+    const safePid = assertProjectId(pid)
+    await rootOf(safePid)
+    const lspDiagnostics = collectProjectLspDiagnostics(safePid, owner)
+    return verifyService.runVerify(safePid, opts, lspDiagnostics)
   })
   on('graph:explain', (pid: string, nodeId: string, opts?: ExplainOptions) => api().explain(pid, nodeId, opts))
   on('graph:section', (pid: string, nodeId: string, opts?: unknown) => {

@@ -948,6 +948,20 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     },
     verify: {
       run: vi.fn(async () => emptyVerificationReport()),
+      docDrift: vi.fn(async () => ({
+        base_sha: null,
+        head_sha: null,
+        comparable: true,
+        reason: null,
+        items: [],
+        summary: {
+          missing_target: 0,
+          renamed: 0,
+          unindexed: 0,
+          conflict: 0,
+          yaml_json_key_drift: 0
+        }
+      })),
       ...over.verify
     },
     database: {

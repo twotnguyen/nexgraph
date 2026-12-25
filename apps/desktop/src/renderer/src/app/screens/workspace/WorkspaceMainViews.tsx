@@ -130,6 +130,9 @@ interface WorkspaceMainViewsProps {
   onOpenTour?: () => void
   onOpenSettings?: (page?: string) => void
   onOpenDiagnostics?: () => void
+  onOpenDiff?: (file: string, staged: boolean, rev?: string, from?: string) => void
+  reportSubView?: 'overview' | 'drift'
+  reportSubViewRequest?: number
   onImpactById: (nodeId: string) => void
   onImpactNode: (node: GraphNode) => void
   onAskNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
@@ -195,6 +198,28 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
     revision: number
     sourceRevision: string | null
   } | null>(null)
+  const [docDriftSignal, setDocDriftSignal] = useState<{ view: 'overview' | 'drift'; seq: number }>({
+    view: p.reportSubView ?? 'overview',
+    seq: p.reportSubViewRequest ?? 0
+  })
+
+  useEffect(() => {
+    if (p.reportSubViewRequest !== undefined || p.reportSubView !== undefined) {
+      setDocDriftSignal((prev) => ({
+        view: p.reportSubView ?? prev.view,
+        seq: p.reportSubViewRequest ?? prev.seq
+      }))
+    }
+  }, [p.reportSubView, p.reportSubViewRequest])
+
+  useEffect(() => {
+    const onOpenDocDrift = () => {
+      setDocDriftSignal((prev) => ({ view: 'drift', seq: prev.seq + 1 }))
+      p.onSelectView('report')
+    }
+    window.addEventListener('nexgraph:open-doc-drift', onOpenDocDrift)
+    return () => window.removeEventListener('nexgraph:open-doc-drift', onOpenDocDrift)
+  }, [p])
   const currentStudySourceRevision =
     studyRevState && studyRevState.projectId === p.projectId
       ? studyRevState.revision === p.revision
@@ -604,6 +629,15 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       )}
       {p.tab === 'report' && (
         <ReportView projectId={p.projectId} projectName={p.projectName} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onAsk={p.onAskGraph}
+          initialSubView={docDriftSignal.view}
+          subViewRequest={docDriftSignal.seq}
+          onOpenHunk={(ref) => {
+            if (p.onOpenDiff) {
+              p.onOpenDiff(ref.file, false, ref.head_sha ?? undefined, ref.base_sha ?? undefined)
+            } else {
+              p.onOpenCode(ref.file, 1)
+            }
+          }}
           onExportMarkdown={() => p.onOpenExport({ kind: 'all' }, 'markdown')}
           onExportCommunity={(id, label) => p.onOpenExport({ kind: 'community', value: id }, 'html', label)}
           onOpenUpgrades={() => p.onSelectView('upgrades')}

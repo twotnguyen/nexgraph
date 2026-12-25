@@ -258,11 +258,18 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   on('index:write-rc', async (pid: string, config: GraphifyRcConfig) => writeProjectGraphifyRc(await rootOf(pid), config))
   on('index:whisper-models', async () => whisperModels.list())
   on('index:download-whisper-model', async (model: WhisperModelName) => whisperModels.download(model))
-  on('graph:changes', (pid: string, opts?: { refresh?: boolean; includeHttp?: boolean }) => {
-    const safeOpts = opts && typeof opts === 'object'
+  on('graph:changes', (pid: string, opts?: { refresh?: boolean; includeHttp?: boolean; includeCochange?: boolean; scope?: string; window?: string }) => {
+    const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts)
       ? {
           ...(typeof opts.refresh === 'boolean' ? { refresh: opts.refresh } : {}),
-          ...(typeof opts.includeHttp === 'boolean' ? { includeHttp: opts.includeHttp } : {})
+          ...(typeof opts.includeHttp === 'boolean' ? { includeHttp: opts.includeHttp } : {}),
+          ...(typeof opts.includeCochange === 'boolean' ? { includeCochange: opts.includeCochange } : {}),
+          ...(typeof opts.scope === 'string' && opts.scope.trim() && !opts.scope.includes('\0') && !opts.scope.includes('..')
+            ? { scope: opts.scope.trim().slice(0, 512) }
+            : {}),
+          ...(typeof opts.window === 'string' && opts.window.trim() && !opts.window.includes('\0') && !opts.window.trim().startsWith('-')
+            ? { window: opts.window.trim().slice(0, 64) }
+            : {})
         }
       : undefined
     return api().changes(pid, safeOpts)

@@ -166,6 +166,8 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
         unresolvedRefCount: ctx.unresolvedRefCount,
         onReload: ctx.nodeImpact ? ctx.reloadImpact : ctx.reloadChanges,
         onOpenNode: ctx.openNodeId, onOpenCode: ctx.openCode,
+        onOpenHunk: (hunk) => ctx.openDiff(hunk.file, false, hunk.head_sha ?? undefined, hunk.base_sha ?? undefined),
+        onOpenDocDrift: () => window.dispatchEvent(new CustomEvent('nexgraph:open-doc-drift')),
         onRunTargetedTests: ctx.runTargetedTests
       }))
   },

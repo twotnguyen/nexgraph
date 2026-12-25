@@ -7,7 +7,7 @@ import type {
   NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
   SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
   AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderOptions, TopoOrderResult,
-  CycleOptions, VerificationReport, VerifyLspDiagnostic
+  CycleOptions, VerifyLspDiagnostic
 } from '@nexgraph/contracts/graph-types'
 import type { LocalWikiData } from '@nexgraph/contracts/graph-pages'
 import type {
@@ -106,7 +106,9 @@ import type {
   ArchRuleViolation,
   ArchRulesCheckResult,
   CochangeResult,
-  DeadCodeResult
+  DeadCodeResult,
+  DocDriftReport,
+  VerifyChanges
 } from '@nexgraph/contracts/m4-review'
 import type {
   BehaviorChallenge,
@@ -599,10 +601,34 @@ export class EngineApi {
       files?: string[]
       lsp_diagnostics?: VerifyLspDiagnostic[]
       include_http?: boolean
+      include_hunks?: boolean
       claims?: (Record<string, unknown> | string)[]
+      sections?: string[] | string
+      base?: string
+      head?: string
+      scope?: string
     }
-  ): Promise<VerificationReport> {
+  ): Promise<VerifyChanges> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/verify`, body ?? {}, AbortSignal.timeout(30_000))
+  }
+  getDocDrift(
+    pid: string,
+    opts?: {
+      files?: string[]
+      base?: string
+      head?: string
+      scope?: string
+      include_ok?: boolean
+    }
+  ): Promise<DocDriftReport> {
+    const params = new URLSearchParams()
+    if (opts?.files?.length) params.set('files', opts.files.join(','))
+    if (opts?.base?.trim()) params.set('base', opts.base.trim())
+    if (opts?.head?.trim()) params.set('head', opts.head.trim())
+    if (opts?.scope?.trim()) params.set('scope', opts.scope.trim())
+    if (opts?.include_ok !== undefined) params.set('include_ok', String(opts.include_ok))
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/doc-drift${q ? `?${q}` : ''}`, undefined, AbortSignal.timeout(30_000))
   }
   getJob(id: string): Promise<Job> {
     return this.request('GET', `/v1/jobs/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5_000))

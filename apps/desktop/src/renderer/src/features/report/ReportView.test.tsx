@@ -3,7 +3,7 @@ import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DeadCodeReport, GraphNode, GraphReport } from '@nexgraph/contracts/graph-types'
-import type { DeadCodeResult } from '@nexgraph/contracts/m4-review'
+import type { DeadCodeResult, DocDriftReport } from '@nexgraph/contracts/m4-review'
 import { installNexgraph } from '../../test-utils'
 import { setLocale } from '../../shared/lib/locale'
 import { ReportView } from './ReportView'
@@ -520,5 +520,100 @@ describe('ReportView', () => {
     const compareBox = within(panel).getByLabelText('So sánh 2 đoạn AST clone')
     expect(compareBox).toHaveTextContent('fnA52')
     expect(compareBox).toHaveTextContent('fnB52')
+  })
+
+  it('G037 G09: mục Báo cáo › Sai lệch hiển thị DocDriftPanel, mở Diff/Code, không nuốt lỗi và cho thử lại', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onOpenHunk = vi.fn()
+    const onOpenView = vi.fn()
+    const driftReport: DocDriftReport = {
+      base_sha: '1111111aaaaaaa',
+      head_sha: '2222222bbbbbbb',
+      comparable: true,
+      items: [
+        {
+          id: 'drift-1',
+          kind: 'yaml_json_key_drift',
+          status: 'conflict',
+          doc_file: 'config/app.yaml',
+          doc_line: 12,
+          target_ref: 'auth.jwt.issuer',
+          code_file: 'src/auth/config.ts',
+          code_line: 8,
+          base_sha: '1111111aaaaaaa',
+          head_sha: '2222222bbbbbbb',
+          reason: 'Đổi đường dẫn khoá YAML từ auth.jwt.secret_old sang auth.jwt.issuer',
+          yaml_json_key_drift: {
+            key_path: 'auth.jwt.issuer',
+            change: 'renamed',
+            old_key_path: 'auth.jwt.secret_old',
+            new_key_path: 'auth.jwt.issuer',
+            values_redacted: true
+          }
+        },
+        {
+          id: 'drift-2',
+          kind: 'markdown_link',
+          status: 'unindexed',
+          doc_file: 'docs/guide.md',
+          doc_line: 4,
+          target_ref: 'docs/external-spec.md',
+          reason: 'Tài liệu đích chưa nằm trong phạm vi chỉ mục.'
+        }
+      ],
+      summary: {
+        missing_target: 0,
+        renamed: 0,
+        unindexed: 1,
+        conflict: 1,
+        yaml_json_key_drift: 1
+      }
+    }
+
+    const docDriftFn = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('doc-drift service down'))
+      .mockResolvedValueOnce(driftReport)
+
+    installNexgraph({
+      graph: { report: vi.fn(async () => report()) },
+      verify: { docDrift: docDriftFn }
+    })
+
+    render(
+      <ReportView
+        {...props()}
+        onOpenCode={onOpenCode}
+        onOpenHunk={onOpenHunk}
+        onOpenView={onOpenView}
+      />
+    )
+
+    const driftTab = await screen.findByRole('tab', { name: /Sai lệch/ })
+    await user.click(driftTab)
+
+    // Không nuốt lỗi verify.docDrift: hiện role="alert" và nút Thử lại
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('doc-drift service down')
+    await user.click(screen.getByRole('button', { name: 'Thử lại' }))
+
+    const driftPanel = await screen.findByRole('region', { name: /Sai lệch tài liệu/ })
+    expect(driftPanel).toHaveTextContent('auth.jwt.issuer')
+    expect(driftPanel).toHaveTextContent('Giá trị bí mật đã được che')
+    expect(driftPanel).toHaveTextContent('Nguồn chưa được lập chỉ mục')
+
+    await user.click(within(driftPanel).getByRole('button', { name: 'config/app.yaml:12' }))
+    expect(onOpenCode).toHaveBeenCalledWith('config/app.yaml', 12)
+
+    await user.click(within(driftPanel).getAllByRole('button', { name: 'Xem hunk' })[0])
+    expect(onOpenHunk).toHaveBeenCalledWith({
+      file: 'src/auth/config.ts',
+      base_sha: '1111111aaaaaaa',
+      head_sha: '2222222bbbbbbb'
+    })
+
+    await user.click(screen.getByRole('button', { name: /Mở Vùng ảnh hưởng/ }))
+    expect(onOpenView).toHaveBeenCalledWith('changes')
   })
 })

@@ -309,3 +309,150 @@ def test_citation_is_not_proof(tmp_path):
         assert sec_ev["claim_supported"] is False
     finally:
         conn.close()
+
+
+def test_run_verify_default_keys_unchanged_and_invalid_section_raises(tmp_path):
+    """Giữ nguyên tập key JSON mặc định cũ khi không truyền `include_hunks`/`claims`/`sections`."""
+    import pytest
+
+    store = _make_store(tmp_path)
+    try:
+        res = run_verify(store, tmp_path, files=["svc.py"], lsp_diagnostics=[])
+        assert set(res.keys()) == {
+            "ok",
+            "status",
+            "elapsed_ms",
+            "structural_delta",
+            "lsp_diagnostics",
+            "architecture_rules",
+            "targeted_tests",
+            "risk_summary",
+        }
+        with pytest.raises(ValueError):
+            run_verify(store, tmp_path, files=["svc.py"], sections="unknown_section")
+    finally:
+        store.conn.close()
+
+
+def test_taint_delta_same_rule_version_and_fail_closed(tmp_path):
+    """G037 G04 Bước 03: so sánh taint base vs head dùng cùng version luật G028; fail-closed khi thiếu hoặc lệch scope/version."""
+    import subprocess
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.analysis.verify.taint_delta import G028_RULE_VERSION, compute_taint_delta
+    from nexgraph_engine.core.subprocesses import safe_git_env
+
+    repo = tmp_path / "repo_taint"
+    repo.mkdir()
+    (repo / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (repo / "secret").mkdir()
+    (repo / "secret" / "leak.py").write_text("def x():\n    display(input())\n", encoding="utf-8")
+    (repo / "handler.py").write_text(
+        "def handle():\n"
+        "    raw = input()\n"
+        "    safe = clean(raw)\n"
+        "    display(safe)\n",
+        encoding="utf-8",
+    )
+    env = safe_git_env()
+    for args in (
+        ["git", "init"],
+        ["git", "config", "user.email", "test@nexgraph.local"],
+        ["git", "config", "user.name", "NexGraph Test"],
+        ["git", "add", "."],
+        ["git", "commit", "-m", "base"],
+    ):
+        subprocess.run(args, cwd=repo, env=env, check=True, capture_output=True)
+
+    # Head bỏ sanitizer `clean(...)` -> phát hiện đường taint mới qua run_verify
+    (repo / "handler.py").write_text(
+        "def handle():\n"
+        "    raw = input()\n"
+        "    safe = raw\n"
+        "    display(safe)\n",
+        encoding="utf-8",
+    )
+
+    conn = open_graph_db(tmp_path / "graph_taint.db")
+    store = GraphStore(conn)
+    try:
+        store.init_project("g028-delta", True, project_id="00000000-0000-0000-0000-000000000038")
+        rid = store.begin_run(files_total=1)
+        store.add_file(rid, FileRec("handler.py", "python", 100, 1, "a" * 64))
+        store.add_nodes([Node(file_node_id("handler.py"), NodeKind.FILE, "handler.py", "handler.py", file="handler.py")])
+        store.set_run_state(rid, "hoan_tat", files_done=1, files_total=1)
+        store.commit()
+
+        policy = SourcePolicy(repo)
+        res = run_verify(
+            store,
+            repo,
+            files=["handler.py"],
+            sections=["taint_delta"],
+            source=policy,
+            taint_spec={"sources": ["input"], "sinks": ["display"], "sanitizers": ["clean"]},
+        )
+        td = res["taint_delta"]
+        assert td["comparable"] is True
+        assert td["status"] == "ok"
+        assert td["rule_version"].startswith(f"{G028_RULE_VERSION}:")
+        assert td["verdict_before"] == "NO_FLOW"
+        assert td["verdict_after"] == "FOUND"
+        assert len(td["new_paths"]) == 1
+        assert td["resolved_paths"] == []
+        assert len(td["removed_sanitizers"]) == 1
+        assert td["removed_sanitizers"][0]["sanitizer"] == "clean"
+        assert res["status"] != "pass"
+
+        # Lệch phiên bản luật -> fail-closed
+        mismatch_rv = compute_taint_delta(
+            store,
+            repo,
+            sources=["input"],
+            sinks=["display"],
+            rule_version_base="g028.v1",
+            rule_version_head="g028.v2",
+        )
+        assert mismatch_rv["comparable"] is False
+        assert mismatch_rv["status"] == "rule_version_mismatch"
+        assert mismatch_rv["new_paths"] == []
+
+        # Khác phạm vi -> fail-closed chưa đối chiếu (kể cả bất đối xứng files_base vs files_head)
+        mismatch_scope = compute_taint_delta(
+            store,
+            repo,
+            sources=["input"],
+            sinks=["display"],
+            scope_base="file",
+            scope_head="project",
+        )
+        assert mismatch_scope["comparable"] is False
+        assert mismatch_scope["status"] == "scope_mismatch"
+
+        for fb, fh in ((["handler.py"], None), (None, ["handler.py"]), (["a.py"], ["b.py"])):
+            asym_scope = compute_taint_delta(
+                store,
+                repo,
+                sources=["input"],
+                sinks=["display"],
+                files_base=fb,
+                files_head=fh,
+            )
+            assert asym_scope["comparable"] is False
+            assert asym_scope["status"] == "scope_mismatch"
+
+        # Thiếu đặc tả hoặc thiếu base ref -> fail-closed, không tự gán delta bằng 0
+        missing_base = compute_taint_delta(
+            store,
+            repo,
+            sources=["input"],
+            sinks=["display"],
+            base_ref="nonexistent-ref-xyz",
+        )
+        assert missing_base["comparable"] is False
+        assert missing_base["status"] == "missing_base"
+
+        missing_spec = compute_taint_delta(store, repo)
+        assert missing_spec["comparable"] is False
+        assert missing_spec["status"] == "missing_spec"
+    finally:
+        conn.close()

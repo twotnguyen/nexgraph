@@ -867,3 +867,29 @@ def test_get_impact_accepts_a_node_id(indexed):
     assert "impacted" in body and "tests" in body
     bad = call(server, "get_impact", {"node_id": "nope#file"})
     assert bad.isError and "nope#file" in bad.content[0].text
+
+
+def test_verify_changes_keeps_default_keys_and_validates_extended_args(indexed):
+    server = build_server(*indexed)
+    default_res = payload(call(server, "verify_changes", {}))
+    assert set(default_res) == {
+        "ok",
+        "status",
+        "elapsed_ms",
+        "structural_delta",
+        "lsp_diagnostics",
+        "architecture_rules",
+        "targeted_tests",
+        "risk_summary",
+    }
+    ext_res = payload(call(server, "verify_changes", {
+        "include_hunks": True,
+        "sections": ["doc_drift", "callers"],
+        "scope": "working",
+    }))
+    assert ext_res["scope"] == "working"
+    assert "doc_drift" in ext_res
+    assert "caller_snapshots" in ext_res
+    assert "hunks" in ext_res
+    assert call(server, "verify_changes", {"base": "--exec=bad"}).isError is True
+    assert call(server, "verify_changes", {"sections": "invalid_section"}).isError is True
