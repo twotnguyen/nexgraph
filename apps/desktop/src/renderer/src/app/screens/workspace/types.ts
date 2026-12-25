@@ -90,9 +90,9 @@ export type TerminalState = 'closed' | 'open' | 'hidden'
 export const impactAsChanges = (i: NodeImpact): Changes => ({
   base: 'last_index',
   base_commit: null,
-  note: vi.impact.title(i.node.label),
+  note: vi.impact.title(i.node?.label ?? i.cursor?.file ?? ''),
   changed_files: [],
-  changed_nodes: [i.node],
+  changed_nodes: i.node ? [i.node] : [],
   impacted: i.impacted,
   tests: i.tests,
   test_gaps: [],

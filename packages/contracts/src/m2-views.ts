@@ -1,3 +1,13 @@
+import type {
+  C4ProjectionData,
+  C4ProjectionMode,
+  EnvVarRef,
+  HelmValuesLink,
+  OciArtifactRef,
+  TechDeprecationNotice,
+  TechPackageUsageDetail,
+  TechUsageKind
+} from './m3-analysis'
 import type { ViewConfidence, ViewEvidenceItem } from './view-shell'
 
 // --- C4 Architecture (M2) ------------------------------------------------------------------------
@@ -57,6 +67,9 @@ export interface C4ModelData {
   nodes?: C4Node[]
   edges?: C4Edge[]
   levels?: Partial<Record<C4Level, { nodes: C4Node[]; edges: C4Edge[] }>>
+  /** Chiếu M3 `G027 B13` (structure | sequence | deployment). */
+  projection?: C4ProjectionMode
+  projection_data?: C4ProjectionData | null
   confidence?: ViewConfidence
   evidence?: ViewEvidenceItem[]
   mermaid?: string | Partial<Record<C4Level, string>>
@@ -119,6 +132,11 @@ export interface TechDependencyItem {
   unused_declared: boolean
   /** `false` khi không suy ra được mức dùng từ import (Bundler/Composer autoload). */
   usage_tracked?: boolean
+  /** Phân loại sử dụng chi tiết M3 (`G027 E06`). */
+  usage_kind?: TechUsageKind
+  workspace?: string | null
+  reexported_from?: string[]
+  deprecations?: TechDeprecationNotice[]
   radar_ring: TechRadarRing
   radar_reason?: string | null
   sample_files?: string[]
@@ -149,6 +167,8 @@ export interface TechStackData {
   categories?: string[]
   supported_manifests?: string[]
   stats: TechStackStats
+  usage_details?: TechPackageUsageDetail[]
+  deprecations?: TechDeprecationNotice[]
   confidence?: ViewConfidence
   evidence?: ViewEvidenceItem[]
 }
@@ -235,6 +255,10 @@ export interface InfraConfigData {
   containers: InfraContainerItem[]
   pipelines: InfraPipelineItem[]
   env_vars: InfraEnvVarItem[]
+  /** Các trường mở rộng M3 `G027 E05` (luôn không đọc giá trị từ `.env`). */
+  env_refs?: EnvVarRef[]
+  helm_values_links?: HelmValuesLink[]
+  oci_artifacts?: OciArtifactRef[]
   files_detected?: string[]
   /** Ghi chú bảo mật: tuyệt đối không đọc giá trị từ .env thật. */
   security_note?: string | null

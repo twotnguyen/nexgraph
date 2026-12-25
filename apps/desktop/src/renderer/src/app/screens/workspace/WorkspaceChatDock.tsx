@@ -1,4 +1,5 @@
-import type { MutableRefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
+import { createPortal } from 'react-dom'
 import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { AgentContextItem } from '@nexgraph/contracts/agent-types'
 import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
@@ -8,8 +9,17 @@ import type { EditorContextGetter } from '../../../features/editor/EditorTab'
 import { AgentPanel } from '../../../features/agent/AgentPanel'
 import { ChatDock } from '../../layout/ChatDock'
 import { ErrorBoundary } from '../../../shared/ui/ErrorBoundary'
-import { vi } from '../../../i18n/strings'
+import { tr, vi } from '../../../i18n/strings'
 import type { OpenFile } from './types'
+import {
+  getOrCreateStableChatContainer,
+  openPreviewOverlay,
+  registerDockChatSlot,
+  releaseProjectOverlayStore,
+  toggleChatPlacement,
+  useChatPlacement
+} from './useWorkspaceDockAndTasks'
+import './WorkspaceChatDock.css'
 
 interface WorkspaceChatDockProps {
   chatId: string
@@ -32,9 +42,10 @@ interface WorkspaceChatDockProps {
   onOpenSettings: (page?: string) => void
   onToggleDock: () => void
   onDiagramPinned?: (result: PinDiagramResult) => void
+  onOpenStudyInvestigation?: () => void
 }
 
-/** Khung Trợ lý AI với ranh giới lỗi cô lập riêng. */
+/** Khung Trợ lý AI dùng chung một controller duy nhất khi di chuyển giữa thanh bên và vùng giữa (J10). */
 export function WorkspaceChatDock({
   chatId,
   projectId,
@@ -55,19 +66,72 @@ export function WorkspaceChatDock({
   onHighlight,
   onOpenSettings,
   onToggleDock,
-  onDiagramPinned
+  onDiagramPinned,
+  onOpenStudyInvestigation
 }: WorkspaceChatDockProps) {
-  return (
-    <ChatDock side={chatDock} hidden={!chatOpen}>
+  const placement = useChatPlacement(projectId)
+  const dockSlotRef = useRef<HTMLDivElement>(null)
+  const [stableContainer, setStableContainer] = useState<HTMLDivElement | null>(() => getOrCreateStableChatContainer(projectId))
+
+  useEffect(() => {
+    const container = getOrCreateStableChatContainer(projectId)
+    setStableContainer((cur) => (cur === container ? cur : container))
+    return () => {
+      releaseProjectOverlayStore(projectId)
+    }
+  }, [projectId])
+
+  useLayoutEffect(() => {
+    registerDockChatSlot(projectId, dockSlotRef.current)
+    return () => registerDockChatSlot(projectId, null)
+  }, [projectId])
+
+  const panelContent = (
+    <>
+      <div className="ws-chat-placement-bar">
+        <button
+          type="button"
+          className="ws-chat-placement-btn"
+          aria-label={placement === 'center' ? tr('Đưa chat về thanh bên') : tr('Mở chat ở vùng giữa')}
+          onClick={() => toggleChatPlacement(projectId)}
+        >
+          {placement === 'center' ? tr('Đưa về thanh bên') : tr('Mở ở vùng giữa')}
+        </button>
+      </div>
       <ErrorBoundary name={vi.chat.title} resetKey={projectId} className="chat">
-        <AgentPanel id={chatId} hidden={!chatOpen} lazy projectId={projectId} projectName={projectName}
-          activeFile={chatFile} onClose={onClose} onConnectOpenCode={onConnectOpenCode}
+        <AgentPanel
+          id={chatId}
+          hidden={!chatOpen}
+          lazy
+          projectId={projectId}
+          projectName={projectName}
+          activeFile={chatFile}
+          onClose={onClose}
+          onConnectOpenCode={onConnectOpenCode}
           getEditorContext={() => activeFile ? editorContexts.current.get(activeFile)?.() ?? null : null}
-          graphContext={graphContext} beforePrompt={beforePrompt} onInspect={onInspect}
-          onCloseInspect={onCloseInspect} ask={ask} onOpenCode={onOpenCode}
-          onHighlight={onHighlight} onOpenSettings={onOpenSettings}
-          dock={chatDock} onToggleDock={onToggleDock} onDiagramPinned={onDiagramPinned} />
+          graphContext={graphContext}
+          beforePrompt={beforePrompt}
+          onInspect={onInspect}
+          onCloseInspect={onCloseInspect}
+          onPreview={(req) => { openPreviewOverlay(projectId, req) }}
+          ask={ask}
+          onOpenCode={onOpenCode}
+          onHighlight={onHighlight}
+          onOpenSettings={onOpenSettings}
+          dock={chatDock}
+          onToggleDock={onToggleDock}
+          onDiagramPinned={onDiagramPinned}
+          onOpenStudyInvestigation={onOpenStudyInvestigation}
+        />
       </ErrorBoundary>
+    </>
+  )
+
+  return (
+    <ChatDock side={chatDock} hidden={!chatOpen || placement === 'center'}>
+      <div ref={dockSlotRef} className="ws-dock-slot">
+        {stableContainer ? createPortal(panelContent, stableContainer) : panelContent}
+      </div>
     </ChatDock>
   )
 }

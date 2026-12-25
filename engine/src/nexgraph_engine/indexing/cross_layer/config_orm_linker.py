@@ -10,6 +10,7 @@ import json
 import re
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
@@ -37,16 +38,27 @@ _CONFIG_READ_PATTERNS = (
 
 # Tham chiếu bảng SQL / Prisma / SQLAlchemy / TypeORM trong lớp Entity/Repository
 _ORM_ENTITY_PATTERNS = (
-    re.compile(r"""@Entity\s*\(\s*(?:['"]([A-Za-z_][A-Za-z0-9_]*)['"]|\{\s*name\s*:\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"])"""),
-    re.compile(r"""__tablename__\s*=\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]"""),
-    re.compile(r"""\bTable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]"""),
-    re.compile(r"""\[Table\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)\]"""),
+    re.compile(r"""@Entity\s*\(\s*\{\s*[^}]*?\bname\s*:\s*['"]([A-Za-z_][A-Za-z0-9_.]*)['"][^}]*?\bschema\s*:\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]"""),
+    re.compile(r"""@Entity\s*\(\s*\{\s*[^}]*?\bschema\s*:\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"][^}]*?\bname\s*:\s*['"]([A-Za-z_][A-Za-z0-9_.]*)['"]"""),
+    re.compile(r"""@Entity\s*\(\s*(?:['"]([A-Za-z_][A-Za-z0-9_.]*)['"]|\{\s*name\s*:\s*['"]([A-Za-z_][A-Za-z0-9_.]*)['"])"""),
+    re.compile(r"""__tablename__\s*=\s*['"]([A-Za-z_][A-Za-z0-9_.]*)['"]"""),
+    re.compile(r"""\bTable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_.]*)['"](?:\s*,\s*[^)]*?\bschema\s*=\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"])?"""),
+    re.compile(r"""\[Table\s*\(\s*"([A-Za-z_][A-Za-z0-9_.]*)"(?:\s*,\s*Schema\s*=\s*"([A-Za-z_][A-Za-z0-9_]*)")?\s*\)\]"""),
+)
+_ORM_SQL_QUERY_RE = re.compile(
+    r"""\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:[`"\[]?(?P<schema>[A-Za-z_][A-Za-z0-9_]*)[`"\]]?\s*\.\s*)?[`"\[]?(?P<table>[A-Za-z_][A-Za-z0-9_]{1,64})[`"\]]?\b""",
+    re.IGNORECASE,
 )
 _ORM_QUERY_PATTERNS = (
-    re.compile(r"""\b(?:FROM|INTO|UPDATE|JOIN)\s+[`"\[]?([A-Za-z_][A-Za-z0-9_]{1,64})[`"\]]?\b""", re.IGNORECASE),
     re.compile(r"""\bprisma\.([A-Za-z_][A-Za-z0-9_]*)\.(?:findMany|findUnique|findFirst|create|update|delete|upsert|count)\b"""),
     re.compile(r"""@InjectRepository\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"""),
 )
+_DYNAMIC_SQL_LINE_RE = re.compile(
+    r"""`[^`]*\$\{|['"][^'"]*\b(?:FROM|INTO|UPDATE|JOIN)\b[^'"]*['"]\s*\+|\bf['"][^'"]*\{""",
+    re.IGNORECASE,
+)
+_PY_TABLE_ARGS_SCHEMA_RE = re.compile(r"""__table_args__\s*=\s*\{[^}]*['"]schema['"]\s*:\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
+_ORM_SCHEMA_OPTION_RE = re.compile(r"""\bschema\s*[:=]\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
 _SQL_KEYWORDS = frozenset({"select", "where", "values", "set", "table", "index", "null", "true", "false", "dual"})
 
 
@@ -272,42 +284,100 @@ def _comment_line(line: str, in_block: bool) -> tuple[bool, bool]:
     return stripped.startswith(_LINE_COMMENT_PREFIXES), False
 
 
-def _table_lookup(store: GraphStore) -> dict[str, str]:
-    """Ánh xạ `{ten_bang_thuong: id_nut}` (hỗ trợ cả dạng số ít/số nhiều đơn giản `user` ↔ `users`)."""
-    out: dict[str, str] = {}
+@dataclass(frozen=True)
+class _TableLookup:
+    """Ánh xạ bảng giữ ranh giới schema: không gộp bảng trùng tên ở hai schema khác nhau."""
+
+    by_full: dict[str, str]
+    by_bare: dict[str, set[str]]
+
+    def resolve(self, raw_table: str, schema: str | None = None) -> str | None:
+        cleaned = raw_table.strip().lower()
+        if not cleaned:
+            return None
+        if "." in cleaned and schema is None:
+            schema, cleaned = cleaned.split(".", 1)
+        variants = [cleaned]
+        if cleaned.endswith("s") and len(cleaned) > 2:
+            variants.append(cleaned[:-1])
+        else:
+            variants.append(cleaned + "s")
+        if schema:
+            sc = schema.strip().lower()
+            for var in variants:
+                hit = self.by_full.get(f"{sc}.{var}")
+                if hit:
+                    return hit
+            return None
+        candidates: set[str] = set()
+        for var in variants:
+            candidates.update(self.by_bare.get(var, ()))
+        return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def _table_lookup(store: GraphStore) -> _TableLookup:
+    """Ánh xạ `{schema.bang: id_nut}` và `{ten_bang: {id_nut...}}`, giữ ranh giới schema."""
+    by_full: dict[str, str] = {}
+    by_bare: dict[str, set[str]] = {}
     for r in store.conn.execute("SELECT id_nut, nhan, ten_day_du FROM nut WHERE loai_nut = 'table'"):
         nid = str(r[0])
-        for raw in (str(r[1]), str(r[2]).rsplit(".", 1)[-1]):
+        full_raw = str(r[2]).strip().lower()
+        if "." in full_raw:
+            sc, tbl = full_raw.rsplit(".", 1)
+            by_full.setdefault(f"{sc}.{tbl}", nid)
+            if tbl.endswith("s") and len(tbl) > 2:
+                by_full.setdefault(f"{sc}.{tbl[:-1]}", nid)
+            else:
+                by_full.setdefault(f"{sc}.{tbl}s", nid)
+        for raw in (str(r[1]), full_raw.rsplit(".", 1)[-1]):
             low = raw.strip().lower()
             if not low:
                 continue
-            out.setdefault(low, nid)
+            by_bare.setdefault(low, set()).add(nid)
             if low.endswith("s") and len(low) > 2:
-                out.setdefault(low[:-1], nid)
+                by_bare.setdefault(low[:-1], set()).add(nid)
             else:
-                out.setdefault(low + "s", nid)
-    return out
+                by_bare.setdefault(low + "s", set()).add(nid)
+    return _TableLookup(by_full=by_full, by_bare=by_bare)
+
+
+def _extract_entity_match(pat_idx: int, m: re.Match[str], line: str, file_schema: str | None) -> tuple[str, str | None]:
+    if pat_idx == 1:  # schema trước, name sau
+        return m.group(2), m.group(1)
+    tname = m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else "") or ""
+    schema: str | None = None
+    if pat_idx in (0, 4, 5) and m.lastindex and m.lastindex >= 2:
+        schema = m.group(2)
+    if schema is None:
+        m_sc = _ORM_SCHEMA_OPTION_RE.search(line)
+        if m_sc:
+            schema = m_sc.group(1)
+        elif pat_idx == 3:
+            schema = file_schema
+    return tname, schema
 
 
 def _link_orm_tables(store: GraphStore, root: Path, code_files: list[str]) -> int:
     tables = _table_lookup(store)
-    if not tables:
+    if not tables.by_bare:
         return 0
     edges: list[Edge] = []
     for rel in code_files:
         text = _read_text(root / rel)
         if not text:
             continue
+        m_py_schema = _PY_TABLE_ARGS_SCHEMA_RE.search(text)
+        file_schema = m_py_schema.group(1) if m_py_schema else None
         in_block = False
         for lineno, line in enumerate(text.splitlines(), start=1):
             # Bỏ dòng chú thích: văn xuôi như `// update order status` khớp nhầm mẫu SQL `UPDATE <bảng>`.
             skip, in_block = _comment_line(line, in_block)
             if skip:
                 continue
-            for pat in _ORM_ENTITY_PATTERNS:
+            for pat_idx, pat in enumerate(_ORM_ENTITY_PATTERNS):
                 for m in pat.finditer(line):
-                    tname = (m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else "") or "").lower()
-                    target_id = tables.get(tname)
+                    tname, schema = _extract_entity_match(pat_idx, m, line, file_schema)
+                    target_id = tables.resolve(tname, schema=schema)
                     if not target_id:
                         continue
                     src_id, ev_line = _node_for_line(store, rel, lineno, prefer_class=True)
@@ -324,12 +394,34 @@ def _link_orm_tables(store: GraphStore, root: Path, code_files: list[str]) -> in
                                 line=ev_line,
                             )
                         )
+            if not _DYNAMIC_SQL_LINE_RE.search(line):
+                for m in _ORM_SQL_QUERY_RE.finditer(line):
+                    tname = m.group("table")
+                    if tname.lower() in _SQL_KEYWORDS:
+                        continue
+                    target_id = tables.resolve(tname, schema=m.group("schema"))
+                    if not target_id:
+                        continue
+                    src_id, ev_line = _node_for_line(store, rel, lineno)
+                    if src_id and src_id != target_id:
+                        edges.append(
+                            Edge(
+                                source=src_id,
+                                target=target_id,
+                                type=EdgeType.REFERENCES,
+                                subtype="orm.query_table",
+                                confidence=Confidence.INFERRED,
+                                confidence_score=0.85,
+                                origin=Origin.RESOLVER,
+                                line=ev_line,
+                            )
+                        )
             for pat in _ORM_QUERY_PATTERNS:
                 for m in pat.finditer(line):
-                    tname = m.group(1).lower()
-                    if tname in _SQL_KEYWORDS:
+                    tname = m.group(1)
+                    if tname.lower() in _SQL_KEYWORDS:
                         continue
-                    target_id = tables.get(tname)
+                    target_id = tables.resolve(tname)
                     if not target_id:
                         continue
                     src_id, ev_line = _node_for_line(store, rel, lineno)

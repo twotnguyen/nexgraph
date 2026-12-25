@@ -2,7 +2,7 @@
 -- Lược đồ theo docs/srs/csdl/2026-10-24-nexgraph-csdl-chuan-hoa.md. Số RBn là mã ràng buộc toàn vẹn ở tài liệu đó.
 -- Mỗi kết nối phải chạy: PRAGMA foreign_keys = ON;  (SQLite tắt mặc định, không lưu trong tệp)
 
-PRAGMA user_version = 11;
+PRAGMA user_version = 14;
 
 -- 1. DU_AN ---------------------------------------------------------------
 CREATE TABLE du_an (
@@ -38,6 +38,9 @@ CREATE TABLE lan_lap_chi_muc (
     gom_media     INTEGER NOT NULL DEFAULT 0 CHECK (gom_media IN (0, 1)),                -- tuỳ chọn index gồm audio/video (F10 6a)
     gom_cau_hinh  INTEGER NOT NULL DEFAULT 0 CHECK (gom_cau_hinh IN (0, 1)),             -- tuỳ chọn index gồm tệp cấu hình (W2)
     gom_anh       INTEGER NOT NULL DEFAULT 0 CHECK (gom_anh IN (0, 1)),                  -- tuỳ chọn index gồm ảnh cục bộ (E10)
+    resolution_inputs_digest TEXT CHECK (resolution_inputs_digest IS NULL
+                                         OR (length(resolution_inputs_digest) = 64
+                                             AND resolution_inputs_digest NOT GLOB '*[^0-9a-f]*')), -- v12 (A04)
     CHECK (so_tep_xu_ly <= so_tep_tong),                                                -- RB9
     CHECK (ket_thuc_luc IS NULL OR ket_thuc_luc >= bat_dau_luc),                        -- RB9
     CHECK ((trang_thai IN ('hoan_tat', 'loi', 'huy')) = (ket_thuc_luc IS NOT NULL)),    -- RB9
@@ -304,6 +307,7 @@ CREATE TABLE ky_uc (
     expired_at        INTEGER,
     superseded_by     INTEGER REFERENCES ky_uc (id) ON DELETE SET NULL,
     trang_thai        TEXT    NOT NULL DEFAULT 'hieu_luc' CHECK (trang_thai IN ('hieu_luc', 'can_ra_lai', 'het_hieu_luc')),
+    valid_at          INTEGER,
     CHECK ((loai = 'danh_gia') = (ket_qua IS NOT NULL))
 );
 CREATE INDEX idx_ky_uc_loai ON ky_uc (loai, tao_luc);
@@ -401,6 +405,7 @@ CREATE TABLE sieu_canh_thanh_vien (
     ma_sieu_canh INTEGER NOT NULL REFERENCES sieu_canh (ma_sieu_canh) ON DELETE CASCADE,
     ma_nut       INTEGER NOT NULL REFERENCES nut (ma_nut) ON DELETE CASCADE,
     thu_tu       INTEGER NOT NULL DEFAULT 0 CHECK (thu_tu >= 0),
+    vai_tro      TEXT    CHECK (vai_tro IS NULL OR length(vai_tro) <= 64),
     PRIMARY KEY (ma_sieu_canh, ma_nut)
 );
 CREATE INDEX idx_sctv_nut ON sieu_canh_thanh_vien (ma_nut);
@@ -421,3 +426,58 @@ CREATE TABLE anh_chup_kien_truc (
     kien_truc_json TEXT    NOT NULL CHECK (json_valid(kien_truc_json))
 );
 CREATE INDEX idx_anh_chup_sha ON anh_chup_kien_truc (commit_sha, tao_luc DESC);
+
+-- v13 (G029 F04/F05, G022 B11, G030 H07): lưu vết chạy tách theo run_id + quan sát chi tiết.
+-- 23. VET_CHAY_LAN -------------------------------------------------------
+CREATE TABLE vet_chay_lan (
+    ma_lan_chay        INTEGER PRIMARY KEY,
+    run_id             TEXT    NOT NULL UNIQUE CHECK (length(trim(run_id)) BETWEEN 1 AND 128),
+    dinh_dang          TEXT    NOT NULL CHECK (dinh_dang IN
+                           ('nexgraph_json', 'coverage_py', 'istanbul', 'v8', 'cpu_profile', 'pprof', 'har', 'otlp', 'playwright_trace')),
+    loai_tin_hieu      TEXT    NOT NULL CHECK (loai_tin_hieu IN
+                           ('call_count', 'line_coverage', 'cpu_sample', 'http_request', 'span')),
+    source_fingerprint TEXT    NOT NULL CHECK (length(source_fingerprint) = 64
+                                               AND source_fingerprint NOT GLOB '*[^0-9a-f]*'),
+    commit_sha         TEXT    CHECK (commit_sha IS NULL OR length(commit_sha) BETWEEN 40 AND 64),
+    nap_luc            INTEGER NOT NULL CHECK (nap_luc >= 0)
+);
+
+-- 24. VET_CHAY_QUAN_SAT --------------------------------------------------
+CREATE TABLE vet_chay_quan_sat (
+    ma_quan_sat   INTEGER PRIMARY KEY,
+    ma_lan_chay   INTEGER NOT NULL REFERENCES vet_chay_lan (ma_lan_chay) ON DELETE CASCADE,
+    ma_nut_nguon  INTEGER REFERENCES nut (ma_nut) ON DELETE CASCADE,
+    ma_nut_dich   INTEGER REFERENCES nut (ma_nut) ON DELETE CASCADE,
+    ma_tep        INTEGER REFERENCES tep (ma_tep) ON DELETE CASCADE,
+    dong          INTEGER CHECK (dong IS NULL OR dong >= 1),
+    cot           INTEGER CHECK (cot IS NULL OR cot >= 0),
+    loai_tin_hieu TEXT    NOT NULL CHECK (loai_tin_hieu IN
+                      ('call_count', 'line_coverage', 'cpu_sample', 'http_request', 'span')),
+    don_vi        TEXT    NOT NULL CHECK (length(trim(don_vi)) BETWEEN 1 AND 32),
+    so_luong      REAL    NOT NULL CHECK (so_luong >= 0),
+    CHECK (cot IS NULL OR dong IS NOT NULL),
+    CHECK (ma_tep IS NOT NULL OR ma_nut_nguon IS NOT NULL)
+);
+CREATE INDEX idx_vcqs_lan_chay ON vet_chay_quan_sat (ma_lan_chay);
+CREATE INDEX idx_vcqs_nguon ON vet_chay_quan_sat (ma_nut_nguon);
+CREATE INDEX idx_vcqs_dich ON vet_chay_quan_sat (ma_nut_dich);
+CREATE INDEX idx_vcqs_tep ON vet_chay_quan_sat (ma_tep, dong);
+
+-- v14 (G043 E11): quan sát HTTP runtime (HAR / Playwright trace) tách riêng khỏi nút tĩnh.
+-- 25. VET_CHAY_HTTP_QUAN_SAT ---------------------------------------------
+CREATE TABLE vet_chay_http_quan_sat (
+    ma_http_qs    INTEGER PRIMARY KEY,
+    ma_lan_chay   INTEGER NOT NULL REFERENCES vet_chay_lan (ma_lan_chay) ON DELETE CASCADE,
+    method        TEXT    NOT NULL CHECK (method IN ('GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS','ALL')),
+    path_pattern  TEXT    NOT NULL CHECK (length(trim(path_pattern)) BETWEEN 1 AND 512
+                                          AND instr(path_pattern, '?') = 0
+                                          AND instr(path_pattern, '#') = 0
+                                          AND substr(path_pattern, 1, 1) = '/'),
+    status_code   INTEGER CHECK (status_code IS NULL OR status_code BETWEEN 100 AND 599),
+    so_luong      INTEGER NOT NULL CHECK (so_luong >= 1),
+    ma_nut_route  INTEGER REFERENCES nut (ma_nut) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX uq_vchttp_entry
+    ON vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, ifnull(status_code, -1));
+CREATE INDEX idx_vchttp_lan ON vet_chay_http_quan_sat (ma_lan_chay);
+CREATE INDEX idx_vchttp_route ON vet_chay_http_quan_sat (ma_nut_route);

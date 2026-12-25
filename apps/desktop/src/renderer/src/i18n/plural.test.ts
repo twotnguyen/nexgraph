@@ -99,6 +99,8 @@ describe('số nhiều tiếng Anh', () => {
     expect(tr('tắt {count} tool', { count: 1 })).toBe('1 tool disabled')
     expect(tr('{days} ngày trước', { days: 1 })).toBe('1 day ago')
     expect(tr('{errors} lỗi, {warnings} cảnh báo', { errors: 1, warnings: 2 })).toBe('1 error, 2 warnings')
+    expect(tr('{total} lượt gọi ({done} xong, {interrupted} gián đoạn)', { total: 1, done: 1, interrupted: 0 })).toBe('1 call (1 done, 0 interrupted)')
+    expect(tr('{total} lượt gọi ({done} xong, {interrupted} gián đoạn)', { total: 2, done: 1, interrupted: 1 })).toBe('2 calls (1 done, 1 interrupted)')
     setLocale('vi')
     expect(vi.flows.meta(2, 1)).toBe('2 bước · 1 tệp')
     expect(vi.overview.stats(1, 1, 1)).toBe('1 tệp · 1 node · 1 cạnh')

@@ -40,8 +40,16 @@ def test_search_and_architecture_flow(api, copy_fixture):
     # lập chỉ mục lại cho cùng kết quả
     stats = api.get(f"/v1/projects/{pid}/stats").json()
     assert api.index(pid)["state"] == "done"
-    # indexed_at tính theo giây: hai lần lập chỉ mục vắt qua một giây thì khác nhau
-    assert {**api.get(f"/v1/projects/{pid}/stats").json(), "indexed_at": None} == {**stats, "indexed_at": None}
+    again = api.get(f"/v1/projects/{pid}/stats").json()
+    assert set(stats["last_run_phases"]) == {"structure", "resolve", "semantic"}
+    assert set(again["last_run_phases"]) == {"structure", "resolve", "semantic"}
+    assert again["last_run_phases"]["structure"]["job_id"] != stats["last_run_phases"]["structure"]["job_id"]
+    # indexed_at tính theo giây và last_run_phases (job_id/queued_at) khác nhau giữa 2 lần lập chỉ mục
+    assert {**again, "indexed_at": None, "last_run_phases": None} == {
+        **stats,
+        "indexed_at": None,
+        "last_run_phases": None,
+    }
     assert api.get(f"/v1/projects/{pid}/architecture").json() == root_view
 
 

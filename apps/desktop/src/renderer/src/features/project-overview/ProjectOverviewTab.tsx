@@ -1,13 +1,31 @@
 import type {
+  FeatureGroup,
+  FeatureGroupCrossRef,
+  FeatureGroupDbEdge,
+  FeatureGroupEntryRef,
+  FeatureGroupFlowRef,
   OverviewArchPatternSummary,
   OverviewCentralFile,
   OverviewEntryPoint,
   OverviewLanguageStat,
   OverviewPreviewCard,
+  OverviewReadingOrder,
+  OverviewReadingOrderItem,
   ProjectKind,
-  ProjectOverviewData
+  ProjectOverviewData,
+  ReadingOrderGoal,
+  UngroupedOverview,
+  UngroupedOverviewEdge,
+  UngroupedOverviewFile
 } from '@nexgraph/contracts/overview-api'
-import type { ArchPattern } from '@nexgraph/contracts/graph-types'
+import type {
+  ArchPattern,
+  GraphFreshness,
+  GraphStats,
+  TopoOrderDirection,
+  TopoOrderItem,
+  TopoOrderResult
+} from '@nexgraph/contracts/graph-types'
 import type {
   CreatePinnedReportInput,
   CrossLinkEntity,
@@ -18,7 +36,7 @@ import type {
   ViewMetricItem,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
@@ -27,7 +45,200 @@ import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon, type IconName } from '../../shared/ui/icons'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import { ConfidenceBadge, ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
+import {
+  COVERAGE_GROUPS,
+  coveragePercentLabel,
+  emitGraphRefreshed,
+  filterParseErrorsByGroup,
+  GRAPH_REFRESHED_EVENT,
+  normalizeParseErrors,
+  parseErrorKindLabel,
+  skippedRefreshMessage,
+  type CoverageGroupKey
+} from '../changes/coverageHelpers'
+import { FreshnessStatus } from '../changes/FreshnessStatus'
 import './project-overview.css'
+
+type OverviewGoal = ReadingOrderGoal
+
+type OverviewDataWithCompat = ProjectOverviewData & {
+  ungroupedOverview?: UngroupedOverview | null
+  start_here?: (NonNullable<ProjectOverviewData['start_here']> & {
+    ungroupedOverview?: UngroupedOverview | null
+  })
+}
+
+const OVERVIEW_GOALS: readonly { id: OverviewGoal; label: string; rationale: string }[] = [
+  {
+    id: 'learn',
+    label: 'Học',
+    rationale: 'Ưu tiên điểm khởi động, tài liệu tổng quan và các điểm vào chính để nắm luồng kiến trúc.'
+  },
+  {
+    id: 'debug',
+    label: 'Tìm lỗi',
+    rationale: 'Ưu tiên điểm chạm có lỗi phân tích, tệp vừa thay đổi và các route/nhánh xử lý dễ phát sinh sự cố.'
+  },
+  {
+    id: 'modify',
+    label: 'Sửa mã',
+    rationale: 'Ưu tiên thành phần có nhiều nơi gọi, nền tảng phụ thuộc và vùng đã có kiểm thử bao phủ trước khi sửa.'
+  }
+]
+
+function normalizeFeatureGroups(data: OverviewDataWithCompat): FeatureGroup[] {
+  const raw = data.feature_groups ?? data.start_here?.feature_groups
+  return Array.isArray(raw) ? raw : []
+}
+
+function resolveExplicitUngrouped(data: OverviewDataWithCompat): UngroupedOverview | null {
+  return (
+    data.ungrouped_overview ??
+    data.ungroupedOverview ??
+    data.start_here?.ungrouped_overview ??
+    data.start_here?.ungroupedOverview ??
+    null
+  )
+}
+
+function hasExplicitFeatureGroupsArray(data: OverviewDataWithCompat): boolean {
+  return Array.isArray(data.feature_groups) || Array.isArray(data.start_here?.feature_groups)
+}
+
+function collectGroupCanonicalIds(group: FeatureGroup): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (id?: string | null) => {
+    const trimmed = typeof id === 'string' ? id.trim() : ''
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  push(group.entry?.node_id ?? group.entry?.id)
+  for (const ep of group.entry_points ?? []) push(ep.node_id ?? ep.id)
+  for (const r of group.routes ?? []) push(r.node_id ?? r.id)
+  for (const s of group.screens ?? []) push(s.node_id ?? s.id)
+  for (const n of group.nodes ?? []) push(n.node_id ?? n.id)
+  for (const id of group.node_ids ?? []) push(id)
+  for (const id of group.shared_node_ids ?? []) push(id)
+  return out
+}
+
+function edgeTypesSummary(edge: UngroupedOverviewEdge): string {
+  if (Array.isArray(edge.types) && edge.types.length > 0) return edge.types.join(', ')
+  if (edge.types && typeof edge.types === 'object' && !Array.isArray(edge.types)) {
+    const keys = Object.keys(edge.types)
+    if (keys.length > 0) return keys.join(', ')
+  }
+  return edge.relation ?? edge.type ?? tr('liên kết')
+}
+
+function readingOrderFromData(
+  data: OverviewDataWithCompat,
+  goal: OverviewGoal
+): { rationale: string | null; items: OverviewReadingOrderItem[] } | null {
+  const map = data.reading_orders ?? data.start_here?.reading_orders
+  const raw = map?.[goal]
+  if (!raw) return null
+  if (Array.isArray(raw)) {
+    return { rationale: null, items: raw }
+  }
+  const orderObj = raw as OverviewReadingOrder
+  return { rationale: orderObj.rationale ?? null, items: Array.isArray(orderObj.items) ? orderObj.items : [] }
+}
+
+function rankEntriesByGoal(
+  entries: readonly OverviewEntryPoint[],
+  goal: OverviewGoal,
+  centralFiles: readonly OverviewCentralFile[],
+  parseErrorFiles: ReadonlySet<string>,
+  changedFiles: ReadonlySet<string>,
+  hasTests: boolean
+): OverviewReadingOrderItem[] {
+  const degreeByFile = new Map<string, number>()
+  for (const cf of centralFiles) {
+    degreeByFile.set(cf.file, Math.max(degreeByFile.get(cf.file) ?? 0, cf.degree))
+  }
+
+  const scored = entries.map((ep, idx) => {
+    const id = ep.node_id ?? ep.id ?? `${ep.label}:${idx}`
+    const file = ep.file ?? ''
+    let priority = 50
+    let rationale = ''
+
+    if (goal === 'learn') {
+      if (ep.kind === 'main' || ep.kind === 'root') priority = 0
+      else if (ep.kind === 'route' || ep.kind === 'screen') priority = 10
+      else if (ep.kind === 'public_api') priority = 15
+      else priority = 25
+      rationale = ep.detail
+        ? `${ep.kind} · ${ep.detail}`
+        : tr('Điểm bắt đầu đọc ({kind})', { kind: ep.kind })
+    } else if (goal === 'debug') {
+      const hasParseErr = file ? parseErrorFiles.has(file) : false
+      const isChanged = file ? changedFiles.has(file) : false
+      if (hasParseErr) {
+        priority = 0
+        rationale = tr('Có cảnh báo phân tích cú pháp tại tệp nguồn')
+      } else if (isChanged) {
+        priority = 5
+        rationale = tr('Tệp có thay đổi chưa đồng bộ mới nhất')
+      } else if (ep.kind === 'route' || ep.kind === 'event') {
+        priority = 15
+        rationale = tr('Điểm vào xử lý yêu cầu / sự kiện dễ chạm lỗi')
+      } else {
+        priority = 30
+        rationale = tr('Kiểm tra nhánh gọi từ {kind}', { kind: ep.kind })
+      }
+    } else {
+      const degree = file ? (degreeByFile.get(file) ?? 0) : 0
+      if (degree > 0) {
+        priority = Math.max(0, 20 - Math.min(degree, 20))
+        rationale = tr('Tệp trung tâm ({n} liên kết){test}', {
+          n: degree,
+          test: hasTests ? tr(' · có bộ test đối chiếu') : ''
+        })
+      } else if (hasTests) {
+        priority = 22
+        rationale = tr('Kiểm tra phạm vi ảnh hưởng và test trước khi sửa')
+      } else {
+        priority = 35
+        rationale = tr('Đọc callers liên quan trước khi thay đổi')
+      }
+    }
+
+    return {
+      ep,
+      idx,
+      id,
+      file,
+      priority,
+      rationale
+    }
+  })
+
+  if (goal !== 'learn') {
+    scored.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority
+      if (a.idx !== b.idx) return a.idx - b.idx
+      const fileCmp = a.file.localeCompare(b.file)
+      if (fileCmp !== 0) return fileCmp
+      return a.id.localeCompare(b.id)
+    })
+  }
+
+  return scored.map((s) => ({
+    id: s.ep.id,
+    node_id: s.ep.node_id ?? s.ep.id,
+    label: s.ep.label,
+    kind: s.ep.kind,
+    file: s.ep.file,
+    line: s.ep.line,
+    revision: s.ep.revision ?? null,
+    detail: s.ep.detail ?? null,
+    rationale: s.rationale
+  }))
+}
 
 interface OverviewBridge {
   overview?: {
@@ -51,6 +262,8 @@ export interface ProjectOverviewTabProps {
   revision?: number
   /** Dữ liệu truyền trực tiếp (ưu tiên dùng trong unit test hoặc preloaded state). */
   data?: ProjectOverviewData | null
+  /** Thống kê độ phủ & độ mới truyền trực tiếp (tuỳ chọn; mặc định gọi `graph.stats`). */
+  stats?: GraphStats | null
   /** Bộ nạp tuỳ chọn; mặc định gọi `window.nexgraph.overview.get(projectId)`. */
   loadOverview?: (projectId: string) => Promise<ProjectOverviewData>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
@@ -329,6 +542,7 @@ export function ProjectOverviewTab({
   projectName,
   revision = 0,
   data: injectedData,
+  stats: injectedStats,
   loadOverview,
   onOpenCode,
   onOpenTab,
@@ -340,13 +554,144 @@ export function ProjectOverviewTab({
   onCrossLink,
   onReindex
 }: ProjectOverviewTabProps) {
+  const instanceId = useId()
   const [fetched, setFetched] = useState<ProjectOverviewData | null>(injectedData ?? null)
+  const [fetchedStats, setFetchedStats] = useState<GraphStats | null>(injectedStats ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
+  const [statsError, setStatsError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [statusNotice, setStatusNotice] = useState<Message | null>(null)
+  const [selectedCoverageGroup, setSelectedCoverageGroup] = useState<CoverageGroupKey | null>(null)
+  const [refreshingGraph, setRefreshingGraph] = useState(false)
+  const [refreshError, setRefreshError] = useState<Message | null>(null)
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null)
+  const [readingGoal, setReadingGoal] = useState<OverviewGoal>('learn')
+  const [topoFallback, setTopoFallback] = useState<{ goal: OverviewGoal; items: TopoOrderItem[] } | null>(null)
+  const [topoError, setTopoError] = useState<Message | null>(null)
+  const statsReqRef = useRef(0)
+  const refreshReqRef = useRef(0)
+  const topoReqRef = useRef(0)
+
+  const loadStats = useCallback(() => {
+    if (injectedStats !== undefined) return
+    const statsFn = typeof window !== 'undefined' ? window.nexgraph?.graph?.stats : undefined
+    if (!statsFn) return
+    const req = ++statsReqRef.current
+    void statsFn(projectId)
+      .then((res) => {
+        if (req !== statsReqRef.current) return
+        setFetchedStats(res)
+        setStatsError(null)
+      })
+      .catch((err: unknown) => {
+        if (req !== statsReqRef.current) return
+        setStatsError(errorMsg(err))
+      })
+  }, [projectId, injectedStats])
+
+  useEffect(() => {
+    void projectId
+    void revision
+    void reloadSeq
+    if (injectedStats !== undefined) {
+      setFetchedStats(injectedStats)
+      setStatsError(null)
+      return
+    }
+    loadStats()
+  }, [projectId, revision, reloadSeq, injectedStats, loadStats])
+
+  useEffect(() => {
+    void projectId
+    setStatsError(null)
+    setRefreshingGraph(false)
+    setRefreshError(null)
+    setSelectedCoverageGroup(null)
+    setSelectedFeatureId(null)
+    setReadingGoal('learn')
+    setTopoFallback(null)
+    setTopoError(null)
+    if (injectedStats === undefined) setFetchedStats(null)
+    return () => {
+      statsReqRef.current++
+      refreshReqRef.current++
+      topoReqRef.current++
+    }
+  }, [projectId, injectedStats])
+
+  useEffect(() => {
+    if (injectedStats !== undefined) return
+    const onRefreshed = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; source?: string }>).detail
+      if (!detail || detail.projectId !== projectId || detail.source === instanceId) return
+      loadStats()
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener(GRAPH_REFRESHED_EVENT, onRefreshed)
+    }
+    const onEvent = typeof window !== 'undefined' ? window.nexgraph?.index?.onEvent : undefined
+    const offEvent = onEvent?.((event) => {
+      if (event.project_id !== projectId) return
+      if (event.type === 'job_progress') {
+        if (event.state === 'queued' || event.state === 'structure' || event.state === 'resolve' || event.state === 'running' || event.state === 'waiting_llm') {
+          setRefreshingGraph(true)
+          setRefreshError(null)
+        } else if (event.state === 'cancelled') {
+          refreshReqRef.current++
+          setRefreshingGraph(false)
+        } else if (event.state === 'error') {
+          refreshReqRef.current++
+          setRefreshingGraph(false)
+          setRefreshError(event.message ? errorMsg(event.message) : msg('Lập chỉ mục thất bại'))
+        } else if (event.state === 'done') {
+          refreshReqRef.current++
+          setRefreshingGraph(false)
+          setRefreshError(null)
+          loadStats()
+        }
+      } else if (event.type === 'graph_updated') {
+        refreshReqRef.current++
+        setRefreshingGraph(false)
+        setRefreshError(null)
+        loadStats()
+      }
+    })
+    return () => {
+      offEvent?.()
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(GRAPH_REFRESHED_EVENT, onRefreshed)
+      }
+    }
+  }, [projectId, injectedStats, loadStats, instanceId])
+
+  const handleRefreshGraph = useCallback(async () => {
+    const refreshFn = typeof window !== 'undefined' ? window.nexgraph?.index?.refresh : undefined
+    if (!refreshFn) {
+      onReindex?.()
+      return
+    }
+    const req = ++refreshReqRef.current
+    setRefreshingGraph(true)
+    setRefreshError(null)
+    try {
+      const res = await refreshFn(projectId)
+      if (req !== refreshReqRef.current) return
+      if (res?.status === 'ok') {
+        loadStats()
+        emitGraphRefreshed(projectId, instanceId)
+      } else if (res?.status === 'skipped') {
+        setRefreshError(skippedRefreshMessage(res.reason))
+      }
+    } catch (err: unknown) {
+      if (req !== refreshReqRef.current) return
+      setRefreshError(errorMsg(err))
+    } finally {
+      if (req === refreshReqRef.current) setRefreshingGraph(false)
+    }
+  }, [projectId, loadStats, onReindex, instanceId])
 
   useEffect(() => {
     void revision
@@ -383,7 +728,44 @@ export function ProjectOverviewTab({
   }, [projectId, revision, reloadSeq, injectedData, loadOverview])
 
   const data = injectedData !== undefined ? injectedData : fetched
+  const extData = data as OverviewDataWithCompat | null
   const norm = useMemo(() => (data ? normalizeOverview(data) : null), [data])
+  const featureGroups = useMemo(() => (extData ? normalizeFeatureGroups(extData) : []), [extData])
+  const explicitUngrouped = useMemo(() => (extData ? resolveExplicitUngrouped(extData) : null), [extData])
+  const explicitFeatureArray = useMemo(() => (extData ? hasExplicitFeatureGroupsArray(extData) : false), [extData])
+  const hasExplicitReadingOrder = useMemo(
+    () => (extData ? readingOrderFromData(extData, readingGoal) !== null : false),
+    [extData, readingGoal]
+  )
+
+  useEffect(() => {
+    void revision
+    if (!data || hasExplicitReadingOrder) {
+      setTopoFallback(null)
+      setTopoError(null)
+      return
+    }
+    const topoFn = typeof window !== 'undefined' ? window.nexgraph?.graph?.topoOrder : undefined
+    if (typeof topoFn !== 'function') {
+      setTopoFallback(null)
+      setTopoError(null)
+      return
+    }
+    const req = ++topoReqRef.current
+    const direction: TopoOrderDirection = readingGoal === 'modify' ? 'build' : 'execution'
+    setTopoError(null)
+    void topoFn(projectId, direction, 24, { goal: readingGoal })
+      .then((res: TopoOrderResult) => {
+        if (req !== topoReqRef.current) return
+        setTopoFallback({ goal: readingGoal, items: res?.items ?? [] })
+        setTopoError(null)
+      })
+      .catch((err: unknown) => {
+        if (req !== topoReqRef.current) return
+        setTopoFallback(null)
+        setTopoError(errorMsg(err))
+      })
+  }, [projectId, revision, readingGoal, data, hasExplicitReadingOrder])
 
   const summaryData: ViewSummaryData | undefined = useMemo(() => {
     if (!data || !norm) return undefined
@@ -517,6 +899,149 @@ export function ProjectOverviewTab({
     [onCrossLink, onOpenTab]
   )
 
+  const stats = injectedStats !== undefined ? injectedStats : fetchedStats
+  const freshness: GraphFreshness | null = useMemo(() => {
+    if (!stats) return null
+    if (
+      stats.indexed_at === undefined &&
+      stats.stale === undefined &&
+      stats.changed_files === undefined &&
+      !stats.resolution_config_changed
+    ) {
+      return null
+    }
+    return {
+      indexed_at: stats.indexed_at ?? null,
+      index_commit: stats.index_commit ?? null,
+      head_commit: stats.head_commit ?? null,
+      changed_files: stats.changed_files ?? null,
+      stale: Boolean(stats.stale),
+      pipeline_mismatch: stats.pipeline_mismatch,
+      resolution_config_changed: stats.resolution_config_changed,
+      stale_reasons: stats.stale_reasons,
+      changed_file_paths: stats.changed_file_paths
+    }
+  }, [stats])
+
+  const coverage = stats?.coverage ?? null
+  const parseErrors = useMemo(() => normalizeParseErrors(stats?.parse_errors), [stats?.parse_errors])
+  const unmappedFiles = stats?.unmapped_files ?? []
+  const coveragePctText = coverage ? coveragePercentLabel(coverage) : null
+  const selectedErrors = useMemo(
+    () => (selectedCoverageGroup ? filterParseErrorsByGroup(parseErrors, selectedCoverageGroup) : []),
+    [parseErrors, selectedCoverageGroup]
+  )
+  const selectedUnmapped = useMemo(() => {
+    if (selectedCoverageGroup !== 'unindexed') return []
+    const seen = new Set(selectedErrors.map((e) => e.file))
+    return unmappedFiles.filter((f) => !seen.has(f))
+  }, [selectedCoverageGroup, selectedErrors, unmappedFiles])
+
+  const activeFeature = useMemo(() => {
+    if (featureGroups.length === 0) return null
+    if (selectedFeatureId) {
+      const hit = featureGroups.find((g) => g.id === selectedFeatureId)
+      if (hit) return hit
+    }
+    return featureGroups[0]
+  }, [featureGroups, selectedFeatureId])
+
+  const sharedGroupsByFeature = useMemo(() => {
+    const idMap = new Map<string, string[]>()
+    for (const fg of featureGroups) {
+      idMap.set(fg.id, collectGroupCanonicalIds(fg))
+    }
+    const result = new Map<string, FeatureGroupCrossRef[]>()
+    for (const fg of featureGroups) {
+      if (fg.cross_references && fg.cross_references.length > 0) {
+        result.set(fg.id, fg.cross_references)
+        continue
+      }
+      const mine = new Set(idMap.get(fg.id) ?? [])
+      const refs: FeatureGroupCrossRef[] = []
+      for (const other of featureGroups) {
+        if (other.id === fg.id) continue
+        const shared = (idMap.get(other.id) ?? []).filter((nid) => mine.has(nid))
+        if (shared.length > 0) {
+          refs.push({ group_id: other.id, group_name: other.name, shared_node_ids: shared })
+        }
+      }
+      result.set(fg.id, refs)
+    }
+    return result
+  }, [featureGroups])
+
+  const ungroupedFallback: UngroupedOverview | null = useMemo(() => {
+    if (featureGroups.length > 0 || !data || !norm) return null
+    if (explicitUngrouped) return explicitUngrouped
+    if (explicitFeatureArray || (norm.entryPoints.length === 0 && norm.centralFiles.length === 0 && data.metrics.files > 0)) {
+      const files: UngroupedOverviewFile[] = norm.centralFiles.slice(0, 5).map((cf) => ({
+        file: cf.file,
+        language: cf.language ?? null,
+        loc: cf.loc ?? null,
+        symbols: cf.symbols ?? null,
+        degree: cf.degree
+      }))
+      return {
+        reason: tr('Chưa nhận diện được nhóm chức năng rõ ràng; hiển thị các tệp đã quét và cạnh liên tệp thực tế.'),
+        files,
+        edges: []
+      }
+    }
+    return null
+  }, [featureGroups.length, data, norm, explicitUngrouped, explicitFeatureArray])
+
+  const parseErrorFileSet = useMemo(() => new Set(parseErrors.map((e) => e.file)), [parseErrors])
+  const changedFileSet = useMemo(() => new Set(freshness?.changed_file_paths ?? []), [freshness])
+
+  const activeReadingOrder = useMemo(() => {
+    if (!data || !norm) return { rationale: '', items: [] as OverviewReadingOrderItem[], source: 'entries' as const }
+    const goalMeta = OVERVIEW_GOALS.find((g) => g.id === readingGoal) ?? OVERVIEW_GOALS[0]
+    const explicit = extData ? readingOrderFromData(extData, readingGoal) : null
+    if (explicit && explicit.items.length > 0) {
+      return {
+        rationale: explicit.rationale || tr(goalMeta.rationale),
+        items: explicit.items,
+        source: 'reading_orders' as const
+      }
+    }
+    if (topoFallback && topoFallback.goal === readingGoal && topoFallback.items.length > 0) {
+      const rankedTopo: OverviewReadingOrderItem[] = topoFallback.items.map((item) => ({
+        id: item.id,
+        node_id: item.id,
+        label: item.label,
+        kind: item.step_kind ?? item.kind,
+        file: item.file,
+        line: item.line ?? 1,
+        rationale:
+          item.rationale ??
+          (item.in_cycle
+            ? tr('Thuộc cụm phụ thuộc vòng (depth {d})', { d: item.depth })
+            : tr('Thứ tự topo depth {d}', { d: item.depth })),
+        score: item.score ?? null,
+        depth: item.depth,
+        in_cycle: item.in_cycle
+      }))
+      return {
+        rationale: tr(goalMeta.rationale),
+        items: rankedTopo,
+        source: 'topo' as const
+      }
+    }
+    return {
+      rationale: tr(goalMeta.rationale),
+      items: rankEntriesByGoal(
+        norm.entryPoints,
+        readingGoal,
+        norm.centralFiles,
+        parseErrorFileSet,
+        changedFileSet,
+        data.metrics.tests > 0
+      ),
+      source: 'entries' as const
+    }
+  }, [data, norm, extData, readingGoal, topoFallback, parseErrorFileSet, changedFileSet])
+
   if (loading) {
     return (
       <ViewShell viewId="overview" title={tr('Tổng quan dự án')}>
@@ -536,22 +1061,42 @@ export function ProjectOverviewTab({
   const isEmpty =
     !data ||
     !norm ||
-    (data.metrics.files === 0 && norm.languages.length === 0 && norm.entryPoints.length === 0)
+    (data.metrics.files === 0 &&
+      norm.languages.length === 0 &&
+      norm.entryPoints.length === 0 &&
+      featureGroups.length === 0 &&
+      !explicitUngrouped &&
+      !coverage)
   const hasNarrativeApi = typeof window !== 'undefined' && typeof window.nexgraph?.semantic?.narrative === 'function'
+  const canRefreshIndex = typeof window !== 'undefined' && typeof window.nexgraph?.index?.refresh === 'function'
+
+  const headerExtras = (norm?.health || freshness) ? (
+    <>
+      {norm?.health && (
+        <span className="po-health-pill" data-grade={norm.health.grade} title={norm.health.scopeNote}>
+          <span>{tr('Điểm sức khoẻ')}:</span>
+          <strong>{`${norm.health.score}/100 · ${norm.health.grade}`}</strong>
+        </span>
+      )}
+      {freshness && (
+        <FreshnessStatus
+          freshness={freshness}
+          refreshing={refreshingGraph}
+          refreshError={refreshError}
+          onRefresh={canRefreshIndex ? handleRefreshGraph : undefined}
+          onReindex={onReindex}
+          onOpenCode={(file, line) => onOpenCode(file, line)}
+        />
+      )}
+    </>
+  ) : undefined
 
   return (
     <ViewShell
       viewId="overview"
       title={tr('Tổng quan dự án')}
       summary={summaryData}
-      headerExtra={
-        norm?.health ? (
-          <span className="po-health-pill" data-grade={norm.health.grade} title={norm.health.scopeNote}>
-            <span>{tr('Điểm sức khoẻ')}:</span>
-            <strong>{`${norm.health.score}/100 · ${norm.health.grade}`}</strong>
-          </span>
-        ) : undefined
-      }
+      headerExtra={headerExtras}
       aiSlot={
         !isEmpty && hasNarrativeApi ? (
           <NarrativeCard
@@ -597,6 +1142,125 @@ export function ProjectOverviewTab({
             <p className="po-scope-note" title={norm.health.scopeNote}>
               {norm.health.scopeNote}
             </p>
+          )}
+          {statsError && (
+            <p className="po-scope-note" role="status">
+              {tr('Không đọc được số liệu độ phủ/độ mới: {err}', { err: msgText(statsError) })}
+            </p>
+          )}
+
+          {/* Dải độ phủ lập chỉ mục & chi tiết lỗi phân tích (A03) */}
+          {coverage && (
+            <section className="po-panel po-coverage-panel" aria-label={tr('Độ phủ lập chỉ mục')}>
+              <header className="po-panel-head">
+                <div className="po-coverage-title-row">
+                  <h3 className="po-panel-title">{tr('Độ phủ lập chỉ mục')}</h3>
+                  <span className="po-coverage-candidates">
+                    {coverage.candidates != null
+                      ? tr('{n} tệp ứng viên', { n: formatNumber(coverage.candidates) })
+                      : tr('Ứng viên: Chưa xác định')}
+                  </span>
+                  {coveragePctText !== null && (
+                    <span className="po-coverage-pct">{coveragePctText}</span>
+                  )}
+                </div>
+                <span
+                  className="po-unresolved-pill"
+                  title={tr('Số lời gọi chưa nối được — tách biệt hoàn toàn với tệp lỗi')}
+                >
+                  {tr('Tham chiếu gọi chưa nối: {n}', { n: formatNumber(coverage.unresolved_refs) })}
+                </span>
+              </header>
+
+              <div className="po-coverage-strip" role="group" aria-label={tr('Nhóm trạng thái tệp')}>
+                {COVERAGE_GROUPS.map((group) => {
+                  const count = coverage[group.key]
+                  const active = selectedCoverageGroup === group.key
+                  return (
+                    <button
+                      key={group.key}
+                      type="button"
+                      className="po-coverage-chip"
+                      data-tone={group.tone}
+                      aria-pressed={active}
+                      onClick={() => setSelectedCoverageGroup((cur) => (cur === group.key ? null : group.key))}
+                    >
+                      <span className="po-coverage-chip-label">{group.label()}</span>{' '}
+                      <strong className="po-coverage-chip-count">{formatNumber(count)}</strong>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {selectedCoverageGroup && (
+                <div className="po-coverage-drill" role="region" aria-label={tr('Danh sách tệp theo nhóm độ phủ')}>
+                  <div className="po-coverage-drill-head">
+                    <strong>
+                      {COVERAGE_GROUPS.find((g) => g.key === selectedCoverageGroup)?.label()}:{' '}
+                      {formatNumber(coverage[selectedCoverageGroup])}
+                    </strong>
+                    <button
+                      type="button"
+                      className="po-link-btn"
+                      onClick={() => setSelectedCoverageGroup(null)}
+                    >
+                      {tr('Đóng')}
+                    </button>
+                  </div>
+
+                  {selectedErrors.length > 0 || selectedUnmapped.length > 0 ? (
+                    <ul className="po-error-list">
+                      {selectedErrors.map((err, idx) => (
+                        <li key={`${err.file}:${err.line ?? 0}:${err.kind}:${idx}`} className="po-error-row">
+                          <div className="po-error-main">
+                            <button
+                              type="button"
+                              className="po-file-btn"
+                              title={err.line != null ? `${err.file}:${err.line}` : err.file}
+                              onClick={() => onOpenCode(err.file, err.line ?? 1)}
+                            >
+                              {breakablePath(err.file)}
+                              {err.line != null ? `:${err.line}` : ''}
+                            </button>
+                            <div className="po-error-tags">
+                              <span className="po-chip">{err.language}</span>
+                              <span className="po-chip">{err.phase}</span>
+                              <span className="po-chip">{parseErrorKindLabel(err.kind)}</span>
+                            </div>
+                          </div>
+                          <p className="po-error-msg">{err.message}</p>
+                          {err.remediation && (
+                            <p className="po-error-remediation">{tr('Hướng xử lý: {text}', { text: err.remediation })}</p>
+                          )}
+                        </li>
+                      ))}
+                      {selectedUnmapped.map((file) => (
+                        <li key={`unmapped:${file}`} className="po-error-row">
+                          <div className="po-error-main">
+                            <button
+                              type="button"
+                              className="po-file-btn"
+                              title={file}
+                              onClick={() => onOpenCode(file, 1)}
+                            >
+                              {breakablePath(file)}
+                            </button>
+                            <span className="po-chip">{tr('Chưa có nút trong đồ thị')}</span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="po-scope-note">
+                      {tr('Không có chi tiết lỗi phân tích cho nhóm "{group}" ({n} tệp).', {
+                        group: COVERAGE_GROUPS.find((g) => g.key === selectedCoverageGroup)?.label() ?? selectedCoverageGroup,
+                        n: formatNumber(coverage[selectedCoverageGroup])
+                      })}
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
           )}
 
           {/* Thẻ danh tính dự án + Mô hình kiến trúc */}
@@ -710,10 +1374,430 @@ export function ProjectOverviewTab({
             </article>
           </section>
 
-          {/* Bắt đầu đọc từ đâu */}
+          {/* Chức năng chính (A01) — luôn đứng trước danh sách điểm vào; fallback ungroupedOverview khi vắng nhóm */}
+          {featureGroups.length > 0 && activeFeature && (
+            <section className="po-panel po-features-panel" aria-label={tr('Chức năng chính')}>
+              <header className="po-panel-head">
+                <div>
+                  <h3 className="po-panel-title">{tr('Chức năng chính')}</h3>
+                  <p className="po-scope-note">
+                    {tr('Chọn một chức năng để xem điểm vào, luồng, bảng DB liên kết thật và lý do phân nhóm.')}
+                  </p>
+                </div>
+                <span className="po-row-badge">
+                  {tr('{n} chức năng', { n: formatNumber(featureGroups.length) })}
+                </span>
+              </header>
+
+              <div className="po-features-layout">
+                <div className="po-feature-cards" role="list" aria-label={tr('Danh sách chức năng chính')}>
+                  {featureGroups.map((fg) => {
+                    const selected = fg.id === activeFeature.id
+                    const groupEntries = fg.entry_points ?? (fg.entry ? [fg.entry] : [])
+                    const groupTables = fg.db_edges ?? fg.tables ?? []
+                    return (
+                      <button
+                        key={fg.id}
+                        type="button"
+                        className={`po-feature-card${selected ? ' is-selected' : ''}`}
+                        aria-pressed={selected}
+                        onClick={() => setSelectedFeatureId(fg.id)}
+                      >
+                        <div className="po-feature-card-head">
+                          <strong className="po-feature-card-title">{fg.name}</strong>
+                          {fg.package && <span className="po-chip">{fg.package}</span>}
+                        </div>
+                        {(fg.summary || fg.rationale) && (
+                          <p className="po-feature-card-summary">{fg.summary || fg.rationale}</p>
+                        )}
+                        <div className="po-feature-card-meta">
+                          <span>{tr('{n} điểm vào', { n: groupEntries.length })}</span>
+                          <span>
+                            {groupTables.length > 0
+                              ? tr('{n} bảng DB', { n: groupTables.length })
+                              : tr('DB: Chưa xác định')}
+                          </span>
+                          {typeof fg.file_count === 'number' && (
+                            <span>{tr('{n} tệp', { n: fg.file_count })}</span>
+                          )}
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="po-feature-detail" role="region" aria-label={tr('Chi tiết chức năng')}>
+                  {(() => {
+                    const entries: FeatureGroupEntryRef[] = [
+                      ...(activeFeature.entry ? [activeFeature.entry] : []),
+                      ...(activeFeature.entry_points ?? [])
+                    ]
+                    const baseFlows: FeatureGroupFlowRef[] = [
+                      ...(activeFeature.flow ? [activeFeature.flow] : []),
+                      ...(activeFeature.flows ?? [])
+                    ]
+                    const seenFlowIds = new Set(
+                      baseFlows
+                        .map((fl) => fl.flow_id ?? fl.id)
+                        .filter((id): id is number | string => id !== undefined && id !== null)
+                        .map((id) => String(id))
+                    )
+                    const flows: FeatureGroupFlowRef[] = [
+                      ...baseFlows,
+                      ...(activeFeature.flow_ids ?? [])
+                        .filter((fid) => Number.isFinite(fid) && !seenFlowIds.has(String(fid)))
+                        .map((fid) => ({ id: fid, flow_id: fid, name: tr('Luồng #{n}', { n: fid }) }))
+                    ]
+                    const routes = activeFeature.routes ?? []
+                    const screens = activeFeature.screens ?? []
+                    const dbEdges: FeatureGroupDbEdge[] = [
+                      ...(activeFeature.db_edges ?? []),
+                      ...(activeFeature.tables ?? []).map((t) =>
+                        typeof t === 'string' ? { table: t, name: t } : t
+                      )
+                    ]
+                    const crossRefs = sharedGroupsByFeature.get(activeFeature.id) ?? []
+                    const canonicalIds = collectGroupCanonicalIds(activeFeature)
+
+                    return (
+                      <>
+                        <div className="po-feature-detail-head">
+                          <div>
+                            <h4 className="po-feature-detail-title">{activeFeature.name}</h4>
+                            {activeFeature.package && (
+                              <span className="po-lang-meta">{tr('Gói')}: {activeFeature.package}</span>
+                            )}
+                          </div>
+                          {activeFeature.confidence && (
+                            <ConfidenceBadge confidence={archConfidenceToView(activeFeature.confidence)} />
+                          )}
+                        </div>
+
+                        {activeFeature.rationale && (
+                          <p className="po-feature-rationale">
+                            <strong>{tr('Lý do phân nhóm')}:</strong> {activeFeature.rationale}
+                          </p>
+                        )}
+
+                        <div className="po-feature-detail-grid">
+                          <div className="po-feature-detail-block">
+                            <h5 className="po-subhead">{tr('Điểm vào & Ký hiệu')}</h5>
+                            {entries.length > 0 || screens.length > 0 ? (
+                              <ul className="po-list">
+                                {entries.map((ep, idx) => {
+                                  const canonicalId = ep.node_id ?? ep.id ?? null
+                                  return (
+                                    <li
+                                      key={canonicalId ?? `${ep.label}:${ep.file ?? ''}:${ep.line ?? idx}`}
+                                      className="po-row"
+                                      data-node-id={canonicalId ?? undefined}
+                                    >
+                                      <div className="po-row-main">
+                                        <span className="po-row-title">{ep.label}</span>
+                                        {ep.file && (
+                                          <button
+                                            type="button"
+                                            className="po-file-btn"
+                                            onClick={() => onOpenCode(ep.file as string, ep.line ?? 1)}
+                                          >
+                                            {breakablePath(ep.file)}:{ep.line ?? 1}
+                                          </button>
+                                        )}
+                                        {canonicalId && (
+                                          <code className="po-node-id-pill">{canonicalId}</code>
+                                        )}
+                                      </div>
+                                      {ep.kind && <span className="po-row-badge">{ep.kind}</span>}
+                                    </li>
+                                  )
+                                })}
+                                {screens.map((sc, idx) => {
+                                  const canonicalId = sc.node_id ?? sc.id ?? null
+                                  return (
+                                    <li
+                                      key={canonicalId ?? `${sc.label}:${sc.file ?? ''}:${idx}`}
+                                      className="po-row"
+                                      data-node-id={canonicalId ?? undefined}
+                                    >
+                                      <div className="po-row-main">
+                                        <span className="po-row-title">{sc.label}</span>
+                                        {sc.file && (
+                                          <button
+                                            type="button"
+                                            className="po-file-btn"
+                                            onClick={() => onOpenCode(sc.file as string, sc.line ?? 1)}
+                                          >
+                                            {breakablePath(sc.file)}:{sc.line ?? 1}
+                                          </button>
+                                        )}
+                                        {canonicalId && (
+                                          <code className="po-node-id-pill">{canonicalId}</code>
+                                        )}
+                                      </div>
+                                      <span className="po-row-badge">screen</span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            ) : (
+                              <p className="po-scope-note">{tr('Chưa xác định')}</p>
+                            )}
+                          </div>
+
+                          <div className="po-feature-detail-block">
+                            <h5 className="po-subhead">{tr('Luồng & Route')}</h5>
+                            {flows.length > 0 || routes.length > 0 ? (
+                              <ul className="po-list">
+                                {flows.map((fl, idx) => {
+                                  const fid = fl.flow_id ?? fl.id
+                                  const label = fl.name ?? fl.label ?? tr('Luồng #{n}', { n: String(fid ?? idx + 1) })
+                                  return (
+                                    <li key={`flow:${String(fid ?? label)}`} className="po-row">
+                                      <div className="po-row-main">
+                                        <span className="po-row-title">{label}</span>
+                                        {fl.file && (
+                                          <button
+                                            type="button"
+                                            className="po-file-btn"
+                                            onClick={() => onOpenCode(fl.file as string, fl.line ?? 1)}
+                                          >
+                                            {breakablePath(fl.file)}:{fl.line ?? 1}
+                                          </button>
+                                        )}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        className="po-link-btn"
+                                        onClick={() =>
+                                          handleCrossLink('flows', { kind: 'flow', id: String(fid ?? label), label })
+                                        }
+                                      >
+                                        <span>{fl.steps ? tr('{n} bước', { n: fl.steps }) : tr('Mở Luồng')}</span>
+                                      </button>
+                                    </li>
+                                  )
+                                })}
+                                {routes.map((rt, idx) => {
+                                  const rid = rt.node_id ?? rt.id ?? `${rt.method ?? 'ANY'}:${rt.path ?? idx}`
+                                  const title = [rt.method, rt.path].filter(Boolean).join(' ') || rt.label || rid
+                                  return (
+                                    <li key={`route:${rid}`} className="po-row" data-node-id={rt.node_id ?? rt.id ?? undefined}>
+                                      <div className="po-row-main">
+                                        <span className="po-row-title">{title}</span>
+                                        {rt.file && (
+                                          <button
+                                            type="button"
+                                            className="po-file-btn"
+                                            onClick={() => onOpenCode(rt.file as string, rt.line ?? 1)}
+                                          >
+                                            {breakablePath(rt.file)}:{rt.line ?? 1}
+                                          </button>
+                                        )}
+                                      </div>
+                                      <span className="po-row-badge">route</span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            ) : (
+                              <p className="po-scope-note">{tr('Chưa xác định')}</p>
+                            )}
+                          </div>
+
+                          <div className="po-feature-detail-block">
+                            <h5 className="po-subhead">{tr('Cơ sở dữ liệu (cạnh thật)')}</h5>
+                            {dbEdges.length > 0 ? (
+                              <ul className="po-list">
+                                {dbEdges.map((db, idx) => {
+                                  const tblName = db.full_name ?? db.table ?? db.name ?? String(db.id ?? idx)
+                                  const opsLabel =
+                                    db.ops && db.ops.length > 0
+                                      ? db.ops.join(', ')
+                                      : (db.op ?? db.relation ?? 'DB')
+                                  const dbFile = db.source_file ?? db.file
+                                  return (
+                                    <li key={`db:${tblName}:${dbFile ?? ''}:${db.line ?? 0}`} className="po-row">
+                                      <div className="po-row-main">
+                                        <span className="po-row-title">{tblName}</span>
+                                        {dbFile && (
+                                          <button
+                                            type="button"
+                                            className="po-file-btn"
+                                            onClick={() => onOpenCode(dbFile, db.line ?? 1)}
+                                          >
+                                            {breakablePath(dbFile)}:{db.line ?? 1}
+                                          </button>
+                                        )}
+                                      </div>
+                                      <span className="po-row-badge">{opsLabel}</span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            ) : (
+                              <p className="po-scope-note">{tr('Chưa xác định')}</p>
+                            )}
+                          </div>
+                        </div>
+
+                        {(crossRefs.length > 0 || canonicalIds.length > 0) && (
+                          <div className="po-feature-crossrefs">
+                            {crossRefs.length > 0 && (
+                              <div className="po-chips">
+                                <span className="po-lang-meta">{tr('Dùng chung nút với')}:</span>
+                                {crossRefs.map((ref) => (
+                                  <button
+                                    key={ref.group_id}
+                                    type="button"
+                                    className="po-link-btn"
+                                    onClick={() => setSelectedFeatureId(ref.group_id)}
+                                  >
+                                    <span>{ref.group_name}</span>
+                                    {ref.shared_node_ids && ref.shared_node_ids.length > 0 && (
+                                      <code className="po-node-id-pill">{ref.shared_node_ids[0]}</code>
+                                    )}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )
+                  })()}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {featureGroups.length === 0 && ungroupedFallback && (
+            <section className="po-panel po-ungrouped-panel" aria-label={tr('Tổng quan chưa phân nhóm (ungroupedOverview)')}>
+              <header className="po-panel-head">
+                <div>
+                  <h3 className="po-panel-title">{tr('Chức năng chính · Tổng quan tệp & liên kết')}</h3>
+                  {ungroupedFallback.reason && (
+                    <p className="po-scope-note">{ungroupedFallback.reason}</p>
+                  )}
+                </div>
+                <span className="po-row-badge">
+                  {tr('{f} tệp · {e} cạnh', {
+                    f: formatNumber(ungroupedFallback.total_files ?? ungroupedFallback.files.length),
+                    e: formatNumber(ungroupedFallback.total_edges ?? ungroupedFallback.edges.length)
+                  })}
+                </span>
+              </header>
+
+              <div className="po-reading-grid">
+                <div>
+                  <h4 className="po-subhead">{tr('Tệp đã quét')}</h4>
+                  {ungroupedFallback.files.length > 0 ? (
+                    <ul className="po-list">
+                      {ungroupedFallback.files.map((item) => {
+                        const fileObj = typeof item === 'string' ? { file: item } : item
+                        return (
+                          <li key={fileObj.file} className="po-row">
+                            <div className="po-row-main">
+                              <button
+                                type="button"
+                                className="po-file-btn"
+                                onClick={() => onOpenCode(fileObj.file, 1)}
+                              >
+                                {breakablePath(fileObj.file)}
+                              </button>
+                              {(fileObj.language || fileObj.symbols != null || fileObj.loc != null) && (
+                                <span className="po-lang-meta">
+                                  {[
+                                    fileObj.language,
+                                    fileObj.loc != null ? `${formatNumber(fileObj.loc)} LOC` : null,
+                                    fileObj.symbols != null ? tr('{n} ký hiệu', { n: fileObj.symbols }) : null
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </span>
+                              )}
+                            </div>
+                            {fileObj.degree != null && (
+                              <span className="po-row-badge">{tr('{n} liên kết', { n: fileObj.degree })}</span>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="po-scope-note">{tr('Chưa có tệp mã nguồn trong phạm vi quét.')}</p>
+                  )}
+                </div>
+
+                <div>
+                  <h4 className="po-subhead">{tr('Cạnh liên tệp thực tế')}</h4>
+                  {ungroupedFallback.edges.length > 0 ? (
+                    <ul className="po-list">
+                      {ungroupedFallback.edges.map((edge) => {
+                        const src = edge.source_file ?? edge.source ?? ''
+                        const dst = edge.target_file ?? edge.target ?? ''
+                        const label = edgeTypesSummary(edge)
+                        return (
+                          <li key={`${src}->${dst}:${label}`} className="po-row">
+                            <div className="po-row-main">
+                              <div className="po-edge-pair">
+                                {src && (
+                                  <button
+                                    type="button"
+                                    className="po-file-btn"
+                                    onClick={() => onOpenCode(src, edge.line ?? 1)}
+                                  >
+                                    {breakablePath(src)}
+                                  </button>
+                                )}
+                                <span className="po-lang-meta" aria-hidden="true">→</span>
+                                {dst && (
+                                  <button
+                                    type="button"
+                                    className="po-file-btn"
+                                    onClick={() => onOpenCode(dst, 1)}
+                                  >
+                                    {breakablePath(dst)}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <span className="po-row-badge">
+                              {edge.count != null ? `${label} (${edge.count})` : label}
+                            </span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="po-scope-note">{tr('Chưa có cạnh liên tệp trong đồ thị.')}</p>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Bắt đầu đọc từ đâu + bộ chọn mục tiêu A02 */}
           <section className="po-panel" aria-label={tr('Bắt đầu đọc từ đâu')}>
             <header className="po-panel-head">
-              <h3 className="po-panel-title">{tr('Bắt đầu đọc từ đâu')}</h3>
+              <div className="po-reading-title-group">
+                <h3 className="po-panel-title">{tr('Bắt đầu đọc từ đâu')}</h3>
+                <div className="po-goal-selector" role="group" aria-label={tr('Bắt đầu đọc theo mục tiêu')}>
+                  {OVERVIEW_GOALS.map((goal) => {
+                    const active = readingGoal === goal.id
+                    return (
+                      <button
+                        key={goal.id}
+                        type="button"
+                        className={`po-goal-btn${active ? ' is-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => setReadingGoal(goal.id)}
+                      >
+                        {tr(goal.label)}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
               {onOpenTour && (
                 <button type="button" className="po-link-btn" onClick={onOpenTour}>
                   <Icon name="flows" size={13} />
@@ -722,31 +1806,56 @@ export function ProjectOverviewTab({
               )}
             </header>
 
+            {activeReadingOrder.rationale && (
+              <p className="po-goal-rationale">{activeReadingOrder.rationale}</p>
+            )}
+            {topoError && !hasExplicitReadingOrder && (
+              <p role="alert" className="po-error-banner">
+                {tr('Không tải được thứ tự đọc từ engine: {error}', { error: msgText(topoError) })}
+              </p>
+            )}
+
             <div className="po-reading-grid">
               <div>
                 <h4 className="po-subhead">{tr('Điểm vào thực thi')}</h4>
-                {norm.entryPoints.length > 0 ? (
+                {activeReadingOrder.items.length > 0 ? (
                   <ul className="po-list">
-                    {norm.entryPoints.map((ep, idx) => (
-                      <li key={ep.id ?? ep.node_id ?? `${ep.label}:${idx}`} className="po-row">
-                        <div className="po-row-main">
-                          <span className="po-row-title" title={ep.detail ?? ep.label}>
-                            {ep.label}
-                          </span>
-                          {ep.file && (
-                            <button
-                              type="button"
-                              className="po-file-btn"
-                              title={`${ep.file}:${ep.line ?? 1}`}
-                              onClick={() => onOpenCode(ep.file as string, ep.line ?? 1)}
-                            >
-                              {breakablePath(ep.file)}:{ep.line ?? 1}
-                            </button>
-                          )}
-                        </div>
-                        <span className="po-row-badge">{ep.kind}</span>
-                      </li>
-                    ))}
+                    {activeReadingOrder.items.map((item, idx) => {
+                      const canonicalId = item.node_id ?? item.id ?? null
+                      const kindLabel = item.step_kind ?? item.kind ?? 'entry'
+                      return (
+                        <li
+                          key={canonicalId ?? `${item.label}:${item.file ?? ''}:${idx}`}
+                          className="po-row"
+                          data-node-id={canonicalId ?? undefined}
+                        >
+                          <div className="po-row-main">
+                            <span className="po-row-title" title={item.detail ?? item.label}>
+                              {item.label}
+                            </span>
+                            {item.file && (
+                              <button
+                                type="button"
+                                className="po-file-btn"
+                                title={`${item.file}:${item.line ?? 1}`}
+                                onClick={() => onOpenCode(item.file as string, item.line ?? 1)}
+                              >
+                                {breakablePath(item.file)}:{item.line ?? 1}
+                              </button>
+                            )}
+                            {item.revision && (
+                              <span className="po-lang-meta" title={item.revision}>
+                                {item.revision}
+                              </span>
+                            )}
+                            {item.rationale && readingGoal !== 'learn' && (
+                              <span className="po-lang-meta">{item.rationale}</span>
+                            )}
+                          </div>
+                          <span className="po-row-badge">{kindLabel}</span>
+                        </li>
+                      )
+                    })}
                   </ul>
                 ) : (
                   <p className="po-scope-note">{tr('Chưa phát hiện điểm vào rõ ràng.')}</p>

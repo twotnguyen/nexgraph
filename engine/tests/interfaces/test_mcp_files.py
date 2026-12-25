@@ -203,3 +203,75 @@ def test_read_file_flags_clipped_lines_and_converts_documents(project):
     document.save(root / "spec.docx")
     body = payload(call(server, "read_file", {"path": "spec.docx"}))
     assert "Đặc tả đăng nhập" in body["text"] and TOKEN not in body["text"]
+
+
+def test_project_files_outline_and_grep_enclosing(project):
+    from nexgraph_engine.analysis.query import project_files
+    from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+    from nexgraph_engine.core.errors import ApiError
+
+    _, root = project
+    (root / "outline_demo.py").write_text(
+        "class Service:\n"
+        "    def first(self):\n"
+        "        return 1\n"
+        "    def second(self):\n"
+        "        token = 'ok'\n"
+        "        return token\n",
+        encoding="utf-8",
+    )
+    policy = SourcePolicy(root, ["private"])
+
+    full_outline = project_files.read_file(root, policy, "outline_demo.py", view="outline")
+    assert full_outline["kind"] == "outline"
+    assert full_outline["source"] == "cst"
+    assert full_outline["supported"] is True
+    assert full_outline["revision"]
+    assert full_outline["symbols"][0]["name"] == "Service"
+
+    paged = project_files.read_file(root, policy, "outline_demo.py", view="outline", offset=1, limit=1)
+    assert paged["offset"] == 1 and paged["truncated"] is True and paged["next_offset"] == 2
+    assert [s["name"] for s in paged["symbols"]] == ["first"]
+
+    hits = project_files.grep(root, policy, "token", include="*.py", enclosing=True)
+    match = next(m for m in hits["matches"] if m["file"] == "outline_demo.py" and m["line"] == 5)
+    assert match["enclosing"]["name"] == "second"
+    assert [t["name"] for t in match["enclosing"]["trail"]] == ["Service", "second"]
+
+    with pytest.raises(ApiError) as blocked:
+        project_files.read_file(root, policy, "private/notes.py", view="outline")
+    assert blocked.value.code == "protected_source"
+
+
+def test_mcp_read_file_outline_and_grep_enclosing_and_http_parity(api, project):
+    server, root = project
+    (root / "mcp_outline_demo.py").write_text(
+        "class OrderService:\n"
+        "    def submit(self):\n"
+        "        marker_value = 'ok'\n"
+        "        return marker_value\n",
+        encoding="utf-8",
+    )
+    outline = payload(call(server, "read_file", {"path": "mcp_outline_demo.py", "view": "outline", "offset": 0}))
+    assert outline["kind"] == "outline"
+    assert outline["symbols"][0]["name"] == "OrderService"
+
+    grep_res = payload(call(server, "grep", {"pattern": "marker_value", "include": "*.py", "enclosing": True}))
+    hit = next(m for m in grep_res["matches"] if m["file"] == "mcp_outline_demo.py")
+    assert hit["enclosing"]["name"] == "submit"
+
+    pid = api.open(root)["project_id"]
+    http_outline = api.get(
+        f"/v1/projects/{pid}/files/read",
+        params={"path": "mcp_outline_demo.py", "view": "outline", "offset": 0},
+        headers={"X-NexGraph-Audience": "model"},
+    )
+    assert http_outline.status_code == 200 and http_outline.json()["symbols"][0]["name"] == "OrderService"
+    http_grep = api.get(
+        f"/v1/projects/{pid}/files/grep",
+        params={"pattern": "marker_value", "include": "*.py", "enclosing": "true"},
+        headers={"X-NexGraph-Audience": "model"},
+    )
+    assert http_grep.status_code == 200
+    assert http_grep.json()["matches"] == grep_res["matches"]
+    assert call(server, "read_file", {"path": "private/notes.py", "view": "outline"}).isError is True

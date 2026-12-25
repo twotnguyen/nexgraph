@@ -3,6 +3,7 @@ import { lstatSync } from 'node:fs'
 import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { ExportFormat, ExportOptions, ExportScope, PushRequest } from '@nexgraph/contracts/graph-types'
+import type { OfflineExportFormat } from '@nexgraph/contracts/m3-analysis'
 import type { ReportBundleExportFormat, ReportBundleExportResult } from '@nexgraph/contracts/m4-views'
 import { AgentError } from '../agent/session'
 import { writeJson } from '../../platform/settings'
@@ -13,6 +14,14 @@ import { UserError } from '../../platform/user-error'
 import { graphPagesLibsDir } from '../graph-pages/libs-dir'
 import { bundleOfflineLibs } from './offline-libs'
 import { exportReportPdf } from './pdf-report'
+import {
+  ALL_EXPORT_FORMATS,
+  buildOfflineExportManifest,
+  OFFLINE_EXPORT_FORMATS,
+  type QualityGateInput,
+  registerExportQualityGateIpc,
+  resolveOfflineExportTargetDir
+} from './quality-gate-ipc'
 
 /** Gom mọi tệp `.html` trong kết quả xuất (kể cả thư mục site tĩnh), bỏ symlink, có trần để thư mục lạ không quét vô hạn. */
 async function collectHtmlFiles(paths: string[]): Promise<string[]> {
@@ -100,9 +109,153 @@ async function captureHiResPng(win: BrowserWindow, rect: Rectangle, shrink: numb
   return (await win.webContents.capturePage(rect)).toPNG()
 }
 
-/** Xuất đồ thị (9 định dạng), đẩy lên đích ngoài, chụp PNG và mở thư mục kết quả. */
+function sanitizeExportScope(raw: unknown): ExportScope {
+  if (raw === undefined || raw === null) return { kind: 'all' }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new UserError('bad_param', 'Phạm vi xuất không hợp lệ')
+  }
+  const rec = raw as Record<string, unknown>
+  if (rec.kind === 'all') return { kind: 'all' }
+  if ((rec.kind === 'community' || rec.kind === 'node') && typeof rec.value === 'string' && rec.value.trim()) {
+    return { kind: rec.kind, value: rec.value.trim() }
+  }
+  throw new UserError('bad_param', 'Phạm vi xuất phải là all, community hoặc node')
+}
+
+function sanitizeOfflineFormats(raw: unknown): OfflineExportFormat[] {
+  if (raw === undefined || raw === null) return [...OFFLINE_EXPORT_FORMATS]
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > OFFLINE_EXPORT_FORMATS.length) {
+    throw new UserError('bad_param', 'Danh sách định dạng xuất ngoại tuyến không hợp lệ')
+  }
+  const allowed = new Set<string>(OFFLINE_EXPORT_FORMATS)
+  const seen = new Set<OfflineExportFormat>()
+  const out: OfflineExportFormat[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !allowed.has(item)) {
+      throw new UserError('bad_param', `Định dạng xuất ngoại tuyến không hợp lệ: ${String(item)}`)
+    }
+    const fmt = item as OfflineExportFormat
+    if (!seen.has(fmt)) {
+      seen.add(fmt)
+      out.push(fmt)
+    }
+  }
+  return out
+}
+
+function sanitizeQualityRequestOpts(raw: unknown): {
+  scope: ExportScope
+  lang: 'vi' | 'en'
+  density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
+  direction?: 'TB' | 'LR' | 'TD'
+  fontSize?: number
+  labelLimit?: number
+  targetWidth?: number
+  targetHeight?: number
+  measureGeometry?: boolean
+  includeNotes?: boolean
+  expectedRevision?: string | null
+  svgText?: string | null
+  requireEvidence?: boolean
+  formats?: OfflineExportFormat[]
+} {
+  if (raw === undefined || raw === null) return { scope: { kind: 'all' }, lang: 'vi' }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new UserError('bad_param', 'Tuỳ chọn kiểm chất lượng xuất không hợp lệ')
+  }
+  const rec = raw as Record<string, unknown>
+  const scope = sanitizeExportScope(rec.scope)
+  const lang: 'vi' | 'en' = rec.lang === 'en' ? 'en' : 'vi'
+  let density: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious' | undefined
+  if (rec.density !== undefined && rec.density !== null) {
+    if (
+      rec.density !== 'compact' &&
+      rec.density !== 'balanced' &&
+      rec.density !== 'detailed' &&
+      rec.density !== 'normal' &&
+      rec.density !== 'spacious'
+    ) {
+      throw new UserError('bad_param', 'Mật độ sơ đồ không hợp lệ')
+    }
+    density = rec.density
+  }
+  let direction: 'TB' | 'LR' | 'TD' | undefined
+  if (rec.direction !== undefined && rec.direction !== null) {
+    if (rec.direction !== 'TB' && rec.direction !== 'LR' && rec.direction !== 'TD') {
+      throw new UserError('bad_param', 'Hướng sơ đồ không hợp lệ')
+    }
+    direction = rec.direction
+  }
+  const fontSize =
+    typeof rec.fontSize === 'number' && Number.isSafeInteger(rec.fontSize) && rec.fontSize >= 8 && rec.fontSize <= 24
+      ? rec.fontSize
+      : undefined
+  const labelLimit =
+    typeof rec.labelLimit === 'number' && Number.isSafeInteger(rec.labelLimit) && rec.labelLimit >= 4 && rec.labelLimit <= 120
+      ? rec.labelLimit
+      : undefined
+  const targetWidth =
+    typeof rec.targetWidth === 'number' && Number.isSafeInteger(rec.targetWidth) && rec.targetWidth >= 200 && rec.targetWidth <= 10_000
+      ? rec.targetWidth
+      : undefined
+  const targetHeight =
+    typeof rec.targetHeight === 'number' && Number.isSafeInteger(rec.targetHeight) && rec.targetHeight >= 160 && rec.targetHeight <= 10_000
+      ? rec.targetHeight
+      : undefined
+  const formats = rec.formats !== undefined && rec.formats !== null ? sanitizeOfflineFormats(rec.formats) : undefined
+  return {
+    scope,
+    lang,
+    ...(density ? { density } : {}),
+    ...(direction ? { direction } : {}),
+    ...(fontSize !== undefined ? { fontSize } : {}),
+    ...(labelLimit !== undefined ? { labelLimit } : {}),
+    ...(targetWidth !== undefined ? { targetWidth } : {}),
+    ...(targetHeight !== undefined ? { targetHeight } : {}),
+    ...(typeof rec.measureGeometry === 'boolean' ? { measureGeometry: rec.measureGeometry } : {}),
+    ...(typeof rec.includeNotes === 'boolean' ? { includeNotes: rec.includeNotes } : {}),
+    ...(rec.expectedRevision === null || typeof rec.expectedRevision === 'string'
+      ? { expectedRevision: rec.expectedRevision }
+      : {}),
+    ...(rec.svgText === null || typeof rec.svgText === 'string' ? { svgText: rec.svgText } : {}),
+    ...(typeof rec.requireEvidence === 'boolean' ? { requireEvidence: rec.requireEvidence } : {}),
+    ...(formats ? { formats } : {})
+  }
+}
+
+/** Xuất đồ thị (17 định dạng), đẩy lên đích ngoài, chụp PNG, kiểm chất lượng I04 và xuất ngoại tuyến I05. */
 export function registerExportIpc(ctx: IpcContext): void {
-  const { on, onTrusted, api, rootOf, getWindow } = ctx
+  const { on, onTrusted, api, rootOf, getWindow, onProjectRemove } = ctx
+  const activeExports = new Map<string, Set<AbortController>>()
+  const trackExport = (pid: string): { controller: AbortController; release: () => void } => {
+    const controller = new AbortController()
+    let set = activeExports.get(pid)
+    if (!set) {
+      set = new Set()
+      activeExports.set(pid, set)
+    }
+    set.add(controller)
+    return {
+      controller,
+      release: () => {
+        const cur = activeExports.get(pid)
+        if (!cur) return
+        cur.delete(controller)
+        if (cur.size === 0) activeExports.delete(pid)
+      }
+    }
+  }
+  const abortActiveExports = (pid: string): boolean => {
+    const set = activeExports.get(pid)
+    if (!set || set.size === 0) return false
+    for (const controller of set) {
+      controller.abort()
+    }
+    return true
+  }
+  onProjectRemove((pid) => {
+    abortActiveExports(pid)
+  })
   onTrusted(
     'report:export-bundle',
     async (
@@ -215,31 +368,210 @@ export function registerExportIpc(ctx: IpcContext): void {
   })
   on('export:run', async (pid: string, format: ExportFormat, scope: ExportScope, lang?: 'vi' | 'en', opts?: ExportOptions) => {
     await rootOf(pid)
+    if (!ALL_EXPORT_FORMATS.includes(format)) {
+      throw new UserError('bad_param', `Định dạng xuất không hợp lệ: ${String(format)}`)
+    }
     const dir = savedExportDir(pid)
     if (!dir) throw new AgentError('bad_param', 'Chưa chọn thư mục lưu kết quả xuất')
     // Chỉ nhận các giá trị hợp lệ; tham số lạ của renderer không được chuyển xuống engine.
     const safeLang = lang === 'vi' || lang === 'en' ? lang : undefined
     const safeOpts: ExportOptions | undefined =
-      opts && typeof opts === 'object' && (opts.idMode === 'nexgraph' || opts.idMode === 'graphify')
-        ? { idMode: opts.idMode }
+      opts && typeof opts === 'object'
+        ? {
+            ...(opts.idMode === 'nexgraph' || opts.idMode === 'graphify' ? { idMode: opts.idMode } : {}),
+            ...(typeof opts.qualityGate === 'boolean' ? { qualityGate: opts.qualityGate } : {}),
+            ...(typeof opts.enforcePolicy === 'boolean' ? { enforcePolicy: opts.enforcePolicy } : {})
+          }
         : undefined
-    const result = await (safeOpts
-      ? api().exportGraph(pid, format, scope, dir, safeLang, safeOpts)
-      : safeLang
-        ? api().exportGraph(pid, format, scope, dir, safeLang)
-        : api().exportGraph(pid, format, scope, dir))
-    // HTML mở được khi không có mạng (MIN-P1a, CH-19): thư viện chép kèm thay cho CDN (gồm cả `tree_html`).
-    // Phần phụ: lỗi ở đây không làm hỏng lần xuất, tệp giữ URL CDN như trước.
-    if (format === 'html' || format === 'callflow_html' || format === 'tree_html' || format === 'static_site') {
-      try {
-        // Chỉ sửa tệp nằm trong thư mục xuất đã chọn, không tin danh sách engine trả về.
-        const htmlFiles = await collectHtmlFiles(result.files.filter((file) => isWithin(dir, file)))
-        await bundleOfflineLibs(htmlFiles, graphPagesLibsDir())
-      } catch (error) {
-        console.warn('[export] không chép được thư viện offline', error)
+    const cleanOpts = safeOpts && Object.keys(safeOpts).length > 0 ? safeOpts : undefined
+    const { controller, release } = trackExport(pid)
+    try {
+      const result = await api().exportGraph(
+        pid,
+        format,
+        scope,
+        dir,
+        safeLang,
+        cleanOpts,
+        controller.signal
+      )
+      if (controller.signal.aborted) {
+        return { files: [], truncated: false }
       }
+      // HTML mở được khi không có mạng (MIN-P1a, CH-19): thư viện chép kèm thay cho CDN (gồm cả `tree_html` và `handout`).
+      // Phần phụ: lỗi ở đây không làm hỏng lần xuất, tệp giữ URL CDN như trước.
+      if (format === 'html' || format === 'handout' || format === 'callflow_html' || format === 'tree_html' || format === 'static_site') {
+        try {
+          if (controller.signal.aborted) {
+            return { files: [], truncated: false }
+          }
+          // Chỉ sửa tệp nằm trong thư mục xuất đã chọn, không tin danh sách engine trả về.
+          const htmlFiles = await collectHtmlFiles(result.files.filter((file) => isWithin(dir, file)))
+          if (controller.signal.aborted) {
+            return { files: [], truncated: false }
+          }
+          await bundleOfflineLibs(htmlFiles, graphPagesLibsDir())
+        } catch (error) {
+          console.warn('[export] không chép được thư viện offline', error)
+        }
+      }
+      return result
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return { files: [], truncated: false }
+      }
+      throw error
+    } finally {
+      release()
     }
-    return result
+  })
+  registerExportQualityGateIpc(ctx, async (pid, rawInput: QualityGateInput) => {
+    if (
+      Array.isArray(rawInput.nodes) ||
+      Array.isArray(rawInput.edges) ||
+      Array.isArray(rawInput.boxes) ||
+      typeof rawInput.rawContent === 'string'
+    ) {
+      const manifest = buildOfflineExportManifest(rawInput)
+      return { review: manifest.quality_gate, manifest }
+    }
+    const clean = sanitizeQualityRequestOpts(rawInput)
+    const engine = api()
+    const preview = await engine.previewOfflineExport(pid, {
+      scope: clean.scope,
+      lang: clean.lang,
+      ...(clean.formats ? { formats: clean.formats } : {}),
+      ...(clean.density ? { density: clean.density } : {}),
+      ...(clean.direction ? { direction: clean.direction } : {}),
+      ...(clean.fontSize !== undefined ? { fontSize: clean.fontSize } : {}),
+      ...(clean.labelLimit !== undefined ? { labelLimit: clean.labelLimit } : {}),
+      ...(clean.targetWidth !== undefined ? { targetWidth: clean.targetWidth } : {}),
+      ...(clean.targetHeight !== undefined ? { targetHeight: clean.targetHeight } : {}),
+      ...(clean.includeNotes !== undefined ? { includeNotes: clean.includeNotes } : {}),
+      ...(clean.requireEvidence !== undefined ? { requireEvidence: clean.requireEvidence } : {})
+    })
+    if (
+      clean.measureGeometry === false ||
+      clean.expectedRevision !== undefined ||
+      clean.svgText !== undefined
+    ) {
+      const review = await engine.reviewDiagramExport(pid, {
+        scope: clean.scope,
+        lang: clean.lang,
+        ...(clean.density ? { density: clean.density } : {}),
+        ...(clean.direction ? { direction: clean.direction } : {}),
+        ...(clean.fontSize !== undefined ? { fontSize: clean.fontSize } : {}),
+        ...(clean.labelLimit !== undefined ? { labelLimit: clean.labelLimit } : {}),
+        ...(clean.targetWidth !== undefined ? { targetWidth: clean.targetWidth } : {}),
+        ...(clean.targetHeight !== undefined ? { targetHeight: clean.targetHeight } : {}),
+        ...(clean.measureGeometry !== undefined ? { measureGeometry: clean.measureGeometry } : {}),
+        ...(clean.includeNotes !== undefined ? { includeNotes: clean.includeNotes } : {}),
+        ...(clean.expectedRevision !== undefined ? { expectedRevision: clean.expectedRevision } : {}),
+        ...(clean.svgText !== undefined ? { svgText: clean.svgText } : {}),
+        ...(clean.requireEvidence !== undefined ? { requireEvidence: clean.requireEvidence } : {})
+      })
+      return { review, manifest: { ...preview.manifest, quality_gate: review } }
+    }
+    return { review: preview.manifest.quality_gate, manifest: preview.manifest }
+  })
+  on('export:offline', async (pid: string, rawReq?: unknown) => {
+    await rootOf(pid)
+    const rec = rawReq && typeof rawReq === 'object' && !Array.isArray(rawReq) ? (rawReq as Record<string, unknown>) : {}
+    const clean = sanitizeQualityRequestOpts(rec)
+    const formats = sanitizeOfflineFormats(rec.formats)
+    const containedDir = resolveOfflineExportTargetDir({
+      requestedOutDir: rec.outDir,
+      savedDir: savedExportDir(pid)
+    })
+    const { controller, release } = trackExport(pid)
+    try {
+      const result = await api().runOfflineExport(
+        pid,
+        {
+          formats,
+          outDir: containedDir,
+          scope: clean.scope,
+          lang: clean.lang,
+          ...(clean.includeNotes !== undefined ? { includeNotes: clean.includeNotes } : {}),
+          ...(typeof rec.overwrite === 'boolean' ? { overwrite: rec.overwrite } : {}),
+          ...(typeof rec.allowQualityOverride === 'boolean' ? { allowQualityOverride: rec.allowQualityOverride } : {}),
+          ...(clean.expectedRevision !== undefined ? { expectedRevision: clean.expectedRevision } : {}),
+          ...(clean.density ? { density: clean.density } : {}),
+          ...(clean.direction ? { direction: clean.direction } : {}),
+          ...(clean.fontSize !== undefined ? { fontSize: clean.fontSize } : {}),
+          ...(clean.labelLimit !== undefined ? { labelLimit: clean.labelLimit } : {}),
+          ...(clean.targetWidth !== undefined ? { targetWidth: clean.targetWidth } : {}),
+          ...(clean.targetHeight !== undefined ? { targetHeight: clean.targetHeight } : {}),
+          ...(clean.requireEvidence !== undefined ? { requireEvidence: clean.requireEvidence } : {}),
+          ...(typeof rec.cancelled === 'boolean' ? { cancelled: rec.cancelled } : {})
+        },
+        controller.signal
+      )
+      if (controller.signal.aborted) {
+        return {
+          ...result,
+          results: result.results.map((entry) => ({ ...entry, output_paths: [], bytes: 0 })),
+          cancelled: true,
+          destination_preserved: true
+        }
+      }
+      const htmlOutputs = result.results
+        .filter((entry) => entry.format === 'html' || entry.format === 'handout')
+        .flatMap((entry) => entry.output_paths)
+        .filter((filePath) => isWithin(containedDir, filePath))
+      if (htmlOutputs.length > 0 && !controller.signal.aborted) {
+        try {
+          const htmlFiles = await collectHtmlFiles(htmlOutputs)
+          if (!controller.signal.aborted) {
+            await bundleOfflineLibs(htmlFiles, graphPagesLibsDir())
+          }
+        } catch (error) {
+          console.warn('[export] không chép được thư viện offline cho gói ngoại tuyến', error)
+        }
+      }
+      return result
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return {
+          manifest: {
+            revision: clean.expectedRevision ?? null,
+            scope: clean.scope.kind,
+            ...(clean.scope.kind !== 'all' ? { scope_value: clean.scope.value } : {}),
+            included_node_ids: [],
+            included_edge_count: 0,
+            excluded_node_count: 0,
+            included_annotation_ids: [],
+            private_marker_count: 0,
+            external_network_requests: 0 as const,
+            quality_gate: {
+              revision: clean.expectedRevision ?? null,
+              measured_geometry: false,
+              fail_closed_blocked: false,
+              issues: [],
+              stats: {
+                source_match_pct: 100,
+                simplified_edges: 0,
+                hidden_nodes: 0,
+                overlapping_labels: 0,
+                clipped_labels: 0,
+                private_marker_count: 0
+              },
+              fix_suggestions: []
+            }
+          },
+          results: formats.map((format) => ({ format, output_paths: [], bytes: 0, error: 'Đã huỷ xuất' })),
+          cancelled: true,
+          destination_preserved: true
+        }
+      }
+      throw error
+    } finally {
+      release()
+    }
+  })
+  on('export:cancel', async (pid: string) => {
+    await rootOf(pid)
+    return abortActiveExports(pid)
   })
   on('export:push', (pid: string, req: PushRequest) => api().pushGraph(pid, req))
   on('export:png', async (pid: string, rect?: { x: number; y: number; width: number; height: number }, options?: { mode?: unknown; hiRes?: unknown; scale?: unknown }) => {

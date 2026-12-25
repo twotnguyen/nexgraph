@@ -11,7 +11,21 @@ const levelLabel = (confidence: PathConfidence): Message =>
 
 export const pathNoLink = (): Message => msg('Không tìm thấy liên kết trực tiếp trong graph')
 
-export function pathFound(hops: number, confidence: PathConfidence | null = null): Message {
+export function pathFound(hops: number, confidence: PathConfidence | null = null, pathCount?: number): Message {
+  if (typeof pathCount === 'number' && pathCount > 1) {
+    if (!confidence) return msg('Tìm thấy {count} đường đi · {hops} cạnh', { count: pathCount, hops })
+    const level = levelLabel(confidence)
+    if (confidence.score === null) {
+      return msg('Tìm thấy {count} đường đi · {hops} cạnh · tin cậy: {level}', { count: pathCount, hops, level })
+    }
+    return msg('Tìm thấy {count} đường đi · {hops} cạnh · tin cậy: {level} {score} (bước {hop})', {
+      count: pathCount,
+      hops,
+      level,
+      score: formatNumber(confidence.score),
+      hop: confidence.hop
+    })
+  }
   if (!confidence) return msg('Đường đi {hops} bước', { hops })
   const level = levelLabel(confidence)
   if (confidence.score === null) return msg('Đường đi {hops} bước · tin cậy: {level}', { hops, level })

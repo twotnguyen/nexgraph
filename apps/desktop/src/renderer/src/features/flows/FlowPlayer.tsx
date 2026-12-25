@@ -1,5 +1,34 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { RuntimeTraceImportPanel } from './RuntimeTraceImportPanel'
+import { TaintSlicePanel } from './TaintSlicePanel'
+
+export interface FlowGuardLine {
+  condition: string
+  expression?: string
+  negated?: boolean
+  kind?: string
+  line?: number | null
+  branch?: string
+}
+
+export interface FlowEffectLine {
+  category: 'http' | 'db' | 'io' | 'event' | string
+  detail: string
+  line?: number | null
+  statusCode?: number | null
+  status_code?: number | null
+}
+
+export interface FlowParallelGroupBadge {
+  group_id: string
+  kind: string
+  line_start?: number
+  line_end?: number
+  ordered?: boolean
+}
+
+export type FlowLineFilter = 'all' | 'guards' | 'effects'
 
 export interface Props {
   count: number
@@ -7,6 +36,24 @@ export interface Props {
   onChange: (index: number) => void
   /** Lý do hoặc ngữ cảnh của bước hiện tại (caller, dòng gọi, nhãn điều khiển). */
   rationale?: string | null
+  /** Điều kiện nhánh theo phạm vi (`C03`). */
+  guards?: FlowGuardLine[]
+  guardExpression?: string | null
+  /** Dòng tác dụng phụ I/O / HTTP / DB (`C03`). */
+  effects?: FlowEffectLine[]
+  /** Nhóm thực thi song song (`Promise.all`, `asyncio.gather`...). */
+  parallelGroup?: FlowParallelGroupBadge | null
+  /** Lý do fallback khi AST lỗi hoặc thiếu nguồn. */
+  missingReason?: string | null
+  /** Lọc hiển thị dòng điều kiện / tác dụng phụ. */
+  filter?: FlowLineFilter
+  onFilterChange?: (filter: FlowLineFilter) => void
+  onSelectLine?: (line: number) => void
+  /** G028 / G029: Mở bảng lần dữ liệu taint & nạp vết chạy runtime ngay từ thanh luồng. */
+  projectId?: string
+  activeFile?: string | null
+  activeLine?: number | null
+  onOpenCode?: (file: string, line: number, lineEnd?: number, column?: number) => void
 }
 
 export const SPEEDS = [
@@ -15,11 +62,35 @@ export const SPEEDS = [
   { label: '2×', ms: 750 }
 ]
 
-export function FlowPlayer({ count, index, onChange, rationale }: Props) {
+export function FlowPlayer({
+  count,
+  index,
+  onChange,
+  rationale,
+  guards,
+  guardExpression,
+  effects,
+  parallelGroup,
+  missingReason,
+  filter: controlledFilter,
+  onFilterChange,
+  onSelectLine,
+  projectId,
+  activeFile,
+  activeLine,
+  onOpenCode
+}: Props) {
   const [playing, setPlaying] = useState(false)
   const [speedMs, setSpeedMs] = useState(1500)
+  const [internalFilter, setInternalFilter] = useState<FlowLineFilter>('all')
+  const [activeDrawer, setActiveDrawer] = useState<'taint' | 'runtime' | null>(null)
   const indexRef = useRef(index)
   indexRef.current = index
+  const activeFilter = controlledFilter ?? internalFilter
+  const updateFilter = (next: FlowLineFilter) => {
+    if (controlledFilter === undefined) setInternalFilter(next)
+    onFilterChange?.(next)
+  }
 
   // Khi tới bước cuối thì tự dừng
   useEffect(() => {
@@ -63,6 +134,21 @@ export function FlowPlayer({ count, index, onChange, rationale }: Props) {
 
   const stepLabel = vi.flows.step(index + 1, count)
   const pct = count > 0 ? Math.min(100, Math.round(((index + 1) / count) * 100)) : 0
+  const guardItems: FlowGuardLine[] = guards && guards.length > 0
+    ? guards
+    : guardExpression
+      ? [{ condition: guardExpression, expression: guardExpression }]
+      : []
+  const effectItems: FlowEffectLine[] = effects ?? []
+  const showBranchStrip = Boolean(
+    guardItems.length > 0
+    || effectItems.length > 0
+    || parallelGroup
+    || missingReason
+    || onFilterChange
+  )
+  const showGuards = activeFilter === 'all' || activeFilter === 'guards'
+  const showEffects = activeFilter === 'all' || activeFilter === 'effects'
 
   return (
     <div
@@ -86,6 +172,102 @@ export function FlowPlayer({ count, index, onChange, rationale }: Props) {
       {rationale && (
         <div className="player-rationale muted small" role="status" title={rationale}>
           {rationale}
+        </div>
+      )}
+      {showBranchStrip && (
+        <div className="player-branch-strip" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%', minWidth: 0 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <div role="group" aria-label={tr('Lọc điều kiện và tác dụng phụ')} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
+              <button
+                type="button"
+                className={`btn-action${activeFilter === 'all' ? ' current' : ''}`}
+                aria-pressed={activeFilter === 'all'}
+                onClick={() => updateFilter('all')}
+              >
+                {tr('Tất cả')}
+              </button>
+              <button
+                type="button"
+                className={`btn-action${activeFilter === 'guards' ? ' current' : ''}`}
+                aria-pressed={activeFilter === 'guards'}
+                onClick={() => updateFilter('guards')}
+              >
+                {tr('Điều kiện nhánh ({count})', { count: guardItems.length })}
+              </button>
+              <button
+                type="button"
+                className={`btn-action${activeFilter === 'effects' ? ' current' : ''}`}
+                aria-pressed={activeFilter === 'effects'}
+                onClick={() => updateFilter('effects')}
+              >
+                {tr('Tác dụng phụ ({count})', { count: effectItems.length })}
+              </button>
+            </div>
+            {parallelGroup && (
+              <span
+                className="flow-parallel-badge small"
+                data-parallel-group={parallelGroup.group_id}
+                style={{ padding: '2px 6px', borderRadius: 4, border: '1px solid var(--color-border)' }}
+              >
+                {tr('Song song · {kind}', { kind: parallelGroup.kind })}
+              </span>
+            )}
+          </div>
+          {missingReason && (
+            <div className="flow-missing-reason muted small" role="status">
+              {tr('Lùi về thứ tự mã: {reason}', { reason: missingReason })}
+            </div>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {showGuards && guardItems.map((g, gIdx) => {
+              const expr = g.expression ?? (g.negated ? `!${g.condition}` : g.condition)
+              const lineNum = g.line ?? null
+              return (
+                <button
+                  key={`guard-${gIdx}-${expr}-${lineNum ?? 'x'}`}
+                  type="button"
+                  className="flow-line-chip is-guard"
+                  data-line-kind="guard"
+                  disabled={lineNum == null || !onSelectLine}
+                  onClick={() => lineNum != null && onSelectLine?.(lineNum)}
+                  style={{
+                    borderLeft: '3px solid var(--accent, #2563eb)',
+                    background: 'var(--accent-soft, rgba(37, 99, 235, 0.1))',
+                    padding: '2px 8px',
+                    borderRadius: 4
+                  }}
+                >
+                  <span>{tr('Điều kiện: {expr}', { expr })}</span>
+                  {lineNum != null && <span className="muted small">{` · L${lineNum}`}</span>}
+                </button>
+              )
+            })}
+            {showEffects && effectItems.map((eff, eIdx) => {
+              const lineNum = eff.line ?? null
+              const status = eff.statusCode ?? eff.status_code ?? null
+              return (
+                <button
+                  key={`effect-${eIdx}-${eff.category}-${eff.detail}-${lineNum ?? 'x'}`}
+                  type="button"
+                  className="flow-line-chip is-effect"
+                  data-line-kind="effect"
+                  data-effect-category={eff.category}
+                  disabled={lineNum == null || !onSelectLine}
+                  onClick={() => lineNum != null && onSelectLine?.(lineNum)}
+                  style={{
+                    borderLeft: '3px solid var(--warning, #d97706)',
+                    background: 'var(--warning-soft, rgba(217, 119, 6, 0.12))',
+                    padding: '2px 8px',
+                    borderRadius: 4
+                  }}
+                >
+                  <span>{tr('Tác dụng phụ ({cat}): {detail}', { cat: eff.category.toUpperCase(), detail: eff.detail })}</span>
+                  {status != null && <span className="small">{` · HTTP ${status}`}</span>}
+                  {lineNum != null && <span className="muted small">{` · L${lineNum}`}</span>}
+                </button>
+              )
+            })}
+          </div>
         </div>
       )}
       <div className="player-controls">
@@ -154,6 +336,51 @@ export function FlowPlayer({ count, index, onChange, rationale }: Props) {
           ))}
         </div>
       </div>
+
+      {projectId && (
+        <div className="player-m3-tools" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%' }}>
+          <button
+            type="button"
+            className={`btn-action${activeDrawer === 'taint' ? ' current' : ''}`}
+            aria-expanded={activeDrawer === 'taint'}
+            onClick={() => setActiveDrawer((cur) => (cur === 'taint' ? null : 'taint'))}
+          >
+            {tr('Lần dữ liệu / Cắt lát')}
+          </button>
+          <button
+            type="button"
+            className={`btn-action${activeDrawer === 'runtime' ? ' current' : ''}`}
+            aria-expanded={activeDrawer === 'runtime'}
+            onClick={() => setActiveDrawer((cur) => (cur === 'runtime' ? null : 'runtime'))}
+          >
+            {tr('Vết chạy runtime')}
+          </button>
+        </div>
+      )}
+
+      {projectId && activeDrawer === 'taint' && (
+        <div style={{ width: '100%', maxHeight: 340, overflowY: 'auto' }}>
+          <TaintSlicePanel
+            projectId={projectId}
+            initialAnchor={activeFile ? { file: activeFile, line: activeLine ?? 1 } : undefined}
+            onOpenCode={(file, line, col) => onOpenCode?.(file, line, undefined, col)}
+            onSliceChange={(slice, enabled) => {
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('nexgraph:taint-slice', { detail: { projectId, slice, enabled } }))
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {projectId && activeDrawer === 'runtime' && (
+        <div style={{ width: '100%', maxHeight: 340, overflowY: 'auto' }}>
+          <RuntimeTraceImportPanel
+            projectId={projectId}
+            onOpenFile={(file, line) => onOpenCode?.(file, line)}
+          />
+        </div>
+      )}
     </div>
   )
 }

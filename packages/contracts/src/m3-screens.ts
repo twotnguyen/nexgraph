@@ -15,6 +15,29 @@ export interface ScreenApiCallRef {
   confidence?: ViewConfidence
 }
 
+/** Tham chiếu thuộc tính (props) của một màn hình hoặc component (G025 E01). */
+export interface ScreenPropDef {
+  name: string
+  type?: string | null
+  required?: boolean
+  default_value?: string | null
+  source_file?: string | null
+  line?: number | null
+}
+
+/** Ràng buộc sự kiện UI → handler → state/API (G025 E01, gồm cả markup Svelte/JSX/Dart). */
+export interface ScreenEventBinding {
+  name: string
+  event_type: string
+  handler?: string | null
+  handler_node_id?: string | null
+  api_call_id?: string | null
+  file?: string | null
+  line?: number | null
+  conditional?: string | null
+  scope_kind?: 'jsx' | 'svelte_markup' | 'template' | 'dart' | string
+}
+
 /** Một màn hình / trang / route UI được trích xuất từ frontend hoặc mobile. */
 export interface ScreenItem {
   id: string
@@ -26,6 +49,15 @@ export interface ScreenItem {
   apis_called?: (string | ScreenApiCallRef)[]
   states_used?: string[]
   components?: string[]
+  props_detail?: ScreenPropDef[]
+  events?: ScreenEventBinding[]
+  render_conditions?: string[]
+  unresolved_navigation?: Array<{
+    expression: string
+    reason: 'dynamic_target' | 'unresolved' | string
+    file?: string | null
+    line?: number | null
+  }>
   file?: string | null
   line?: number | null
   confidence?: ViewConfidence
@@ -40,6 +72,8 @@ export interface ScreenNavEdge {
   label?: string | null
   trigger?: string | null
   params?: string[]
+  dynamic?: boolean
+  unresolved?: boolean
   file?: string | null
   line?: number | null
   confidence?: ViewConfidence
@@ -74,6 +108,9 @@ export interface ComponentTreeNode {
   self_loc?: number
   usages?: number
   props?: string[]
+  props_detail?: ScreenPropDef[]
+  events?: ScreenEventBinding[]
+  render_conditions?: string[]
   states?: string[]
   children?: ComponentTreeNode[]
   confidence?: ViewConfidence
@@ -219,11 +256,144 @@ export interface ScreensBundleData {
   evidence?: ViewEvidenceItem[]
 }
 
+export type ScreensClientQueryOpts =
+  | 'vi'
+  | 'en'
+  | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }
+
 /** Cổng tải dữ liệu `window.nexgraph.screens` từ preload/IPC. */
 export interface ScreensClientBridge {
-  bundle?: (projectId: string, lang?: 'vi' | 'en') => Promise<ScreensBundleData>
-  storyboard?: (projectId: string, lang?: 'vi' | 'en') => Promise<ScreensStoryboardData>
-  components?: (projectId: string, lang?: 'vi' | 'en') => Promise<ComponentTreeData>
+  bundle?: (projectId: string, opts?: ScreensClientQueryOpts) => Promise<ScreensBundleData>
+  storyboard?: (projectId: string, opts?: ScreensClientQueryOpts) => Promise<ScreensStoryboardData>
+  components?: (projectId: string, opts?: ScreensClientQueryOpts) => Promise<ComponentTreeData>
   state?: (projectId: string, lang?: 'vi' | 'en') => Promise<StateManagementData>
   journeys?: (projectId: string, lang?: 'vi' | 'en') => Promise<UserJourneysData>
+}
+
+// =================================================================================================
+// G025 · Mở rộng Route Contract/DTO Drift (E02) & 6 loại Kênh Xuyên Tiến trình (E03)
+// =================================================================================================
+
+export type DtoFieldDriftKind =
+  | 'type_changed'
+  | 'type_uninferable'
+  | 'added'
+  | 'removed'
+  | 'nullable_changed'
+
+export interface DtoFieldDrift {
+  field: string
+  location: 'request' | 'response' | 'params'
+  expected_type: string | null
+  actual_type: string | null
+  drift_kind: DtoFieldDriftKind
+  handler_file?: string | null
+  handler_line?: number | null
+  client_file?: string | null
+  client_line?: number | null
+}
+
+export interface RouteConsumerHop {
+  consumer_id: string
+  label: string
+  file: string | null
+  line: number | null
+  /** Tách rõ consumer gọi trực tiếp với consumer gián tiếp 1-hop (`G025 E02`). */
+  hop_kind: 'direct' | 'one_hop'
+  via_symbol?: string | null
+  method?: string | null
+  confidence: ViewConfidence
+}
+
+export interface RouteContractDetail {
+  route_id: string
+  method: string
+  pattern: string
+  framework?: string | null
+  service_id?: string | null
+  middlewares: Array<{ name: string; file?: string | null; line?: number | null }>
+  middleware_parser_supported: boolean
+  input_dto_fields: Array<{ name: string; type: string | null }>
+  output_dto_fields: Array<{ name: string; type: string | null }>
+  status_codes: number[]
+  drifts: DtoFieldDrift[]
+  direct_consumers: RouteConsumerHop[]
+  indirect_consumers: RouteConsumerHop[]
+  confidence: ViewConfidence
+}
+
+export interface RouteCatalogDriftSummary {
+  routes_with_drift: number
+  total_drifts: number
+  uninferable_types: number
+  items: Array<{
+    route_id: string
+    method: string
+    path: string
+    drifts: DtoFieldDrift[]
+  }>
+}
+
+/** Đúng 6 loại kênh xuyên tiến trình của M3 G025 E03 (tách biệt với M5 E11). */
+export type CrossServiceChannelType =
+  | 'ipc_invoke'
+  | 'ipc_event'
+  | 'graphql'
+  | 'grpc'
+  | 'queue_topic'
+  | 'websocket'
+
+export interface ChannelEndpointRef {
+  id: string
+  role: 'sender' | 'receiver' | 'responder'
+  symbol_id?: string | null
+  label: string
+  service_namespace?: string | null
+  file: string | null
+  line: number | null
+  confidence: ViewConfidence
+}
+
+export interface CrossServiceChannelItem {
+  id: string
+  channel_type: CrossServiceChannelType
+  key_label: string
+  namespace?: string | null
+  /** `true` với event một chiều (`ipc_event`, pub/sub emit): tuyệt đối không vẽ cạnh trả về giả. */
+  one_way: boolean
+  has_response_edge: boolean
+  senders: ChannelEndpointRef[]
+  receivers: ChannelEndpointRef[]
+  schema_ref?: string | null
+  missing_consumers?: string[]
+  blocking_points?: string[]
+  confidence: ViewConfidence
+  ipc_channel?: string | null
+  graphql_operation_type?: 'query' | 'mutation' | 'subscription' | null
+  graphql_operation?: string | null
+  graphql_field?: string | null
+  grpc_package?: string | null
+  grpc_service?: string | null
+  grpc_method?: string | null
+  queue_system?: string | null
+  queue_topic?: string | null
+  ws_connection?: string | null
+  ws_event?: string | null
+}
+
+export interface CrossServiceChannelProtocolStatus {
+  channel_type: CrossServiceChannelType
+  supported: boolean
+  detected_count: number
+  unlinked_count: number
+  missing_adapter_reason?: string | null
+}
+
+export interface CrossServiceTraceView {
+  view: 'cross_service'
+  channels: CrossServiceChannelItem[]
+  unlinked_channels: CrossServiceChannelItem[]
+  protocol_status: CrossServiceChannelProtocolStatus[]
+  confidence: ViewConfidence
+  evidence?: ViewEvidenceItem[]
 }

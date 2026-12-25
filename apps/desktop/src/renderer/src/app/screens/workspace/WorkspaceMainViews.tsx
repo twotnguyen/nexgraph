@@ -1,18 +1,39 @@
-import { useState } from 'react'
-import type { ArchPattern, Changes, ExportFormat, ExportScope, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
+import type { C4ProjectionMode } from '@nexgraph/contracts/m3-analysis'
+import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { PrDiffTourHunk } from '@nexgraph/contracts/m4-review'
+import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
+import type { Viewport } from '@xyflow/react'
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { UpgradeAdvisorView } from '../../../features/advisor/UpgradeAdvisorView'
+import { TaskInspector } from '../../../features/agent/TaskInspector'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
+import { ApiView, buildApiCsv, buildApiMarkdown, buildApiSvg, buildOpenApiYaml } from '../../../features/api/ApiView'
+import { ArchitectureCanvas } from '../../../features/architecture/ArchitectureCanvas'
+import { C4View } from '../../../features/c4/C4View'
+import { CollabTab } from '../../../features/collab/CollabUi'
+import type { CollabState } from '../../../features/collab/collab'
+import { DatabaseView } from '../../../features/database/DatabaseView'
+import type { ActiveEditor } from '../../../features/editor/activeEditor'
 import type { EditorContextGetter } from '../../../features/editor/EditorTab'
 import type { MultiBufferRequest } from '../../../features/editor/multiBuffer'
+import { SplitEditor, type SplitEditorSelection } from '../../../features/editor/SplitEditor'
+import type { FlowReturnAnchor } from '../../../features/flows/FlowStepPanel'
+import { FlowsView } from '../../../features/flows/FlowsView'
+import { GitDiffView } from '../../../features/git/GitDiffView'
+import { GraphCanvas, type GraphOverlayPayload, type GraphViewportHandle } from '../../../features/graph/GraphCanvas'
 import type { HighlightKind } from '../../../features/graph/kindStyle'
-import type { CollabState } from '../../../features/collab/collab'
-import { ProjectOverviewTab, buildOverviewCsv, buildOverviewMarkdown, buildOverviewSvg } from '../../../features/project-overview/ProjectOverviewTab'
-import { ApiView, buildApiCsv, buildApiMarkdown, buildApiSvg, buildOpenApiYaml } from '../../../features/api/ApiView'
-import { C4View } from '../../../features/c4/C4View'
-import { TechStackView } from '../../../features/stack/TechStackView'
+import { NodeContextMenu } from '../../../features/graph/NodeContextMenu'
+import { NodeInspector } from '../../../features/graph/NodeInspector'
+import { buildHistoryCsv, buildHistoryMarkdown, buildHistorySvg, HistoryView } from '../../../features/history/HistoryView'
 import { InfraView } from '../../../features/infra/InfraView'
+import { MapView } from '../../../features/map/MapView'
+import { GraphPagesView } from '../../../features/pages/GraphPagesView'
+import { buildOverviewCsv, buildOverviewMarkdown, buildOverviewSvg, ProjectOverviewTab } from '../../../features/project-overview/ProjectOverviewTab'
+import { PrsView } from '../../../features/prs/PrsView'
+import { ReportView } from '../../../features/report/ReportView'
 import { ScreensView } from '../../../features/screens/ScreensView'
 import {
   buildScreensCsv,
@@ -20,33 +41,28 @@ import {
   buildScreensMermaid,
   buildScreensSvg
 } from '../../../features/screens/screensExport'
+import { TechStackView } from '../../../features/stack/TechStackView'
+import { buildStudyCsv, buildStudyMarkdown, buildStudySvg, StudyView } from '../../../features/study/StudyView'
 import { FileView } from '../../../features/viewers/FileView'
 import { MarkdownPreview } from '../../../features/viewers/MarkdownPreview'
 import { MultiBufferView } from '../../../features/viewers/MultiBufferView'
-import { SplitEditor } from '../../../features/editor/SplitEditor'
-import { GitDiffView } from '../../../features/git/GitDiffView'
-import { CollabTab } from '../../../features/collab/CollabUi'
-import { TaskInspector } from '../../../features/agent/TaskInspector'
-import { ArchitectureCanvas } from '../../../features/architecture/ArchitectureCanvas'
-import { UpgradeAdvisorView } from '../../../features/advisor/UpgradeAdvisorView'
-import { DatabaseView } from '../../../features/database/DatabaseView'
-import { GraphCanvas } from '../../../features/graph/GraphCanvas'
-import { GraphPagesView } from '../../../features/pages/GraphPagesView'
-import { NodeContextMenu } from '../../../features/graph/NodeContextMenu'
-import { NodeInspector } from '../../../features/graph/NodeInspector'
-import { ReportView } from '../../../features/report/ReportView'
-import { HistoryView, buildHistoryCsv, buildHistoryMarkdown, buildHistorySvg } from '../../../features/history/HistoryView'
-import { StudyView, buildStudyCsv, buildStudyMarkdown, buildStudySvg } from '../../../features/study/StudyView'
-import { FlowsView } from '../../../features/flows/FlowsView'
-import { MapView } from '../../../features/map/MapView'
-import { PrsView } from '../../../features/prs/PrsView'
+import { tr } from '../../../i18n/strings'
 import { getLocale } from '../../../shared/lib/locale'
-import { msgText, type Message } from '../../../shared/lib/messages'
+import { type Message, msgText } from '../../../shared/lib/messages'
+import { LegacyViewFrame } from '../../../shared/ui/LegacyViewFrame'
 import { sequenceToMermaid } from '../../../shared/ui/sequence/sequenceLabels'
 import type { ViewAskContext } from '../../../shared/ui/ViewShell'
-import { LegacyViewFrame } from '../../../shared/ui/LegacyViewFrame'
-import { tr } from '../../../i18n/strings'
-import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Overlay, type Tab } from './types'
+import { type DiffTab, diffKey, isMarkdownFile, MAIN_TABS, type MainTab, type OpenFile, type Tab } from './types'
+import {
+  closePreviewOverlay,
+  openPreviewOverlay,
+  pinPreviewSentence,
+  registerCenterChatSlot,
+  revokePreviewAccess,
+  useChatPlacement,
+  usePreviewOverlay
+} from './useWorkspaceDockAndTasks'
+import './WorkspaceMainViews.css'
 
 interface WorkspaceMainViewsProps {
   projectId: string
@@ -61,10 +77,21 @@ interface WorkspaceMainViewsProps {
   archPattern?: ArchPattern | null
   archLayerId?: string | null
   flowId?: number
+  flowStepIndex?: number
+  flowSiteByStep?: Record<number, number>
+  flowReturnAnchor?: FlowReturnAnchor | null
+  graphFocusMode?: boolean
+  graphFocusBackStack?: FocusBackEntry[]
+  graphFocusSelection?: FocusSelectionState | null
+  studyNav?: StudyNavigationState
+  studyInvRefreshKey?: number
   focus: string | null
   highlights: Record<string, HighlightKind>
   changes?: Changes | null
-  overlay: Overlay | null
+  overlay: GraphOverlayPayload | null
+  restoreViewport?: (Viewport & { seq: number }) | null
+  onViewportReady?: (api: GraphViewportHandle | null) => void
+  onOverlayPageChange?: (pageIndex: number) => void
   notice: Message | null
   selected: GraphNode | null
   menu: { node: GraphNode; x: number; y: number } | null
@@ -77,6 +104,8 @@ interface WorkspaceMainViewsProps {
   sideShown: boolean
   readOnlyFiles: Record<string, boolean>
   lockedFiles: ReadonlySet<string>
+  dirtyFiles?: ReadonlySet<string>
+  activeEditor?: ActiveEditor | null
   viewerErrors: Record<string, string | null>
   inspections: AgentInspection[]
   collab: CollabState
@@ -86,6 +115,14 @@ interface WorkspaceMainViewsProps {
   onArchContextChange: (parent: string | undefined) => void
   onArchLayerChange?: (layerId: string | null) => void
   onFlowContextChange: (flowId: number | undefined) => void
+  onFlowIdChange?: (flowId: number | null) => void
+  onFlowStepIndexChange?: (index: number) => void
+  onFlowSiteByStepChange?: (next: Record<number, number>) => void
+  onFlowReturnAnchorChange?: (anchor: FlowReturnAnchor | null) => void
+  onGraphFocusModeChange?: Dispatch<SetStateAction<boolean>>
+  onGraphFocusBackStackChange?: Dispatch<SetStateAction<FocusBackEntry[]>>
+  onGraphFocusSelectionChange?: Dispatch<SetStateAction<FocusSelectionState | null>>
+  onStudyNavChange?: Dispatch<SetStateAction<StudyNavigationState>>
   onOpenNode: (node: GraphNode) => void
   onOpenNodeId: (id: string) => void
   onOpenCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
@@ -93,6 +130,10 @@ interface WorkspaceMainViewsProps {
   onSelectView: (view: MainTab) => void
   onOpenTour?: () => void
   onOpenSettings?: (page?: string) => void
+  onOpenDiagnostics?: () => void
+  onOpenDiff?: (file: string, staged: boolean, rev?: string, from?: string) => void
+  reportSubView?: 'overview' | 'drift'
+  reportSubViewRequest?: number
   onImpactById: (nodeId: string) => void
   onImpactNode: (node: GraphNode) => void
   onAskNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
@@ -138,9 +179,214 @@ function triggerTextDownload(filename: string, content: string, mime: string): v
   URL.revokeObjectURL(url)
 }
 
-/** Nội dung thẻ vùng giữa (tổng quan, đồ thị, kiến trúc, API, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer và toast phản hồi). */
+/** Nội dung thẻ vùng giữa (tổng quan, đồ thị, kiến trúc, API, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer, chat vùng giữa và preview overlay cô lập bằng `inert`). */
 export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   const [graphEdges, setGraphEdges] = useState<GraphEdge[]>([])
+  const [sideEditorState, setSideEditorState] = useState<{
+    file: string
+    activeLine: number | null
+    selectedRange: SplitEditorSelection | null
+  } | null>(null)
+  const chatPlacement = useChatPlacement(p.projectId)
+  const previewOverlay = usePreviewOverlay(p.projectId)
+  const centerSlotRef = useRef<HTMLDivElement>(null)
+  const backgroundRef = useRef<HTMLDivElement>(null)
+  const overlayDialogRef = useRef<HTMLElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const [pinDraft, setPinDraft] = useState('')
+  const [studyRevState, setStudyRevState] = useState<{
+    projectId: string
+    revision: number
+    sourceRevision: string | null
+  } | null>(null)
+  const [docDriftSignal, setDocDriftSignal] = useState<{ view: 'overview' | 'drift'; seq: number }>({
+    view: p.reportSubView ?? 'overview',
+    seq: p.reportSubViewRequest ?? 0
+  })
+  const [prDiffMetaByKey, setPrDiffMetaByKey] = useState<
+    Record<string, { hunk: PrDiffTourHunk; repoKey?: string | null; initialCursor?: { side?: 'left' | 'right'; line?: number } }>
+  >({})
+  const [cachedPrRepoKey, setCachedPrRepoKey] = useState<{ projectId: string; repoKey: string | null } | null>(null)
+  const onAskNexRef = useRef(p.onAskNex)
+  onAskNexRef.current = p.onAskNex
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string; mode?: AgentMode; context?: AgentContextItem }>).detail
+      if (!detail || typeof detail.text !== 'string') return
+      onAskNexRef.current?.(detail.text, {
+        ...(detail.mode ? { mode: detail.mode } : {}),
+        ...(detail.context ? { context: detail.context } : {})
+      })
+    }
+    window.addEventListener('nexgraph:ask-nex', handler)
+    return () => window.removeEventListener('nexgraph:ask-nex', handler)
+  }, [])
+
+  const openPrHunkInDiff = useCallback(
+    (filePath: string, line?: number, hunk?: PrDiffTourHunk, repoKey?: string | null) => {
+      if (!p.onOpenDiff) {
+        p.onOpenCode(filePath, line ?? (hunk ? Math.max(1, hunk.new_start) : undefined))
+        return
+      }
+      const rev = hunk?.head_sha
+      const from = hunk?.old_path ?? undefined
+      const key = diffKey({ file: filePath, staged: false, rev, from })
+      const effectiveRepoKey = repoKey ?? (cachedPrRepoKey?.projectId === p.projectId ? cachedPrRepoKey.repoKey : undefined)
+      if (hunk) {
+        setPrDiffMetaByKey((prev) => ({
+          ...prev,
+          [key]: {
+            hunk,
+            ...(effectiveRepoKey !== undefined ? { repoKey: effectiveRepoKey } : {}),
+            initialCursor: { side: 'right', line: Math.max(1, line ?? hunk.new_start ?? 1) }
+          }
+        }))
+        if (!effectiveRepoKey && typeof window.nexgraph.prs?.status === 'function') {
+          const pid = p.projectId
+          void window.nexgraph.prs.status(pid).then((st) => {
+            const rk = st.repo ?? null
+            setCachedPrRepoKey({ projectId: pid, repoKey: rk })
+            setPrDiffMetaByKey((prev) =>
+              prev[key] ? { ...prev, [key]: { ...prev[key], repoKey: rk } } : prev
+            )
+          }).catch((err: unknown) => {
+            p.onAskNex?.(
+              tr('Không lấy được thông tin kho GitHub của dự án ({err}).', {
+                err: err instanceof Error ? err.message : String(err)
+              }),
+              { mode: 'ask' }
+            )
+          })
+        }
+      }
+      p.onOpenDiff(filePath, false, rev, from)
+    },
+    [p, cachedPrRepoKey]
+  )
+
+  useEffect(() => {
+    if (p.reportSubViewRequest !== undefined || p.reportSubView !== undefined) {
+      setDocDriftSignal((prev) => ({
+        view: p.reportSubView ?? prev.view,
+        seq: p.reportSubViewRequest ?? prev.seq
+      }))
+    }
+  }, [p.reportSubView, p.reportSubViewRequest])
+
+  useEffect(() => {
+    const onOpenDocDrift = () => {
+      setDocDriftSignal((prev) => ({ view: 'drift', seq: prev.seq + 1 }))
+      p.onSelectView('report')
+    }
+    window.addEventListener('nexgraph:open-doc-drift', onOpenDocDrift)
+    return () => window.removeEventListener('nexgraph:open-doc-drift', onOpenDocDrift)
+  }, [p])
+  const currentStudySourceRevision =
+    studyRevState && studyRevState.projectId === p.projectId
+      ? studyRevState.revision === p.revision
+        ? studyRevState.sourceRevision
+        : `${studyRevState.sourceRevision ?? 'rev'}@${p.revision}`
+      : null
+  const changedFilesKey = (p.changes?.changed_files ?? []).map((f) => f.path).join('\0')
+  const loadLocalWiki = useCallback(
+    (pid: string) => {
+      const fn = window.nexgraph.graphPages?.localWiki
+      if (!fn) return Promise.resolve({ offline: true, pages: [], stale_pages: [], glossary: [] })
+      const changedFiles = changedFilesKey ? changedFilesKey.split('\0') : []
+      return fn(pid, {
+        ...(changedFiles.length > 0 ? { changedFiles } : {}),
+        lang: getLocale()
+      })
+    },
+    [changedFilesKey]
+  )
+
+  useLayoutEffect(() => {
+    if (chatPlacement !== 'center') {
+      registerCenterChatSlot(p.projectId, null)
+      return
+    }
+    registerCenterChatSlot(p.projectId, centerSlotRef.current)
+    return () => registerCenterChatSlot(p.projectId, null)
+  }, [p.projectId, chatPlacement])
+
+  // J10 (PageInert): đặt thuộc tính `inert` lên mọi vùng nền khi mở preview overlay để bàn phím/screen reader không lọt ra sau.
+  useEffect(() => {
+    if (!previewOverlay) return
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const touched: { el: HTMLElement; hadAttr: boolean; prevInert: boolean }[] = []
+    const applyInert = (el: HTMLElement | null) => {
+      if (!el || overlayDialogRef.current?.contains(el) || el.contains(overlayDialogRef.current)) return
+      touched.push({ el, hadAttr: el.hasAttribute('inert'), prevInert: Boolean(el.inert) })
+      el.inert = true
+      el.setAttribute('inert', '')
+    }
+    applyInert(backgroundRef.current)
+    const shell = backgroundRef.current?.closest('.workspace-shell')
+    if (shell) {
+      for (const selector of ['.ws-part-rail', '.ws-part-sidebar', '.ws-part-dock', '.ws-head', '.ws-tabs']) {
+        shell.querySelectorAll<HTMLElement>(selector).forEach((el) => applyInert(el))
+      }
+    }
+    overlayDialogRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closePreviewOverlay(p.projectId)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      for (const { el, hadAttr, prevInert } of touched) {
+        el.inert = prevInert
+        if (!hadAttr) el.removeAttribute('inert')
+      }
+      const prev = previousFocusRef.current
+      previousFocusRef.current = null
+      if (prev?.isConnected) prev.focus()
+    }
+  }, [previewOverlay, p.projectId])
+  useEffect(() => {
+    const editor = p.activeEditor
+    const sideFile = p.side
+    if (!p.sideShown || !sideFile || !editor || editor.file !== sideFile) {
+      setSideEditorState(null)
+      return
+    }
+    const readSelection = (): SplitEditorSelection | null => {
+      const sel = editor.handle.getSelection?.()
+      return sel && sel.text.trim().length > 0
+        ? { file: sideFile, lineStart: sel.start, lineEnd: sel.end, text: sel.text }
+        : null
+    }
+    setSideEditorState({
+      file: sideFile,
+      activeLine: editor.handle.getPosition?.()?.line ?? null,
+      selectedRange: readSelection()
+    })
+    const offCursor = editor.handle.onCursor?.((line) => {
+      setSideEditorState((prev) => ({
+        file: sideFile,
+        activeLine: line,
+        selectedRange: prev?.file === sideFile ? prev.selectedRange : readSelection()
+      }))
+    })
+    const offSelection = editor.handle.onSelection?.(() => {
+      const nextSelection = readSelection()
+      setSideEditorState((prev) => ({
+        file: sideFile,
+        activeLine: prev?.file === sideFile ? prev.activeLine : (editor.handle.getPosition?.()?.line ?? null),
+        selectedRange: nextSelection
+      }))
+    })
+    return () => {
+      offCursor?.()
+      offSelection?.()
+    }
+  }, [p.sideShown, p.side, p.activeEditor])
   const openTabOrCrossLink = (tabId: string) => {
     if (MAIN_TABS.includes(tabId as MainTab)) {
       p.onSelectView(tabId as MainTab)
@@ -237,6 +483,13 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   }
   return (
     <>
+      <div ref={backgroundRef} className="ws-main-background">
+      {chatPlacement === 'center' && (
+        <section className="ws-center-chat" aria-label={tr('Khung trò chuyện ở vùng giữa')}>
+          <div ref={centerSlotRef} className="ws-center-chat-slot" />
+        </section>
+      )}
+      <div className="ws-center-tabs" hidden={chatPlacement === 'center'}>
       {p.tab === 'overview' && (
         <ProjectOverviewTab
           projectId={p.projectId}
@@ -258,6 +511,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         <LegacyViewFrame viewId="pages" title="Sơ đồ" summary="Các trang sơ đồ HTML sinh từ đồ thị dự án (cộng đồng, luồng gọi, sơ đồ đã ghim)" projectId={p.projectId} confidence="INFERRED" metricKeys={['files', 'functions', 'routes']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <GraphPagesView projectId={p.projectId} status={p.pagesStatus} revision={p.revision}
+            loadLocalWiki={window.nexgraph.graphPages?.localWiki ? loadLocalWiki : undefined}
             onOpenCode={(file, line) => p.onOpenCode(file, line)}
             onImpact={p.onImpactById}
             onAsk={p.onAskNex} />
@@ -287,6 +541,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           onOpenCode={p.onOpenCode} onOpenProjects={p.onOpenProjects}
           pattern={p.archPattern} initialLayerId={p.archLayerId} onLayerChange={p.onArchLayerChange}
           onOpenTab={openTabOrCrossLink}
+          onOpenDiagnostics={p.onOpenDiagnostics}
           onAskNex={p.onAskNexView}
           onAskDraw={p.onAskDrawView}
           onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
@@ -299,7 +554,9 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
-          loadC4={(pid, lvl) => window.nexgraph.c4.get(pid, lvl, getLocale())}
+          loadC4={(pid, lvl, proj?: C4ProjectionMode) =>
+            window.nexgraph.c4.get(pid, { level: lvl, lang: getLocale(), ...(proj !== undefined ? { projection: proj } : {}) })
+          }
           onOpenCode={(file, line) => p.onOpenCode(file, line)}
           onOpenNode={p.onOpenNodeId}
           onOpenTab={openTabOrCrossLink}
@@ -315,7 +572,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
-          loadTechStack={(pid) => window.nexgraph.stack.get(pid, getLocale())}
+          loadTechStack={(pid) => window.nexgraph.stack.get(pid, { lang: getLocale(), sections: ['usage', 'deprecations'] })}
           onOpenCode={(file, line) => p.onOpenCode(file, line)}
           onOpenTab={openTabOrCrossLink}
           onAskNex={p.onAskNexView}
@@ -345,7 +602,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
-          loadBundle={(pid) => window.nexgraph.screens.bundle(pid, getLocale())}
+          loadBundle={(pid) => window.nexgraph.screens.bundle(pid, { lang: getLocale(), sections: 'props', includeEvents: true })}
           onOpenCode={(file, line) => p.onOpenCode(file, line)}
           onOpenTab={openTabOrCrossLink}
           onAskNex={p.onAskNexView}
@@ -366,7 +623,11 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         <LegacyViewFrame viewId="flows" title="Luồng xử lý" summary="Các luồng gọi hàm từ điểm vào đến tầng dữ liệu" projectId={p.projectId} confidence="INFERRED" metricKeys={['routes', 'functions', 'tests']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <FlowsView projectId={p.projectId} revision={p.revision} initialFlowId={p.flowId} openRequest={p.openSeq}
-            onSelectedFlowChange={p.onFlowContextChange} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
+            onSelectedFlowChange={p.onFlowContextChange} onSelectedFlowIdChange={p.onFlowIdChange}
+            selectedStepIndex={p.flowStepIndex} onSelectedStepChange={p.onFlowStepIndexChange}
+            selectedSiteByStep={p.flowSiteByStep} onSelectedSiteByStepChange={p.onFlowSiteByStepChange}
+            returnAnchor={p.flowReturnAnchor} onReturnAnchorChange={p.onFlowReturnAnchorChange}
+            onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
         </LegacyViewFrame>
       )}
       {p.tab === 'database' && (
@@ -380,12 +641,35 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           <LegacyViewFrame viewId="graph" title="Đồ thị tri thức" summary="Đồ thị nút mã nguồn và quan hệ gọi, import, kế thừa của dự án" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['files', 'functions', 'loc']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <GraphCanvas projectId={p.projectId} revision={p.revision} startNodeId=".#repository" focusNodeId={p.focus} highlights={p.highlights}
+            focusMode={p.graphFocusMode}
+            onFocusModeChange={p.onGraphFocusModeChange}
+            focusBackStack={p.graphFocusBackStack}
+            onFocusBackStackChange={p.onGraphFocusBackStackChange}
+            focusSelection={p.graphFocusSelection}
+            onFocusSelectionChange={p.onGraphFocusSelectionChange}
             onSelect={p.onSelectGraphNode}
+            onAskSelection={(nodes) => {
+              p.onAskNex(
+                tr('Giải thích {n} nút đã chọn trên đồ thị và mối liên hệ giữa chúng.', { n: nodes.length }),
+                {
+                  mode: 'ask',
+                  context: {
+                    kind: 'view',
+                    viewId: 'graph-selection',
+                    title: tr('Vùng chọn đồ thị ({n} nút)', { n: nodes.length }),
+                    summary: nodes.slice(0, 5).map((n) => n.label).join(', '),
+                    entityIds: nodes.map((n) => n.id)
+                  }
+                }
+              )
+            }}
             onNodeContextMenu={p.onNodeContextMenu}
-            overlay={p.overlay} onClearOverlay={p.onClearOverlay}
+            overlay={p.overlay} onOverlayPageChange={p.onOverlayPageChange}
+            onViewportReady={p.onViewportReady} restoreViewport={p.restoreViewport}
+            onClearOverlay={p.onClearOverlay}
             onPaneClick={p.onClearSelected}
             onBackToRoot={p.onBackToRoot}
-            onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
+            onOpenCode={(file, line, lineEnd, column) => p.onOpenCode(file, line, lineEnd, column)}
             onEdgesLoaded={setGraphEdges}
             insetRight={p.selected ? 312 : 0} />
           </LegacyViewFrame>
@@ -402,11 +686,26 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       {p.tab === 'prs' && (
         <LegacyViewFrame viewId="prs" title="Pull request" summary="Các pull request của dự án và vùng mã chúng chạm tới" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['files', 'tests', 'health']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
-          <PrsView projectId={p.projectId} onOpenNode={p.onOpenNodeId} />
+          <PrsView
+            projectId={p.projectId}
+            onOpenNode={p.onOpenNodeId}
+            onOpenCode={(file, line) => p.onOpenCode(file, line)}
+            onOpenHunk={(hunk) => openPrHunkInDiff(hunk.file_path, hunk.new_start, hunk)}
+            onOpenDiff={(filePath, line, hunk) => openPrHunkInDiff(filePath, line, hunk)}
+          />
         </LegacyViewFrame>
       )}
       {p.tab === 'report' && (
         <ReportView projectId={p.projectId} projectName={p.projectName} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onAsk={p.onAskGraph}
+          initialSubView={docDriftSignal.view}
+          subViewRequest={docDriftSignal.seq}
+          onOpenHunk={(ref) => {
+            if (p.onOpenDiff) {
+              p.onOpenDiff(ref.file, false, ref.head_sha ?? undefined, ref.base_sha ?? undefined)
+            } else {
+              p.onOpenCode(ref.file, 1)
+            }
+          }}
           onExportMarkdown={() => p.onOpenExport({ kind: 'all' }, 'markdown')}
           onExportCommunity={(id, label) => p.onOpenExport({ kind: 'community', value: id }, 'html', label)}
           onOpenUpgrades={() => p.onSelectView('upgrades')}
@@ -432,6 +731,36 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
+          currentSourceRevision={currentStudySourceRevision}
+          navigationState={p.studyNav}
+          investigationRefreshKey={p.studyInvRefreshKey}
+          onNavigationStateChange={p.onStudyNavChange}
+          onLoadInvestigations={window.nexgraph.study?.listInvestigations}
+          onSaveInvestigation={window.nexgraph.study?.saveInvestigation}
+          onDeleteInvestigation={window.nexgraph.study?.deleteInvestigation}
+          onDataLoaded={(data) => {
+            setStudyRevState({
+              projectId: p.projectId,
+              revision: p.revision,
+              sourceRevision: data.source_revision ?? null
+            })
+          }}
+          onGradeChallenge={(() => {
+            const fn = window.nexgraph.study?.gradeChallenge
+            return fn
+              ? (
+                  challengeId: string,
+                  submittedNodeId: string,
+                  opts?: { currentRevision?: string; lang?: 'vi' | 'en' }
+                ) => {
+                  const currentRevision = opts?.currentRevision ?? currentStudySourceRevision ?? undefined
+                  return fn(p.projectId, challengeId, submittedNodeId, {
+                    ...(currentRevision ? { currentRevision } : {}),
+                    ...(opts?.lang ? { lang: opts.lang } : {})
+                  })
+                }
+              : undefined
+          })()}
           onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
           onOpenNode={p.onOpenNodeId}
           onOpenTab={openTabOrCrossLink}
@@ -465,6 +794,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           onClose={() => p.onCloseFile(f.file)} onDirtyChange={p.onDirtyChange} onContextReady={p.onContextReady}
           onSplit={() => p.onSplitFile(f.file)}
           onOpenFile={(file, line, column) => p.onOpenCode(file, line, undefined, column)}
+          onAskNex={p.onAskNex}
           onReadOnlyChange={p.onReadOnlyChange}
           onLoadError={p.onLoadError}
           onSavedAs={p.onSavedAs} />
@@ -487,21 +817,208 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           loadError={p.viewerErrors[p.previewSide]} readOnly={p.readOnlyFiles[p.previewSide] !== false}
           side onClose={p.onClosePreviewSide} onOpenFile={p.onOpenCode} />
       )}
-      {p.sideShown && !p.previewSideShown && p.side && (
-        <SplitEditor key={p.side} projectId={p.projectId} file={p.side} locked={p.lockedFiles.has(p.side)} onClose={p.onCloseSide} />
-      )}
+      {p.sideShown && !p.previewSideShown && p.side && (() => {
+        const sideFile = p.side
+        const sideActiveLine = (sideEditorState?.file === sideFile ? sideEditorState.activeLine : null)
+          ?? p.files.find((f) => f.file === sideFile)?.line
+          ?? null
+        const sideSelectedRange = sideEditorState?.file === sideFile ? sideEditorState.selectedRange : null
+        return (
+          <SplitEditor
+            key={sideFile}
+            projectId={p.projectId}
+            file={sideFile}
+            locked={p.lockedFiles.has(sideFile)}
+            isDirty={p.dirtyFiles?.has(sideFile) ?? false}
+            activeLine={sideActiveLine}
+            selectedRange={sideSelectedRange}
+            onRevealRange={(file, lineStart, lineEnd) => p.onOpenCode(file, lineStart, lineEnd)}
+            onSyncScrollLine={(file, lineStart, lineEnd) => {
+              if (p.activeEditor?.file === file && p.activeEditor.handle.revealLines) {
+                p.activeEditor.handle.revealLines(lineStart, lineEnd)
+              } else {
+                p.onOpenCode(file, lineStart, lineEnd)
+              }
+            }}
+            onSendToNex={(sel) => {
+              p.onAskNex(
+                tr('Giải thích đoạn mã {file}:{start}-{end}:\n```\n{text}\n```', {
+                  file: sel.file,
+                  start: sel.lineStart,
+                  end: sel.lineEnd,
+                  text: sel.text
+                }),
+                {
+                  mode: 'ask',
+                  context: {
+                    kind: 'file',
+                    file: sel.file,
+                    start: sel.lineStart,
+                    end: sel.lineEnd,
+                    text: sel.text
+                  }
+                }
+              )
+            }}
+            onClose={p.onCloseSide}
+          />
+        )
+      })()}
       {p.inspections.filter((inspection) => p.tab === `task:${inspection.id}`).map((inspection) => (
-        <TaskInspector key={inspection.id} inspection={inspection} />
+        <TaskInspector
+          key={inspection.id}
+          inspection={inspection}
+          onPreview={(req) => { openPreviewOverlay(p.projectId, req) }}
+        />
       ))}
       {p.tab === 'collab' && p.collab.role === 'guest' && p.collab.file && <CollabTab key={p.collab.file} file={p.collab.file} />}
-      {p.diffs.filter((d) => p.tab === diffKey(d)).map((d) => (
-        <GitDiffView key={diffKey(d)} projectId={p.projectId} file={d.file} staged={d.staged} rev={d.rev} from={d.from}
-          onClose={() => p.onCloseDiff(d)} onOpenFile={() => p.onOpenCode(d.file)} />
-      ))}
+      {p.diffs.filter((d) => p.tab === diffKey(d)).map((d) => {
+        const key = diffKey(d)
+        const prMeta = prDiffMetaByKey[key]
+        const diffRepoKey = prMeta?.repoKey ?? (cachedPrRepoKey?.projectId === p.projectId ? cachedPrRepoKey.repoKey : null)
+        return (
+          <GitDiffView key={key} projectId={p.projectId} file={d.file} staged={d.staged} rev={d.rev} from={d.from}
+            initialCursor={prMeta?.initialCursor}
+            prHunk={prMeta?.hunk ?? null}
+            prRepoKey={diffRepoKey}
+            onClose={() => {
+              setPrDiffMetaByKey((prev) => {
+                if (!prev[key]) return prev
+                const next = { ...prev }
+                delete next[key]
+                return next
+              })
+              p.onCloseDiff(d)
+            }}
+            onOpenFile={() => p.onOpenCode(d.file)}
+            onOpenNode={p.onOpenNodeId}
+            onOpenCode={(file, line) => p.onOpenCode(file, line)}
+            onAskNex={(text) => p.onAskNex(text, { mode: 'ask' })} />
+        )
+      })}
       {p.feedback && (
         <div className="ws-feedback">
           <span role="alert">{msgText(p.feedback)}</span>
           <button type="button" className="ws-icon-button" aria-label={tr('Đóng thông báo')} onClick={p.onDismissFeedback}>×</button>
+        </div>
+      )}
+      </div>
+      </div>
+      {previewOverlay && (
+        <div
+          className="ws-preview-overlay-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closePreviewOverlay(p.projectId)
+          }}
+        >
+          <section
+            ref={overlayDialogRef}
+            className="ws-preview-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewOverlay.title || previewOverlay.file}
+          >
+            <header className="ws-preview-overlay-head">
+              <strong className="mono">{previewOverlay.title || previewOverlay.file}</strong>
+              <button
+                type="button"
+                onClick={() => {
+                  p.onOpenCode(previewOverlay.file, previewOverlay.line, previewOverlay.lineEnd)
+                  closePreviewOverlay(p.projectId)
+                }}
+              >
+                {tr('Mở ở tab')}
+              </button>
+              <button
+                type="button"
+                onClick={() => revokePreviewAccess(p.projectId, { handleId: previewOverlay.handleId, file: previewOverlay.file })}
+              >
+                {tr('Thu hồi quyền xem')}
+              </button>
+              <button
+                type="button"
+                aria-label={tr('Đóng xem trước')}
+                onClick={() => closePreviewOverlay(p.projectId)}
+              >
+                ×
+              </button>
+            </header>
+            <div className="ws-preview-overlay-body">
+              {previewOverlay.kind === 'image' ? (
+                previewOverlay.imageUrl ? (
+                  <img src={previewOverlay.imageUrl} alt={previewOverlay.title || previewOverlay.file} />
+                ) : (
+                  <FileView
+                    projectId={p.projectId}
+                    file={previewOverlay.file}
+                    line={previewOverlay.line ?? 1}
+                    active
+                    onClose={() => closePreviewOverlay(p.projectId)}
+                    onDirtyChange={p.onDirtyChange}
+                    onContextReady={p.onContextReady}
+                    onAskNex={p.onAskNex}
+                    onOpenFile={(file, line) => p.onOpenCode(file, line)}
+                  />
+                )
+              ) : previewOverlay.kind === 'diff' && previewOverlay.before !== undefined && previewOverlay.after !== undefined ? (
+                <TaskInspector
+                  inspection={{
+                    id: previewOverlay.handleId,
+                    title: previewOverlay.title,
+                    file: previewOverlay.file,
+                    before: previewOverlay.before,
+                    after: previewOverlay.after
+                  }}
+                />
+              ) : previewOverlay.kind === 'document' && isMarkdownFile(previewOverlay.file) ? (
+                <MarkdownPreview
+                  projectId={p.projectId}
+                  file={previewOverlay.file}
+                  active
+                  readOnly
+                  onClose={() => closePreviewOverlay(p.projectId)}
+                  onOpenFile={p.onOpenCode}
+                />
+              ) : previewOverlay.text !== undefined ? (
+                <pre className="mono">{previewOverlay.text}</pre>
+              ) : (
+                <FileView
+                  projectId={p.projectId}
+                  file={previewOverlay.file}
+                  line={previewOverlay.line ?? 1}
+                  lineEnd={previewOverlay.lineEnd}
+                  active
+                  onClose={() => closePreviewOverlay(p.projectId)}
+                  onDirtyChange={p.onDirtyChange}
+                  onContextReady={p.onContextReady}
+                  onAskNex={p.onAskNex}
+                  onOpenFile={(file, line) => p.onOpenCode(file, line)}
+                />
+              )}
+            </div>
+            <footer className="ws-preview-overlay-pins">
+              <input
+                type="text"
+                aria-label={tr('Câu trọng tâm')}
+                placeholder={tr('Ghim câu trọng tâm…')}
+                value={pinDraft}
+                onChange={(event) => setPinDraft(event.target.value)}
+              />
+              <button
+                type="button"
+                disabled={!pinDraft.trim()}
+                onClick={() => {
+                  pinPreviewSentence(p.projectId, pinDraft)
+                  setPinDraft('')
+                }}
+              >
+                {tr('Ghim câu trọng tâm')}
+              </button>
+              {previewOverlay.pinnedSentences.map((sentence) => (
+                <span key={sentence} className="agent-attachment">{sentence}</span>
+              ))}
+            </footer>
+          </section>
         </div>
       )}
     </>

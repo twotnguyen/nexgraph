@@ -5,6 +5,15 @@ import type {
   TechStackData
 } from '@nexgraph/contracts/m2-views'
 import type {
+  TechDeprecationNotice,
+  TechPackageUsageDetail,
+  TechUsageKind
+} from '@nexgraph/contracts/m3-analysis'
+import type {
+  ReleaseManifestEntry,
+  ReleaseManifestPayload
+} from '@nexgraph/contracts/m5-extensions'
+import type {
   CreatePinnedReportInput,
   CrossLinkEntity,
   CrossLinkTarget,
@@ -12,18 +21,25 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
-import { ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
+import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
+import { ReleaseManifestPanel } from './ReleaseManifestPanel'
 import './stack-view.css'
+
+type TechStackDataWithRelease = TechStackData & {
+  release_manifest?: ReleaseManifestPayload | null
+}
 
 interface StackBridge {
   stack?: {
-    get?: (projectId: string) => Promise<TechStackData>
+    get?: (projectId: string, opts?: unknown) => Promise<TechStackDataWithRelease>
+    releaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
+    inspectArchive?: (projectId: string, relPath: string) => Promise<ReleaseManifestEntry | null>
   }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
@@ -41,10 +57,17 @@ export interface TechStackViewProps {
   projectId: string
   projectName?: string
   revision?: number
+  initialDisplayMode?: StackDisplayMode
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
-  data?: TechStackData | null
+  data?: TechStackDataWithRelease | null
+  /** Dữ liệu đối chiếu bản phát hành truyền trực tiếp (G047 E09). */
+  releaseManifest?: ReleaseManifestPayload | null
   /** Bộ nạp tuỳ chọn; mặc định gọi `window.nexgraph.stack.get(projectId)`. */
-  loadTechStack?: (projectId: string) => Promise<TechStackData>
+  loadTechStack?: (projectId: string) => Promise<TechStackDataWithRelease>
+  /** Bộ nạp tuỳ chọn cho metadata bản phát hành (G047 E09). */
+  loadReleaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
+  /** Đọc tĩnh header archive/source map theo đường dẫn tương đối trong dự án. */
+  onInspectArchive?: (relPath: string, opts?: { signal?: AbortSignal }) => Promise<ReleaseManifestEntry | null>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -55,7 +78,23 @@ export interface TechStackViewProps {
   onReindex?: () => void
 }
 
-export type StackDisplayMode = 'all' | 'table' | 'radar'
+export type StackDisplayMode = 'all' | 'table' | 'radar' | 'release'
+
+const USAGE_KIND_ORDER: readonly TechUsageKind[] = [
+  'direct_import',
+  'lockfile_only',
+  're_export',
+  'dynamic_import',
+  'unknown'
+]
+
+const USAGE_KIND_META: Record<TechUsageKind, { label: string; ringTone: string }> = {
+  direct_import: { label: 'Đã dùng (imported)', ringTone: 'is-adopt' },
+  lockfile_only: { label: 'Chỉ trong lockfile', ringTone: 'is-assess' },
+  re_export: { label: 'Re-export', ringTone: 'is-trial' },
+  dynamic_import: { label: 'Động', ringTone: 'is-hold' },
+  unknown: { label: 'Chưa xác định', ringTone: '' }
+}
 
 const RADAR_RINGS: readonly {
   ring: TechRadarRing
@@ -123,6 +162,7 @@ interface NormalizedDep {
   id: string
   name: string
   ecosystem: string
+  workspace?: string | null
   version: string | null
   resolved_version?: string | null
   license?: string | null
@@ -133,14 +173,22 @@ interface NormalizedDep {
   import_count: number
   unused_declared: boolean
   usage_tracked: boolean
+  usage_kind: TechUsageKind
+  import_sites: TechPackageUsageDetail['import_sites']
+  reexported_from: string[]
+  reexport_chains: string[][]
+  lockfile_only_note?: string | null
+  deprecations: TechDeprecationNotice[]
   radar_ring: TechRadarRing
   radar_reason?: string | null
   sample_files?: string[]
+  confidence?: TechDependencyItem['confidence']
 }
 
 interface NormalizedStackData {
   manifests: TechStackData['manifests']
   dependencies: NormalizedDep[]
+  deprecations: TechDeprecationNotice[]
   ecosystems: string[]
   categories: string[]
   supported_manifests?: string[]
@@ -157,12 +205,43 @@ interface NormalizedStackData {
 const USAGE_UNTRACKED_HINT =
   'Trình quản lý gói tự nạp thư viện này (Bundler/Composer), không đếm được số tệp import.'
 
-function normalizeDep(d: TechDependencyItem, idx: number): NormalizedDep {
+function usageDetailKey(ecosystem: string, name: string, workspace?: string | null): string {
+  return `${ecosystem.toLowerCase()}::${name.toLowerCase()}::${(workspace ?? '').toLowerCase()}`
+}
+
+function inferUsageKind(d: TechDependencyItem, detail?: TechPackageUsageDetail): TechUsageKind {
+  if (d.usage_kind) return d.usage_kind
+  if (detail?.usage_kind) return detail.usage_kind
+  if (d.reexported_from && d.reexported_from.length > 0) return 're_export'
+  if ((d.import_count ?? d.import_files_count ?? 0) > 0) return 'direct_import'
+  return 'unknown'
+}
+
+function normalizeDep(
+  d: TechDependencyItem,
+  idx: number,
+  detailLookup: Map<string, TechPackageUsageDetail>
+): NormalizedDep {
   const manifestPath = d.manifest_path ?? d.manifest_file ?? ''
+  const detail =
+    detailLookup.get(usageDetailKey(d.ecosystem, d.name, d.workspace)) ??
+    detailLookup.get(usageDetailKey(d.ecosystem, d.name, null))
+  const sampleFiles = d.sample_files ?? d.importing_files
+  const importSites: TechPackageUsageDetail['import_sites'] =
+    detail?.import_sites && detail.import_sites.length > 0
+      ? detail.import_sites
+      : (sampleFiles ?? []).map((file) => ({ file, line: 1 }))
+  const usageKind = inferUsageKind(d, detail)
+  const deprecations = [
+    ...(d.deprecations ?? []),
+    ...(detail?.deprecations ?? [])
+  ].filter((depNotice) => Boolean(depNotice.version_source?.trim()))
+
   return {
     id: d.id ?? `${d.ecosystem}:${d.name}:${manifestPath}:${idx}`,
     name: d.name,
     ecosystem: d.ecosystem,
+    workspace: d.workspace ?? detail?.workspace ?? null,
     version: d.version,
     resolved_version: d.resolved_version,
     license: d.license,
@@ -170,17 +249,47 @@ function normalizeDep(d: TechDependencyItem, idx: number): NormalizedDep {
     dev_only: Boolean(d.dev_only ?? d.is_dev),
     manifest_path: manifestPath,
     line: d.line,
-    import_count: d.import_count ?? d.import_files_count ?? 0,
+    import_count: d.import_count ?? d.import_files_count ?? importSites.length,
     unused_declared: d.unused_declared,
     usage_tracked: d.usage_tracked !== false,
+    usage_kind: usageKind,
+    import_sites: importSites,
+    reexported_from: d.reexported_from ?? [],
+    reexport_chains: detail?.reexport_chains ?? [],
+    lockfile_only_note: detail?.lockfile_only_note ?? null,
+    deprecations,
     radar_ring: d.radar_ring,
     radar_reason: d.radar_reason,
-    sample_files: d.sample_files ?? d.importing_files
+    sample_files: sampleFiles,
+    confidence: d.confidence
   }
 }
 
 function normalizeTechStack(raw: TechStackData): NormalizedStackData {
-  const dependencies = raw.dependencies.map(normalizeDep)
+  const detailLookup = new Map<string, TechPackageUsageDetail>()
+  for (const detail of raw.usage_details ?? []) {
+    detailLookup.set(usageDetailKey(detail.ecosystem, detail.name, detail.workspace), detail)
+    const fallbackKey = usageDetailKey(detail.ecosystem, detail.name, null)
+    if (!detailLookup.has(fallbackKey)) detailLookup.set(fallbackKey, detail)
+  }
+
+  const dependencies = raw.dependencies.map((d, idx) => normalizeDep(d, idx, detailLookup))
+
+  // Chỉ giữ cảnh báo deprecation khi có nguồn phiên bản hợp lệ (E06 Bước 02).
+  const depSeen = new Set<string>()
+  const deprecations: TechDeprecationNotice[] = []
+  const collectDeprecations = (list: readonly TechDeprecationNotice[] | undefined) => {
+    for (const item of list ?? []) {
+      if (!item.version_source?.trim()) continue
+      const k = `${item.ecosystem}|${item.package_name}|${item.deprecated_api ?? ''}|${item.version_source}`
+      if (depSeen.has(k)) continue
+      depSeen.add(k)
+      deprecations.push(item)
+    }
+  }
+  collectDeprecations(raw.deprecations)
+  for (const detail of raw.usage_details ?? []) collectDeprecations(detail.deprecations)
+  for (const dep of dependencies) collectDeprecations(dep.deprecations)
 
   const ecoMap: Record<string, number> = {}
   if (raw.stats.ecosystems && !Array.isArray(raw.stats.ecosystems)) {
@@ -197,6 +306,7 @@ function normalizeTechStack(raw: TechStackData): NormalizedStackData {
   return {
     manifests: raw.manifests,
     dependencies,
+    deprecations,
     ecosystems: ecoList,
     categories: raw.categories ?? [],
     supported_manifests: raw.supported_manifests,
@@ -299,7 +409,8 @@ export function pickRadarLabels(
 }
 
 function computeRadarBlips(rawDeps: readonly TechDependencyItem[]): RadarBlip[] {
-  const deps = rawDeps.map(normalizeDep)
+  const emptyLookup = new Map<string, TechPackageUsageDetail>()
+  const deps = rawDeps.map((d, idx) => normalizeDep(d, idx, emptyLookup))
   const cx = 200
   const cy = 200
   const byRing = new Map<TechRadarRing, NormalizedDep[]>()
@@ -360,17 +471,21 @@ function triggerDownload(filename: string, content: string, mime: string): void 
 }
 
 /**
- * Thẻ Tech Stack & Phụ thuộc (M2):
- * - Bảng thư viện (phiên bản, giấy phép, nhóm, số tệp import, cảnh báo `unused_declared`)
- * - Biểu đồ + lưới Tech Radar 4 vòng (`Adopt` / `Trial` / `Assess` / `Hold`)
- * - Bộ lọc theo hệ sinh thái, nhóm chức năng, chỉ xem chưa dùng và tìm kiếm.
+ * Thẻ Tech Stack & Phụ thuộc (M2 & M3 E06):
+ * - Bảng thư viện (phiên bản, giấy phép, nhóm, phân loại sử dụng, số tệp import, cảnh báo `unused_declared`)
+ * - Biểu đồ + lưới Tech Radar 4 vòng + phân loại `Đã dùng (imported)` / `Chỉ trong lockfile` / `Re-export` / `Động`
+ * - Danh sách deprecation có nguồn phiên bản và nhảy tới caller thực tế.
  */
 export function TechStackView({
   projectId,
   projectName,
   revision = 0,
+  initialDisplayMode = 'all',
   data: injectedData,
+  releaseManifest: injectedReleaseManifest,
   loadTechStack,
+  loadReleaseManifest,
+  onInspectArchive,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -380,21 +495,46 @@ export function TechStackView({
   onCrossLink,
   onReindex
 }: TechStackViewProps) {
-  const [fetchedData, setFetchedData] = useState<TechStackData | null>(injectedData ?? null)
+  const [fetchedData, setFetchedData] = useState<TechStackDataWithRelease | null>(injectedData ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
 
-  const [displayMode, setDisplayMode] = useState<StackDisplayMode>('all')
+  const [displayMode, setDisplayMode] = useState<StackDisplayMode>(initialDisplayMode)
   const [ecosystemFilter, setEcosystemFilter] = useState<string>('ALL')
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL')
   const [ringFilter, setRingFilter] = useState<TechRadarRing | 'ALL'>('ALL')
+  const [usageFilter, setUsageFilter] = useState<TechUsageKind | 'ALL'>('ALL')
   const [unusedOnly, setUnusedOnly] = useState(false)
   const [query, setQuery] = useState('')
+  const [selectedDepId, setSelectedDepId] = useState<string | null>(null)
+
+  const [fetchedRelease, setFetchedRelease] = useState<ReleaseManifestPayload | null>(
+    injectedReleaseManifest ?? null
+  )
+  const [releaseLoading, setReleaseLoading] = useState(false)
+  const [releaseError, setReleaseError] = useState<Message | null>(null)
+  const [releaseReloadSeq, setReleaseReloadSeq] = useState(0)
+  const [selectedPackagePath, setSelectedPackagePath] = useState<string | null>(null)
+  const [inspectedEntry, setInspectedEntry] = useState<ReleaseManifestEntry | null>(null)
+  const [inspectingArchive, setInspectingArchive] = useState(false)
+  const inspectAbortRef = useRef<AbortController | null>(null)
 
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const [actionError, setActionError] = useState<Message | null>(null)
+
+  useEffect(() => {
+    void projectId
+    void revision
+    inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
+    setSelectedPackagePath(null)
+    setInspectedEntry(null)
+    setInspectingArchive(false)
+    setReleaseError(null)
+  }, [projectId, revision])
 
   useEffect(() => {
     if (injectedData !== undefined) {
@@ -433,6 +573,123 @@ export function TechStackView({
   const rawStackData = injectedData !== undefined ? injectedData : fetchedData
   const stackData = useMemo(() => (rawStackData ? normalizeTechStack(rawStackData) : null), [rawStackData])
 
+  const embeddedRelease = rawStackData?.release_manifest ?? null
+  const baseReleaseManifest =
+    injectedReleaseManifest !== undefined
+      ? injectedReleaseManifest
+      : (embeddedRelease ?? fetchedRelease)
+
+  useEffect(() => {
+    void revision
+    if (injectedReleaseManifest !== undefined) {
+      setFetchedRelease(injectedReleaseManifest)
+      setReleaseLoading(false)
+      setReleaseError(null)
+      return
+    }
+    if (embeddedRelease) return
+    if (displayMode !== 'release' && releaseReloadSeq === 0) return
+
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StackBridge | undefined) : undefined
+    const stackGet = bridge?.stack?.get
+    const releaseLoader =
+      loadReleaseManifest ??
+      bridge?.stack?.releaseManifest ??
+      (stackGet
+        ? (pid: string) =>
+            stackGet(pid, { sections: ['release_manifest'] })
+              .then((res) => res?.release_manifest ?? null)
+        : undefined)
+
+    if (!releaseLoader) {
+      setReleaseLoading(false)
+      return
+    }
+
+    let alive = true
+    setReleaseLoading(true)
+    setReleaseError(null)
+    void releaseLoader(projectId)
+      .then((res) => {
+        if (!alive) return
+        setFetchedRelease(res ?? null)
+        setReleaseLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setReleaseError(errorMsg(err))
+        setReleaseLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, displayMode, releaseReloadSeq, injectedReleaseManifest, embeddedRelease, loadReleaseManifest])
+
+  const effectiveReleaseManifest = useMemo<ReleaseManifestPayload | null>(() => {
+    if (!baseReleaseManifest && !inspectedEntry) return null
+    const baseEntries = baseReleaseManifest?.entries ?? []
+    const entries = inspectedEntry
+      ? [inspectedEntry, ...baseEntries.filter((e) => e.bundle_path !== inspectedEntry.bundle_path)]
+      : baseEntries
+    return {
+      revision: baseReleaseManifest?.revision ?? null,
+      entries,
+      unmapped_count: entries.filter((e) => e.status === 'unmapped').length,
+      unreadable_count: entries.filter((e) => e.status === 'unreadable' || e.status === 'exceeds_limit').length,
+      cancelled: Boolean(baseReleaseManifest?.cancelled),
+      redacted_sources_content: true
+    }
+  }, [baseReleaseManifest, inspectedEntry])
+
+  const handleInspectArchivePath = useCallback(
+    async (relPath: string) => {
+      const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StackBridge | undefined) : undefined
+      const bridgeInspect = bridge?.stack?.inspectArchive
+      const inspector =
+        onInspectArchive ??
+        (bridgeInspect ? (path: string) => bridgeInspect(projectId, path) : undefined)
+      if (!inspector) return
+      inspectAbortRef.current?.abort()
+      const controller = new AbortController()
+      inspectAbortRef.current = controller
+      setInspectingArchive(true)
+      setReleaseError(null)
+      setSelectedPackagePath(relPath)
+      try {
+        const result = await inspector(relPath, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        if (result) {
+          setInspectedEntry(result)
+        }
+      } catch (err: unknown) {
+        if (!controller.signal.aborted) {
+          setReleaseError(errorMsg(err))
+        }
+      } finally {
+        if (inspectAbortRef.current === controller) {
+          inspectAbortRef.current = null
+        }
+        setInspectingArchive(false)
+      }
+    },
+    [onInspectArchive, projectId]
+  )
+
+  const handleCancelInspectArchive = useCallback(() => {
+    inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
+    setInspectingArchive(false)
+  }, [])
+
+  const handleClearInspectPackage = useCallback(() => {
+    inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
+    setInspectingArchive(false)
+    setSelectedPackagePath(null)
+    setInspectedEntry(null)
+    setReleaseError(null)
+  }, [])
+
   const ecosystems = useMemo(() => {
     if (!stackData) return []
     const set = new Set<string>(stackData.ecosystems ?? Object.keys(stackData.stats.ecosystems ?? {}))
@@ -448,6 +705,20 @@ export function TechStackView({
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [stackData])
 
+  const usageCounts = useMemo(() => {
+    const counts: Record<TechUsageKind, number> = {
+      direct_import: 0,
+      lockfile_only: 0,
+      re_export: 0,
+      dynamic_import: 0,
+      unknown: 0
+    }
+    for (const d of stackData?.dependencies ?? []) {
+      counts[d.usage_kind] = (counts[d.usage_kind] ?? 0) + 1
+    }
+    return counts
+  }, [stackData])
+
   const filteredDeps = useMemo(() => {
     if (!stackData) return []
     const needle = query.trim().toLowerCase()
@@ -455,21 +726,48 @@ export function TechStackView({
       if (ecosystemFilter !== 'ALL' && d.ecosystem !== ecosystemFilter) return false
       if (categoryFilter !== 'ALL' && d.category !== categoryFilter) return false
       if (ringFilter !== 'ALL' && d.radar_ring !== ringFilter) return false
+      if (usageFilter !== 'ALL' && d.usage_kind !== usageFilter) return false
       if (unusedOnly && !d.unused_declared) return false
       if (!needle) return true
       const hay = [
         d.name,
         d.ecosystem,
+        d.workspace ?? '',
         d.version ?? '',
         d.resolved_version ?? '',
         d.license ?? '',
         d.category,
         categoryLabel(d.category),
-        d.manifest_path
+        USAGE_KIND_META[d.usage_kind].label,
+        d.manifest_path,
+        ...d.import_sites.map((s) => `${s.file}:${s.line} ${s.symbol ?? ''}`)
       ]
       return hay.some((item) => item.toLowerCase().includes(needle))
     })
-  }, [stackData, ecosystemFilter, categoryFilter, ringFilter, unusedOnly, query])
+  }, [stackData, ecosystemFilter, categoryFilter, ringFilter, usageFilter, unusedOnly, query])
+
+  const filteredDeprecations = useMemo(() => {
+    if (!stackData) return []
+    const needle = query.trim().toLowerCase()
+    return stackData.deprecations.filter((dep) => {
+      if (ecosystemFilter !== 'ALL' && dep.ecosystem !== ecosystemFilter) return false
+      if (!needle) return true
+      return [
+        dep.package_name,
+        dep.ecosystem,
+        dep.deprecated_api ?? '',
+        dep.reason,
+        dep.migration_hint ?? '',
+        dep.version_source,
+        ...dep.affected_callers.map((c) => `${c.file}:${c.line ?? 1}`)
+      ].some((item) => item.toLowerCase().includes(needle))
+    })
+  }, [stackData, ecosystemFilter, query])
+
+  const selectedDep = useMemo(
+    () => (stackData?.dependencies.find((d) => d.id === selectedDepId) ?? null),
+    [stackData, selectedDepId]
+  )
 
   const radarGroups = useMemo(() => {
     return RADAR_RINGS.map((meta) => ({
@@ -529,14 +827,45 @@ export function TechStackView({
         confidence: 'EXTRACTED'
       })
     }
+    for (const d of stackData.dependencies) {
+      for (const site of d.import_sites.slice(0, 2)) {
+        const key = `${site.file}:${site.line}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push({
+          id: `use:${d.id}:${key}`,
+          file: site.file,
+          line: site.line,
+          label: `${d.name} (${tr(USAGE_KIND_META[d.usage_kind].label)})`,
+          snippet: site.symbol ?? undefined,
+          confidence: d.confidence ?? 'EXTRACTED'
+        })
+      }
+    }
+    for (const relEntry of effectiveReleaseManifest?.entries ?? []) {
+      for (const src of relEntry.source_files.slice(0, 3)) {
+        const key = `${src}:1`
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push({
+          id: `release:${relEntry.bundle_path}:${src}`,
+          file: src,
+          line: 1,
+          label: `${relEntry.bundle_path} (${relEntry.format})`,
+          snippet: relEntry.package_name ?? undefined,
+          confidence: relEntry.status === 'mapped' ? 'EXTRACTED' : 'INFERRED'
+        })
+      }
+    }
     return items
-  }, [stackData])
+  }, [stackData, effectiveReleaseManifest])
 
   const handleExport = useCallback(
     async (format: ViewExportFormat) => {
       if (!rawStackData || !stackData) return
       setBusyAction('export')
       setNotice(null)
+      setActionError(null)
       try {
         if (onExport) {
           await onExport(format, rawStackData)
@@ -558,6 +887,9 @@ export function TechStackView({
           const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'stack', hiRes: true })
           if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
+      } catch (err: unknown) {
+        setNotice(null)
+        setActionError(errorMsg(err))
       } finally {
         setBusyAction(null)
       }
@@ -568,6 +900,7 @@ export function TechStackView({
   const handlePin = useCallback(async () => {
     if (!stackData) return
     setBusyAction('pin')
+    setActionError(null)
     try {
       const payload: CreatePinnedReportInput = {
         view_id: 'stack',
@@ -580,6 +913,7 @@ export function TechStackView({
             name: d.name,
             version: d.version,
             category: d.category,
+            usage_kind: d.usage_kind,
             radar_ring: d.radar_ring,
             import_count: d.import_count,
             unused_declared: d.unused_declared
@@ -594,6 +928,9 @@ export function TechStackView({
       }
       setPinned(true)
       setNotice(msg('Đã ghim Tech stack vào Báo cáo.'))
+    } catch (err: unknown) {
+      setNotice(null)
+      setActionError(errorMsg(err))
     } finally {
       setBusyAction(null)
     }
@@ -623,10 +960,14 @@ export function TechStackView({
     )
   }
 
-  const isEmpty = !stackData || (stackData.manifests.length === 0 && stackData.dependencies.length === 0)
+  const hasReleaseEntries = Boolean(effectiveReleaseManifest && effectiveReleaseManifest.entries.length > 0)
+  const isEmpty =
+    (!stackData || (stackData.manifests.length === 0 && stackData.dependencies.length === 0)) &&
+    !hasReleaseEntries &&
+    displayMode !== 'release'
 
   const toolbar = !isEmpty && (
-    <div className="stack-toolbar">
+    <div className="stack-toolbar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
       <div className="stack-mode-tabs" role="tablist" aria-label={tr('Chế độ hiển thị Tech stack')}>
         <button
           type="button"
@@ -654,6 +995,18 @@ export function TechStackView({
           onClick={() => setDisplayMode('radar')}
         >
           Tech Radar
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={displayMode === 'release'}
+          className="stack-mode-tab"
+          onClick={() => setDisplayMode('release')}
+        >
+          {tr('Bản phát hành')}
+          {effectiveReleaseManifest && effectiveReleaseManifest.entries.length > 0
+            ? ` (${formatNumber(effectiveReleaseManifest.entries.length)})`
+            : ''}
         </button>
       </div>
 
@@ -689,14 +1042,16 @@ export function TechStackView({
         </select>
       )}
 
-      <button
-        type="button"
-        className="stack-toggle-btn"
-        aria-pressed={unusedOnly}
-        onClick={() => setUnusedOnly((v) => !v)}
-      >
-        {tr('Chỉ xem chưa dùng')} ({stackData.stats.unused_declared})
-      </button>
+      {stackData && (
+        <button
+          type="button"
+          className="stack-toggle-btn"
+          aria-pressed={unusedOnly}
+          onClick={() => setUnusedOnly((v) => !v)}
+        >
+          {tr('Chỉ xem chưa dùng')} ({stackData.stats.unused_declared})
+        </button>
+      )}
 
       <input
         type="search"
@@ -715,7 +1070,15 @@ export function TechStackView({
       title={tr('Tech stack & Phụ thuộc')}
       summary={summaryData}
       toolbar={toolbar}
-      filters={{ displayMode, ecosystem: ecosystemFilter, category: categoryFilter, ring: ringFilter, unusedOnly, query }}
+      filters={{
+        displayMode,
+        ecosystem: ecosystemFilter,
+        category: categoryFilter,
+        ring: ringFilter,
+        usage: usageFilter,
+        unusedOnly,
+        query
+      }}
       entityIds={filteredDeps.slice(0, 12).map((d) => d.id)}
       exportFormats={isEmpty ? undefined : STACK_EXPORT_FORMATS}
       onExport={isEmpty ? undefined : (fmt) => void handleExport(fmt)}
@@ -738,15 +1101,24 @@ export function TechStackView({
         onAction: onReindex ?? (onOpenTab ? () => onOpenTab('overview') : undefined)
       }}
     >
-      {stackData && !isEmpty && (
+      {!isEmpty && (
         <div className="stack-root">
+          {actionError && (
+            <p
+              className="stack-notice"
+              role="alert"
+              style={{ borderColor: 'var(--color-error-red)', color: 'var(--color-error-red)' }}
+            >
+              {msgText(actionError)}
+            </p>
+          )}
           {notice && (
             <p className="stack-notice" role="status">
               {msgText(notice)}
             </p>
           )}
 
-          {stackData.manifests.length > 0 && (
+          {stackData && stackData.manifests.length > 0 && displayMode !== 'release' && (
             <div className="stack-manifests" aria-label={tr('Danh sách tệp manifest')}>
               {stackData.manifests.map((m) => (
                 <button
@@ -764,7 +1136,7 @@ export function TechStackView({
             </div>
           )}
 
-          {(displayMode === 'all' || displayMode === 'radar') && (
+          {stackData && (displayMode === 'all' || displayMode === 'radar') && (
             <section className="stack-radar-section" aria-label="Tech Radar">
               <div className="stack-radar-head">
                 <h3 className="stack-section-title">Tech Radar</h3>
@@ -789,6 +1161,36 @@ export function TechStackView({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div
+                className="stack-ring-pills"
+                role="group"
+                aria-label={tr('Phân loại sử dụng thực tế')}
+                style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}
+              >
+                <button
+                  type="button"
+                  className="stack-ring-pill"
+                  aria-pressed={usageFilter === 'ALL'}
+                  onClick={() => setUsageFilter('ALL')}
+                >
+                  {tr('Mọi mức dùng')} ({stackData.dependencies.length})
+                </button>
+                {USAGE_KIND_ORDER.filter((kind) => kind !== 'unknown' || usageCounts.unknown > 0).map((kind) => {
+                  const meta = USAGE_KIND_META[kind]
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      className={`stack-ring-pill ${meta.ringTone}`}
+                      aria-pressed={usageFilter === kind}
+                      onClick={() => setUsageFilter((cur) => (cur === kind ? 'ALL' : kind))}
+                    >
+                      {tr(meta.label)} ({usageCounts[kind] ?? 0})
+                    </button>
+                  )
+                })}
               </div>
 
               <div className="stack-radar-layout">
@@ -826,7 +1228,7 @@ export function TechStackView({
                         className={
                           labeledBlipIds.has(b.dep.id) ? 'stack-radar-blip is-labeled' : 'stack-radar-blip'
                         }
-                        onClick={() => setQuery(b.dep.name)}
+                        onClick={() => setSelectedDepId(b.dep.id)}
                       >
                         <title>{`${b.dep.name} (${b.dep.radar_ring}) — ${b.dep.import_count} import`}</title>
                         <circle cx={b.x} cy={b.y} r="5.5" fill={b.color} />
@@ -855,12 +1257,22 @@ export function TechStackView({
                               <button
                                 type="button"
                                 className="stack-link-btn"
-                                onClick={() => onOpenCode(dep.manifest_path, dep.line ?? 1)}
+                                title={dep.name}
+                                style={{
+                                  flex: '1 1 120px',
+                                  minWidth: 0,
+                                  maxWidth: '100%',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  overflowWrap: 'normal'
+                                }}
+                                onClick={() => setSelectedDepId(dep.id)}
                               >
                                 {dep.name}
                               </button>
                               <span className="stack-muted">
-                                {dep.resolved_version || dep.version || '—'}
+                                {tr(USAGE_KIND_META[dep.usage_kind].label)}
                                 {dep.usage_tracked ? ` · ${dep.import_count} import` : ''}
                               </span>
                             </li>
@@ -874,7 +1286,175 @@ export function TechStackView({
             </section>
           )}
 
-          {(displayMode === 'all' || displayMode === 'table') && (
+          {selectedDep && (
+            <section
+              className="stack-radar-section"
+              aria-label={tr('Chi tiết caller & sử dụng thư viện')}
+            >
+              <div className="stack-radar-head">
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                  <h3 className="stack-section-title">{selectedDep.name}</h3>
+                  <span className="stack-eco-pill">{selectedDep.ecosystem}</span>
+                  {selectedDep.workspace && <span className="stack-eco-pill">ws:{selectedDep.workspace}</span>}
+                  <span className={`stack-ring-badge ${USAGE_KIND_META[selectedDep.usage_kind].ringTone}`}>
+                    {tr(USAGE_KIND_META[selectedDep.usage_kind].label)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="stack-toggle-btn"
+                  onClick={() => setSelectedDepId(null)}
+                >
+                  {tr('Đóng chi tiết')}
+                </button>
+              </div>
+
+              {selectedDep.usage_kind === 'lockfile_only' && (
+                <p className="stack-notice" role="note">
+                  {selectedDep.lockfile_only_note ||
+                    tr('Chỉ xuất hiện trong lockfile — thiếu bằng chứng dùng tĩnh không đủ để tự gỡ package.')}
+                </p>
+              )}
+              {selectedDep.usage_kind === 'dynamic_import' && (
+                <p className="stack-notice" role="note">
+                  {tr('Thư viện được nạp qua import động — chưa xác định đầy đủ tất cả điểm gọi tĩnh.')}
+                </p>
+              )}
+
+              {(selectedDep.reexport_chains.length > 0 || selectedDep.reexported_from.length > 0) && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 12 }}>
+                  <span className="stack-muted">{tr('Chuỗi re-export')}:</span>
+                  {selectedDep.reexport_chains.map((chain) => (
+                    <span key={`chain:${chain.join('->')}`} className="stack-eco-pill">
+                      {chain.join(' → ')}
+                    </span>
+                  ))}
+                  {selectedDep.reexported_from.map((src) => (
+                    <span key={`reexp:${src}`} className="stack-eco-pill">
+                      {src}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <strong style={{ fontSize: 12 }}>{tr('Điểm gọi / import thực tế (Callers)')}</strong>
+                {selectedDep.import_sites.length === 0 ? (
+                  <p className="stack-muted">{tr('Chưa ghi nhận điểm import trực tiếp trong tệp mã.')}</p>
+                ) : (
+                  <ul className="stack-radar-list">
+                    {selectedDep.import_sites.map((site, idx) => (
+                      <li key={`${site.file}:${site.line}:${idx}`} className="stack-radar-list-item">
+                        <button
+                          type="button"
+                          className="stack-link-btn"
+                          onClick={() => onOpenCode(site.file, site.line)}
+                        >
+                          {breakablePath(site.file)}:{site.line}
+                        </button>
+                        <span className="stack-muted">
+                          {[site.symbol, site.via_reexport ? 'via re-export' : null].filter(Boolean).join(' · ') || 'import'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {selectedDep.manifest_path && (
+                <div>
+                  <button
+                    type="button"
+                    className="stack-link-btn"
+                    onClick={() => onOpenCode(selectedDep.manifest_path, selectedDep.line ?? 1)}
+                  >
+                    {tr('Mở manifest')}: {breakablePath(selectedDep.manifest_path)}
+                    {selectedDep.line ? `:${selectedDep.line}` : ''}
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {filteredDeprecations.length > 0 && (
+            <section className="stack-radar-section" aria-label={tr('Cảnh báo Deprecation')}>
+              <div className="stack-radar-head">
+                <h3 className="stack-section-title">{tr('Cảnh báo Deprecation & Lộ trình di chuyển')}</h3>
+                <span className="stack-count">{formatNumber(filteredDeprecations.length)}</span>
+              </div>
+              <div className="stack-table-wrap">
+                <table className="stack-table">
+                  <thead>
+                    <tr>
+                      <th>{tr('Thư viện / API')}</th>
+                      <th>{tr('Lý do & Gợi ý')}</th>
+                      <th>{tr('Nguồn phiên bản')}</th>
+                      <th>{tr('Caller bị ảnh hưởng')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredDeprecations.map((noticeItem, idx) => (
+                      <tr key={`${noticeItem.ecosystem}:${noticeItem.package_name}:${noticeItem.deprecated_api ?? ''}:${idx}`}>
+                        <td>
+                          <div className="stack-lib-cell">
+                            <span
+                              className="stack-lib-name"
+                              title={noticeItem.package_name}
+                              style={{
+                                maxWidth: 220,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              {noticeItem.package_name}
+                            </span>
+                            <span className="stack-eco-pill">{noticeItem.ecosystem}</span>
+                            {noticeItem.current_version && (
+                              <span className="stack-dev-pill">{noticeItem.current_version}</span>
+                            )}
+                            {noticeItem.deprecated_api && (
+                              <code className="stack-unused-badge">{noticeItem.deprecated_api}</code>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <div>{noticeItem.reason}</div>
+                          {noticeItem.migration_hint && (
+                            <div className="stack-muted">{noticeItem.migration_hint}</div>
+                          )}
+                        </td>
+                        <td>
+                          <span className="stack-eco-pill">{noticeItem.version_source}</span>
+                        </td>
+                        <td>
+                          {noticeItem.affected_callers.length === 0 ? (
+                            <span className="stack-muted">—</span>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              {noticeItem.affected_callers.map((caller, cIdx) => (
+                                <button
+                                  key={`${caller.file}:${caller.line ?? cIdx}`}
+                                  type="button"
+                                  className="stack-link-btn"
+                                  onClick={() => onOpenCode(caller.file, caller.line ?? 1)}
+                                >
+                                  {breakablePath(caller.file)}
+                                  {caller.line ? `:${caller.line}` : ''}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {stackData && (displayMode === 'all' || displayMode === 'table') && (
             <section className="stack-table-card" aria-label={tr('Bảng thư viện phụ thuộc')}>
               {filteredDeps.length === 0 ? (
                 <p className="stack-notice">{tr('Không có thư viện nào khớp bộ lọc hiện tại.')}</p>
@@ -885,6 +1465,7 @@ export function TechStackView({
                       <tr>
                         <th>{tr('Thư viện')}</th>
                         <th>{tr('Phiên bản')}</th>
+                        <th>{tr('Phân loại dùng')}</th>
                         <th>{tr('Giấy phép')}</th>
                         <th>{tr('Nhóm')}</th>
                         <th>{tr('Số tệp import')}</th>
@@ -893,68 +1474,131 @@ export function TechStackView({
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredDeps.map((dep) => (
-                        <tr key={dep.id} className={dep.unused_declared ? 'is-unused' : undefined}>
-                          <td>
-                            <div className="stack-lib-cell">
-                              <span className="stack-lib-name">{dep.name}</span>
-                              <span className="stack-eco-pill">{dep.ecosystem}</span>
-                              {dep.dev_only && <span className="stack-dev-pill">dev</span>}
-                              {dep.unused_declared && (
-                                <span className="stack-unused-badge">unused_declared</span>
+                      {filteredDeps.map((dep) => {
+                        const usageMeta = USAGE_KIND_META[dep.usage_kind]
+                        return (
+                          <tr key={dep.id} className={dep.unused_declared ? 'is-unused' : undefined}>
+                            <td>
+                              <div className="stack-lib-cell">
+                                <button
+                                  type="button"
+                                  className="stack-link-btn"
+                                  title={dep.name}
+                                  style={{
+                                    maxWidth: 240,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    overflowWrap: 'normal'
+                                  }}
+                                  onClick={() => setSelectedDepId(dep.id)}
+                                >
+                                  <span className="stack-lib-name">{dep.name}</span>
+                                </button>
+                                <span className="stack-eco-pill">{dep.ecosystem}</span>
+                                {dep.workspace && <span className="stack-eco-pill">ws:{dep.workspace}</span>}
+                                {dep.dev_only && <span className="stack-dev-pill">dev</span>}
+                                {dep.unused_declared && (
+                                  <span className="stack-unused-badge">unused_declared</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="stack-mono">
+                              {dep.version ?? '—'}
+                              {dep.resolved_version && dep.resolved_version !== dep.version && (
+                                <span className="stack-resolved"> ({dep.resolved_version})</span>
                               )}
-                            </div>
-                          </td>
-                          <td className="stack-mono">
-                            {dep.version ?? '—'}
-                            {dep.resolved_version && dep.resolved_version !== dep.version && (
-                              <span className="stack-resolved"> ({dep.resolved_version})</span>
-                            )}
-                          </td>
-                          <td>
-                            {dep.license ? (
-                              <span className="stack-license-badge">{dep.license}</span>
-                            ) : (
-                              <span className="stack-muted">—</span>
-                            )}
-                          </td>
-                          <td>
-                            <span className="stack-cat-badge">{categoryLabel(dep.category)}</span>
-                          </td>
-                          <td className="stack-num">
-                            {dep.usage_tracked ? (
-                              formatNumber(dep.import_count)
-                            ) : (
-                              <span className="stack-muted" title={tr(USAGE_UNTRACKED_HINT)}>
-                                —
+                            </td>
+                            <td>
+                              <span className={`stack-ring-badge ${usageMeta.ringTone}`}>
+                                {tr(usageMeta.label)}
                               </span>
-                            )}
-                          </td>
-                          <td>
-                            <span
-                              className={`stack-ring-badge is-${dep.radar_ring.toLowerCase()}`}
-                              title={dep.radar_reason ?? undefined}
-                            >
-                              {dep.radar_ring}
-                            </span>
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              className="stack-link-btn"
-                              onClick={() => onOpenCode(dep.manifest_path, dep.line ?? 1)}
-                            >
-                              {breakablePath(dep.manifest_path)}
-                              {dep.line ? `:${dep.line}` : ''}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td>
+                              {dep.license ? (
+                                <span className="stack-license-badge">{dep.license}</span>
+                              ) : (
+                                <span className="stack-muted">—</span>
+                              )}
+                            </td>
+                            <td>
+                              <span className="stack-cat-badge">{categoryLabel(dep.category)}</span>
+                            </td>
+                            <td className="stack-num">
+                              {dep.import_sites.length > 0 ? (
+                                <button
+                                  type="button"
+                                  className="stack-link-btn"
+                                  onClick={() => setSelectedDepId(dep.id)}
+                                >
+                                  {formatNumber(dep.import_count)} ({tr('caller')})
+                                </button>
+                              ) : dep.usage_tracked ? (
+                                formatNumber(dep.import_count)
+                              ) : (
+                                <span className="stack-muted" title={tr(USAGE_UNTRACKED_HINT)}>
+                                  —
+                                </span>
+                              )}
+                            </td>
+                            <td>
+                              <span
+                                className={`stack-ring-badge is-${dep.radar_ring.toLowerCase()}`}
+                                title={dep.radar_reason ?? undefined}
+                              >
+                                {dep.radar_ring}
+                              </span>
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="stack-link-btn"
+                                onClick={() => onOpenCode(dep.manifest_path, dep.line ?? 1)}
+                              >
+                                {breakablePath(dep.manifest_path)}
+                                {dep.line ? `:${dep.line}` : ''}
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
               )}
             </section>
+          )}
+
+          {(displayMode === 'release' ||
+            (displayMode === 'all' &&
+              (Boolean(effectiveReleaseManifest &&
+                (effectiveReleaseManifest.entries.length > 0 || effectiveReleaseManifest.cancelled)) ||
+                releaseError !== null ||
+                selectedPackagePath !== null))) && (
+            <ReleaseManifestPanel
+              projectId={projectId}
+              data={effectiveReleaseManifest}
+              loading={releaseLoading}
+              error={releaseError}
+              selectedPackagePath={selectedPackagePath}
+              inspecting={inspectingArchive}
+              onOpenCode={onOpenCode}
+              onRetry={() => setReleaseReloadSeq((n) => n + 1)}
+              onInspectPath={
+                onInspectArchive ||
+                Boolean(
+                  typeof window !== 'undefined' &&
+                    (window.nexgraph as unknown as StackBridge | undefined)?.stack?.inspectArchive
+                )
+                  ? handleInspectArchivePath
+                  : undefined
+              }
+              onClearPackage={selectedPackagePath || inspectedEntry ? handleClearInspectPackage : undefined}
+              onCancelInspect={inspectingArchive ? handleCancelInspectArchive : undefined}
+              onAskNex={onAskNex}
+              searchQuery={query}
+              hideSearch
+            />
           )}
         </div>
       )}

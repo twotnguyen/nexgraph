@@ -44,11 +44,27 @@ export function projectFromPageUrl(url: string): string | null {
  * Phục vụ `nxpage://` + chặn toàn bộ https/http của partition. Chỉ gắn lên session của
  * partition (không gắn defaultSession: sẽ chặn nhầm devtools/CSP của chính app — spike A3 §3.1).
  */
-export function installGraphPagesProtocol(ses: SessionLike, opts: PageServeOptions): void {
+export function installGraphPagesProtocol(
+  ses: SessionLike,
+  opts: PageServeOptions & { onBlockedExternalRequest?: (url: string) => void }
+): void {
   ses.protocol.handle(PAGES_SCHEME, (request) => handlePageRequest(request.url, opts))
-  ses.protocol.handle('https', (request) => handleWebRequest(request.url, opts))
-  ses.protocol.handle('http', () => new Response('blocked by NexGraph offline policy', { status: 403 }))
-  ses.webRequest.onBeforeRequest((details, done) => done(isAllowedRequest(details.url) ? {} : { cancel: true }))
+  ses.protocol.handle('https', (request) => {
+    opts.onBlockedExternalRequest?.(request.url)
+    return handleWebRequest(request.url, opts)
+  })
+  ses.protocol.handle('http', (request) => {
+    opts.onBlockedExternalRequest?.(request.url)
+    return new Response('blocked by NexGraph offline policy', { status: 403 })
+  })
+  ses.webRequest.onBeforeRequest((details, done) => {
+    if (isAllowedRequest(details.url)) {
+      done({})
+      return
+    }
+    opts.onBlockedExternalRequest?.(details.url)
+    done({ cancel: true })
+  })
   ses.setPermissionRequestHandler((_contents, _permission, done) => done(false))
   ses.setPermissionCheckHandler(() => false)
   ses.on('will-download', (event) => event.preventDefault())

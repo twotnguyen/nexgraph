@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ArchEvidence, Changes, ImportCycles, MapNode, ProjectMap } from '@nexgraph/contracts/graph-types'
+import type { ArchEvidence, Changes, GraphStats, ImportCycles, MapNode, ProjectMap } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
-import { useLocale } from '../../shared/lib/locale'
+import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { buildFileDiffMap, diffKindForBlockId, summarizeFileDiffMap, type DiffBadgeKind } from '../../shared/lib/diffOverlay'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -9,6 +9,7 @@ import { EvidencePopover } from '../architecture/EvidencePopover'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { TopoOrderPanel } from '../../shared/ui/TopoOrderPanel'
 import { CyclesPopover } from './CyclesPopover'
+import { AtlasCanvas } from './AtlasCanvas'
 import { SigmaView } from './SigmaView'
 
 const DETAIL = 400
@@ -51,12 +52,18 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   const [communityFilter, setCommunityFilter] = useState<number | null>(null)
   const [diffOverlayOn, setDiffOverlayOn] = useState(true)
   const [cycles, setCycles] = useState<ImportCycles | null>(null)
+  const [cyclesError, setCyclesError] = useState<Message | null>(null)
+  const [stats, setStats] = useState<GraphStats | null>(null)
+  const [statsError, setStatsError] = useState<Message | null>(null)
   const [showCycles, setShowCycles] = useState(false)
   const [showTopo, setShowTopo] = useState(false)
+  const [showBlindSpots, setShowBlindSpots] = useState(false)
   const [activeCycle, setActiveCycle] = useState<number | null>(null)
   const [evidence, setEvidence] = useState<EvidenceState | null>(null)
   const evidenceRequest = useRef(0)
   const [unsupported, setUnsupported] = useState(false)
+  const [viewMode, setViewMode] = useState<'sigma' | 'atlas'>('sigma')
+  const [atlasSelectedId, setAtlasSelectedId] = useState<string | null>(null)
   const parent = crumbs[crumbs.length - 1].id
 
   useEffect(() => {
@@ -79,11 +86,56 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   }, [projectId, parent, revision, retry])
 
   useEffect(() => {
+    void projectId
+    setCrumbs([{ id: null }])
+    setCycles(null)
+    setCyclesError(null)
+    setStats(null)
+    setStatsError(null)
+    setShowCycles(false)
+    setShowBlindSpots(false)
+    setActiveCycle(null)
+    setAtlasSelectedId(null)
+  }, [projectId])
+
+  useEffect(() => {
     void revision
+    void retry
     let alive = true
-    window.nexgraph.graph.cycles(projectId, 20).then((c) => alive && setCycles(c)).catch(() => {})
+    setCyclesError(null)
+    setStatsError(null)
+    window.nexgraph.graph
+      .cycles(projectId, { limit: 20, includeDetails: true })
+      .then((c) => {
+        if (!alive) return
+        setCycles(c)
+        setCyclesError(null)
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        setCycles(null)
+        setCyclesError(errorMsg(e))
+      })
+    const statsCall = window.nexgraph.graph.stats?.(projectId)
+    if (statsCall) {
+      statsCall
+        .then((s) => {
+          if (!alive) return
+          setStats(s)
+          setStatsError(null)
+        })
+        .catch((e: unknown) => {
+          if (!alive) return
+          setStatsError(errorMsg(e))
+        })
+    }
     return () => { alive = false }
-  }, [projectId, revision])
+  }, [projectId, revision, retry])
+
+  const unmappedFiles = useMemo(() => {
+    const combined = [...(data?.unmapped_files ?? []), ...(stats?.unmapped_files ?? [])]
+    return [...new Set(combined)]
+  }, [data?.unmapped_files, stats?.unmapped_files])
 
   const weightedEdges = useMemo(() => (data?.edges ?? []).flatMap((e) => {
     const weight = Object.entries(e.types)
@@ -154,8 +206,19 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   const communityCount = communities.length
 
   return (
-    <div className="map-view" aria-busy={!data && !error}>
-      <div className="map-toolbar">
+    <div
+      className="map-view"
+      aria-busy={!data && !error}
+      style={viewMode === 'atlas' ? { display: 'flex', flexDirection: 'column', overflow: 'hidden' } : undefined}
+    >
+      <div
+        className="map-toolbar"
+        style={
+          viewMode === 'atlas'
+            ? { position: 'static', flexWrap: 'wrap', padding: '10px 10px 6px', pointerEvents: 'auto', flexShrink: 0 }
+            : undefined
+        }
+      >
         <nav className="breadcrumb" aria-label={vi.map.breadcrumb}>
           {crumbs.map((c, i) => (
             <span key={`${c.id}-${i}`}>
@@ -164,51 +227,119 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
             </span>
           ))}
         </nav>
-        <fieldset className="map-types">
-          <legend>{vi.map.edgeTypes}</legend>
-          {(['IMPORTS', 'CALLS'] as const).map((t) => (
-            <label key={t}><input type="checkbox" checked={types[t]} onChange={(e) => setTypes({ ...types, [t]: e.target.checked })} /> {t}</label>
-          ))}
-        </fieldset>
-        <label className="map-weight">{vi.map.minWeight}
-          <input type="range" min={1} max={maxWeight} value={minimum} onChange={(e) => setMinWeight(Number(e.target.value))} />
-        </label>
-        {communities.length > 0 && (
-          <label className="map-community-filter">
-            <select
-              aria-label={tr('Lọc theo cộng đồng Leiden')}
-              value={communityFilter ?? ''}
-              onChange={(e) => setCommunityFilter(e.target.value === '' ? null : Number(e.target.value))}
-            >
-              <option value="">{tr('Mọi cộng đồng ({n})', { n: communities.length })}</option>
-              {communities.map((c) => (
-                <option key={c.id} value={c.id}>{`${c.label} (${c.count})`}</option>
+        {viewMode !== 'atlas' && (
+          <>
+            <fieldset className="map-types">
+              <legend>{vi.map.edgeTypes}</legend>
+              {(['IMPORTS', 'CALLS'] as const).map((t) => (
+                <label key={t}><input type="checkbox" checked={types[t]} onChange={(e) => setTypes({ ...types, [t]: e.target.checked })} /> {t}</label>
               ))}
-            </select>
-          </label>
+            </fieldset>
+            <label className="map-weight">{vi.map.minWeight}
+              <input type="range" min={1} max={maxWeight} value={minimum} onChange={(e) => setMinWeight(Number(e.target.value))} />
+            </label>
+            {communities.length > 0 && (
+              <label className="map-community-filter">
+                <select
+                  aria-label={tr('Lọc theo cộng đồng Leiden')}
+                  value={communityFilter ?? ''}
+                  onChange={(e) => setCommunityFilter(e.target.value === '' ? null : Number(e.target.value))}
+                >
+                  <option value="">{tr('Mọi cộng đồng ({n})', { n: communities.length })}</option>
+                  {communities.map((c) => (
+                    <option key={c.id} value={c.id}>{`${c.label} (${c.count})`}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {diffSummary.total > 0 && (
+              <button
+                type="button"
+                className={`badge diff-overlay-toggle${diffOverlayOn ? ' active' : ''}`}
+                aria-pressed={diffOverlayOn}
+                onClick={() => setDiffOverlayOn((v) => !v)}
+              >
+                {tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
+              </button>
+            )}
+            {cycles && cycles.total > 0 && (
+              <button type="button" className="badge" onClick={() => setShowCycles(!showCycles)}>{vi.map.cycles(cycles.total)}</button>
+            )}
+            {unmappedFiles.length > 0 && (
+              <button
+                type="button"
+                className={`badge map-blindspot-toggle${showBlindSpots ? ' active' : ''}`}
+                aria-pressed={showBlindSpots}
+                onClick={() => setShowBlindSpots((v) => !v)}
+              >
+                {tr('Điểm mù ({n})', { n: formatNumber(unmappedFiles.length) })}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`badge topo-toggle-btn${showTopo ? ' active' : ''}`}
+              aria-pressed={showTopo}
+              onClick={() => setShowTopo((v) => !v)}
+            >
+              {tr('Thứ tự đọc Topo')}
+            </button>
+          </>
         )}
-        {diffSummary.total > 0 && (
+        <div className="segmented" role="group" aria-label={tr('Chế độ bản đồ')} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
           <button
             type="button"
-            className={`badge diff-overlay-toggle${diffOverlayOn ? ' active' : ''}`}
-            aria-pressed={diffOverlayOn}
-            onClick={() => setDiffOverlayOn((v) => !v)}
+            className={viewMode === 'sigma' ? 'active' : undefined}
+            aria-pressed={viewMode === 'sigma'}
+            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+            onClick={() => setViewMode('sigma')}
           >
-            {tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
+            {tr('Bản đồ')}
           </button>
-        )}
-        {cycles && cycles.total > 0 && (
-          <button type="button" className="badge" onClick={() => setShowCycles(!showCycles)}>{vi.map.cycles(cycles.total)}</button>
-        )}
-        <button
-          type="button"
-          className={`badge topo-toggle-btn${showTopo ? ' active' : ''}`}
-          aria-pressed={showTopo}
-          onClick={() => setShowTopo((v) => !v)}
-        >
-          {tr('Thứ tự đọc Topo')}
-        </button>
+          <button
+            type="button"
+            className={viewMode === 'atlas' ? 'active' : undefined}
+            aria-pressed={viewMode === 'atlas'}
+            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+            onClick={() => setViewMode('atlas')}
+          >
+            {tr('Atlas 2D')}
+          </button>
+        </div>
       </div>
+      {showBlindSpots && unmappedFiles.length > 0 && (
+        <section className="map-blindspot-panel" role="region" aria-label={tr('Tệp chưa có nút đồ thị (Điểm mù)')}>
+          <header className="map-blindspot-head">
+            <div>
+              <strong>{tr('Điểm mù bản đồ ({n} tệp)', { n: formatNumber(unmappedFiles.length) })}</strong>
+              <p className="muted small">
+                {tr('Các tệp này chưa tạo nút trong đồ thị nên không được vẽ nút giả trên bản đồ.')}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="ws-icon-button"
+              aria-label={tr('Đóng bảng điểm mù')}
+              onClick={() => setShowBlindSpots(false)}
+            >
+              ×
+            </button>
+          </header>
+          <ul className="map-blindspot-list">
+            {unmappedFiles.map((filePath) => (
+              <li key={filePath}>
+                <button
+                  type="button"
+                  className="link mono map-blindspot-file"
+                  title={filePath}
+                  onClick={() => onOpenCode(filePath, 1)}
+                >
+                  {filePath}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {showTopo && (
         <TopoOrderPanel
           projectId={projectId}
@@ -228,7 +359,23 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
       )}
       {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
       {!data && !error && <CanvasState kind="loading" message={tr('Đang tải bản đồ…')} />}
-      {data && (
+      {viewMode === 'atlas' && data ? (
+        <div style={{ flex: '1 1 auto', minHeight: 0, position: 'relative', overflowY: 'auto', overflowX: 'hidden' }}>
+          <AtlasCanvas
+            projectId={projectId}
+            mapData={data}
+            selectedNodeId={atlasSelectedId}
+            onSelectNode={(id) => {
+              setAtlasSelectedId(id)
+              setSelected(id ? data.nodes.find((n) => n.id === id) ?? null : null)
+            }}
+            onOpenNode={(id) => onOpenNode(id.includes('#') ? id : graphNodeId(id))}
+            onOpenCode={onOpenCode}
+            onOpenArch={onOpenArch}
+            onBackToMap={() => setViewMode('sigma')}
+          />
+        </div>
+      ) : data && (
       <>
       {showCycles && cycles && (
         <CyclesPopover
@@ -262,6 +409,8 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           />}
       <p role="status" className="map-status muted">
         {vi.map.status(data.totals.nodes, data.totals.files)}{data.truncated ? ` · ${vi.map.truncated}` : ''}
+        {cyclesError ? ` · ${tr('Không đọc được vòng phụ thuộc: {err}', { err: msgText(cyclesError) })}` : ''}
+        {statsError ? ` · ${tr('Không đọc được danh sách điểm mù: {err}', { err: msgText(statsError) })}` : ''}
       </p>
       {data.nodes.length > 0 && !unsupported && (
         <span className="map-hint muted" aria-hidden="true">

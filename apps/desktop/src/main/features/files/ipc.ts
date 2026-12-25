@@ -1,15 +1,24 @@
 import { shell } from 'electron'
 import type { TextSearchQuery, WriteOpts } from '@nexgraph/contracts/api'
+import type { TabularInspectInput, TabularInspectResult } from '@nexgraph/contracts/m5-extensions'
 import { AgentFileScope } from '../agent/file-scope'
 import { FsError, fsHandlers, isProtectedRel, readProjectFileBytes } from '../../platform/project-fs'
+import { inspectArchiveMetadata } from './inspect-archive'
 import { projectOperations } from './project-operations'
+import { assertTabularRelPath, createTabularProxy } from './tabular-proxy'
 import type { IpcContext } from '../../platform/ipc-context'
 import { GENERATED_DIRS, replaceText, searchText } from './text-search'
 
-/** Cây tệp, đọc/ghi, thao tác tệp, tìm tệp (⌘P) và tìm/thay văn bản trong dự án. */
+/** Cây tệp, đọc/ghi, thao tác tệp, tìm tệp (⌘P), tìm/thay văn bản, đọc bảng/SQLite qua Engine và metadata gói phát hành. */
 export function registerFilesIpc(ctx: IpcContext): void {
-  const { on, listProjects, rootOf } = ctx
+  const { on, listProjects, rootOf, api } = ctx
   const fsh = fsHandlers(listProjects, rootOf)
+  const tabularProxy = createTabularProxy({
+    rootOf,
+    caller: {
+      inspectTabular: (pid, input, signal) => api().inspectTabular(pid, input, signal)
+    }
+  })
   on('fs:list', fsh.list)
   on('fs:read', fsh.read)
   const fsOps = projectOperations(listProjects, shell, rootOf)
@@ -42,5 +51,24 @@ export function registerFilesIpc(ctx: IpcContext): void {
       throw new FsError('conflict', 'Cần đọc lại tệp trước khi lưu')
     }
     return fsh.write(pid, relPath, text, opts)
+  })
+  on('fs:list-tabular-tables', async (pid: string, relPath: unknown) => {
+    const safeRel = assertTabularRelPath(relPath)
+    const res = (await tabularProxy.inspectTabular(pid, { path: safeRel, format: 'sqlite', limit: 1 })) as TabularInspectResult & { tables?: string[] }
+    return Array.isArray(res.tables) ? res.tables : []
+  })
+  on('fs:inspect-tabular', async (pid: string, input: TabularInspectInput | unknown) =>
+    tabularProxy.inspectTabular(pid, input)
+  )
+  on('files:inspect-archive', async (pid: string, relPath: unknown) => {
+    if (typeof pid !== 'string' || !pid.trim() || pid.length > 128 || pid.includes('/') || pid.includes('\\') || pid.includes('..') || pid.includes('\0')) {
+      throw new FsError('bad_param', 'Mã dự án không hợp lệ.')
+    }
+    if (typeof relPath !== 'string' || !relPath.trim() || relPath.includes('\0') || relPath.length > 1024) {
+      throw new FsError('bad_param', 'Đường dẫn gói phát hành không hợp lệ.')
+    }
+    const root = await rootOf(pid)
+    const res = await inspectArchiveMetadata(root, relPath.trim())
+    return res.manifest_entry
   })
 }

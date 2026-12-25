@@ -4,6 +4,8 @@
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 .study-toolbar {
@@ -13,14 +15,18 @@
   justify-content: space-between;
   gap: 10px;
   width: 100%;
+  max-width: 100%;
   min-width: 0;
 }
 
 .study-subtabs {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
   padding: 2px;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid var(--color-border);
   border-radius: 7px;
   background: var(--panel);
@@ -62,7 +68,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 210px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .study-progress-text {
@@ -692,4 +699,144 @@
   .study-progress-fill {
     transition: none;
   }
+}
+
+/* H01: Bài học theo chức năng (ngoại tuyến) */
+.study-lessons-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .study-lessons-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.study-lesson-goals {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.study-return-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--blue) 40%, var(--color-border));
+  border-radius: 6px;
+  background: var(--accent-soft);
+  font-size: 12px;
+}
+
+.study-return-info {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.study-return-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--blue);
+  border-radius: 5px;
+  background: var(--color-surface);
+  color: var(--blue);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.study-lesson-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.study-lesson-step {
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.study-lesson-step.is-current {
+  border-color: var(--blue);
+  background: var(--accent-soft);
+}
+
+.study-lesson-step-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.study-lesson-range {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--blue);
+  overflow-wrap: anywhere;
+}
+
+.study-lesson-active-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.study-lesson-active-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.study-lesson-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* H05: StoryFilmstrip header & pill path layout */
+.study-story-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.study-story-counter {
+  white-space: nowrap;
+}
+
+.study-story-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.study-story-id-pill {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

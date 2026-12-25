@@ -19,9 +19,10 @@ import { runCommand, useCommand } from '../../shared/lib/commands'
 import { registerFileSaver } from './fileSaveRegistry'
 import { listBookmarks, nextBookmark, subscribeBookmarks, toggleBookmark } from './bookmarks'
 import './editor-tab.css'
-import { largerSymbolAt, smallestSymbolAt } from './syntaxSelection'
+import { enclosingTrailAt } from './syntaxSelection'
 import { useActiveEditor } from './activeEditor'
 import { useDocumentSymbols } from './EditorPanels'
+import { createTaintSliceDecorator, getActiveTaintSlice, type ActiveTaintSliceDetail } from './taintSliceDecoration'
 import { Picker } from '../../shared/ui/Picker'
 import { confirmAction } from '../../shared/ui/ConfirmDialog'
 
@@ -74,18 +75,9 @@ const languageOptions = () => [{ id: 'plaintext', name: tr('Văn bản thuần')
 const symbolLabel = (symbol: LspDocumentSymbol): string =>
   FUNCTION_KINDS.has(symbol.kind) && !symbol.name.endsWith('()') ? `${symbol.name}()` : symbol.name
 
-/** Ký hiệu chứa con trỏ cùng các ký hiệu bao ngoài, theo thứ tự từ gốc tới lá. */
+/** Ký hiệu chứa con trỏ cùng các ký hiệu bao ngoài, theo thứ tự từ gốc tới lá (đã chuẩn hoá phạm vi). */
 function symbolTrail(symbols: readonly LspDocumentSymbol[], line: number, column: number): LspDocumentSymbol[] {
-  const position = { line: line - 1, character: column - 1 }
-  const leaf = smallestSymbolAt(symbols, position)
-  if (!leaf) return []
-  const trail = [leaf]
-  let parent = largerSymbolAt(symbols, leaf, position)
-  while (parent) {
-    trail.unshift(parent)
-    parent = largerSymbolAt(symbols, parent, position)
-  }
-  return trail
+  return enclosingTrailAt(symbols, { line: line - 1, character: column - 1 })
 }
 
 function explain(e: { code?: string; message?: string }): Message {
@@ -571,6 +563,43 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   const fileBreakpoints = debug.breakpoints[file]
   useEffect(() => { if (ready) editor.current?.setBreakpoints?.(fileBreakpoints ?? []) }, [ready, fileBreakpoints])
   useEffect(() => { if (ready) editor.current?.setExecLine?.(debug.at?.file === file ? debug.at.line : null) }, [ready, debug.at, file])
+
+  // G028 Taint slice: áp decoration lát cắt taint trực tiếp lên Monaco editor chính theo sự kiện `nexgraph:taint-slice` và dọn khi tắt/đổi tệp.
+  useEffect(() => {
+    if (!ready) return
+    const ed = editor.current
+    if (!ed || typeof ed.createDecorationsCollection !== 'function') {
+      return
+    }
+    const decorator = createTaintSliceDecorator(ed)
+    const applyDetail = (detail: ActiveTaintSliceDetail | null) => {
+      if (!detail || !detail.enabled || !detail.slice) {
+        decorator.clear()
+        return
+      }
+      if (detail.projectId && detail.projectId !== projectId) {
+        decorator.clear()
+        return
+      }
+      const totalLines = ed.getLineCount?.() ?? Math.max(1, ed.getValue().split('\n').length)
+      decorator.apply({
+        file,
+        totalLines,
+        slice: detail.slice,
+        enabled: true
+      })
+    }
+    applyDetail(getActiveTaintSlice(projectId))
+    const onSlice = (ev: Event) => {
+      const detail = (ev as CustomEvent<ActiveTaintSliceDetail | null>).detail ?? null
+      applyDetail(detail)
+    }
+    window.addEventListener('nexgraph:taint-slice', onSlice)
+    return () => {
+      window.removeEventListener('nexgraph:taint-slice', onSlice)
+      decorator.dispose()
+    }
+  }, [ready, projectId, file])
 
   // Cộng tác: thẻ đang hiện là tệp lệnh "Chia sẻ" dùng; đóng thẻ đang được chia sẻ thì dừng phiên.
   useEffect(() => {

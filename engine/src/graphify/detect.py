@@ -178,9 +178,10 @@ def _is_env_template(name: str) -> bool:
 # "i" after "token" is alpha and blocks the match).
 # `token` is kept separate because its longer suffix "izer"/"ize" is the only
 # common false-positive; other keywords have no such well-known derivatives.
+_TOKEN_KEYWORD_PATTERN = re.compile(r'(?<![a-zA-Z0-9])tokens?(?![a-zA-Z])', re.IGNORECASE)
 _GENERIC_KEYWORD_PATTERNS = [
     re.compile(r'(?<![a-zA-Z0-9])(credential|secret|passwd|password|private_key)s?(?![a-zA-Z])', re.IGNORECASE),
-    re.compile(r'(?<![a-zA-Z0-9])tokens?(?![a-zA-Z])', re.IGNORECASE),
+    _TOKEN_KEYWORD_PATTERN,
     # service_account / service-account / serviceaccount (GCP key files). In the
     # keyword path so `service_account.py` (real source) is spared while
     # `service-account.json` (a downloaded key) and bare names are still caught
@@ -188,6 +189,8 @@ _GENERIC_KEYWORD_PATTERNS = [
     # are already covered by the `credential` keyword above.
     re.compile(r'(?<![a-zA-Z0-9])service[._-]?account(?![a-zA-Z])', re.IGNORECASE),
 ]
+
+_STYLESHEET_EXTS = frozenset({".css", ".scss", ".sass", ".less", ".styl"})
 
 # Prose/note formats: a heavily-linked wiki article whose topic slug ends in a
 # keyword (privacy-tokens.md, token-economics.md) is a document ABOUT the topic,
@@ -239,7 +242,7 @@ def _is_prose_note(path: Path) -> bool:
     return not any(p.fullmatch(stem) for p in _GENERIC_KEYWORD_PATTERNS)
 
 
-def _generic_keyword_hit(name: str) -> bool:
+def _generic_keyword_hit(name: str, *, allow_token_keyword: bool = False) -> bool:
     """True if a generic secret keyword appears load-bearing in the filename.
 
     Secret-store files name their contents, and in English compounds the
@@ -254,7 +257,12 @@ def _generic_keyword_hit(name: str) -> bool:
     # doesn't collapse to a bare `token` (#2106). Leading dots stripped so
     # dotfiles like `.token` keep their keyword.
     stem = Path(name).stem.lstrip('.') or Path(name).stem
+    has_other_secret_kw = any(
+        p.search(stem) for p in _GENERIC_KEYWORD_PATTERNS if p is not _TOKEN_KEYWORD_PATTERN
+    )
     for pat in _GENERIC_KEYWORD_PATTERNS:
+        if allow_token_keyword and pat is _TOKEN_KEYWORD_PATTERN and not has_other_secret_kw:
+            continue
         hit = False
         for m in pat.finditer(stem):
             hit = True
@@ -320,9 +328,12 @@ def _is_sensitive(path: Path) -> bool:
     # store (#1666). Data/config formats (.json, .yaml, .toml, ...) are deliberately
     # NOT exempt even though .json routes through the CODE path for manifest parsing,
     # because credentials.json / oauth_token.json / secrets.yaml are exactly the
-    # secret stores this stage must catch. The specific Stage 2 patterns (.env, .pem,
-    # id_rsa, ...) still apply to everything regardless of extension.
-    if _generic_keyword_hit(name):
+    # secret stores this stage must catch. Stylesheets (.css/.scss/.sass/.less/.styl)
+    # are exempt ONLY from the `tokens?` keyword (design tokens stylesheets like
+    # `tokens.css` / `design-tokens.css`), while secret/credential/password keywords
+    # and Stage 1/2 rules still block them.
+    allow_token_kw = path.suffix.lower() in _STYLESHEET_EXTS
+    if _generic_keyword_hit(name, allow_token_keyword=allow_token_kw):
         # Genuine source AND multi-word prose notes are exempt; a bare-keyword
         # name (secrets.md, token.txt) still drops (#1666, #2106).
         return not (_is_graphable_source(path) or _is_prose_note(path))

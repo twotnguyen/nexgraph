@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+
+import type { ExportScope } from '@nexgraph/contracts/graph-types'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import type { ExportScope } from '@nexgraph/contracts/graph-types'
 import { describe, expect, it, vi } from 'vitest'
 import { installNexgraph } from '../../test-utils'
 import { ExportDialog } from './ExportDialog'
@@ -191,5 +192,351 @@ describe('ExportDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
     expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'static_site', { kind: 'all' }, 'vi')
     expect(await screen.findByText('/tmp/out/demo.static_site')).toBeInTheDocument()
+  })
+
+  it('G032 I05: bảo toàn 14 định dạng cũ, hỗ trợ lọc 7 định dạng ngoại tuyến M3 và bố cục flex-wrap gap 6px', async () => {
+    render(<ExportDialog {...props} />)
+    const formatGroup = document.querySelector('.export-formats') as HTMLElement
+    expect(formatGroup.style.display).toBe('flex')
+    expect(formatGroup.style.flexWrap).toBe('wrap')
+    expect(formatGroup.style.gap).toBe('6px')
+
+    // Có đủ 14 định dạng cũ + 3 định dạng M3 mới (handout, pdf, gexf)
+    expect(screen.getByLabelText('Handout học tập')).toBeInTheDocument()
+    expect(screen.getByLabelText('PDF vector')).toBeInTheDocument()
+    expect(screen.getByLabelText('GEXF')).toBeInTheDocument()
+    expect(screen.getByLabelText('Cypher')).toBeInTheDocument()
+
+    // Lọc riêng 7 định dạng ngoại tuyến M3
+    await userEvent.click(screen.getByRole('button', { name: '7 định dạng ngoại tuyến M3' }))
+    expect(screen.getByLabelText('HTML tương tác')).toBeInTheDocument()
+    expect(screen.getByLabelText('Handout học tập')).toBeInTheDocument()
+    expect(screen.getByLabelText('PDF vector')).toBeInTheDocument()
+    expect(screen.getByLabelText('SVG kiến trúc xác định')).toBeInTheDocument()
+    expect(screen.getByLabelText('GraphML')).toBeInTheDocument()
+    expect(screen.getByLabelText('GEXF')).toBeInTheDocument()
+    expect(screen.getByLabelText('Obsidian vault')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Cypher')).toBeNull()
+  })
+
+  it('G032 I04: hiển thị 4 nhóm chất lượng, ghi chưa đo hình học khi chưa có kết quả đo và nhảy tới đúng lỗi', async () => {
+    const onJumpToIssue = vi.fn()
+    render(
+      <ExportDialog
+        {...props}
+        qualityReview={{
+          revision: 'rev-abc123',
+          measured_geometry: false,
+          fail_closed_blocked: true,
+          issues: [
+            {
+              id: 'iss-geom-1',
+              group: 'geometry',
+              severity: 'error',
+              code: 'label_overflow',
+              message: 'Nhãn "Điều phối xử lý đơn hàng tiếng Việt" bị tràn hộp',
+              node_id: 'node-b',
+              label: 'Điều phối xử lý đơn hàng tiếng Việt',
+              file: 'src/b.ts',
+              line: 12,
+              bounds: { x: 10, y: 20, width: 120, height: 24 }
+            },
+            {
+              id: 'iss-src-1',
+              group: 'source',
+              severity: 'error',
+              code: 'missing_evidence',
+              message: 'Nút B thiếu bằng chứng nguồn',
+              node_id: 'node-b',
+              label: 'node-b',
+              file: null,
+              line: null
+            }
+          ],
+          stats: {
+            source_match_pct: 50,
+            simplified_edges: 1,
+            hidden_nodes: 1,
+            overlapping_labels: 0,
+            clipped_labels: 1,
+            private_marker_count: 0
+          },
+          fix_suggestions: ['Thu gọn nhãn hoặc tăng chiều rộng hộp']
+        }}
+        onJumpToIssue={onJumpToIssue}
+      />
+    )
+
+    expect(screen.getByText('Nội dung: 0')).toBeInTheDocument()
+    expect(screen.getByText('Hình học: 1')).toBeInTheDocument()
+    expect(screen.getByText('Khả năng đọc: 0')).toBeInTheDocument()
+    expect(screen.getByText('Nguồn: 1')).toBeInTheDocument()
+    expect(screen.getByText('Chưa đo hình học')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /Nhảy tới Điều phối xử lý đơn hàng tiếng Việt/ }))
+    expect(onJumpToIssue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'iss-geom-1',
+        node_id: 'node-b',
+        file: 'src/b.ts',
+        line: 12
+      })
+    )
+  })
+
+  it('G032 I04 fail-closed: khóa nút xuất khi chưa kiểm duyệt, còn lỗi nghiêm trọng hoặc privateMarkerCount > 0', async () => {
+    const { rerender } = render(<ExportDialog {...props} requireQualityGate />)
+    const exportBtn = screen.getByRole('button', { name: 'Chọn thư mục và xuất' })
+    expect(exportBtn).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/Chưa hoàn tất kiểm duyệt/)
+
+    // Trường hợp privateMarkerCount > 0 -> luôn khóa
+    rerender(
+      <ExportDialog
+        {...props}
+        qualityReview={{
+          revision: 'rev-1',
+          measured_geometry: true,
+          fail_closed_blocked: false,
+          issues: [],
+          stats: {
+            source_match_pct: 100,
+            simplified_edges: 0,
+            hidden_nodes: 1,
+            overlapping_labels: 0,
+            clipped_labels: 0,
+            private_marker_count: 2
+          },
+          fix_suggestions: []
+        }}
+        exportManifest={{
+          revision: 'rev-1',
+          scope: 'all',
+          included_node_ids: ['A', 'B'],
+          included_edge_count: 1,
+          excluded_node_count: 1,
+          included_annotation_ids: ['ann-pub'],
+          private_marker_count: 2,
+          external_network_requests: 0,
+          quality_gate: {
+            revision: 'rev-1',
+            measured_geometry: true,
+            fail_closed_blocked: true,
+            issues: [],
+            stats: {
+              source_match_pct: 100,
+              simplified_edges: 0,
+              hidden_nodes: 1,
+              overlapping_labels: 0,
+              clipped_labels: 0,
+              private_marker_count: 2
+            },
+            fix_suggestions: []
+          }
+        }}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Chọn thư mục và xuất' })).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/privateMarkerCount > 0/)
+
+    // Trường hợp đạt chuẩn (privateMarkerCount: 0, fail_closed_blocked: false) -> mở khóa và hiện manifest
+    rerender(
+      <ExportDialog
+        {...props}
+        qualityReview={{
+          revision: 'rev-clean-9',
+          measured_geometry: true,
+          fail_closed_blocked: false,
+          issues: [],
+          stats: {
+            source_match_pct: 100,
+            simplified_edges: 0,
+            hidden_nodes: 1,
+            overlapping_labels: 0,
+            clipped_labels: 0,
+            private_marker_count: 0
+          },
+          fix_suggestions: []
+        }}
+        exportManifest={{
+          revision: 'rev-clean-9',
+          scope: 'all',
+          included_node_ids: ['A', 'B'],
+          included_edge_count: 1,
+          excluded_node_count: 1,
+          included_annotation_ids: ['ann-pub'],
+          private_marker_count: 0,
+          external_network_requests: 0,
+          quality_gate: {
+            revision: 'rev-clean-9',
+            measured_geometry: true,
+            fail_closed_blocked: false,
+            issues: [],
+            stats: {
+              source_match_pct: 100,
+              simplified_edges: 0,
+              hidden_nodes: 1,
+              overlapping_labels: 0,
+              clipped_labels: 0,
+              private_marker_count: 0
+            },
+            fix_suggestions: []
+          }
+        }}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Chọn thư mục và xuất' })).toBeEnabled()
+    const manifestBox = screen.getByLabelText('Xem trước manifest xuất ngoại tuyến')
+    expect(manifestBox).toHaveTextContent('rev-clean-9')
+    expect(manifestBox).toHaveTextContent('2 nút (loại 1) · 1 cạnh · 1 ghi chú')
+    expect(manifestBox).toHaveTextContent('privateMarkerCount: 0')
+    expect(manifestBox).toHaveTextContent('0 CDN / yêu cầu mạng ngoài')
+  })
+
+  it('G032 I04+I05: đổi mật độ, hướng, cỡ chữ và giới hạn nhãn sẽ chạy lại kiểm chất lượng và hỗ trợ huỷ giữa chừng', async () => {
+    const cleanReview = {
+      revision: 'rev-2',
+      measured_geometry: true,
+      fail_closed_blocked: false,
+      issues: [],
+      stats: {
+        source_match_pct: 100,
+        simplified_edges: 0,
+        hidden_nodes: 0,
+        overlapping_labels: 0,
+        clipped_labels: 0,
+        private_marker_count: 0
+      },
+      fix_suggestions: []
+    }
+    const onRunQualityCheck = vi.fn(async () => ({ review: cleanReview }))
+    const onCancelExport = vi.fn()
+    let resolveRun!: (v: { files: string[]; truncated: boolean }) => void
+    const pendingRun = new Promise<{ files: string[]; truncated: boolean }>((r) => {
+      resolveRun = r
+    })
+    installNexgraph({
+      exporter: {
+        pickDir: vi.fn(async () => '/tmp/out'),
+        run: vi.fn(() => pendingRun)
+      }
+    })
+
+    render(
+      <ExportDialog
+        {...props}
+        initialFormat="pdf"
+        onRunQualityCheck={onRunQualityCheck}
+        onCancelExport={onCancelExport}
+      />
+    )
+
+    await waitFor(() => expect(onRunQualityCheck).toHaveBeenCalled())
+    await userEvent.selectOptions(screen.getByLabelText('Mật độ'), 'compact')
+    await userEvent.selectOptions(screen.getByLabelText('Hướng'), 'LR')
+    await waitFor(() =>
+      expect(onRunQualityCheck).toHaveBeenLastCalledWith(
+        expect.objectContaining({ format: 'pdf', density: 'compact', direction: 'LR' })
+      )
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
+    const cancelBtn = await screen.findByRole('button', { name: 'Huỷ xuất' })
+    await userEvent.click(cancelBtn)
+    expect(onCancelExport).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('status')).toHaveTextContent(/giữ nguyên tệp đích cũ/)
+    resolveRun({ files: ['/tmp/out/ignored.pdf'], truncated: false })
+  })
+
+  it('M3.3-int: nối window.nexgraph.exporter.qualityCheck, exporter.offline với activeManifest.revision (không gửi Git SHA) và gọi exporter.cancel khi huỷ', async () => {
+    const cleanReview = {
+      revision: 'rev:run-1:0123456789abcdef',
+      measured_geometry: true,
+      fail_closed_blocked: false,
+      issues: [],
+      stats: {
+        source_match_pct: 100,
+        simplified_edges: 0,
+        hidden_nodes: 0,
+        overlapping_labels: 0,
+        clipped_labels: 0,
+        private_marker_count: 0
+      },
+      fix_suggestions: []
+    }
+    const cleanManifest = {
+      revision: 'rev:run-1:0123456789abcdef',
+      scope: 'all' as const,
+      included_node_ids: ['A', 'B'],
+      included_edge_count: 1,
+      excluded_node_count: 0,
+      included_annotation_ids: [],
+      private_marker_count: 0,
+      external_network_requests: 0 as const,
+      quality_gate: cleanReview
+    }
+    const qualityCheck = vi.fn(async () => ({ review: cleanReview, manifest: cleanManifest }))
+    let resolveOffline!: (v: {
+      manifest: typeof cleanManifest
+      results: Array<{ format: 'html'; output_paths: string[]; bytes: number }>
+      cancelled: boolean
+      destination_preserved: boolean
+    }) => void
+    const offline = vi
+      .fn()
+      .mockResolvedValueOnce({
+        manifest: cleanManifest,
+        results: [{ format: 'html' as const, output_paths: ['/tmp/bundle/demo.html'], bytes: 120 }],
+        cancelled: false,
+        destination_preserved: false
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOffline = resolve
+          })
+      )
+    const cancel = vi.fn(async () => true)
+    installNexgraph({
+      exporter: {
+        pickDir: vi.fn(async () => '/tmp/bundle'),
+        qualityCheck,
+        offline,
+        cancel
+      }
+    })
+
+    render(<ExportDialog {...props} revision="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" />)
+    await waitFor(() => expect(qualityCheck).toHaveBeenCalled())
+    // Tuyệt đối không gửi Git SHA làm expectedRevision lên qualityCheck
+    expect((qualityCheck.mock.calls[0] as unknown[])[1]).not.toHaveProperty('expectedRevision')
+
+    const bundleBtn = screen.getByRole('button', { name: 'Xuất bộ ngoại tuyến (7 định dạng)' })
+    await waitFor(() => expect(bundleBtn).toBeEnabled())
+    await userEvent.click(bundleBtn)
+
+    await waitFor(() =>
+      expect(offline).toHaveBeenCalledWith(
+        'p1',
+        expect.objectContaining({
+          outDir: '/tmp/bundle',
+          expectedRevision: 'rev:run-1:0123456789abcdef',
+          formats: ['html', 'handout', 'pdf', 'svg', 'graphml', 'gexf', 'obsidian']
+        })
+      )
+    )
+    expect(await screen.findByText('/tmp/bundle/demo.html')).toBeInTheDocument()
+
+    // Bấm xuất lần 2 rồi bấm Huỷ xuất -> gọi exporter.cancel('p1')
+    await userEvent.click(bundleBtn)
+    const cancelBtn = await screen.findByRole('button', { name: 'Huỷ xuất' })
+    await userEvent.click(cancelBtn)
+    expect(cancel).toHaveBeenCalledWith('p1')
+    resolveOffline({
+      manifest: cleanManifest,
+      results: [],
+      cancelled: true,
+      destination_preserved: true
+    })
   })
 })

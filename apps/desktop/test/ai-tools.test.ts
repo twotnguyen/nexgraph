@@ -50,4 +50,24 @@ describe('AI tools', () => {
     expect(out.length).toBeLessThanOrEqual(MAX_TOOL_CHARS + 120) // cộng delimiter framing
     expect(out).toContain('[đã cắt')
   })
+
+  it('fail-closed khi aiSourceExcludes lỗi hoặc trả kiểu sai (không fallback rỗng cho đọc lọt)', async () => {
+    const aiSourceExcludes = vi.fn(async () => {
+      throw new EngineApiError(500, 'engine_unavailable', 'Không đọc được SourcePolicy')
+    })
+    const a = {
+      ...api(),
+      code: vi.fn(async () => ({ file: 'secret/key.ts', start: 1, end: 2, text: 'SECRET_DATA_123' })),
+      aiSourceExcludes
+    }
+    const wrappedApi = { forModel: () => a, aiSourceExcludes } as unknown as EngineApi
+    const outErr = await runTool(wrappedApi, 'p1', 'read_code', '{"file":"secret/key.ts"}')
+    expect(outErr).not.toContain('SECRET_DATA_123')
+    expect(JSON.parse(payload(outErr))).toMatchObject({ error: 'engine_unavailable' })
+
+    aiSourceExcludes.mockResolvedValueOnce('not-an-array' as never)
+    const outBad = await runTool(wrappedApi, 'p1', 'read_code', '{"file":"secret/key.ts"}')
+    expect(outBad).not.toContain('SECRET_DATA_123')
+    expect(JSON.parse(payload(outBad))).toMatchObject({ error: 'tool_failed' })
+  })
 })

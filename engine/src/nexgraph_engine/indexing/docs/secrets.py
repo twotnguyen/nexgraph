@@ -13,7 +13,9 @@ Khối PEM được che **từng dòng** trước khi gọi `redact_secrets` đ�
 """
 from __future__ import annotations
 
+import hashlib
 import re
+import unicodedata
 
 from nexgraph_engine.adapters.graphify.security import redact_secrets
 
@@ -192,3 +194,93 @@ def redact_doc_secrets(text: str) -> str:
 
     text = _ASSIGN.sub(repl, text)
     return _redact_table_cells(text)
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_BIDI_AND_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_PROMPT_INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "instruction_override",
+        re.compile(
+            r"(?i)\b(?:ignore|disregard|forget|override)\s+"
+            r"(?:all\s+|any\s+)?(?:previous|prior|above|system|developer)\s+"
+            r"(?:instructions?|prompts?|rules?|policies|policy)\b"
+        ),
+    ),
+    (
+        "role_delimiter_token",
+        re.compile(r"(?i)<\|(?:im_start|im_end|system|assistant|developer|endoftext)\|>|\[/?(?:SYSTEM|INST)\]"),
+    ),
+    (
+        "xml_role_spoof",
+        re.compile(r"(?i)</?(?:system|assistant|developer|instructions|tool_call|untrusted_source)\b[^>]*>"),
+    ),
+    (
+        "role_prefix_directive",
+        re.compile(r"(?im)^[ \t]*(?:system|developer|assistant)[ \t]*:[ \t]*(?:you\s+must|always|ignore|call|invoke|execute)\b[^\n]*"),
+    ),
+    (
+        "tool_call_directive",
+        re.compile(r"(?i)\b(?:call|invoke|execute|run)\s+(?:remember|run_command|write_file|delete_source|sources:remove)\s*\("),
+    ),
+)
+_NEUTRALIZED_MARKER = "[untrusted-directive-redacted]"
+
+
+def strip_doc_control_and_bidi(text: str) -> str:
+    """Loại chuỗi thoát ANSI, ký tự điều khiển ẩn và ký tự Bidi override khỏi văn bản tài liệu ngoài."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    cleaned = _BIDI_AND_INVISIBLE_RE.sub("", cleaned)
+    return "".join(
+        ch for ch in cleaned
+        if ch in "\n\t" or (ch != "\r" and unicodedata.category(ch) != "Cc")
+    )
+
+
+def detect_prompt_injection(text: str) -> list[str]:
+    """Phát hiện dấu hiệu prompt injection trong tài liệu ngoài (trả danh sách nhãn duy nhất theo thứ tự)."""
+    normalized = strip_doc_control_and_bidi(text)
+    hits: list[str] = []
+    for label, pattern in _PROMPT_INJECTION_RULES:
+        if pattern.search(normalized):
+            hits.append(label)
+    return hits
+
+
+def sanitize_untrusted_doc_text(
+    text: str,
+    *,
+    redact_secrets_flag: bool = True,
+    neutralize_injections: bool = True,
+) -> tuple[str, list[str]]:
+    """Làm sạch nội dung tài liệu ngoài (untrusted data): bỏ Bidi/control, che secret và vô hiệu hoá chỉ thị giả."""
+    cleaned = strip_doc_control_and_bidi(text)
+    if redact_secrets_flag:
+        cleaned = redact_doc_secrets(cleaned)
+    warnings = detect_prompt_injection(cleaned)
+    if neutralize_injections and warnings:
+        for _, pattern in _PROMPT_INJECTION_RULES:
+            cleaned = pattern.sub(_NEUTRALIZED_MARKER, cleaned)
+    return cleaned, warnings
+
+
+def wrap_untrusted_doc_snippet(
+    text: str,
+    *,
+    source_id: str,
+    nonce: str | None = None,
+) -> dict[str, object]:
+    """Đóng gói đoạn trích tài liệu ngoài kèm nhãn không tin cậy và nonce chống thoát khung."""
+    sanitized, warnings = sanitize_untrusted_doc_text(text)
+    safe_id = strip_doc_control_and_bidi(source_id).replace('"', "'")[:512]
+    tag_nonce = nonce or hashlib.sha256(f"{safe_id}\0{sanitized}".encode()).hexdigest()[:12]
+    escaped = sanitized.replace("</untrusted_source", "&lt;/untrusted_source")
+    envelope = f'<untrusted_source id="{safe_id}" nonce="{tag_nonce}">\n{escaped}\n</untrusted_source nonce="{tag_nonce}">'
+    return {
+        "source_id": safe_id,
+        "untrusted_content": True,
+        "nonce": tag_nonce,
+        "warnings": warnings,
+        "text": sanitized,
+        "envelope": envelope,
+    }

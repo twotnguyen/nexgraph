@@ -300,7 +300,7 @@ export class NexSidecar {
   private static startupChains = new Map<string, Promise<unknown>>()
   private pendingStartupCancels = new Set<() => void>()
 
-  private withHomeStartupLock<T>(run: () => Promise<T>): Promise<T> {
+  private withHomeStartupLock<T>(run: (isAborted: () => boolean) => Promise<T>): Promise<T> {
     const key = this.home
     const prev = NexSidecar.startupChains.get(key) ?? Promise.resolve()
     let aborted = false
@@ -312,7 +312,7 @@ export class NexSidecar {
       }
     })
     this.pendingStartupCancels.add(cancel)
-    const turn = prev.then(() => (aborted ? cancelled : run()))
+    const turn = prev.then(() => (aborted ? cancelled : run(() => aborted)))
     const settled: Promise<void> = turn.then(() => undefined, () => undefined).then(() => {
       this.pendingStartupCancels.delete(cancel)
       if (NexSidecar.startupChains.get(key) === settled) NexSidecar.startupChains.delete(key)
@@ -354,7 +354,7 @@ export class NexSidecar {
     // trạng thái của lần chạy hiện tại, nếu không start() kế tiếp sinh thêm tiến trình.
     // Spawn chạy trong chuỗi theo HOME: instance khác cùng HOME phải đợi lần spawn này xong (kể cả lỗi)
     // rồi mới spawn — tránh hai `opencode serve` đua migration trên cùng một opencode.db.
-    const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock(() => this.spawnOnce()).catch((error: unknown) => {
+    const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock((isAborted) => this.spawnOnce(isAborted)).catch((error: unknown) => {
       if (this.startup === run) {
         this.startup = null
         if (!this.stopped) this._status = 'failed'
@@ -400,8 +400,8 @@ export class NexSidecar {
     }
   }
 
-  private async spawnOnce(): Promise<{ baseUrl: string; password: string }> {
-    if (this.stopped) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
+  private async spawnOnce(isAborted: () => boolean): Promise<{ baseUrl: string; password: string }> {
+    if (isAborted() || this.stopped) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
     const home = this.home
     const configDir = this.configDir
     mkdirSync(configDir, { recursive: true, mode: 0o700 })
@@ -429,6 +429,7 @@ export class NexSidecar {
       [NEX_SHELL_ISOLATED_HOME_ENV]: isolatedShellHome,
       ...(this.o.env ?? {})
     })
+    if (isAborted() || this.stopped) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
     const spawnImpl = this.o.spawnImpl ?? spawn
     const child = spawnImpl(this.o.bin, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
       cwd: this.o.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
@@ -468,22 +469,29 @@ export class NexSidecar {
     let spawnError: Error | null = null
     child.once('error', (error: Error) => { spawnError = error })
     try {
-      const ready = await this.waitReady(child, () => port, this.o.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, () => spawnError)
+      const ready = await this.waitReady(child, () => port, this.o.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, () => spawnError, isAborted)
+      if (isAborted() || this.stopped || this.child !== child) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
       const baseUrl = `http://127.0.0.1:${ready}`
       const fetchImpl = this.o.fetchImpl ?? fetch
       const deadline = Date.now() + 10_000
       while (Date.now() < deadline) {
+        if (isAborted() || this.stopped || this.child !== child) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
         if (child.exitCode !== null || child.signalCode !== null) throw new NexStartError('Tiến trình Nex thoát khi khởi động', this.stderrTail)
         try {
           const response = await fetchImpl(`${baseUrl}/api/info`, { headers: { Authorization: basicAuth(password) }, signal: AbortSignal.timeout(2_000) })
+          if (isAborted() || this.stopped || this.child !== child) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
           if (response.ok) {
             this.hardenPosixPermissions(home, configDir)
+            if (isAborted() || this.stopped || this.child !== child) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
             this.baseUrl = baseUrl
             this._status = 'running'
             this.startup = null
             return { baseUrl, password }
           }
-        } catch { /* chưa sẵn sàng */ }
+        } catch (err) {
+          if (err instanceof NexStartError) throw err
+          /* chưa sẵn sàng */
+        }
         await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS))
       }
       throw new NexStartError('Tiến trình Nex không phản hồi sau khi khởi động', this.stderrTail)
@@ -551,31 +559,54 @@ export class NexSidecar {
   }
 
   /** Chờ dòng `server listening on …` hoặc tiến trình thoát/lỗi spawn. */
-  private waitReady(child: ChildProcess, port: () => number, timeoutMs: number, spawnError?: () => Error | null): Promise<number> {
+  private waitReady(
+    child: ChildProcess,
+    port: () => number,
+    timeoutMs: number,
+    spawnError?: () => Error | null,
+    isAborted?: () => boolean
+  ): Promise<number> {
     return new Promise((resolve, reject) => {
       const startedAt = Date.now()
-      const timer = setInterval(() => {
-        const failed = spawnError?.()
-        if (failed) {
-          clearInterval(timer)
-          reject(new NexStartError(`Không chạy được tiến trình Nex: ${failed.message}`, this.stderrTail))
+      let done = false
+      const finish = (err: Error | null, readyPort?: number) => {
+        if (done) return
+        done = true
+        clearInterval(timer)
+        child.removeListener('exit', onExit)
+        child.removeListener('error', onError)
+        if (err) reject(err)
+        else resolve(readyPort ?? 0)
+      }
+      const check = () => {
+        if (isAborted?.() || this.stopped) {
+          finish(new NexStartError('Đã dừng tiến trình Nex', this.stderrTail))
           return
         }
-        if (port() > 0) {
-          clearInterval(timer)
-          resolve(port())
+        const failed = spawnError?.()
+        if (failed) {
+          finish(new NexStartError(`Không chạy được tiến trình Nex: ${failed.message}`, this.stderrTail))
+          return
+        }
+        const readyPort = port()
+        if (readyPort > 0) {
+          finish(null, readyPort)
           return
         }
         if (child.exitCode !== null || child.signalCode !== null) {
-          clearInterval(timer)
-          reject(new NexStartError('Tiến trình Nex thoát trước khi sẵn sàng', this.stderrTail))
+          finish(new NexStartError('Tiến trình Nex thoát trước khi sẵn sàng', this.stderrTail))
           return
         }
         if (Date.now() - startedAt > timeoutMs) {
-          clearInterval(timer)
-          reject(new NexStartError('Hết thời gian chờ tiến trình Nex khởi động', this.stderrTail))
+          finish(new NexStartError('Hết thời gian chờ tiến trình Nex khởi động', this.stderrTail))
         }
-      }, 20)
+      }
+      const onExit = () => check()
+      const onError = () => check()
+      child.once('exit', onExit)
+      child.once('error', onError)
+      const timer = setInterval(check, 20)
+      check()
     })
   }
 
@@ -607,7 +638,7 @@ export class NexSidecar {
       this.restartTimer = null
       if (this.stopped) return
       // Ghi vào `startup` để start() gọi trong lúc đang khởi động lại chờ chung, không spawn thêm.
-      const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock(() => this.spawnOnce()).catch((error: unknown) => {
+      const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock((isAborted) => this.spawnOnce(isAborted)).catch((error: unknown) => {
         if (this.startup === run) {
           this.startup = null
           if (!this.stopped) this._status = 'failed'

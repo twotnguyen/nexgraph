@@ -1,8 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync
+  appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync
 } from 'node:fs'
 import { basename, join } from 'node:path'
+import {
+  type AgentActivityEventInput,
+  type AgentActivityTimeline,
+  type BranchPreviewResult,
+  buildActivityTimeline,
+  type DeliveryQueueItem,
+  type ForkPolicyMode,
+  type SessionRewindResult
+} from '@nexgraph/contracts/agent-types'
 import type { AgentMessage } from './types'
 
 export const NEXGRAPH_SESSION_FORMAT = 'nexgraph' as const
@@ -16,6 +25,10 @@ export type SessionLogHeader = {
   timestamp: string
   cwd: string
   parentSession?: string
+  parentSessionId?: string
+  forkedFromMessageId?: string
+  forkPolicy?: ForkPolicyMode
+  ownerAccount?: string
   ocId?: string
   migratedFrom?: 'pi'
 }
@@ -275,6 +288,137 @@ function parsePersistedLog(
   return { entries, leafId: entries.at(-1)?.id ?? null, ocId }
 }
 
+function extractRawMessageText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((part) => (isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .join('')
+}
+
+function summarizePreviewText(raw: string, limit = 160): string | null {
+  const clean = raw.replace(/\s+/g, ' ').trim()
+  if (!clean) return null
+  return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean
+}
+
+const INITIAL_FORK_EXCLUDED_CUSTOM = new Set([
+  'nexgraph_usage',
+  'nexgraph_activity',
+  'nexgraph_compaction',
+  'nexgraph_fork',
+  'nexgraph_rewind',
+  'nexgraph_delivery'
+])
+
+export type BranchSliceResult = {
+  keptRaw: SessionLogEntry[]
+  droppedRaw: SessionLogEntry[]
+  keptMessages: SessionLogMessageEntry[]
+  droppedMessages: SessionLogMessageEntry[]
+  filteredForFork: SessionLogEntry[]
+  lastKeptMessage: SessionLogMessageEntry | null
+  firstDroppedMessage: SessionLogMessageEntry | null
+  lastKeptPreview: string | null
+  firstDroppedPreview: string | null
+}
+
+function buildDisplayTextMap(branch: readonly SessionLogEntry[]): Map<string, string> {
+  const displayById = new Map<string, string>()
+  let pendingInputText: string | undefined
+  let lastAssistantId: string | null = null
+  for (const entry of branch) {
+    if (entry.type === 'custom' && entry.customType === 'nexgraph_input' && isRecord(entry.data)) {
+      pendingInputText = typeof entry.data.text === 'string' ? entry.data.text : undefined
+      continue
+    }
+    if (entry.type === 'custom' && entry.customType === 'nexgraph_result' && isRecord(entry.data)) {
+      if (lastAssistantId && typeof entry.data.text === 'string') {
+        displayById.set(lastAssistantId, entry.data.text)
+      }
+      continue
+    }
+    if (entry.type === 'message') {
+      if (entry.message.role === 'user') {
+        displayById.set(entry.id, pendingInputText ?? extractRawMessageText(entry.message.content))
+        pendingInputText = undefined
+        lastAssistantId = null
+      } else if (entry.message.role === 'assistant') {
+        displayById.set(entry.id, extractRawMessageText(entry.message.content))
+        lastAssistantId = entry.id
+      }
+    }
+  }
+  return displayById
+}
+
+/**
+ * Tách lát cắt nhánh theo quy ước `beforeMessageId` (exclusive — giữ mọi tin TRƯỚC `beforeMessageId`).
+ * Nếu `beforeMessageId` là tin user có `nexgraph_input` đứng ngay trước, cũng cắt kèm `nexgraph_input` đó.
+ */
+export function sliceBranchForFork(
+  branch: readonly SessionLogEntry[],
+  beforeMessageId?: string,
+  forkPolicy: ForkPolicyMode = 'asOf'
+): BranchSliceResult {
+  let sliceEnd = branch.length
+  if (beforeMessageId !== undefined) {
+    const cutIdx = branch.findIndex((entry) => entry.id === beforeMessageId)
+    if (cutIdx < 0) {
+      throw coded('bad_param', 'Không tìm thấy mốc tin nhắn cần rẽ nhánh')
+    }
+    sliceEnd = cutIdx
+    const target = branch[cutIdx]
+    if (
+      target?.type === 'message'
+      && target.message.role === 'user'
+      && sliceEnd > 0
+      && branch[sliceEnd - 1]?.type === 'custom'
+      && (branch[sliceEnd - 1] as SessionLogCustomEntry).customType === 'nexgraph_input'
+    ) {
+      sliceEnd -= 1
+    }
+  }
+
+  const keptRaw = branch.slice(0, sliceEnd)
+  const droppedRaw = branch.slice(sliceEnd)
+  const isUserOrAssistant = (entry: SessionLogEntry): entry is SessionLogMessageEntry =>
+    entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'assistant')
+  const keptMessages = keptRaw.filter(isUserOrAssistant)
+  const droppedMessages = droppedRaw.filter(isUserOrAssistant)
+
+  const displayMap = buildDisplayTextMap(branch)
+  const lastKeptMessage = keptMessages.at(-1) ?? null
+  const firstDroppedMessage = droppedMessages[0] ?? null
+  const lastKeptPreview = lastKeptMessage
+    ? summarizePreviewText(displayMap.get(lastKeptMessage.id) ?? extractRawMessageText(lastKeptMessage.message.content))
+    : null
+  const firstDroppedPreview = firstDroppedMessage
+    ? summarizePreviewText(displayMap.get(firstDroppedMessage.id) ?? extractRawMessageText(firstDroppedMessage.message.content))
+    : null
+
+  const filteredForFork: SessionLogEntry[] = []
+  for (const entry of keptRaw) {
+    if (entry.type === 'oc_session') continue
+    if (forkPolicy === 'initial' && entry.type === 'custom' && INITIAL_FORK_EXCLUDED_CUSTOM.has(entry.customType)) {
+      continue
+    }
+    filteredForFork.push(entry)
+  }
+
+  return {
+    keptRaw,
+    droppedRaw,
+    keptMessages,
+    droppedMessages,
+    filteredForFork,
+    lastKeptMessage,
+    firstDroppedMessage,
+    lastKeptPreview,
+    firstDroppedPreview
+  }
+}
+
 /**
  * Bản ghi hội thoại JSONL định dạng riêng của NexGraph (R2b, ADR 0029).
  * - Ghi chắp thêm (append-only), tạo tệp lười khi có bản ghi đầu tiên.
@@ -319,7 +463,19 @@ export class NexGraphSessionLog {
     }
   }
 
-  static create(cwd: string, directory: string, options: { id?: string; ocId?: string; parentSession?: string } = {}): NexGraphSessionLog {
+  static create(
+    cwd: string,
+    directory: string,
+    options: {
+      id?: string
+      ocId?: string
+      parentSession?: string
+      parentSessionId?: string
+      forkedFromMessageId?: string
+      forkPolicy?: ForkPolicyMode
+      ownerAccount?: string
+    } = {}
+  ): NexGraphSessionLog {
     const id = options.id ?? randomUUID()
     const timestamp = new Date().toISOString()
     const header: SessionLogHeader = {
@@ -330,6 +486,10 @@ export class NexGraphSessionLog {
       timestamp,
       cwd,
       ...(options.parentSession ? { parentSession: options.parentSession } : {}),
+      ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
+      ...(options.forkedFromMessageId ? { forkedFromMessageId: options.forkedFromMessageId } : {}),
+      ...(options.forkPolicy ? { forkPolicy: options.forkPolicy } : {}),
+      ...(options.ownerAccount ? { ownerAccount: options.ownerAccount } : {}),
       ...(options.ocId ? { ocId: options.ocId } : {})
     }
     const filePath = join(directory, fileNameFor(id, timestamp))
@@ -367,6 +527,10 @@ export class NexGraphSessionLog {
       timestamp: typeof parsedHeader.timestamp === 'string' ? parsedHeader.timestamp : new Date().toISOString(),
       cwd: parsedHeader.cwd,
       ...(typeof parsedHeader.parentSession === 'string' ? { parentSession: parsedHeader.parentSession } : {}),
+      ...(typeof parsedHeader.parentSessionId === 'string' ? { parentSessionId: parsedHeader.parentSessionId } : {}),
+      ...(typeof parsedHeader.forkedFromMessageId === 'string' ? { forkedFromMessageId: parsedHeader.forkedFromMessageId } : {}),
+      ...(parsedHeader.forkPolicy === 'initial' || parsedHeader.forkPolicy === 'asOf' ? { forkPolicy: parsedHeader.forkPolicy } : {}),
+      ...(typeof parsedHeader.ownerAccount === 'string' ? { ownerAccount: parsedHeader.ownerAccount } : {}),
       ...(typeof parsedHeader.ocId === 'string' ? { ocId: parsedHeader.ocId } : {}),
       ...(parsedHeader.migratedFrom === 'pi' ? { migratedFrom: 'pi' } : {})
     }
@@ -409,6 +573,10 @@ export class NexGraphSessionLog {
         timestamp: header.timestamp,
         cwd: header.cwd,
         ...(header.parentSession ? { parentSession: header.parentSession } : {}),
+        ...(header.parentSessionId ? { parentSessionId: header.parentSessionId } : {}),
+        ...(header.forkedFromMessageId ? { forkedFromMessageId: header.forkedFromMessageId } : {}),
+        ...(header.forkPolicy ? { forkPolicy: header.forkPolicy } : {}),
+        ...(header.ownerAccount ? { ownerAccount: header.ownerAccount } : {}),
         ...(header.ocId ? { ocId: header.ocId } : {}),
         migratedFrom: 'pi'
       }
@@ -432,8 +600,22 @@ export class NexGraphSessionLog {
     })
   }
 
-  static forkFrom(sourcePath: string, cwd: string, directory: string, options: { id: string; ocId?: string }): NexGraphSessionLog {
+  static forkFrom(
+    sourcePath: string,
+    cwd: string,
+    directory: string,
+    options: {
+      id: string
+      ocId?: string
+      beforeMessageId?: string
+      forkPolicy?: ForkPolicyMode
+      parentSessionId?: string
+      ownerAccount?: string
+    }
+  ): NexGraphSessionLog {
     const source = NexGraphSessionLog.open(sourcePath, directory, cwd)
+    const forkPolicy: ForkPolicyMode = options.forkPolicy ?? 'asOf'
+    const sliced = sliceBranchForFork(source.getBranch(), options.beforeMessageId, forkPolicy)
     const timestamp = new Date().toISOString()
     const header: SessionLogHeader = {
       type: 'session',
@@ -443,13 +625,19 @@ export class NexGraphSessionLog {
       timestamp,
       cwd,
       parentSession: basename(sourcePath),
+      parentSessionId: options.parentSessionId ?? source.getSessionId(),
+      ...(options.beforeMessageId ? { forkedFromMessageId: options.beforeMessageId } : {}),
+      forkPolicy,
+      ...(options.ownerAccount ? { ownerAccount: options.ownerAccount } : {}),
       ...(options.ocId ? { ocId: options.ocId } : {})
     }
     const copied: SessionLogEntry[] = []
     let parentId: string | null = null
-    for (const entry of source.getBranch()) {
-      if (entry.type === 'oc_session') continue
-      const clone: SessionLogEntry = { ...entry, parentId }
+    for (const entry of sliced.filteredForFork) {
+      let clone: SessionLogEntry = { ...entry, parentId }
+      if (clone.type === 'custom' && clone.customType === 'nexgraph_activity' && isRecord(clone.data)) {
+        clone = { ...clone, data: { ...clone.data, sessionId: options.id } }
+      }
       copied.push(clone)
       parentId = clone.id
     }
@@ -463,10 +651,75 @@ export class NexGraphSessionLog {
     })
   }
 
+  getHeader(): Readonly<SessionLogHeader> { return this.header }
   getSessionId(): string { return this.header.id }
   getSessionFile(): string { return this.filePath }
   getLeafId(): string | null { return this.leafId }
   getOcId(): string | null { return this.ocId }
+
+  getBranchMetadata(): {
+    sessionId: string
+    parentSession: string | null
+    parentSessionId: string | null
+    forkedFromMessageId: string | null
+    forkPolicy: ForkPolicyMode | null
+    ownerAccount: string | null
+  } {
+    return {
+      sessionId: this.header.id,
+      parentSession: this.header.parentSession ?? null,
+      parentSessionId: this.header.parentSessionId ?? null,
+      forkedFromMessageId: this.header.forkedFromMessageId ?? null,
+      forkPolicy: this.header.forkPolicy ?? null,
+      ownerAccount: this.header.ownerAccount ?? null
+    }
+  }
+
+  /** Liệt kê tin nhắn trên nhánh đang hoạt động kèm ID ổn định cho xem trước rẽ nhánh / mục lục / tìm kiếm. */
+  listMessages(): Array<{ id: string; role: string; text: string; timestamp: number }> {
+    const branch = this.getBranch()
+    const displayMap = buildDisplayTextMap(branch)
+    const out: Array<{ id: string; role: string; text: string; timestamp: number }> = []
+    for (const entry of branch) {
+      if (entry.type !== 'message') continue
+      if (entry.message.role !== 'user' && entry.message.role !== 'assistant') continue
+      const text = displayMap.get(entry.id) ?? extractRawMessageText(entry.message.content)
+      const timestamp = typeof entry.message.timestamp === 'number'
+        ? entry.message.timestamp
+        : (Date.parse(entry.timestamp) || 0)
+      out.push({ id: entry.id, role: entry.message.role, text, timestamp })
+    }
+    return out
+  }
+
+  searchMessages(query: string): Array<{ id: string; role: string; text: string; timestamp: number }> {
+    const needle = query.trim().toLocaleLowerCase('vi')
+    const all = this.listMessages()
+    if (!needle) return all
+    return all.filter((msg) => msg.text.toLocaleLowerCase('vi').includes(needle))
+  }
+
+  previewBranch(opts: {
+    beforeMessageId?: string
+    forkPolicy?: ForkPolicyMode
+    missingHistoryReplay?: boolean
+  } = {}): BranchPreviewResult {
+    const forkPolicy: ForkPolicyMode = opts.forkPolicy ?? 'asOf'
+    const sliced = sliceBranchForFork(this.getBranch(), opts.beforeMessageId, forkPolicy)
+    return {
+      sessionId: this.header.id,
+      beforeMessageId: opts.beforeMessageId ?? null,
+      forkPolicy,
+      lastKeptMessageId: sliced.lastKeptMessage?.id ?? null,
+      lastKeptPreview: sliced.lastKeptPreview,
+      firstDroppedMessageId: sliced.firstDroppedMessage?.id ?? null,
+      firstDroppedPreview: sliced.firstDroppedPreview,
+      keptCount: sliced.keptMessages.length,
+      droppedCount: sliced.droppedMessages.length,
+      missingHistoryReplay: opts.missingHistoryReplay === true,
+      workspaceFilesUntouched: true
+    }
+  }
 
   getBranch(): SessionLogEntry[] {
     if (!this.leafId) return []
@@ -556,7 +809,7 @@ export class NexGraphSessionLog {
     this.pendingPartial = null
   }
 
-  private append(entry: SessionLogEntry): string {
+  private append(entry: SessionLogEntry, explicitParentId?: string | null): string {
     this.assertWritable()
     mkdirSync(join(this.filePath, '..'), { recursive: true, mode: 0o700 })
     return this.withLock(() => {
@@ -569,13 +822,14 @@ export class NexGraphSessionLog {
         return actual.id
       }
       if (!existsSync(this.filePath)) {
-        return writeFull(this.entries, this.leafId)
+        return writeFull(this.entries, explicitParentId !== undefined ? explicitParentId : this.leafId)
       }
       const rawBuffer = readFileSync(this.filePath)
       const digest = digestOf(rawBuffer)
       const unchanged = this.persisted && rawBuffer.length === this.persistedBytes && digest === this.persistedDigest
       if (unchanged) {
-        const actual = { ...entry, parentId: this.leafId } as SessionLogEntry
+        const targetParentId = explicitParentId !== undefined ? explicitParentId : this.leafId
+        const actual = { ...entry, parentId: targetParentId } as SessionLogEntry
         const line = `${rawBuffer.at(-1) === 10 ? '' : '\n'}${JSON.stringify(actual)}\n`
         const lineBuffer = Buffer.from(line, 'utf8')
         // S2: nhớ đúng lần ghi chắp thêm này để lần sau phân biệt ghi dở của chính mình với thay đổi bên ngoài.
@@ -596,7 +850,7 @@ export class NexGraphSessionLog {
             digestOf(rawBuffer.subarray(0, partial.baseSize)) === partial.baseDigest &&
             tail.equals(lineBuffer.subarray(0, tail.length))) {
           // Đuôi dở do chính lần ghi trước của manager này để lại: dựng lại từ trạng thái đã xác nhận.
-          return writeFull(this.entries, this.leafId)
+          return writeFull(this.entries, explicitParentId !== undefined ? explicitParentId : this.leafId)
         }
       }
       // Tệp đã đổi từ bên ngoài (manager khác ghi hoặc tệp hỏng): chỉ nhận nếu xác thực được toàn bộ cấu trúc,
@@ -605,8 +859,92 @@ export class NexGraphSessionLog {
       if (parsed === null) {
         throw coded('session_corrupt', 'Tệp hội thoại đã thay đổi bên ngoài hoặc ghi dở. Chưa ghi thêm để tránh ghi đè dữ liệu.')
       }
-      return writeFull(parsed.entries, parsed.leafId)
+      const fallbackParentId = explicitParentId !== undefined ? explicitParentId : parsed.leafId
+      return writeFull(parsed.entries, fallbackParentId)
     })
+  }
+
+  /**
+   * Tua lại lịch sử hội thoại về hết `targetMessageId` (`session/rewind`, K01).
+   * RÀNG BUỘC BẢO MẬT CỨNG: chỉ cập nhật con trỏ nhánh trong JSONL, TUYỆT ĐỐI không chạm tệp workspace trên đĩa.
+   */
+  rewindTo(targetMessageId: string): SessionRewindResult & { leafId: string; keptCount: number; droppedCount: number } {
+    this.assertWritable()
+    const currentBranch = this.getBranch()
+    const targetIndex = currentBranch.findIndex((entry) => entry.id === targetMessageId)
+    if (targetIndex < 0) {
+      throw coded('bad_param', 'Không tìm thấy tin nhắn mục tiêu để tua lại trong nhánh hiện tại')
+    }
+    let anchorIndex = targetIndex
+    for (let i = targetIndex + 1; i < currentBranch.length; i++) {
+      const next = currentBranch[i]
+      if (next.type === 'custom' && (next.customType === 'nexgraph_result' || next.customType === 'nexgraph_usage')) {
+        anchorIndex = i
+        continue
+      }
+      break
+    }
+    const anchorEntry = currentBranch[anchorIndex]
+    const keptCount = currentBranch.slice(0, anchorIndex + 1).filter((e) => e.type === 'message').length
+    const droppedCount = currentBranch.slice(anchorIndex + 1).filter((e) => e.type === 'message').length
+    const leafId = this.append(
+      {
+        type: 'custom',
+        id: randomUUID(),
+        parentId: anchorEntry.id,
+        timestamp: new Date().toISOString(),
+        customType: 'nexgraph_rewind',
+        data: { targetMessageId, workspaceFilesModified: false }
+      },
+      anchorEntry.id
+    )
+    return {
+      sessionId: this.header.id,
+      targetMessageId,
+      workspaceFilesModified: false,
+      note: 'Đã tua lại lịch sử hội thoại; tệp workspace trên đĩa không thay đổi.',
+      leafId,
+      keptCount,
+      droppedCount
+    }
+  }
+
+  appendDeliveryEvent(item: DeliveryQueueItem): string | null {
+    if (this.readOnly) return null
+    return this.appendCustomEntry('nexgraph_delivery', {
+      id: item.id,
+      sessionId: item.sessionId,
+      ...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
+      kind: item.kind,
+      status: item.status,
+      text: item.text,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+      ...(item.steerSupported !== undefined ? { steerSupported: item.steerSupported } : {}),
+      autoRetryAllowed: false
+    })
+  }
+
+  getDeliveryHistory(): DeliveryQueueItem[] {
+    const byId = new Map<string, DeliveryQueueItem>()
+    for (const entry of this.getBranch()) {
+      if (entry.type !== 'custom' || entry.customType !== 'nexgraph_delivery' || !isRecord(entry.data)) continue
+      const d = entry.data
+      if (typeof d.id !== 'string' || typeof d.kind !== 'string' || typeof d.status !== 'string' || typeof d.text !== 'string') continue
+      byId.set(d.id, {
+        id: d.id,
+        sessionId: typeof d.sessionId === 'string' ? d.sessionId : this.header.id,
+        ...(typeof d.turnId === 'string' || d.turnId === null ? { turnId: d.turnId } : {}),
+        kind: d.kind as DeliveryQueueItem['kind'],
+        status: d.status as DeliveryQueueItem['status'],
+        text: d.text,
+        createdAt: typeof d.createdAt === 'number' ? d.createdAt : 0,
+        updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : 0,
+        ...(typeof d.steerSupported === 'boolean' ? { steerSupported: d.steerSupported } : {}),
+        autoRetryAllowed: false
+      })
+    }
+    return [...byId.values()]
   }
 
   appendMessage(message: AgentMessage): string {
@@ -647,6 +985,41 @@ export class NexGraphSessionLog {
       parentId: this.leafId,
       timestamp: new Date().toISOString(),
       ocId
+    })
+  }
+
+  /** Ghi sự kiện hoạt động công khai (tự động lọc bỏ suy luận riêng tư `thinking`/`reasoning`/`private`). */
+  appendActivityEvent(event: AgentActivityEventInput): string | null {
+    if (!event || event.kind === 'thinking' || event.kind === 'reasoning' || event.private === true) {
+      return null
+    }
+    const sanitized: AgentActivityEventInput = {
+      ...event,
+      sessionId: event.sessionId || this.header.id,
+      private: false
+    }
+    return this.appendCustomEntry('nexgraph_activity', sanitized)
+  }
+
+  /** Dựng dòng thời gian hoạt động công khai từ nhánh hiện tại (`@session.activity` cho M2.2-int). */
+  getPublicActivityTimeline(opts: { finalizeUnclosed?: boolean; now?: number } = {}): AgentActivityTimeline {
+    const events: AgentActivityEventInput[] = []
+    for (const entry of this.getBranch()) {
+      if (entry.type === 'custom' && entry.customType === 'nexgraph_activity' && isRecord(entry.data)) {
+        const kind = entry.data.kind
+        if (typeof kind !== 'string' || kind === 'thinking' || kind === 'reasoning' || entry.data.private === true) {
+          continue
+        }
+        events.push({
+          ...(entry.data as AgentActivityEventInput),
+          sessionId: typeof entry.data.sessionId === 'string' && entry.data.sessionId ? entry.data.sessionId : this.header.id,
+          private: false
+        })
+      }
+    }
+    return buildActivityTimeline(this.header.id, events, {
+      finalizeUnclosed: opts.finalizeUnclosed ?? true,
+      now: opts.now
     })
   }
 }

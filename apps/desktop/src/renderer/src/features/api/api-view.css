@@ -13,13 +13,17 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  max-width: 100%;
   min-width: 0;
 }
 
 .api-subtabs {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
+  max-width: 100%;
+  min-width: 0;
   padding: 2px;
   border: 1px solid var(--color-border);
   border-radius: 7px;
@@ -431,6 +435,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  overflow: hidden;
   padding: 12px 14px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
@@ -466,10 +472,11 @@
 
 .api-diag-item {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   padding: 7px 9px;
   border: 1px solid var(--color-border);
   border-radius: 6px;
@@ -481,8 +488,22 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 7px;
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
+  overflow: hidden;
+}
+
+.api-diag-item-main .api-path {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.api-diag-item .api-seq-btn,
+.api-diag-item .confidence-badge {
+  flex-shrink: 0;
 }
 
 .api-muted {
@@ -520,4 +541,30 @@
 
 .api-table tr.is-selected td:last-child {
   background: color-mix(in srgb, var(--blue) 7%, var(--color-surface));
+}
+
+.api-channel-status-group .api-group-head {
+  flex-wrap: wrap;
+}
+
+.api-channel-status-group .api-group-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  flex: 1 1 200px;
+}
+
+.api-channel-status-table th {
+  white-space: nowrap;
+}
+
+.api-channel-status-table th:last-child,
+.api-channel-status-table td:last-child {
+  position: static;
+  box-shadow: none;
+  background: transparent;
+}
+
+.api-channel-status-table th:last-child {
+  background: color-mix(in srgb, var(--panel) 55%, var(--color-surface));
 }

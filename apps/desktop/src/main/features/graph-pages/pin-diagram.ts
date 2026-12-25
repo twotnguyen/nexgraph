@@ -5,12 +5,43 @@ import { dirname, join } from 'node:path'
 import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
 import { isWithin } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
+import {
+  DIAGRAM_LIMITS,
+  PINNED_NEX_INLINE_SCRIPT,
+  PINNED_NEX_PAGE_CSP,
+  PINNED_NEX_SCRIPT_HASH,
+  buildPinnedDiagramCsp,
+  compareDiagramWithGraph,
+  countMermaidEdges,
+  extractMermaidNodeIds,
+  findDuplicateAttributes,
+  formatMermaidErrorOneLine,
+  parseStaticDiagram,
+  scanLightDomSecurity,
+  scriptSha256Token,
+  validateCachedDiagramLayout,
+  validateDiagramForAgent,
+  validatePinnedDiagramFile
+} from './diagram-validate'
 import { PAGES_DIR, PINNED_NEX_PAGE_RE, localLibUrl } from './pages'
 
-export { PINNED_NEX_PAGE_RE }
-
-export const PINNED_NEX_PAGE_CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+export {
+  DIAGRAM_LIMITS,
+  PINNED_NEX_INLINE_SCRIPT,
+  PINNED_NEX_PAGE_CSP,
+  PINNED_NEX_PAGE_RE,
+  PINNED_NEX_SCRIPT_HASH,
+  buildPinnedDiagramCsp,
+  compareDiagramWithGraph,
+  findDuplicateAttributes,
+  formatMermaidErrorOneLine,
+  parseStaticDiagram,
+  scanLightDomSecurity,
+  scriptSha256Token,
+  validateCachedDiagramLayout,
+  validateDiagramForAgent,
+  validatePinnedDiagramFile
+}
 
 const MAX_TITLE_LENGTH = 200
 const MAX_MERMAID_BYTES = 512 * 1024
@@ -83,32 +114,50 @@ export function nexDiagramFilename(title: string, content = ''): string {
 
 /**
  * Làm sạch nguồn Mermaid trước khi HTML-escape vào `<pre class="mermaid">`:
- * loại bỏ `<script>`, `<iframe>`, thuộc tính `on*=`, `javascript:`, `http://`, `https://`.
+ * loại bỏ `<script>`, `<iframe>`, `<template shadowrootmode>`, CSS `url()`/`@import`/`image-set()`,
+ * thẻ HTML có thuộc tính trùng tên, thuộc tính `on*=`, `javascript:`, `http://`, `https://`.
  */
 export function sanitizeMermaidSource(rawMermaid: string): string {
   if (typeof rawMermaid !== 'string') {
     throw new UserError('bad_param', 'Nội dung sơ đồ Mermaid không hợp lệ.')
   }
-  if (Buffer.byteLength(rawMermaid, 'utf8') > MAX_MERMAID_BYTES) {
-    throw new UserError('bad_param', 'Nội dung sơ đồ Mermaid quá lớn.')
+  if (rawMermaid.length > DIAGRAM_LIMITS.maxSourceLength || Buffer.byteLength(rawMermaid, 'utf8') > MAX_MERMAID_BYTES) {
+    throw new UserError('bad_param', `Nội dung sơ đồ Mermaid vượt giới hạn ${DIAGRAM_LIMITS.maxSourceLength} ký tự.`)
+  }
+  if (countMermaidEdges(rawMermaid) > DIAGRAM_LIMITS.maxEdges) {
+    throw new UserError('bad_param', `Số cạnh sơ đồ Mermaid vượt giới hạn ${DIAGRAM_LIMITS.maxEdges}.`)
   }
 
   let cleaned = rawMermaid
   let prev = ''
-  // Lặp tới điểm bất động để chặn thẻ lồng nhau kiểu `<scr<script>ipt>`.
+  // Lặp tới điểm bất động để chặn thẻ lồng nhau kiểu `<scr<script>ipt>` và Light-DOM/CSS ẩn.
   while (cleaned !== prev) {
     prev = cleaned
     cleaned = cleaned
       .replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, '')
       .replace(/<iframe\b[\s\S]*?(?:<\/iframe\s*>|$)/gi, '')
+      .replace(/<template\b[^>]*\bshadowroot(?:mode)?\b[^>]*>[\s\S]*?(?:<\/template\s*>|$)/gi, '')
       .replace(/<\/?(?:script|iframe)\b[^>]*>?/gi, '')
+      .replace(/<template\b[^>]*\bshadowroot(?:mode)?\b[^>]*>?/gi, '')
       .replace(/<(?:script|iframe)\b/gi, '')
+      .replace(/\bshadowrootmode\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
       .replace(/\bon[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
       .replace(/\bon[a-z0-9_-]*\s*=/gi, '')
       .replace(/(?:javascript|vbscript)\s*:/gi, '')
       .replace(/data\s*:\s*text\/html/gi, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/@import\b[^;\n]*;?/gi, '')
+      .replace(/\burl\s*\([^)]*\)/gi, '')
+      .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, '')
       .replace(/https?:\/\/[^\s"'<>`)]*/gi, '')
       .replace(/https?:\/\//gi, '')
+      .replace(/<[A-Za-z][A-Za-z0-9:-]*\b(?:"[^"]*"|'[^']*'|[^>"'])*>/g, (tag) =>
+        findDuplicateAttributes(tag).length > 0 ? '' : tag
+      )
+  }
+
+  if (findDuplicateAttributes(cleaned).length > 0 || scanLightDomSecurity(cleaned).length > 0) {
+    throw new UserError('bad_param', 'Nội dung sơ đồ Mermaid vi phạm chính sách Light-DOM hoặc thuộc tính trùng tên.')
   }
 
   const trimmed = cleaned.trim()
@@ -123,6 +172,9 @@ export function buildPinnedDiagramHtml(title: string, sanitizedMermaid: string):
   const cleanTitle = sanitizeDiagramTitle(title)
   const escapedTitle = escapeHtml(cleanTitle)
   const escapedMermaid = escapeHtml(sanitizedMermaid)
+  const allowedNodeIds = extractMermaidNodeIds(sanitizedMermaid)
+    .filter((id) => !id.includes('..') && !id.includes('://') && id !== '__proto__' && id !== 'constructor' && id !== 'prototype')
+  const escapedNodeIds = escapeHtml(JSON.stringify(allowedNodeIds))
   const mermaidLib = localLibUrl('mermaid-11.min.js')
 
   return `<!DOCTYPE html>
@@ -197,15 +249,10 @@ export function buildPinnedDiagramHtml(title: string, sanitizedMermaid: string):
     <h1>${escapedTitle}</h1>
     <span class="nx-diagram-badge">Nex</span>
   </header>
-  <main class="nx-diagram-card">
+  <main class="nx-diagram-card" data-node-ids="${escapedNodeIds}">
     <pre class="mermaid">${escapedMermaid}</pre>
   </main>
-  <script>
-    if (typeof mermaid !== 'undefined') {
-      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: false });
-      mermaid.run({ querySelector: '.mermaid' }).catch(function () {});
-    }
-  </script>
+  <script>${PINNED_NEX_INLINE_SCRIPT}</script>
 </body>
 </html>
 `

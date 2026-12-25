@@ -44,4 +44,54 @@ describe('FlowPlayer', () => {
     })
     expect(onChange).toHaveBeenLastCalledWith(1)
   })
+
+  it('tô phân biệt dòng điều kiện nhánh với tác dụng phụ, lọc tương tác và bấm nhảy tới dòng', () => {
+    const onSelectLine = vi.fn()
+    const onFilterChange = vi.fn()
+    const { container } = render(
+      <FlowPlayer
+        count={4}
+        index={1}
+        onChange={vi.fn()}
+        guards={[
+          { condition: 'paid', negated: true, expression: '!paid', line: 3 },
+          { condition: 'course', negated: false, expression: 'course', line: 4 }
+        ]}
+        effects={[
+          { category: 'db', detail: 'enroll()', line: 4 },
+          { category: 'http', detail: 'res.status(201)', line: 9, status_code: 201 }
+        ]}
+        parallelGroup={{ group_id: 'parallel:L6:Promise.all', kind: 'Promise.all', ordered: false }}
+        missingReason="ast_parse_error"
+        onSelectLine={onSelectLine}
+        onFilterChange={onFilterChange}
+      />
+    )
+
+    const guardChips = container.querySelectorAll('[data-line-kind="guard"]')
+    const effectChips = container.querySelectorAll('[data-line-kind="effect"]')
+    expect(guardChips).toHaveLength(2)
+    expect(effectChips).toHaveLength(2)
+    expect(guardChips[0].className).toContain('is-guard')
+    expect(effectChips[0].className).toContain('is-effect')
+    expect(screen.getByText(/Song song · Promise\.all/)).toBeInTheDocument()
+    expect(screen.getByText(/ast_parse_error/)).toBeInTheDocument()
+    expect(screen.getByText(/HTTP 201/)).toBeInTheDocument()
+
+    // Bấm vào dòng điều kiện -> gọi onSelectLine(3)
+    fireEvent.click(guardChips[0])
+    expect(onSelectLine).toHaveBeenCalledWith(3)
+
+    // Lọc chỉ còn Tác dụng phụ
+    fireEvent.click(screen.getByRole('button', { name: 'Tác dụng phụ (2)' }))
+    expect(onFilterChange).toHaveBeenLastCalledWith('effects')
+    expect(container.querySelectorAll('[data-line-kind="guard"]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-line-kind="effect"]')).toHaveLength(2)
+
+    // Lọc chỉ còn Điều kiện nhánh
+    fireEvent.click(screen.getByRole('button', { name: 'Điều kiện nhánh (2)' }))
+    expect(onFilterChange).toHaveBeenLastCalledWith('guards')
+    expect(container.querySelectorAll('[data-line-kind="guard"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-line-kind="effect"]')).toHaveLength(0)
+  })
 })

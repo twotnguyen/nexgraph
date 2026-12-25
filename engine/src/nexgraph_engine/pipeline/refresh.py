@@ -10,15 +10,18 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import defaultdict
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.adapters.graphify.extract import extract as vendor_extract
 from nexgraph_engine.core.ids import EXTERNAL_FILE, file_node_id
 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind, Origin
+from nexgraph_engine.core.tasks import TaskCancelled
 from nexgraph_engine.indexing.graphify_import.enrich import enrich_missing_fields
 from nexgraph_engine.indexing.graphify_import.importer import (
     _collect_graph_files,
@@ -48,9 +51,22 @@ from nexgraph_engine.indexing.index.incremental_resolver import (
     record_unresolved_calls,
 )
 from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline, is_compat_build
-from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, real_file_records
+from nexgraph_engine.indexing.index.source_state import (
+    RACY_SECONDS,
+    _git_head,
+    compute_resolution_inputs_digest,
+    real_file_records,
+)
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.pipeline.applied import built_with_legacy
+from nexgraph_engine.pipeline.incremental import (
+    compute_file_row_digest,
+    expand_1hop_barrel_dependents,
+    go_same_package_dependents,
+    python_init_importer_dependents,
+    replace_file_selective_fts,
+    snapshot_db_row_digests,
+)
 from nexgraph_engine.pipeline.mode import LEGACY, pipeline_mode
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node, UnresolvedRef
@@ -413,6 +429,141 @@ def _compute_change_kind(
     return "COSMETIC"
 
 
+def _filter_unchanged_by_row_digest(
+    store,
+    root: Path,
+    now: float,
+    applied_modified: list[str],
+    extra_dependents: list[str],
+    parsed_nodes: list,
+    raw_edges: list[dict],
+    raw_node_by_gid: dict[str, dict],
+    nodes_by_file: dict[str, list[Node]],
+    before_row_digests: dict[str, Any],
+    failed_sources: set[str],
+    disk: dict[str, DiscoveredFile],
+    known: dict[str, FileRec],
+    hashes: dict[str, str],
+) -> tuple[list[str], list[str]]:
+    if extra_dependents or not applied_modified:
+        return applied_modified, []
+    import os
+    from nexgraph_engine.indexing.db.orm_swift import is_coredata_model_contents_path
+    from nexgraph_engine.indexing.index.discovery import SQLITE_DB_EXTS
+
+    def _is_schema_def(rel_path: str) -> bool:
+        ext = os.path.splitext(rel_path)[1].lower()
+        return ext in (".sql", ".prisma") or ext in SQLITE_DB_EXTS or is_coredata_model_contents_path(rel_path)
+
+    error_files = {
+        str(r[0])
+        for r in store.conn.execute(
+            "SELECT DISTINCT t.duong_dan_tuong_doi FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+        )
+    }
+    candidate_edges, candidate_refs = _collect_edges_for_updated(
+        store, parsed_nodes, raw_edges, raw_node_by_gid, applied_modified,
+    )
+    edges_by_src_file: dict[str, list[Edge]] = defaultdict(list)
+    node_file_map = {n.id: p for p in applied_modified for n in nodes_by_file[p]}
+    for edge in candidate_edges:
+        if (fp := node_file_map.get(edge.source)) is not None:
+            edges_by_src_file[fp].append(edge)
+    refs_by_src_file: dict[str, list[UnresolvedRef]] = defaultdict(list)
+    for ref in candidate_refs:
+        if (fp := node_file_map.get(ref.source)) is not None:
+            refs_by_src_file[fp].append(ref)
+
+    really_modified: list[str] = []
+    digest_cache_hits: list[str] = []
+    for p in applied_modified:
+        if p in failed_sources or p in error_files or _is_schema_def(p):
+            really_modified.append(p)
+            continue
+        new_digest = compute_file_row_digest(p, nodes_by_file[p], edges_by_src_file[p], refs_by_src_file[p])
+        old_digest = before_row_digests.get(p)
+        if old_digest is not None and new_digest.combined_digest == old_digest.combined_digest:
+            f = disk[p]
+            mtime = f.mtime if abs(now - f.mtime) >= RACY_SECONDS else 0
+            sha = hashes.get(p) or _safe_sha256(f.location(root)) or known[p].sha256
+            store.update_file_stat(p, size=f.size, mtime=mtime, sha256=sha)
+            digest_cache_hits.append(p)
+        else:
+            really_modified.append(p)
+    return really_modified, digest_cache_hits
+
+
+def _apply_updated_files_in_store(
+    store,
+    root: Path,
+    now: float,
+    run_id: int,
+    added: list[str],
+    removed: list[str],
+    updated_files: list[str],
+    existing: set[str],
+    disk: dict[str, DiscoveredFile],
+    hashes: dict[str, str],
+    failed_sources: set[str],
+    nodes_by_file: dict[str, list[Node]],
+    parsed_nodes: list,
+    raw_edges: list[dict],
+    raw_node_by_gid: dict[str, dict],
+    known_labels: set[str],
+    old_labels: set[str],
+) -> tuple[int, int]:
+    fts_updated = 0
+    fts_skipped = 0
+    removed_pks = [pk for p in removed for pk in store.node_ids_of_file(p).values()]
+    removed_callers = store.files_with_edges_into(removed_pks) if removed_pks else set()
+    for p in removed:
+        store.remove_file(p)
+    for p in updated_files:
+        f = disk[p]
+        mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
+        sha = hashes.get(p) or _safe_sha256(f.location(root)) or ("0" * 64)
+        rec = FileRec(p, f.language, f.size, mtime, sha, f.is_test)
+        if p not in existing:
+            store.add_file(run_id, rec)
+        errors = [("extract", f"Bộ trích xuất không đọc được {p}")] if p in failed_sources else []
+        stats = replace_file_selective_fts(store, run_id, rec, nodes_by_file[p], [], [], {}, errors)
+        fts_updated += stats["updated"]
+        fts_skipped += stats["skipped_unchanged"]
+
+    edges_to_add, unresolved_refs = _collect_edges_for_updated(
+        store, parsed_nodes, raw_edges, raw_node_by_gid, updated_files,
+    )
+    store.add_edges(edges_to_add)
+    enrich_missing_fields(store, root, updated_files)
+
+    extracted_unresolved = extract_unresolved_calls_for_files(store, root, updated_files)
+    record_unresolved_calls(store, [*unresolved_refs, *extracted_unresolved], mark_failed=False)
+    enrich_di_bindings(store, root, updated_files)
+    new_labels = {n.label for p in updated_files for n in nodes_by_file[p]} - known_labels
+    resolved_edges: list[Edge] = []
+    rebind_unresolved_refs(
+        store,
+        changed_symbols=new_labels,
+        removed_symbols=old_labels,
+        imports_added=bool(added),
+        created_out=resolved_edges,
+    )
+    call_order_files: set[str] = {*updated_files, *(f for f in removed_callers if f not in removed)}
+    for e in resolved_edges:
+        if e.type == EdgeType.CALLS:
+            src_node = store.get_node(e.source)
+            if src_node is not None and src_node.file:
+                call_order_files.add(src_node.file)
+    with suppress(Exception):
+        apply_call_order_to_store(store, root, files=call_order_files)
+    if updated_files or removed:
+        derive_tested_by(store)
+        link_http_routes_in_store(store, root)
+        link_config_and_orm(store, root, updated_files)
+        link_framework_patterns(store, root)
+    return fts_updated, fts_skipped
+
+
 def refresh_pipeline(
     store,
     root: Path,
@@ -420,6 +571,7 @@ def refresh_pipeline(
     timeout: float | None = None,
     out_dir: Path | None = None,
     run_global: bool = True,
+    cancel: threading.Event | None = None,
 ):
     """Cập nhật tăng dần trực tiếp vào SQLite cho các tệp đổi (không đọc/ghi lại `graph.json`, lazy `graph.html`)."""
     del timeout  # không còn spawn tiến trình con update đọc 100 MB graph.json
@@ -450,6 +602,8 @@ def refresh_pipeline(
             store.touch_file(FileRec(f.rel_path, f.language, f.size, mtime, rec.sha256, f.is_test))
 
     if not (added or removed or modified):
+        if cancel is not None and cancel.is_set():
+            raise TaskCancelled()
         with store.atomic():
             _touch_touched()
             store.set_last_run_commit(_git_head(root))
@@ -461,15 +615,38 @@ def refresh_pipeline(
             tuple(graph_warnings), pipeline="graphify", replaced_files=0, change_kind="UNCHANGED",
         )
 
-    targets = sorted([*added, *modified])
+    resolution_digest = compute_resolution_inputs_digest(root)
+
+    changing_base = [*added, *removed, *modified]
+    extra_dependents = sorted(
+        (
+            expand_1hop_barrel_dependents(store.conn, changing_base, disk.keys(), root=root)
+            | python_init_importer_dependents(store.conn, root, changing_base, disk.keys())
+            | go_same_package_dependents(root, changing_base, disk.keys())
+        )
+        - set(added)
+        - set(modified)
+        - set(removed)
+    )
+    targets = sorted([*added, *modified, *extra_dependents])
     parsed_nodes, raw_edges, raw_node_by_gid, nodes_by_file, failed_sources = _extract_changed_bundle(root, targets, disk)
 
     warnings: list[str] = []
+    fts_updated = 0
+    fts_skipped = 0
+    digest_cache_hits: list[str] = []
     with store.atomic():
         _touch_touched()
         known_labels = {str(r[0]) for r in store.conn.execute("SELECT DISTINCT nhan FROM nut")}
         before_snaps = {p: snapshot_file_structure(store.conn, p) for p in modified}
+        before_row_digests = snapshot_db_row_digests(store.conn, modified)
         applied_modified = _filter_symbol_loss(modified, before_snaps, nodes_by_file, failed_sources, known, disk, warnings)
+
+        applied_modified, digest_cache_hits = _filter_unchanged_by_row_digest(
+            store, root, now, applied_modified, extra_dependents,
+            parsed_nodes, raw_edges, raw_node_by_gid, nodes_by_file,
+            before_row_digests, failed_sources, disk, known, hashes,
+        )
 
         gone = [*removed, *applied_modified]
         old_labels = {
@@ -482,58 +659,29 @@ def refresh_pipeline(
             )
         }
 
-        updated_files = sorted([*added, *applied_modified])
+        updated_files = sorted([*added, *applied_modified, *(extra_dependents if (added or applied_modified or removed) else [])])
         run_id = store.begin_run(files_total=len(updated_files) + len(removed), commit_sha=_git_head(root), kind="tang_dan")
-        existing = set(known)
-        removed_pks = [pk for p in removed for pk in store.node_ids_of_file(p).values()]
-        removed_callers = store.files_with_edges_into(removed_pks) if removed_pks else set()
-        for p in removed:
-            store.remove_file(p)
-        for p in updated_files:
-            f = disk[p]
-            mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
-            sha = hashes.get(p) or _safe_sha256(f.location(root)) or ("0" * 64)
-            rec = FileRec(p, f.language, f.size, mtime, sha, f.is_test)
-            if p not in existing:
-                store.add_file(run_id, rec)
-            errors = [("extract", f"Bộ trích xuất không đọc được {p}")] if p in failed_sources else []
-            store.replace_file(run_id, rec, nodes_by_file[p], [], [], {}, errors)
-
-        edges_to_add, unresolved_refs = _collect_edges_for_updated(
-            store, parsed_nodes, raw_edges, raw_node_by_gid, updated_files,
+        fts_updated, fts_skipped = _apply_updated_files_in_store(
+            store, root, now, run_id, added, removed, updated_files, set(known),
+            disk, hashes, failed_sources, nodes_by_file, parsed_nodes, raw_edges,
+            raw_node_by_gid, known_labels, old_labels,
         )
-        store.add_edges(edges_to_add)
-        enrich_missing_fields(store, root, updated_files)
 
-        extracted_unresolved = extract_unresolved_calls_for_files(store, root, updated_files)
-        record_unresolved_calls(store, [*unresolved_refs, *extracted_unresolved], mark_failed=False)
-        enrich_di_bindings(store, root, updated_files)
-        new_labels = {n.label for p in updated_files for n in nodes_by_file[p]} - known_labels
-        resolved_edges: list[Edge] = []
-        rebind_unresolved_refs(
-            store,
-            changed_symbols=new_labels,
-            removed_symbols=old_labels,
-            imports_added=bool(added),
-            created_out=resolved_edges,
+        if cancel is not None and cancel.is_set():
+            raise TaskCancelled()
+        change_kind: ChangeKind
+        if not (added or removed or applied_modified):
+            change_kind = "UNCHANGED" if digest_cache_hits and len(digest_cache_hits) == len(modified) else "COSMETIC"
+        else:
+            change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
+        store.set_last_run_commit(_git_head(root), resolution_inputs_digest=resolution_digest)
+        store.set_run_state(
+            run_id,
+            "hoan_tat",
+            files_done=len(updated_files) + len(removed),
+            files_total=len(updated_files) + len(removed),
+            resolution_inputs_digest=resolution_digest,
         )
-        call_order_files: set[str] = {*updated_files, *(f for f in removed_callers if f not in removed)}
-        for e in resolved_edges:
-            if e.type == EdgeType.CALLS:
-                src_node = store.get_node(e.source)
-                if src_node is not None and src_node.file:
-                    call_order_files.add(src_node.file)
-        with suppress(Exception):
-            apply_call_order_to_store(store, root, files=call_order_files)
-        derive_tested_by(store)
-        link_http_routes_in_store(store, root)
-        link_config_and_orm(store, root, updated_files)
-        link_framework_patterns(store, root)
-
-        change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
-        store.set_last_run_commit(_git_head(root))
-        store.set_run_state(run_id, "hoan_tat", files_done=len(updated_files) + len(removed),
-                            files_total=len(updated_files) + len(removed))
 
     if any(is_db_relevant_file(p) for p in (*added, *removed, *applied_modified)) and (
         db_warning := build_database_schema_safely(store, root, exclude=store.last_exclude())
@@ -561,14 +709,17 @@ def refresh_pipeline(
 
     return RefreshResult(
         added=len(added),
-        changed=len(applied_modified),
+        changed=len(applied_modified) + len(digest_cache_hits),
         removed=len(removed),
-        unchanged=max(0, len(disk) - len(added) - len(applied_modified)),
+        unchanged=max(0, len(disk) - len(added) - len(applied_modified) - len(digest_cache_hits)),
         seconds=round(time.perf_counter() - started, 3),
         warnings=tuple(warnings),
         pipeline="graphify",
         replaced_files=len(updated_files),
         change_kind=change_kind,
+        cache_hits=len(digest_cache_hits) + len(touched),
+        fts_updated=fts_updated,
+        fts_skipped=fts_skipped,
     )
 
 

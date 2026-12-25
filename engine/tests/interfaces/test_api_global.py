@@ -281,3 +281,37 @@ def test_global_export_on_filesystem_without_hard_links(api, copy_fixture, tmp_p
     second = Path(api.post("/v1/global/export", json={"out_dir": str(out)}).json()["files"][0])
     assert second != first and second.is_file() and second.stat().st_size > 0
     assert first.stat().st_size > 0
+
+
+def test_global_contracts_endpoint_pagination_and_revocation(api, copy_fixture):
+    lib, app = _pair(api, copy_fixture)
+    _join(api, lib, app)
+
+    r1 = api.get("/v1/global/contracts", params={"limit": 1})
+    assert r1.status_code == 200, r1.text
+    p1 = r1.json()
+    assert set(p1["active_project_ids"]) == {lib, app}
+    assert p1["total"] >= 1
+    assert len(p1["items"]) == 1
+    saved_id = p1["items"][0]["id"]
+
+    det = api.get(f"/v1/global/contracts/{saved_id}")
+    assert det.status_code == 200, det.text
+    assert det.json()["id"] == saved_id
+
+    if p1["has_more"]:
+        r2 = api.get("/v1/global/contracts", params={"limit": 1, "cursor": p1["next_cursor"]})
+        assert r2.status_code == 200
+
+    # Thu hồi thành viên lib -> mất hợp đồng liên quan tới lib ngay lập tức (kể cả qua cursor cũ)
+    d = api.delete(f"/v1/global/projects/{lib}")
+    assert d.status_code == 200
+    _wait(api, d.json()["job_id"])
+
+    after = api.get("/v1/global/contracts", params={"limit": 50})
+    assert after.status_code == 200
+    assert lib not in json.dumps(after.json(), ensure_ascii=False)
+    assert api.get(f"/v1/global/contracts/{saved_id}").status_code == 404
+
+    bad_cur = api.get("/v1/global/contracts", params={"cursor": "!!!not-valid-base64!!!"})
+    assert bad_cur.status_code == 400

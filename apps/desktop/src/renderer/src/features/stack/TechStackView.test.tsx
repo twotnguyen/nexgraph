@@ -3,7 +3,7 @@ import type { TechStackData } from '@nexgraph/contracts/m2-views'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { TechStackView, buildStackCsv, buildStackMarkdown, buildStackRadarSvg, pickRadarLabels } from './TechStackView'
+import { buildStackCsv, buildStackMarkdown, buildStackRadarSvg, pickRadarLabels, TechStackView } from './TechStackView'
 
 function sampleStack(): TechStackData {
   return {
@@ -175,6 +175,194 @@ describe('TechStackView', () => {
         }
       ])
     ).toContain('pydantic')
+  })
+
+  it('E06: phân loại Đã dùng / Chỉ trong lockfile / Re-export / Động, hiện deprecation có nguồn phiên bản và nhảy tới caller thực tế', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onExport = vi.fn().mockRejectedValueOnce(new Error('Xuất stack lỗi'))
+
+    const stackM3: TechStackData = {
+      manifests: [
+        {
+          path: 'package.json',
+          ecosystem: 'npm',
+          kind: 'node',
+          has_lockfile: true,
+          lockfile_path: 'pnpm-lock.yaml',
+          dependency_count: 4
+        }
+      ],
+      dependencies: [
+        {
+          id: 'npm:pkg-p',
+          name: 'pkg-p',
+          ecosystem: 'npm',
+          version: '^1.0.0',
+          category: 'web',
+          manifest_path: 'package.json',
+          line: 10,
+          import_count: 2,
+          unused_declared: false,
+          usage_kind: 'direct_import',
+          radar_ring: 'Adopt'
+        },
+        {
+          id: 'npm:pkg-q',
+          name: 'pkg-q',
+          ecosystem: 'npm',
+          version: '2.0.0',
+          category: 'other',
+          manifest_path: 'pnpm-lock.yaml',
+          line: 50,
+          import_count: 0,
+          unused_declared: false,
+          usage_kind: 'lockfile_only',
+          radar_ring: 'Assess'
+        },
+        {
+          id: 'npm:pkg-r',
+          name: 'pkg-r',
+          ecosystem: 'npm',
+          version: '^3.1.0',
+          category: 'ui',
+          manifest_path: 'package.json',
+          line: 14,
+          import_count: 1,
+          unused_declared: false,
+          usage_kind: 're_export',
+          reexported_from: ['src/shared/index.ts'],
+          radar_ring: 'Trial'
+        },
+        {
+          id: 'npm:pkg-t',
+          name: 'pkg-t',
+          ecosystem: 'npm',
+          version: '^0.9.0',
+          category: 'other',
+          manifest_path: 'package.json',
+          line: 18,
+          import_count: 1,
+          unused_declared: false,
+          usage_kind: 'dynamic_import',
+          radar_ring: 'Hold'
+        }
+      ],
+      usage_details: [
+        {
+          name: 'pkg-p',
+          ecosystem: 'npm',
+          version: '^1.0.0',
+          dependency_kind: 'runtime',
+          usage_kind: 'direct_import',
+          import_sites: [{ file: 'src/api/client.ts', line: 7, symbol: 'createClient' }],
+          deprecations: []
+        },
+        {
+          name: 'pkg-q',
+          ecosystem: 'npm',
+          version: '2.0.0',
+          dependency_kind: 'runtime',
+          usage_kind: 'lockfile_only',
+          import_sites: [],
+          lockfile_only_note: 'Chỉ có trong pnpm-lock.yaml; chưa đủ bằng chứng để tự gỡ.',
+          deprecations: []
+        },
+        {
+          name: 'pkg-r',
+          ecosystem: 'npm',
+          version: '^3.1.0',
+          dependency_kind: 'runtime',
+          usage_kind: 're_export',
+          import_sites: [{ file: 'src/pages/home.tsx', line: 12, symbol: 'Button', via_reexport: true }],
+          reexport_chains: [['pkg-r', 'src/shared/index.ts', 'src/pages/home.tsx']],
+          deprecations: []
+        },
+        {
+          name: 'pkg-t',
+          ecosystem: 'npm',
+          version: '^0.9.0',
+          dependency_kind: 'runtime',
+          usage_kind: 'dynamic_import',
+          import_sites: [{ file: 'src/plugins/loader.ts', line: 25, symbol: 'loadPlugin' }],
+          deprecations: []
+        }
+      ],
+      deprecations: [
+        {
+          package_name: 'pkg-p',
+          ecosystem: 'npm',
+          current_version: '1.0.0',
+          deprecated_api: 'legacyConnect()',
+          reason: 'API cũ sẽ bị bỏ ở bản 2.0',
+          migration_hint: 'Chuyển sang connectV2()',
+          version_source: 'package.json',
+          affected_callers: [{ file: 'src/api/legacy.ts', line: 44 }]
+        },
+        {
+          package_name: 'pkg-no-source',
+          ecosystem: 'npm',
+          current_version: null,
+          reason: 'Không có nguồn phiên bản',
+          version_source: '',
+          affected_callers: []
+        }
+      ],
+      stats: {
+        total_manifests: 1,
+        total_dependencies: 4,
+        unused_declared: 0,
+        ecosystems: { npm: 4 }
+      },
+      confidence: 'EXTRACTED'
+    }
+
+    render(
+      <TechStackView
+        projectId="p1"
+        data={stackM3}
+        onOpenCode={onOpenCode}
+        onExport={onExport}
+      />
+    )
+
+    // 4 nhóm phân loại sử dụng trên Radar
+    const usageGroup = screen.getByRole('group', { name: 'Phân loại sử dụng thực tế' })
+    expect(within(usageGroup).getByRole('button', { name: /Đã dùng \(imported\) \(1\)/ })).toBeInTheDocument()
+    expect(within(usageGroup).getByRole('button', { name: /Chỉ trong lockfile \(1\)/ })).toBeInTheDocument()
+    expect(within(usageGroup).getByRole('button', { name: /Re-export \(1\)/ })).toBeInTheDocument()
+    expect(within(usageGroup).getByRole('button', { name: /Động \(1\)/ })).toBeInTheDocument()
+
+    // Deprecation có nguồn phiên bản hiển thị; deprecation thiếu version_source bị lọc
+    const depSection = screen.getByRole('region', { name: 'Cảnh báo Deprecation' })
+    expect(within(depSection).getByText('legacyConnect()')).toBeInTheDocument()
+    expect(within(depSection).getByText('package.json')).toBeInTheDocument()
+    expect(within(depSection).queryByText('pkg-no-source')).not.toBeInTheDocument()
+
+    await user.click(within(depSection).getByRole('button', { name: /src\/api\/legacy\.ts:44/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/api/legacy.ts', 44)
+
+    // Lọc theo Re-export và mở caller inspector
+    await user.click(within(usageGroup).getByRole('button', { name: /Re-export \(1\)/ }))
+    const tableRegion = screen.getByRole('region', { name: 'Bảng thư viện phụ thuộc' })
+    expect(within(tableRegion).getByText('pkg-r')).toBeInTheDocument()
+    expect(within(tableRegion).queryByText('pkg-p')).not.toBeInTheDocument()
+
+    await user.click(within(tableRegion).getByRole('button', { name: 'pkg-r' }))
+    const callerInspector = screen.getByRole('region', { name: 'Chi tiết caller & sử dụng thư viện' })
+    expect(within(callerInspector).getByText(/pkg-r → src\/shared\/index\.ts → src\/pages\/home\.tsx/)).toBeInTheDocument()
+    await user.click(within(callerInspector).getByRole('button', { name: /src\/pages\/home\.tsx:12/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/pages/home.tsx', 12)
+
+    // Kiểm tra thông điệp an toàn khi chọn gói Chỉ trong lockfile
+    await user.click(within(usageGroup).getByRole('button', { name: /Chỉ trong lockfile \(1\)/ }))
+    await user.click(within(tableRegion).getByRole('button', { name: 'pkg-q' }))
+    expect(screen.getByText(/chưa đủ bằng chứng để tự gỡ/i)).toBeInTheDocument()
+
+    // Lỗi IPC không bị nuốt
+    await user.click(screen.getByRole('button', { name: 'Xuất' }))
+    await user.click(screen.getByRole('menuitem', { name: /CSV/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Xuất stack lỗi')
   })
 })
 

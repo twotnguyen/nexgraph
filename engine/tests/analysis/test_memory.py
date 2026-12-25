@@ -315,3 +315,252 @@ def test_source_filter_handles_both_legacy_and_graphify_node_ids(tmp_path):
         assert len(ok_out["memories"]) == 1
     finally:
         conn.close()
+
+
+def test_recall_scope_investigation_readonly_source_policy_and_project_isolation(tmp_path):
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.core.errors import ApiError
+    from nexgraph_engine.core.schema.db import open_app_db
+    from nexgraph_engine.core.schema.enums import NodeKind
+    from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import FileRec, Node
+    from nexgraph_engine.storage.store.projects import ProjectRegistry
+
+    appdata = tmp_path / "appdata"
+    root = tmp_path / "inv_repo"
+    other_root = tmp_path / "other_repo"
+    (root / "secret").mkdir(parents=True)
+    (root / "src").mkdir()
+    other_root.mkdir()
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (root / "secret" / "vault.py").write_text("def vault_fn():\n    return 1\n", encoding="utf-8")
+    (root / "src" / "orders.py").write_text("def save_order():\n    return 2\n", encoding="utf-8")
+
+    reg = ProjectRegistry(appdata)
+    pid = reg.open_project(root).project_id
+    other_pid = reg.open_project(other_root).project_id
+
+    graph_db = tmp_path / "graph.db"
+    gconn = open_graph_db(graph_db)
+    try:
+        store = GraphStore(gconn)
+        store.init_project("inv_repo", has_git=False, project_id=pid)
+        run_id = store.begin_run(files_total=2, kind="day_du")
+        store.add_file(run_id, FileRec("secret/vault.py", "python", 25, 1, "a" * 64))
+        store.add_file(run_id, FileRec("src/orders.py", "python", 25, 1, "b" * 64))
+        store.add_nodes([
+            Node("secret/vault.py::vault_fn#function", NodeKind.FUNCTION, "vault_fn", "vault_fn",
+                 file="secret/vault.py", line_start=1, line_end=2),
+            Node("src/orders.py::save_order#function", NodeKind.FUNCTION, "save_order", "save_order",
+                 file="src/orders.py", line_start=1, line_end=2),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=2, files_total=2)
+        store.commit()
+    finally:
+        gconn.close()
+
+    # Tạo 4 sổ: công khai hợp lệ, chứa tệp bị .gitignore, mục riêng tư (shared=False), và sổ của dự án khác.
+    app_conn = open_app_db(appdata / "app.db")
+    try:
+        prefs = AppPrefsStore(app_conn)
+        prefs.save_investigation(
+            pid,
+            {
+                "id": "inv-public",
+                "title": "Kiểm chứng save_order",
+                "question": "save_order có ghi danh không?",
+                "status": "inconclusive",
+                "shared": True,
+                "claims": [
+                    {
+                        "claim_id": "c1",
+                        "text": "save_order chỉ lưu đơn",
+                        "role": "supporting",
+                        "citations": [{"file": "src/orders.py", "line": 1, "node_id": "src/orders.py::save_order#function"}],
+                    },
+                    {
+                        "claim_id": "c-secret",
+                        "text": "Bằng chứng bí mật không được lộ",
+                        "role": "unknown",
+                        "citations": [{"file": "secret/vault.py", "line": 1, "node_id": "secret/vault.py::vault_fn#function"}],
+                    },
+                ],
+                "evidence": [
+                    {"evidence_id": "ev-ok", "role": "supporting", "file": "src/orders.py", "line": 1},
+                    {"evidence_id": "ev-sec", "role": "unknown", "file": "secret/vault.py", "line": 1},
+                ],
+                "anchors": [
+                    {"file": "src/orders.py", "line": 1, "node_id": "src/orders.py::save_order#function"},
+                    {"file": "secret/vault.py", "line": 1, "node_id": "secret/vault.py::vault_fn#function"},
+                ],
+            },
+        )
+        prefs.save_investigation(
+            pid,
+            {
+                "id": "inv-secret-only",
+                "title": "Điều tra tệp bí mật",
+                "question": "Khoá mật khẩu ở đâu?",
+                "status": "open",
+                "shared": True,
+                "evidence": [{"evidence_id": "ev-only-sec", "role": "unknown", "file": "secret/vault.py", "line": 1}],
+            },
+        )
+        prefs.save_investigation(
+            pid,
+            {
+                "id": "inv-private",
+                "title": "Ghi chú riêng tư của người dùng",
+                "question": "Mục riêng không chia sẻ cho Nex",
+                "status": "open",
+                "shared": False,
+                "evidence": [{"evidence_id": "ev-priv", "role": "unknown", "file": "src/orders.py", "line": 1}],
+            },
+        )
+        prefs.save_investigation(
+            other_pid,
+            {
+                "id": "inv-other",
+                "title": "Sổ dự án khác",
+                "status": "open",
+                "shared": True,
+                "evidence": [{"evidence_id": "ev-other", "role": "unknown", "file": "src/orders.py", "line": 1}],
+            },
+        )
+    finally:
+        app_conn.close()
+
+    policy = SourcePolicy(root)
+    with closing(open_graph_db(graph_db, read_only=True)) as ro_gconn:
+        # 1. scope="investigation" cho phép query=None, node_id=None và chỉ đọc app.db
+        res = recall(
+            ro_gconn,
+            query=None,
+            node_id=None,
+            scope="investigation",
+            data_dir=appdata,
+            project_id=pid,
+            source=policy,
+        )
+        assert res["scope"] == "investigation"
+        assert res["memories"] == []
+        ids = [inv["id"] for inv in res["investigations"]]
+        assert ids == ["inv-public"]
+
+        # Mọi tệp/nút thuộc secret/ đã bị lọc sạch khỏi anchors, claims và evidence
+        serialized = json.dumps(res, ensure_ascii=False)
+        assert "secret/vault.py" not in serialized
+        assert "vault_fn" not in serialized
+        assert "inv-private" not in serialized
+        assert "inv-other" not in serialized
+        assert [c["claim_id"] for c in res["investigations"][0]["claims"]] == ["c1"]
+        assert [e["evidence_id"] for e in res["investigations"][0]["evidence"]] == ["ev-ok"]
+
+        # 2. Hỏi trực tiếp node_id bị .gitignore phải bị chặn bằng protected_source
+        with pytest.raises(ApiError) as exc_info:
+            recall(
+                ro_gconn,
+                node_id="secret/vault.py::vault_fn#function",
+                scope="investigation",
+                data_dir=appdata,
+                project_id=pid,
+                source=policy,
+            )
+        assert exc_info.value.code == "protected_source"
+
+        # 3. Xác nhận recall không bao giờ ghi vào ky_uc hay so_dieu_tra
+        assert ro_gconn.execute("SELECT count(*) FROM ky_uc").fetchone()[0] == 0
+
+        # 4. Nếu app.db chưa tồn tại ở thư mục khác thì KHÔNG được tự tạo app.db
+        empty_data_dir = tmp_path / "empty_appdata"
+        empty_data_dir.mkdir()
+        empty_res = recall(
+            ro_gconn,
+            scope="investigation",
+            data_dir=empty_data_dir,
+            project_id=pid,
+            source=policy,
+        )
+        assert empty_res["investigations"] == []
+        assert not (empty_data_dir / "app.db").exists()
+
+
+def test_h08_lessons_pre_filters_sources_dedupes_copies_and_keeps_contested_sides(tmp_path):
+    """H08 Bước 05: lọc SourcePolicy trước khi gộp & phân cụm, không nhân đôi bản sao/ADR muộn, giữ hai phía tranh chấp."""
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+    root = tmp_path / "h08_repo"
+    (root / "src").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "secret").mkdir()
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (root / "src" / "pay.py").write_text("def pay():\n    return 1\n", encoding="utf-8")
+    (root / "secret" / "vault.py").write_text("def vault():\n    return 2\n", encoding="utf-8")
+    same_adr = "# ADR-01\nUse idempotency key for `pay`\n"
+    (root / "docs" / "adr1.md").write_text(same_adr, encoding="utf-8")
+    (root / "docs" / "adr1_copy.md").write_text(same_adr, encoding="utf-8")
+
+    same_hash = "c" * 64
+    db = tmp_path / "graph.db"
+    conn = open_graph_db(db)
+    try:
+        store = GraphStore(conn)
+        store.init_project("h08_repo", has_git=False)
+        run_id = store.begin_run(files_total=4, kind="day_du")
+        store.add_file(run_id, FileRec("src/pay.py", "python", 25, 1, "a" * 64))
+        store.add_file(run_id, FileRec("secret/vault.py", "python", 25, 1, "b" * 64))
+        store.add_file(run_id, FileRec("docs/adr1.md", "markdown", len(same_adr), 1, same_hash))
+        store.add_file(run_id, FileRec("docs/adr1_copy.md", "markdown", len(same_adr), 2, same_hash))
+        pay_nid = "src/pay.py::pay#function"
+        vault_nid = "secret/vault.py::vault#function"
+        d1_nid = "docs/adr1.md::ADR-01#document"
+        d1_copy_nid = "docs/adr1_copy.md::ADR-01#document"
+        store.add_nodes([
+            Node(pay_nid, NodeKind.FUNCTION, "pay", "pay", file="src/pay.py", line_start=1, line_end=2),
+            Node(vault_nid, NodeKind.FUNCTION, "vault", "vault", file="secret/vault.py", line_start=1, line_end=2),
+            Node(d1_nid, NodeKind.DOCUMENT, "ADR-01", "ADR-01", file="docs/adr1.md", line_start=1, line_end=2),
+            Node(d1_copy_nid, NodeKind.DOCUMENT, "ADR-01", "ADR-01", file="docs/adr1_copy.md", line_start=1, line_end=2),
+        ])
+        cid = store.add_community("Payments", 0.9, ["src/pay.py"])
+        conn.execute("UPDATE nut SET ma_khoi = ? WHERE id_nut = ?", (cid, pay_nid))
+        store.add_edges([Edge(source=d1_nid, target=pay_nid, type=EdgeType.DOCUMENTS, line=2)])
+        store.set_run_state(run_id, "hoan_tat", files_done=4, files_total=4)
+        store.commit()
+
+        edges_before = conn.execute("SELECT count(*) FROM canh").fetchone()[0]
+
+        # Đánh giá trên bản gốc và bản sao giống hệt (ADR nhập muộn) + đánh giá vào nguồn bị loại (.gitignore)
+        rate(conn, "ADR-01 quy định gì?", "Dùng idempotency key", "huu_ich", [d1_nid], now=at(2))
+        rate(conn, "ADR-01 quy định gì?", "Dùng idempotency key", "huu_ich", [d1_copy_nid], now=at(1))
+        rate(conn, "pay xử lý lỗi sao?", "Retry 3 lần", "huu_ich", [pay_nid], now=at(2))
+        rate(conn, "pay có lưu cache không?", "Không lưu", "ngo_cut", [pay_nid], now=at(1))
+        rate(conn, "vault chứa key nào?", "Key bí mật", "huu_ich", [vault_nid], now=at(0))
+        conn.commit()
+
+        policy = SourcePolicy(root)
+        out = lessons(conn, now=NOW, source=policy)
+        # Nguồn bị loại (secret/vault.py) bị lọc TRƯỚC khi gộp -> không xuất hiện ở counts, labels hay by_community
+        assert vault_nid not in out["labels"]
+        assert out["counts"]["useful"] == 2  # adr1 (1 sau khử trùng bản sao) + pay (1), vault bị loại
+        assert out["counts"]["dead_end"] == 1
+        # Hai bản sao cùng hash (adr1 & adr1_copy) không nhân đôi n
+        adr_entry = next(e for e in out["tentative"] if e["node"] == d1_nid)
+        assert adr_entry["n"] == 1
+        assert d1_copy_nid not in [e["node"] for e in out["tentative"] + out["preferred"]]
+        # Hai nhận xét trái nhau trên pay giữ cả hai phía ở contested và evidence, không sửa cạnh mã
+        assert [e["node"] for e in out["contested"]] == [pay_nid]
+        assert out["contested"][0]["pos"] == 1 and out["contested"][0]["neg"] == 1
+        assert "Payments" in out["by_community"]
+        assert pay_nid in out["evidence"]
+        assert conn.execute("SELECT count(*) FROM canh").fetchone()[0] == edges_before
+
+        # recall(scope='lessons') trả đúng tập đã lọc qua SourcePolicy
+        rec = recall(conn, scope="lessons", now=NOW, source=policy)
+        assert rec["scope"] == "lessons"
+        assert vault_nid not in rec["lessons"]["labels"]
+    finally:
+        conn.close()

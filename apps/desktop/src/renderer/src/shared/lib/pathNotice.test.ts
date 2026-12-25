@@ -26,6 +26,10 @@ describe('câu thông báo đường đi dịch lúc render', () => {
     expect(msgText(pathFound(1))).toBe('Path of 1 step')
     expect(msgText(pathFound(1, confidence('EXTRACTED', null, 1)))).toBe('Path of 1 step · confidence: from code')
     expect(msgText(pathFound(3, confidence('INFERRED', 0.82, 2)))).toBe('Path of 3 steps · confidence: inferred 0.82 (hop 2)')
+    expect(msgText(pathFound(4, confidence('EXTRACTED', null, 1), 3))).toBe('Found 3 paths · 4 edges · confidence: from code')
+
+    setLocale('vi')
+    expect(msgText(pathFound(4, confidence('EXTRACTED', null, 1), 3))).toBe('Tìm thấy 3 đường đi · 4 cạnh · tin cậy: trích từ mã')
   })
 
   it('câu trả lời trên graph: không khớp / cắt ngân sách / im lặng', () => {

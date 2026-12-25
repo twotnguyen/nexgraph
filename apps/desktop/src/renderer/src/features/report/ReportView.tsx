@@ -1,10 +1,14 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import type { DeadCodeReport, GraphReport, HealthScore } from '@nexgraph/contracts/graph-types'
+import type { GraphReport, HealthBreakdownAxis, HealthScore } from '@nexgraph/contracts/graph-types'
+import type { DocDriftReport } from '@nexgraph/contracts/m4-review'
 import { vi, tr } from '../../i18n/strings'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
+import { DocDriftPanel } from '../changes/DocDriftPanel'
+import { DeadCodeClonesPanel, type DeadCodeData } from './DeadCodeClonesPanel'
+import { EvalMetricsSection } from './EvalMetricsSection'
 import { LessonsSection } from './LessonsSection'
 import { PinnedReportBundle } from './PinnedReportBundle'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -25,7 +29,73 @@ interface Props {
   onOpenUpgrades?: () => void
   /** Chuyển nhanh về tab gốc của mục đã ghim trong Báo cáo tổng hợp (M4). */
   onOpenView?: (viewId: string) => void
+  /** Chuyển tới góc nhìn con (`overview` | `drift`) khi nhảy từ `VerifyCard` sang `Báo cáo › Sai lệch`. */
+  initialSubView?: 'overview' | 'drift'
+  subViewRequest?: number
+  /** Mở diff hai phía theo ref từ `Báo cáo › Sai lệch`. */
+  onOpenHunk?: (ref: { file: string; base_sha?: string | null; head_sha?: string | null }) => void
 }
+
+const REPORT_VIEW_M4_CSS = `
+.report-view {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+.report-view ul.report-list > li {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.report-view ul.report-list > li > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.report-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.report-subtab-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.report-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.report-subtab[aria-selected='true'] {
+  border-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--blue);
+  font-weight: 650;
+}
+.report-subtab-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--color-muted);
+}
+`
 
 /** Chèn điểm ngắt sau dấu `/` để đường dẫn dài xuống dòng theo đoạn, không bẻ giữa tên tệp. */
 const breakablePath = (file: string) =>
@@ -88,10 +158,107 @@ const formatWhyConfidence = (why: string, locale: string): string => {
     .replace(/\bkết nối AMBIGUOUS\b/g, 'kết nối chưa chắc (AMBIGUOUS)')
 }
 
-export function ReportView({ projectId, projectName, revision = 0, onOpenNode, onOpenCode, onAsk, onExportMarkdown, onExportCommunity, onOpenUpgrades, onOpenView }: Props) {
+interface ExtendedHealthDeductionItem {
+  file?: string | null
+  line?: number | null
+  node_id?: string | null
+  label?: string
+  detail?: string
+}
+
+interface ExtendedHealthAxis extends HealthBreakdownAxis {
+  weighted_penalty?: number
+  files?: string[]
+  items?: ExtendedHealthDeductionItem[]
+}
+
+interface ExtendedHealthTrend {
+  available: boolean
+  delta: number | null
+  previous_score: number | null
+  excluded_cancelled_runs?: number
+}
+
+interface ExtendedHealthComplexity {
+  status: string
+  average: number | null
+  max: number | null
+  measured_symbols: number
+  unmeasured_symbols: number
+  unsupported_languages?: string[]
+  hotspots?: {
+    node_id: string
+    label: string
+    file: string
+    line_start: number | null
+    language: string
+    complexity: number
+  }[]
+}
+
+interface ExtendedHealthScore extends HealthScore {
+  formula_version?: string
+  formula?: {
+    version: string
+    weights: Record<string, number>
+    weighted_sum: number
+    total_penalty: number
+  }
+  breakdown: {
+    cycles: ExtendedHealthAxis
+    cohesion: ExtendedHealthAxis
+    god_nodes: ExtendedHealthAxis
+    orphan_modules: ExtendedHealthAxis
+    dead_code: ExtendedHealthAxis
+  }
+  trend?: ExtendedHealthTrend
+  complexity?: ExtendedHealthComplexity
+}
+
+type HealthAxisKey = 'cycles' | 'cohesion' | 'god_nodes' | 'orphan_modules' | 'dead_code'
+
+const HEALTH_AXIS_KEYS: readonly HealthAxisKey[] = ['cycles', 'cohesion', 'god_nodes', 'orphan_modules', 'dead_code']
+
+const healthAxisLabel = (axis: HealthAxisKey): string => {
+  switch (axis) {
+    case 'cycles':
+      return tr('Vòng import')
+    case 'cohesion':
+      return tr('Gắn kết cụm')
+    case 'god_nodes':
+      return tr('God node')
+    case 'orphan_modules':
+      return tr('Module mồ côi')
+    case 'dead_code':
+      return tr('Mã chết')
+  }
+}
+
+export function ReportView({
+  projectId,
+  projectName,
+  revision = 0,
+  onOpenNode,
+  onOpenCode,
+  onAsk,
+  onExportMarkdown,
+  onExportCommunity,
+  onOpenUpgrades,
+  onOpenView,
+  initialSubView = 'overview',
+  subViewRequest = 0,
+  onOpenHunk
+}: Props) {
+  const [subView, setSubView] = useState<'overview' | 'drift'>(initialSubView)
   const [report, setReport] = useState<GraphReport | null>(null)
-  const [health, setHealth] = useState<HealthScore | null>(null)
-  const [deadCode, setDeadCode] = useState<DeadCodeReport | null>(null)
+  const [health, setHealth] = useState<ExtendedHealthScore | null>(null)
+  const [selectedAxis, setSelectedAxis] = useState<HealthAxisKey | null>(null)
+  const [deadCode, setDeadCode] = useState<DeadCodeData | null>(null)
+  const [deadCodeError, setDeadCodeError] = useState<Message | null>(null)
+  const [docDrift, setDocDrift] = useState<DocDriftReport | null>(null)
+  const [docDriftLoading, setDocDriftLoading] = useState(false)
+  const [docDriftError, setDocDriftError] = useState<Message | null>(null)
+  const [docDriftRetry, setDocDriftRetry] = useState(0)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const [showAllCommunities, setShowAllCommunities] = useState(false)
@@ -101,7 +268,14 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
     void projectId
     void revision
     setShowAllCommunities(false)
+    setSelectedAxis(null)
   }, [projectId, revision])
+
+  useEffect(() => {
+    if (subViewRequest > 0 || initialSubView === 'drift') {
+      setSubView(initialSubView)
+    }
+  }, [initialSubView, subViewRequest])
 
   useEffect(() => {
     void revision
@@ -110,6 +284,7 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
     setReport(null)
     setHealth(null)
     setDeadCode(null)
+    setDeadCodeError(null)
     setError(null)
     window.nexgraph.graph
       .report(projectId, locale)
@@ -118,24 +293,121 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
     window.nexgraph.report?.health?.(projectId)
       .then((h) => alive && setHealth(h))
       .catch(() => {})
-    window.nexgraph.report?.deadCode?.(projectId)
-      .then((d) => alive && setDeadCode(d))
-      .catch(() => {})
+    window.nexgraph.report?.deadCode?.(projectId, { mode: 'full', include_exempted: true, include_clones: true })
+      .then((d) => {
+        if (!alive) return
+        setDeadCode(d)
+        setDeadCodeError(null)
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        setDeadCode(null)
+        setDeadCodeError(errorMsg(e))
+      })
     return () => {
       alive = false
     }
   }, [projectId, revision, retry, locale])
 
-  if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
-  if (!report) return <CanvasState kind="loading" message={vi.report.loading} />
+  useEffect(() => {
+    void revision
+    void retry
+    void docDriftRetry
+    const loader = window.nexgraph.verify?.docDrift
+    if (typeof loader !== 'function') {
+      setDocDrift(null)
+      setDocDriftLoading(false)
+      setDocDriftError(null)
+      return
+    }
+    let alive = true
+    setDocDriftLoading(true)
+    setDocDriftError(null)
+    loader(projectId)
+      .then((d) => {
+        if (!alive) return
+        setDocDrift(d)
+        setDocDriftLoading(false)
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        setDocDrift(null)
+        setDocDriftError(errorMsg(e))
+        setDocDriftLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, retry, docDriftRetry])
 
-  const maxDegree = Math.max(1, ...report.god_nodes.map((g) => g.degree))
+  if (subView !== 'drift') {
+    if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
+    if (!report) return <CanvasState kind="loading" message={vi.report.loading} />
+  }
+
+  const maxDegree = Math.max(1, ...(report?.god_nodes ?? []).map((g) => g.degree))
+  const driftCount = docDrift?.items.length ?? 0
   return (
     <div className="report-view">
+      <style>{REPORT_VIEW_M4_CSS}</style>
       <header className="report-head">
         <h2>{vi.report.title}</h2>
         <button type="button" onClick={onExportMarkdown}>{vi.report.exportMd}</button>
       </header>
+      <div className="report-subtabs">
+        <div className="report-subtab-list" role="tablist" aria-label={tr('Mục báo cáo')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'overview'}
+            className="report-subtab"
+            onClick={() => setSubView('overview')}
+          >
+            <span>{tr('Tổng quan báo cáo')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'drift'}
+            className="report-subtab"
+            onClick={() => setSubView('drift')}
+          >
+            <span>{tr('Sai lệch')}</span>
+            {driftCount > 0 && <span className="report-subtab-count">{formatNumber(driftCount)}</span>}
+          </button>
+        </div>
+        {subView === 'drift' && onOpenView && (
+          <button
+            type="button"
+            className="link small"
+            onClick={() => onOpenView('changes')}
+          >
+            {tr('Mở Vùng ảnh hưởng →')}
+          </button>
+        )}
+      </div>
+      {subView === 'drift' ? (
+        <DocDriftPanel
+          projectId={projectId}
+          report={docDrift}
+          loading={docDriftLoading}
+          error={docDriftError}
+          onRetry={() => setDocDriftRetry((n) => n + 1)}
+          onOpenCode={onOpenCode}
+          onOpenHunk={onOpenHunk}
+          onAskNex={(item) =>
+            onAsk(
+              tr('Giải thích sai lệch tài liệu/cấu hình tại {file}:{line} ({target}): {reason}', {
+                file: item.doc_file,
+                line: item.doc_line ?? 1,
+                target: item.target_ref,
+                reason: item.reason
+              })
+            )
+          }
+        />
+      ) : report ? (
+        <>
       <div className="report-kpis" aria-hidden="true">
         <div className="report-kpi" style={{ '--kpi-tone': 'var(--blue)' } as CSSProperties}>
           <strong><AnimatedNumber value={report.god_nodes.length} /></strong>
@@ -439,6 +711,17 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
               <span>{Math.round(health.score)}/100</span>
               <small>({health.grade})</small>
             </span>
+            {health.formula_version && (
+              <span className="muted small mono">{tr('Công thức v{v}', { v: health.formula_version })}</span>
+            )}
+            {health.trend?.available && health.trend.delta !== null && (
+              <span className="muted small tabular-num">
+                {tr('Xu hướng: {delta} (trước: {prev})', {
+                  delta: health.trend.delta > 0 ? `+${health.trend.delta}` : String(health.trend.delta),
+                  prev: health.trend.previous_score ?? ''
+                })}
+              </span>
+            )}
             <span className="muted small">
               {tr('{cycles} vòng · gắn kết {cohesion} · {dead} mã chết tiềm năng', {
                 cycles: formatNumber(health.metrics.cycle_count),
@@ -447,6 +730,120 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
               })}
             </span>
           </div>
+          <div className="report-health-axes" role="group" aria-label={tr('Phân rã 5 chiều sức khỏe')}>
+            {HEALTH_AXIS_KEYS.map((axisKey) => {
+              const axis = health.breakdown[axisKey]
+              const active = selectedAxis === axisKey
+              return (
+                <button
+                  key={axisKey}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedAxis((prev) => (prev === axisKey ? null : axisKey))}
+                >
+                  <span>{healthAxisLabel(axisKey)}</span>{' '}
+                  <b className="tabular-num">{axis.score}/100</b>{' '}
+                  <small className="muted">({Math.round(axis.weight * 100)}%)</small>
+                </button>
+              )
+            })}
+          </div>
+          {selectedAxis && (() => {
+            const axis = health.breakdown[selectedAxis]
+            const files = axis.files ?? []
+            const items = axis.items ?? []
+            return (
+              <div className="report-health-axis-detail" role="region" aria-label={tr('Chi tiết trục sức khỏe')}>
+                <p className="small">
+                  <b>{healthAxisLabel(selectedAxis)}</b>: {tr('Điểm {score}/100 · Trừ {penalty} (trọng số {weight}%)', {
+                    score: axis.score,
+                    penalty: axis.penalty,
+                    weight: Math.round(axis.weight * 100)
+                  })}
+                  {axis.weighted_penalty !== undefined && ` · -${axis.weighted_penalty}`}
+                </p>
+                {items.length > 0 ? (
+                  <ul className="report-list">
+                    {items.map((item, idx) => (
+                      <li key={`${selectedAxis}:${item.node_id ?? item.file ?? idx}`}>
+                        {item.label && <b>{item.label}</b>}
+                        {item.detail && <span className="muted small"> · {item.detail}</span>}
+                        {(item.file || item.node_id) && (
+                          <button
+                            type="button"
+                            className="link mono small"
+                            onClick={() => {
+                              if (onOpenCode && item.file) onOpenCode(item.file, item.line ?? 1)
+                              else if (item.node_id) onOpenNode(item.node_id)
+                            }}
+                          >
+                            {item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : shortNodeId(item.node_id ?? '')}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : files.length > 0 ? (
+                  <ul className="report-list">
+                    {files.map((f) => (
+                      <li key={f}>
+                        <button
+                          type="button"
+                          className="link mono small"
+                          onClick={() => {
+                            if (onOpenCode) onOpenCode(f, 1)
+                            else onOpenNode(`${f}#file`)
+                          }}
+                        >
+                          {f}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted small">{tr('Không có tệp bị trừ điểm ở chiều này.')}</p>
+                )}
+              </div>
+            )
+          })()}
+          {health.complexity && (
+            <div className="report-health-complexity" role="region" aria-label={tr('Độ phức tạp McCabe')}>
+              <small className="muted">
+                {health.complexity.average !== null
+                  ? tr('Độ phức tạp McCabe (Tree-sitter): TB {avg} · Tối đa {max} ({measured} hàm đo được)', {
+                      avg: health.complexity.average,
+                      max: health.complexity.max ?? health.complexity.average,
+                      measured: health.complexity.measured_symbols
+                    })
+                  : tr('Độ phức tạp McCabe: Chưa đo / Chưa hỗ trợ')}
+              </small>
+              {health.complexity.unsupported_languages && health.complexity.unsupported_languages.length > 0 && (
+                <small className="muted">
+                  {' · '}
+                  {tr('Ngôn ngữ chưa đo: {langs}', { langs: health.complexity.unsupported_languages.join(', ') })}
+                </small>
+              )}
+              {health.complexity.hotspots && health.complexity.hotspots.length > 0 && (
+                <ul className="report-list">
+                  {health.complexity.hotspots.slice(0, 5).map((hs) => (
+                    <li key={hs.node_id}>
+                      <button
+                        type="button"
+                        className="link mono small"
+                        onClick={() => {
+                          if (onOpenCode && hs.file) onOpenCode(hs.file, hs.line_start ?? 1)
+                          else onOpenNode(hs.node_id)
+                        }}
+                      >
+                        {hs.label} ({hs.file}:{hs.line_start ?? 1})
+                      </button>{' '}
+                      <span className="kind tabular-num">CC {hs.complexity}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {health.anti_patterns.length > 0 ? (
             <ul className="report-list">
               {health.anti_patterns.map((ap, idx) => (
@@ -475,40 +872,25 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
         </section>
       )}
 
-      {deadCode && deadCode.items.length > 0 && (
-        <section aria-label={tr('Mã chết tiềm năng')}>
-          <details className="report-ambiguous-details">
-            <summary>
-              {tr('Mã chết tiềm năng ({n} / {total} symbol quét)', {
-                n: formatNumber(deadCode.total),
-                total: formatNumber(deadCode.scanned_symbols)
-              })}
-            </summary>
-            <ul className="report-list">
-              {deadCode.items.map((item) => (
-                <li key={item.node_id}>
-                  <button
-                    type="button"
-                    className="link mono"
-                    onClick={() => {
-                      if (onOpenCode && item.file) onOpenCode(item.file, item.line_start ?? 1)
-                      else onOpenNode(item.node_id)
-                    }}
-                  >
-                    {item.qualified_name || item.label}
-                  </button>
-                  {item.file && (
-                    <span className="mono muted small">
-                      {item.file}{item.line_start ? `:${item.line_start}` : ''}
-                    </span>
-                  )}
-                  <span className="muted small">{item.reason}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        </section>
-      )}
+      <DeadCodeClonesPanel
+        projectId={projectId}
+        report={deadCode}
+        error={deadCodeError}
+        onRetry={() => setRetry((n) => n + 1)}
+        onOpenNode={onOpenNode}
+        onOpenCode={onOpenCode}
+        onAsk={onAsk}
+      />
+
+      <EvalMetricsSection
+        projectId={projectId}
+        revision={revision + retry}
+        embedded
+        onOpenNode={onOpenNode}
+        onAsk={onAsk}
+      />
+        </>
+      ) : null}
     </div>
   )
 }

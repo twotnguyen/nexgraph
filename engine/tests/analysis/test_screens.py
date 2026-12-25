@@ -884,3 +884,164 @@ def test_riverpod_writers_found_via_provider_variable(tmp_path: Path, index_proj
     assert {(w["name"], w["action"]) for w in notifier["writers"]} == {("ArtistScreen", "toggleFollow")}
     assert "build" not in notifier["actions"]
     assert any(r["file"] == "lib/screens/artist_screen.dart" for r in notifier["readers"])
+
+
+def test_g025_e01_svelte_props_state_events_and_dynamic_unresolved_navigation(tmp_path: Path, index_project) -> None:
+    """E01: Trích props/state/events từ Svelte markup & phát hiện điều hướng động/chưa giải không đoán bừa đích."""
+    root = tmp_path / "g025_e01_svelte_react"
+    _write(
+        root,
+        "src/stores/cartStore.ts",
+        "import { writable } from 'svelte/store';\nexport const cartStore = writable({ total: 0 });\n",
+    )
+    _write(
+        root,
+        "src/routes/checkout/+page.svelte",
+        (
+            "<script lang=\"ts\">\n"
+            "  import { goto } from '$app/navigation';\n"
+            "  import { cartStore } from '../../stores/cartStore';\n"
+            "  export let orderId: string;\n"
+            "  export let canSubmit: boolean = true;\n"
+            "  function submitOrder() {\n"
+            "    fetch('/orders/42', { method: 'POST' });\n"
+            "    goto('/orders/42');\n"
+            "  }\n"
+            "</script>\n"
+            "<main>\n"
+            "  {#if canSubmit}\n"
+            "    <button on:click={submitOrder}>Pay {$cartStore.total}</button>\n"
+            "  {/if}\n"
+            "</main>\n"
+        ),
+    )
+    _write(
+        root,
+        "src/routes/orders/[id]/+page.svelte",
+        "<script lang=\"ts\">\n  export let id: string;\n</script>\n<section>Order {id}</section>\n",
+    )
+    _write(
+        root,
+        "src/screens/DynamicNavScreen.tsx",
+        (
+            "import { useNavigate } from 'react-router-dom';\n"
+            "export function DynamicNavScreen({ nextRoute }: { nextRoute: string }) {\n"
+            "  const navigate = useNavigate();\n"
+            "  function handleDynamic() {\n"
+            "    navigate(nextRoute);\n"
+            "    navigate('/does-not-exist');\n"
+            "  }\n"
+            "  return <button onClick={handleDynamic}>Go</button>;\n"
+            "}\n"
+        ),
+    )
+    _write(
+        root,
+        "src/App.tsx",
+        (
+            "import { Route, Routes } from 'react-router-dom';\n"
+            "import { DynamicNavScreen } from './screens/DynamicNavScreen';\n"
+            "export function App() {\n"
+            "  return <Routes><Route path='/dynamic' element={<DynamicNavScreen nextRoute='/orders/42' />} /></Routes>;\n"
+            "}\n"
+        ),
+    )
+    _write(
+        root,
+        "server/orders.controller.ts",
+        "@Controller('orders')\nexport class OrdersController {\n  @Post(':id')\n  updateOrder() { return { ok: true }; }\n}\n",
+    )
+
+    store, _, _ = index_project(root)
+
+    # Mặc định không truyền sections/include_events giữ nguyên tương thích ngược (không thêm key mới).
+    plain = list_screens(store, root)
+    checkout_plain = next(s for s in plain["screens"] if s["route_path"] == "/checkout")
+    assert "props_detail" not in checkout_plain
+    assert "events" not in checkout_plain
+
+    # Truyền sections='props', include_events=True trích đủ props, state, events Svelte markup & điều hướng động/chưa giải.
+    enriched = list_screens(store, root, sections="props", include_events=True)
+    by_route = {s["route_path"]: s for s in enriched["screens"] if s["route_path"]}
+    assert "/checkout" in by_route
+    assert "/orders/{}" in by_route
+    checkout = by_route["/checkout"]
+    assert checkout["framework"] == "SvelteKit"
+    assert {"orderId", "canSubmit"} <= set(checkout["props"])
+    prop_by_name = {p["name"]: p for p in checkout["props_detail"]}
+    assert prop_by_name["orderId"]["required"] is True
+    assert prop_by_name["canSubmit"]["required"] is False
+    assert any(st["name"] == "cartStore" for st in checkout["state_used"])
+    assert "canSubmit" in checkout["render_conditions"]
+    assert any(
+        ev["scope_kind"] == "svelte_markup"
+        and ev["event_type"] == "click"
+        and ev["handler"] == "submitOrder"
+        and ev["conditional"] == "canSubmit"
+        for ev in checkout["events"]
+    )
+    # goto('/orders/42') khớp màn /orders/{}, không tạo màn giả.
+    assert any(dst["route_path"] == "/orders/{}" for dst in checkout["navigates_to"])
+
+    dyn = next(s for s in enriched["screens"] if s["name"] == "DynamicNavScreen")
+    assert dyn["navigates_to"] == []
+    reasons = {u["expression"]: u["reason"] for u in dyn["unresolved_navigation"]}
+    assert reasons.get("nextRoute") == "dynamic_target"
+    assert reasons.get("/does-not-exist") == "unresolved"
+    # Đảm bảo không đoán hay bịa thêm màn hình giả cho '/does-not-exist' hay 'nextRoute'.
+    assert all(s["route_path"] != "/does-not-exist" and s["name"] != "nextRoute" for s in enriched["screens"])
+    # SourcePolicy: nếu ẩn DynamicNavScreen.tsx thì không rò ra bất kỳ trường nào.
+    policy_keep = SourcePolicy(root, ["src/screens/DynamicNavScreen.tsx"]).allows
+    filtered = list_screens(store, root, keep_file=policy_keep, sections="props", include_events=True)
+    assert all(s["name"] != "DynamicNavScreen" for s in filtered["screens"])
+
+
+def test_http_screens_components_include_events_toggle_and_source_policy(api, tmp_path: Path) -> None:
+    """GET /screens/components?include_events=true trả props_detail/events/render_conditions và tôn trọng SourcePolicy."""
+    root = tmp_path / "http_components_events"
+    _write(
+        root,
+        "src/components/PayButton.svelte",
+        (
+            "<script lang=\"ts\">\n"
+            "  export let disabled: boolean = false;\n"
+            "  function submitPay() { return true; }\n"
+            "</script>\n"
+            "{#if !disabled}\n"
+            "  <button on:click={submitPay}>Pay</button>\n"
+            "{/if}\n"
+        ),
+    )
+    _write(
+        root,
+        "src/components/SecretBanner.svelte",
+        "<button on:click={() => {}}>SecretToken</button>\n",
+    )
+    _write(root, ".gitignore", "src/components/SecretBanner.svelte\n")
+
+    opened = api.open(root)
+    pid = opened["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    default_resp = api.get(f"/v1/projects/{pid}/screens/components")
+    assert default_resp.status_code == 200, default_resp.text
+    default_pay = next(it for it in default_resp.json()["flat_items"] if it["name"] == "PayButton")
+    assert "disabled" in default_pay["props"]
+    assert "events" not in default_pay
+    assert "props_detail" not in default_pay
+
+    ext_resp = api.get(
+        f"/v1/projects/{pid}/screens/components",
+        params={"include_events": "true"},
+        headers={"X-NexGraph-Audience": "model"},
+    )
+    assert ext_resp.status_code == 200, ext_resp.text
+    ext_items = ext_resp.json()["flat_items"]
+    assert all(it["name"] != "SecretBanner" for it in ext_items)
+    ext_pay = next(it for it in ext_items if it["name"] == "PayButton")
+    assert ext_pay["props_detail"][0]["name"] == "disabled"
+    assert ext_pay["render_conditions"] == ["!disabled"]
+    assert any(
+        ev["scope_kind"] == "svelte_markup" and ev["handler"] == "submitPay" and ev["conditional"] == "!disabled"
+        for ev in ext_pay["events"]
+    )

@@ -5,7 +5,8 @@ import hashlib
 import logging
 import os
 import re
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
@@ -485,6 +486,52 @@ def _is_blocked_sensitive(rel: str, language: str) -> bool:
     return True
 
 
+def _is_case_insensitive_platform() -> bool:
+    return os.name == "nt" or sys.platform == "darwin"
+
+
+def normalize_include_globs(patterns: Iterable[str] | None) -> list[str]:
+    """Chuẩn hoá danh sách `include_globs`: bỏ dòng trống, chú thích `#` và tiền tố phủ định `!`."""
+    out: list[str] = []
+    if not patterns:
+        return out
+    for raw in patterns:
+        if not isinstance(raw, str):
+            continue
+        p = raw.strip()
+        if not p or p.startswith("#") or p.startswith("!"):
+            continue
+        out.append(p)
+    return out
+
+
+def compile_include_spec(
+    patterns: Iterable[str] | None,
+    *,
+    case_insensitive: bool | None = None,
+) -> pathspec.PathSpec | None:
+    cleaned = normalize_include_globs(patterns)
+    if not cleaned:
+        return None
+    ci = _is_case_insensitive_platform() if case_insensitive is None else case_insensitive
+    if ci:
+        cleaned = [line.lower() for line in cleaned]
+    return pathspec.PathSpec.from_lines("gitignore", cleaned)
+
+
+def matches_include_spec(
+    include_spec: pathspec.PathSpec | None,
+    rel_path: str,
+    *,
+    case_insensitive: bool | None = None,
+) -> bool:
+    if include_spec is None:
+        return True
+    ci = _is_case_insensitive_platform() if case_insensitive is None else case_insensitive
+    target = rel_path.lower() if ci else rel_path
+    return include_spec.match_file(target)
+
+
 def _discover_file_entry(
     entry: os.DirEntry[str],
     *,
@@ -501,6 +548,8 @@ def _discover_file_entry(
     max_file_bytes: int,
     unreadable: list[str] | None,
     skip_stats: dict[str, int] | None,
+    include_spec: pathspec.PathSpec | None = None,
+    case_insensitive: bool = False,
 ) -> DiscoveredFile | None:
     language = _language(root, rel, include_docs, include_media, language_map, include_config, include_images)
     if not _inside_subdir(rel_dir, subdir) or language is None or entry.name.endswith(GENERATED_SUFFIXES):
@@ -511,6 +560,8 @@ def _discover_file_entry(
     if _is_blocked_sensitive(rel, language):
         if skip_stats is not None:
             skip_stats["sensitive"] = skip_stats.get("sensitive", 0) + 1
+        return None
+    if not matches_include_spec(include_spec, rel, case_insensitive=case_insensitive):
         return None
     chosen = chosen_inside_next(subdir)
     if entry.name.lower().endswith(MINIFIED_SUFFIXES) or (not chosen and is_next_static(rel)):
@@ -540,7 +591,8 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
              skip_stats: dict[str, int] | None = None,
              include_images: bool = False,
              no_gitignore: bool = False,
-             rc_out: dict[str, object] | None = None) -> Iterator[DiscoveredFile]:
+             rc_out: dict[str, object] | None = None,
+             include_globs: list[str] | None = None) -> Iterator[DiscoveredFile]:
     """`sources_dir`: nguồn tải từ URL (`<data_dir>/sources/<pid>/`), vào graph dưới dạng `sources/<tên>`.
 
     `include_images`: thêm ảnh cục bộ (`.png`, `.jpg`, …) dưới dạng nút tệp ngôn ngữ `image` mà không
@@ -574,6 +626,8 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
         })
     resolved_lang_map = {**rc_cfg.languages, **(language_map or {})}
     flutter_root = is_flutter_project(root)
+    case_insensitive = _is_case_insensitive_platform()
+    include_spec = compile_include_spec(include_globs, case_insensitive=case_insensitive)
     base_rules: list[Rule] = []
     if not no_gitignore:
         git_exclude = _load_git_info_exclude(root)
@@ -619,13 +673,17 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
                     include_docs=include_docs, include_media=include_media, include_config=include_config,
                     include_images=include_images, language_map=resolved_lang_map, max_file_bytes=max_file_bytes,
                     unreadable=unreadable, skip_stats=skip_stats,
+                    include_spec=include_spec, case_insensitive=case_insensitive,
                 )
                 if item is not None:
                     found.append(item)
 
     walk(root, "", base_rules)
     if sources_dir is not None:
-        found += _discover_sources(Path(sources_dir), root, base_rules, max_file_bytes)
+        found += _discover_sources(
+            Path(sources_dir), root, base_rules, max_file_bytes,
+            include_spec=include_spec, case_insensitive=case_insensitive,
+        )
     yield from sorted(found, key=lambda f: f.rel_path)
 
 
@@ -646,7 +704,15 @@ def source_path(root: Path, rel: str, sources_dir: Path | None) -> Path | None:
     return Path(sources_dir) / name
 
 
-def _discover_sources(directory: Path, root: Path, rules: list[Rule], max_file_bytes: int) -> list[DiscoveredFile]:
+def _discover_sources(
+    directory: Path,
+    root: Path,
+    rules: list[Rule],
+    max_file_bytes: int,
+    *,
+    include_spec: pathspec.PathSpec | None = None,
+    case_insensitive: bool = False,
+) -> list[DiscoveredFile]:
     """Gốc phụ phẳng: người dùng đã chủ động thêm nên luôn nhận tài liệu/ảnh/media, bỏ qua phạm vi thư mục con.
     Đường dẫn trùng một mục có thật trong dự án thì dự án được ưu tiên (cùng quy tắc với `source_path`)."""
     try:
@@ -658,6 +724,8 @@ def _discover_sources(directory: Path, root: Path, rules: list[Rule], max_file_b
         rel = SOURCES_PREFIX + entry.name
         if (entry.name.startswith(".") or "\\" in entry.name or os.path.lexists(root / rel)
                 or not entry.is_file(follow_symlinks=False) or _ignored(rel, rules)):
+            continue
+        if not matches_include_spec(include_spec, rel, case_insensitive=case_insensitive):
             continue
         language = _language(directory, entry.name, True, True, None)
         if language not in DOC_LANGUAGES:
@@ -692,12 +760,15 @@ def discover_sqlite_files(
     *,
     subdir: str | None = None,
     exclude: list[str] | None = None,
+    include_globs: list[str] | None = None,
     max_file_bytes: int = 50_000_000,
 ) -> list[str]:
     """Liệt kê tệp `.sqlite`/`.sqlite3`/`.db` thật (kiểm magic bytes) trong dự án, bỏ `.nexgraph/` và symlink."""
     root = Path(root)
     canonical_root = root.resolve()
     flutter_root = is_flutter_project(root)
+    case_insensitive = _is_case_insensitive_platform()
+    include_spec = compile_include_spec(include_globs, case_insensitive=case_insensitive)
     base_rules: list[Rule] = []
     if exclude:
         user_spec = pathspec.PathSpec.from_lines("gitignore", exclude)
@@ -733,6 +804,8 @@ def discover_sqlite_files(
             elif is_file and _inside_subdir(rel_dir, subdir):
                 ext = os.path.splitext(entry.name)[1].lower()
                 if ext not in SQLITE_DB_EXTS or _ignored(rel, rules):
+                    continue
+                if not matches_include_spec(include_spec, rel, case_insensitive=case_insensitive):
                     continue
                 try:
                     st = entry.stat(follow_symlinks=False)

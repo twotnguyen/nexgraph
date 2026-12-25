@@ -120,7 +120,7 @@ describe('khám phá trang trong .nexgraph', () => {
     // Thư mục wiki giả (symlink ra ngoài) và tệp symlink thoát ra ngoài phải bị bỏ qua hoàn toàn.
     const outside = mkdtempSync(join(tmpdir(), 'ng-wiki-outside-'))
     writeFileSync(join(outside, 'secret.md'), '# Bí mật')
-    symlinkSync(outside, join(dir, 'escape-wiki'), 'dir')
+    symlinkSync(outside, join(dir, 'escape-wiki'), process.platform === 'win32' ? 'junction' : 'dir')
     symlinkSync(join(root, 'secret.txt'), join(wikiDir, 'leak.md'))
     symlinkSync(join(dir, 'graph.json'), join(wikiDir, 'sibling.html'))
 
@@ -149,7 +149,7 @@ describe('khám phá trang trong .nexgraph', () => {
     const { root, dir } = fixture()
     const outside = mkdtempSync(join(tmpdir(), 'ng-outside-'))
     writeFileSync(join(outside, 'graph.html'), '<html><body>outside</body></html>')
-    symlinkSync(outside, join(dir, '.pages'), 'dir')
+    symlinkSync(outside, join(dir, '.pages'), process.platform === 'win32' ? 'junction' : 'dir')
     writeFileSync(join(dir, 'pages.json'), JSON.stringify({ version: 1, generation: 'b'.repeat(32), files: ['graph.html'] }))
     expect(await resolveGraphPage(root, 'graph.html')).toBe(await realpath(join(dir, 'graph.html')))
   })
@@ -287,7 +287,7 @@ describe('neo thư mục .nexgraph vào gốc dự án', () => {
     const outside = mkdtempSync(join(tmpdir(), 'ng-link-out-'))
     writeFileSync(join(outside, 'graph.html'), '<html><head><title>graphify</title></head><body></body></html>')
     writeFileSync(join(outside, 'graph.json'), JSON.stringify({ nodes: [{ id: 'x', source_file: 'a.ts', source_location: 'L1' }] }))
-    symlinkSync(outside, join(root, '.nexgraph'))
+    symlinkSync(outside, join(root, '.nexgraph'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(discoverGraphPages(root)).resolves.toMatchObject({ graph: false, tree: false, callflow: null })
     await expect(resolveGraphPage(root, 'graph.html')).resolves.toBeNull()
     await expect(readGraphJsonIndex(root)).resolves.toEqual(new Map())

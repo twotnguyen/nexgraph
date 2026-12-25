@@ -217,3 +217,52 @@ def test_parse_quoted_path_and_unicode_line_breaks():
     [f] = parse_unified_diff(text)
     assert f.path == "tiếng.py"
     assert f.removed == {1: "a\u2028b\x0cc"} and f.added == ["d"] and f.old_ranges == [(1, 2)]
+    assert len(f.hunks) == 1
+    assert len(f.hunks[0].hunk_digest) == 64
+
+
+def test_security_keywords_ignore_parent_repo_dir_1221(tmp_path):
+    """#1221: SECURITY_KEYWORDS chỉ khớp trên relative path bên trong repo root, bỏ qua tên thư mục cha."""
+    from nexgraph_engine.analysis.prs.listing import match_security_keywords
+
+    repo_root = tmp_path / "secret-auth-test"
+    (repo_root / "src").mkdir(parents=True)
+    (repo_root / "src" / "math_util.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    # Tên thư mục cha có "secret-auth-test" nhưng relative path bên trong là src/math_util.py -> không khớp.
+    assert match_security_keywords("src/math_util.py", repo_root=repo_root) == []
+    assert match_security_keywords(str(repo_root / "src" / "math_util.py"), repo_root=repo_root) == []
+    # Đường dẫn tuyệt đối không có repo_root hoặc thoát ngoài root bị từ chối fail-closed.
+    assert match_security_keywords(str(repo_root / "src" / "math_util.py")) == []
+    assert match_security_keywords("../secret/auth.py", repo_root=repo_root) == []
+    # Đường dẫn tương đối thực sự chứa từ khóa bảo mật -> khớp đúng.
+    assert match_security_keywords("src/auth/token_service.py", repo_root=repo_root) == ["auth", "token"]
+
+
+def test_triage_prs_fail_closed_when_gh_missing_or_wrong_remote(py_store, monkeypatch, tmp_path):
+    from nexgraph_engine.analysis.prs.listing import resolve_git_sha, triage_prs
+
+    store, root = py_store
+    # 1. Thiếu gh -> fail-closed (GhError), và allow_degraded_availability không giả 0 PR xanh.
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(gh, "EXTRA_DIRS", ())
+    with pytest.raises(gh.GhError) as exc:
+        triage_prs(store, root)
+    assert exc.value.code == "gh_missing"
+
+    degraded = triage_prs(store, root, allow_degraded_availability=True)
+    assert degraded["availability"]["available"] is False
+    assert degraded["availability"]["reason"] == "gh_missing"
+    assert degraded["items"] == []
+
+    # 2. Sai remote (`repo` không khớp remote dự án) -> fail-closed.
+    gh_fake.install(monkeypatch, {})
+    with pytest.raises(ValueError):
+        triage_prs(store, root, repo="evil/other-repo")
+
+    wrong_remote = triage_prs(store, root, repo="evil/other-repo", allow_degraded_availability=True)
+    assert wrong_remote["availability"]["available"] is False
+    assert wrong_remote["availability"]["reason"] == "remote_mismatch"
+
+    # 3. Chặn ref nguy hiểm trong git sha lookup.
+    assert resolve_git_sha(root, "--upload-pack=evil") is None

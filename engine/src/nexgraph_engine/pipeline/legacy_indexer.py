@@ -35,6 +35,7 @@ from nexgraph_engine.indexing.index.discovery import (
     DiscoveredFile,
     discover,
     is_batch_language,
+    normalize_include_globs,
     sha256_file,
 )
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
@@ -46,7 +47,7 @@ from nexgraph_engine.indexing.index.batch_calls import batch_cross_file_calls
 from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.indexing.index.generic import reset_cache_root
 from nexgraph_engine.indexing.index.resolver import _package_name, resolve_references
-from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head
+from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, compute_resolution_inputs_digest
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node, RunState, UnresolvedRef
@@ -265,10 +266,12 @@ class Indexer:
                  include_docs: bool = False, include_media: bool = False, transcript_dir: Path | None = None,
                  include_config: bool = False, workers: int | None = None, force: bool = False,
                  sources_dir: Path | None = None, sources: ExtraSources | None = None,
-                 include_images: bool = False, whisper_model: str | None = None) -> None:
+                 include_images: bool = False, whisper_model: str | None = None,
+                 include_globs: list[str] | None = None) -> None:
         self.store, self.root, self.on_progress, self.cancel = store, Path(root), on_progress, cancel
         self.sources = sources
         self.subdir, self.exclude = subdir, exclude or []
+        self.include_globs = normalize_include_globs(include_globs)
         self.include_docs, self.include_media, self.transcript_dir = include_docs, include_media, transcript_dir
         self.include_config, self.workers, self.force = include_config, workers, force
         self.include_images = include_images
@@ -295,11 +298,13 @@ class Indexer:
                                  include_config=self.include_config, include_images=self.include_images)
         total = 0
         try:
+            resolution_digest = compute_resolution_inputs_digest(self.root)
             files = list(discover(self.root, subdir=self.subdir, exclude=self.exclude,
                                   include_docs=self.include_docs, include_media=self.include_media,
                                   include_config=self.include_config, sources_dir=self.sources_dir,
                                   unreadable=self._unreadable,
-                                  skip_stats=self._skip_stats, include_images=self.include_images))
+                                  skip_stats=self._skip_stats, include_images=self.include_images,
+                                  include_globs=self.include_globs or None))
             if self.force:
                 reset_cache_root()
             total = len(files)
@@ -347,6 +352,7 @@ class Indexer:
                     run_id=run_id,
                     subdir=self.subdir,
                     exclude=self.exclude,
+                    include_globs=self.include_globs or None,
                     postgres_dsn=self.sources.postgres_dsn if self.sources is not None else None,
                     cancel=self.cancel,
                 )
@@ -388,7 +394,7 @@ class Indexer:
                 store.conn.rollback()
                 self.on_progress(ProgressEvent("resolve", total, total, f"Không chụp được kiến trúc: {exc}"))
             store.snapshot_baseline()
-            store.set_run_state(run_id, "hoan_tat", files_done=total)
+            store.set_run_state(run_id, "hoan_tat", files_done=total, resolution_inputs_digest=resolution_digest)
             self.on_progress(ProgressEvent("done", total, total, self._failure_message()))
             return self._result(run_id, "hoan_tat", t0)
         except Exception as exc:  # không để job làm sập engine; ghi lỗi vào lần lập chỉ mục

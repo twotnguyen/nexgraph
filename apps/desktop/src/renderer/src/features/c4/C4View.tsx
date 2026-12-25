@@ -1,4 +1,5 @@
 import type { C4Edge, C4Level, C4ModelData, C4Node, C4NodeKind } from '@nexgraph/contracts/m2-views'
+import type { C4ProjectionData, C4ProjectionLink, C4ProjectionMode } from '@nexgraph/contracts/m3-analysis'
 import type {
   CreatePinnedReportInput,
   CrossLinkEntity,
@@ -11,30 +12,34 @@ import type {
 import {
   Background,
   Controls,
-  Handle,
-  Position,
-  ReactFlow,
   type Edge,
+  Handle,
   type Node,
-  type NodeProps
+  type NodeProps,
+  Position,
+  ReactFlow
 } from '@xyflow/react'
 import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { dotEdge, dotEdgeTypes, type Pt } from '../../shared/ui/dotGraph'
 import { Icon } from '../../shared/ui/icons'
-import { ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
+import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
 import { layoutDiagram } from '../architecture/layout/elkLayoutService'
 import './c4-view.css'
 
 interface C4Bridge {
   c4?: {
-    get?: (projectId: string, level: C4Level) => Promise<C4ModelData>
+    get?: (
+      projectId: string,
+      levelOrOpts?: C4Level | { level?: C4Level; lang?: 'vi' | 'en'; projection?: C4ProjectionMode },
+      lang?: 'vi' | 'en'
+    ) => Promise<C4ModelDataWithM3>
   }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
@@ -48,15 +53,30 @@ interface C4Bridge {
   }
 }
 
+export type C4NodeWithM3 = C4Node & {
+  namespace?: string | null
+  provenance?: C4ProjectionLink['provenance']
+  deployment_ids?: string[]
+  flow_ids?: number[]
+  route_ids?: string[]
+}
+
+export type C4ModelDataWithM3 = Omit<C4ModelData, 'nodes' | 'levels'> & {
+  nodes?: C4NodeWithM3[]
+  levels?: Partial<Record<C4Level, { nodes: C4NodeWithM3[]; edges: C4Edge[] }>>
+  projections?: Partial<Record<C4ProjectionMode, C4ProjectionData>>
+}
+
 export interface C4ViewProps {
   projectId: string
   projectName?: string
   revision?: number
   initialLevel?: C4Level
+  initialProjection?: C4ProjectionMode
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
-  data?: C4ModelData | null
-  /** Bộ nạp mô hình C4 theo cấp độ; mặc định gọi `window.nexgraph.c4.get(projectId, level)`. */
-  loadC4?: (projectId: string, level: C4Level) => Promise<C4ModelData>
+  data?: C4ModelDataWithM3 | null
+  /** Bộ nạp mô hình C4 theo cấp độ & phép chiếu; mặc định gọi `window.nexgraph.c4.get(projectId, { level, lang, projection })`. */
+  loadC4?: (projectId: string, level: C4Level, projection?: C4ProjectionMode) => Promise<C4ModelDataWithM3>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenNode?: (nodeId: string) => void
   onOpenTab?: (tabId: string) => void
@@ -73,6 +93,18 @@ const C4_LEVELS: readonly { id: C4Level; label: string; hint: string }[] = [
   { id: 'container', label: 'Container', hint: 'Ứng dụng, API, Worker, DB và Cache' },
   { id: 'component', label: 'Component', hint: 'Các khối và mô-đun bên trong hệ thống' }
 ]
+
+const C4_PROJECTIONS: readonly { id: C4ProjectionMode; label: string; hint: string }[] = [
+  { id: 'structure', label: 'Cấu trúc', hint: 'Sơ đồ cấu trúc C4 tĩnh theo cấp độ' },
+  { id: 'sequence', label: 'Trình tự', hint: 'Nối khối C4 với luồng xử lý và route nghiệp vụ' },
+  { id: 'deployment', label: 'Triển khai', hint: 'Nối khối C4 với namespace, container và workload triển khai' }
+]
+
+const PROVENANCE_META: Record<C4ProjectionLink['provenance'], { label: string; tone: string }> = {
+  declared: { label: 'Khai báo', tone: 'var(--green)' },
+  inferred: { label: 'Suy luận', tone: 'var(--amber)' },
+  observed: { label: 'Quan sát', tone: 'var(--blue)' }
+}
 
 const C4_KIND_BADGE: Record<C4NodeKind, { tag: string; toneClass: string; color: string }> = {
   person: { tag: '[Person]', toneClass: 'is-person', color: 'var(--violet)' },
@@ -94,6 +126,8 @@ interface C4FlowNodeData extends Record<string, unknown> {
   toneClass: string
   color: string
   technology?: string | null
+  namespace?: string | null
+  provenanceLabel?: string | null
   description?: string | null
   external?: boolean
   metaLine?: string
@@ -110,13 +144,18 @@ function C4BoxNode({ data, selected }: NodeProps<Node<C4FlowNodeData>>) {
     >
       <Handle type="target" position={Position.Top} style={hiddenHandleStyle} isConnectable={false} />
       <Handle type="source" position={Position.Bottom} style={hiddenHandleStyle} isConnectable={false} />
-      <div className="c4-node-head">
+      <div className="c4-node-head" style={{ flexWrap: 'wrap' }}>
         <span className="c4-node-badge">{data.badge}</span>
+        {data.namespace && <span className="c4-node-tech">ns:{data.namespace}</span>}
         {data.technology && <span className="c4-node-tech">{data.technology}</span>}
       </div>
       <div className="c4-node-title">{data.label}</div>
       {data.description && <div className="c4-node-desc">{data.description}</div>}
-      {data.metaLine && <div className="c4-node-meta">{data.metaLine}</div>}
+      {(data.metaLine || data.provenanceLabel) && (
+        <div className="c4-node-meta">
+          {[data.metaLine, data.provenanceLabel].filter(Boolean).join(' · ')}
+        </div>
+      )}
     </div>
   )
 }
@@ -126,6 +165,23 @@ const c4NodeTypes = { c4Box: C4BoxNode }
 function safeC4Id(id: string): string {
   const cleaned = id.replace(/[^a-zA-Z0-9_]/g, '_')
   return cleaned ? `n_${cleaned}` : 'n_item'
+}
+
+function createC4IdMapper(nodes: readonly C4Node[]): (rawId: string) => string {
+  const used = new Set<string>()
+  const map = new Map<string, string>()
+  for (const node of nodes) {
+    const base = safeC4Id(node.id)
+    let candidate = base
+    let seq = 2
+    while (used.has(candidate)) {
+      candidate = `${base}_${seq}`
+      seq += 1
+    }
+    used.add(candidate)
+    map.set(node.id, candidate)
+  }
+  return (rawId: string) => map.get(rawId) ?? safeC4Id(rawId)
 }
 
 function escapeC4Text(value: string | null | undefined): string {
@@ -145,15 +201,18 @@ interface NormalizedC4 {
   title?: string
   description?: string
   system_name?: string
-  nodes: C4Node[]
+  nodes: C4NodeWithM3[]
   edges: C4Edge[]
+  projection?: C4ProjectionMode
+  projection_data?: C4ProjectionData | null
+  projections?: Partial<Record<C4ProjectionMode, C4ProjectionData>>
   confidence?: ViewConfidence
   evidence?: ViewEvidenceItem[]
   mermaid?: string
   plantuml?: string
 }
 
-function normalizeC4Model(raw: C4ModelData, activeLevel: C4Level): NormalizedC4 {
+function normalizeC4Model(raw: C4ModelDataWithM3, activeLevel: C4Level): NormalizedC4 {
   const effectiveLevel = raw.levels ? activeLevel : (raw.level ?? activeLevel)
   const levelBucket = raw.levels?.[effectiveLevel]
   const rawMermaid = typeof raw.mermaid === 'string' ? raw.mermaid : raw.mermaid?.[effectiveLevel]
@@ -163,8 +222,11 @@ function normalizeC4Model(raw: C4ModelData, activeLevel: C4Level): NormalizedC4 
     title: raw.title ?? (raw.project_name ? `${raw.project_name} (${effectiveLevel})` : undefined),
     description: raw.description,
     system_name: raw.system_name ?? raw.project_name,
-    nodes: levelBucket?.nodes ?? raw.nodes ?? [],
+    nodes: (levelBucket?.nodes ?? raw.nodes ?? []) as C4NodeWithM3[],
     edges: levelBucket?.edges ?? raw.edges ?? [],
+    projection: raw.projection,
+    projection_data: raw.projection_data,
+    projections: raw.projections,
     confidence: raw.confidence,
     evidence: raw.evidence,
     mermaid: rawMermaid,
@@ -182,13 +244,14 @@ export function buildC4Mermaid(rawModel: C4ModelData, activeLevel: C4Level = 'co
       : model.level === 'container'
         ? 'C4Container'
         : 'C4Component'
+  const idOf = createC4IdMapper(model.nodes)
   const lines: string[] = [
     header,
     `  title ${escapeC4Text(model.title || model.system_name || `C4 ${model.level}`)}`
   ]
   for (const node of model.nodes) {
-    const nid = safeC4Id(node.id)
-    const label = escapeC4Text(node.label)
+    const nid = idOf(node.id)
+    const label = escapeC4Text(node.namespace ? `${node.label} [${node.namespace}]` : node.label)
     const tech = escapeC4Text(node.technology)
     const desc = escapeC4Text(node.description)
     if (node.kind === 'person') {
@@ -206,8 +269,8 @@ export function buildC4Mermaid(rawModel: C4ModelData, activeLevel: C4Level = 'co
     }
   }
   for (const edge of model.edges) {
-    const src = safeC4Id(edge.source)
-    const dst = safeC4Id(edge.target)
+    const src = idOf(edge.source)
+    const dst = idOf(edge.target)
     const label = escapeC4Text(edge.label || 'uses')
     const tech = escapeC4Text(edge.technology || edge.protocol)
     lines.push(tech ? `  Rel(${src}, ${dst}, "${label}", "${tech}")` : `  Rel(${src}, ${dst}, "${label}")`)
@@ -225,6 +288,7 @@ export function buildC4PlantUml(rawModel: C4ModelData, activeLevel: C4Level = 'c
       : model.level === 'container'
         ? 'C4_Container.puml'
         : 'C4_Component.puml'
+  const idOf = createC4IdMapper(model.nodes)
   const lines: string[] = [
     '@startuml',
     `!include ${includeFile}`,
@@ -232,8 +296,8 @@ export function buildC4PlantUml(rawModel: C4ModelData, activeLevel: C4Level = 'c
     ''
   ]
   for (const node of model.nodes) {
-    const nid = safeC4Id(node.id)
-    const label = escapeC4Text(node.label)
+    const nid = idOf(node.id)
+    const label = escapeC4Text(node.namespace ? `${node.label} [${node.namespace}]` : node.label)
     const tech = escapeC4Text(node.technology)
     const desc = escapeC4Text(node.description)
     if (node.kind === 'person') {
@@ -252,8 +316,8 @@ export function buildC4PlantUml(rawModel: C4ModelData, activeLevel: C4Level = 'c
   }
   if (model.edges.length > 0) lines.push('')
   for (const edge of model.edges) {
-    const src = safeC4Id(edge.source)
-    const dst = safeC4Id(edge.target)
+    const src = idOf(edge.source)
+    const dst = idOf(edge.target)
     const label = escapeC4Text(edge.label || 'uses')
     const tech = escapeC4Text(edge.technology || edge.protocol)
     lines.push(tech ? `Rel(${src}, ${dst}, "${label}", "${tech}")` : `Rel(${src}, ${dst}, "${label}")`)
@@ -352,8 +416,59 @@ function edgeDisplayLabel(edge: C4Edge): string | undefined {
   return undefined
 }
 
+function resolveProjectionData(
+  rawModel: C4ModelDataWithM3 | null,
+  projection: C4ProjectionMode,
+  activeLevel: C4Level
+): C4ProjectionData | null {
+  if (!rawModel) return null
+  const fromMap = rawModel.projections?.[projection]
+  if (fromMap && (!fromMap.level || fromMap.level === activeLevel)) return fromMap
+  const single = rawModel.projection_data
+  if (single && single.projection === projection && (!single.level || single.level === activeLevel)) {
+    return single
+  }
+  return null
+}
+
+function linkMatchesNode(link: C4ProjectionLink, node: C4NodeWithM3): boolean {
+  if (link.c4_node_id === node.id) return true
+  if (link.static_node_id && node.node_id && link.static_node_id === node.node_id) {
+    return true
+  }
+  return false
+}
+
+function inferNodeNamespace(node: C4NodeWithM3): string | null {
+  if (typeof node.namespace === 'string' && node.namespace.trim()) return node.namespace.trim()
+  return null
+}
+
+function summarizeProjectionMeta(
+  projection: C4ProjectionMode,
+  link: C4ProjectionLink | undefined,
+  node: C4NodeWithM3
+): { metaLine?: string; provenanceLabel?: string } {
+  const provenance = link?.provenance ?? node.provenance
+  const provenanceLabel = provenance ? tr(PROVENANCE_META[provenance].label) : undefined
+  if (projection === 'structure') {
+    return { metaLine: formatNodeMeta(node), provenanceLabel }
+  }
+  if (projection === 'sequence') {
+    const flows = link?.flow_ids ?? node.flow_ids ?? []
+    const routes = link?.route_ids ?? node.route_ids ?? []
+    const parts: string[] = []
+    if (flows.length > 0) parts.push(`${formatNumber(flows.length)} ${tr('luồng')}`)
+    if (routes.length > 0) parts.push(`${formatNumber(routes.length)} route`)
+    return { metaLine: parts.join(' · ') || formatNodeMeta(node), provenanceLabel }
+  }
+  const deploys = link?.deployment_ids ?? node.deployment_ids ?? []
+  const metaLine = deploys.length > 0 ? `${formatNumber(deploys.length)} deploy` : formatNodeMeta(node)
+  return { metaLine, provenanceLabel }
+}
+
 /**
- * Thẻ Kiến trúc C4 (M2): 3 mức Context → Container → Component.
+ * Thẻ Kiến trúc C4 (M2 & M3 B13): 3 mức Context → Container → Component và 3 phép chiếu Cấu trúc / Trình tự / Triển khai.
  * Vẽ bằng React Flow + ELK (proOptions={{ hideAttribution: true }}) bên trong ViewShell.
  */
 export function C4View({
@@ -361,6 +476,7 @@ export function C4View({
   projectName,
   revision = 0,
   initialLevel = 'context',
+  initialProjection,
   data: injectedData,
   loadC4,
   onOpenCode,
@@ -376,7 +492,10 @@ export function C4View({
   const theme = useTheme()
   const locale = useLocale()
   const [level, setLevel] = useState<C4Level>(injectedData?.level ?? initialLevel)
-  const [fetchedData, setFetchedData] = useState<C4ModelData | null>(injectedData ?? null)
+  const [projection, setProjection] = useState<C4ProjectionMode>(
+    initialProjection ?? injectedData?.projection ?? 'structure'
+  )
+  const [fetchedData, setFetchedData] = useState<C4ModelDataWithM3 | null>(injectedData ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
@@ -387,28 +506,39 @@ export function C4View({
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const [actionError, setActionError] = useState<Message | null>(null)
 
   useEffect(() => {
-    if (injectedData && !loadC4) {
+    if (injectedData !== undefined && !loadC4) {
       setFetchedData(injectedData)
-      if (injectedData.level) setLevel(injectedData.level)
+      if (injectedData?.level) setLevel(injectedData.level)
+      if (!initialProjection && injectedData?.projection) setProjection(injectedData.projection)
       setLoading(false)
       setError(null)
-      return
     }
+  }, [injectedData, initialProjection, loadC4])
+
+  useEffect(() => {
+    if (injectedData !== undefined && !loadC4) return
     void revision
     void reloadSeq
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as C4Bridge | undefined) : undefined
-    const loader = loadC4 ?? bridge?.c4?.get
-    if (!loader) {
-      if (injectedData !== undefined) setFetchedData(injectedData)
+    const bridgeGet = bridge?.c4?.get
+    if (!loadC4 && !bridgeGet) {
       setLoading(false)
       return
     }
     let alive = true
     setLoading(true)
     setError(null)
-    void loader(projectId, level)
+    const request = loadC4
+      ? (projection === 'structure' ? loadC4(projectId, level) : loadC4(projectId, level, projection))
+      : bridgeGet?.(projectId, { level, lang: locale, projection })
+    if (!request) {
+      setLoading(false)
+      return
+    }
+    void request
       .then((res) => {
         if (!alive) return
         setFetchedData(res)
@@ -422,13 +552,36 @@ export function C4View({
     return () => {
       alive = false
     }
-  }, [projectId, level, revision, reloadSeq, injectedData, loadC4])
+  }, [projectId, level, projection, locale, revision, reloadSeq, injectedData, loadC4])
 
   const rawModel = loadC4 ? fetchedData : (injectedData !== undefined ? injectedData : fetchedData)
   const model = useMemo(
     () => (rawModel ? normalizeC4Model(rawModel, level) : null),
     [rawModel, level]
   )
+
+  const activeProjectionData = useMemo(
+    () => resolveProjectionData(rawModel ?? null, projection, model?.level ?? level),
+    [rawModel, projection, model?.level, level]
+  )
+
+  const projectionLinkByNodeId = useMemo(() => {
+    const map = new Map<string, C4ProjectionLink>()
+    if (!model || !activeProjectionData) return map
+    for (const node of model.nodes) {
+      const matched = activeProjectionData.links.find((link) => linkMatchesNode(link, node))
+      if (matched) map.set(node.id, matched)
+    }
+    return map
+  }, [model, activeProjectionData])
+
+  const duplicateLabels = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const n of model?.nodes ?? []) {
+      counts.set(n.label, (counts.get(n.label) ?? 0) + 1)
+    }
+    return new Set([...counts.entries()].filter(([, count]) => count > 1).map(([label]) => label))
+  }, [model])
 
   const visibleNodes = useMemo(() => {
     if (!model) return []
@@ -475,6 +628,10 @@ export function C4View({
     if (!layout) return null
     const nodes: Node<C4FlowNodeData>[] = visibleNodes.map((n) => {
       const meta = C4_KIND_BADGE[n.kind] ?? C4_KIND_BADGE.component
+      const link = projectionLinkByNodeId.get(n.id)
+      const ns = inferNodeNamespace(n)
+      const disambiguator = !ns && duplicateLabels.has(n.label) ? n.id : null
+      const projMeta = summarizeProjectionMeta(projection, link, n)
       return {
         id: n.id,
         type: 'c4Box',
@@ -488,10 +645,12 @@ export function C4View({
           badge: meta.tag,
           toneClass: meta.toneClass,
           color: meta.color,
-          technology: n.technology,
+          technology: disambiguator ? `${n.technology ? `${n.technology} · ` : ''}${disambiguator}` : n.technology,
+          namespace: ns,
+          provenanceLabel: projMeta.provenanceLabel,
           description: n.description,
           external: Boolean(n.external || n.kind === 'external'),
-          metaLine: formatNodeMeta(n)
+          metaLine: projMeta.metaLine
         }
       }
     })
@@ -506,11 +665,16 @@ export function C4View({
       })
     )
     return { nodes, edges }
-  }, [layout, locale, visibleNodes, visibleEdges, selectedNodeId])
+  }, [layout, locale, visibleNodes, visibleEdges, selectedNodeId, projectionLinkByNodeId, duplicateLabels, projection])
 
   const selectedNode = useMemo(
     () => visibleNodes.find((n) => n.id === selectedNodeId) ?? null,
     [visibleNodes, selectedNodeId]
+  )
+
+  const selectedProjectionLink = useMemo(
+    () => (selectedNode ? projectionLinkByNodeId.get(selectedNode.id) ?? null : null),
+    [selectedNode, projectionLinkByNodeId]
   )
 
   const summaryData: ViewSummaryData | undefined = useMemo(() => {
@@ -540,17 +704,18 @@ export function C4View({
   const evidenceItems: ViewEvidenceItem[] = useMemo(() => {
     if (!model) return []
     const items: ViewEvidenceItem[] = [...(model.evidence ?? [])]
-    const seen = new Set(items.map((item) => `${item.file}:${item.line}`))
+    const seen = new Set(items.map((item) => `${item.file}:${item.line}:${item.label ?? ''}`))
     for (const node of model.nodes) {
       if (!node.file) continue
-      const key = `${node.file}:${node.line ?? 1}`
+      const label = `${C4_KIND_BADGE[node.kind]?.tag ?? ''} ${node.namespace ? `[${node.namespace}] ` : ''}${node.label}`.trim()
+      const key = `${node.file}:${node.line ?? 1}:${label}`
       if (seen.has(key)) continue
       seen.add(key)
       items.push({
         id: `c4:${node.id}`,
         file: node.file,
         line: node.line ?? 1,
-        label: `${C4_KIND_BADGE[node.kind]?.tag ?? ''} ${node.label}`.trim(),
+        label,
         snippet: node.technology ?? undefined,
         confidence: node.confidence ?? model.confidence
       })
@@ -563,6 +728,7 @@ export function C4View({
       if (!model || !rawModel) return
       setBusyAction('export')
       setNotice(null)
+      setActionError(null)
       try {
         if (onExport) {
           await onExport(format, rawModel)
@@ -587,6 +753,9 @@ export function C4View({
           const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: `c4-${model.level}`, hiRes: true })
           if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
+      } catch (err: unknown) {
+        setNotice(null)
+        setActionError(errorMsg(err))
       } finally {
         setBusyAction(null)
       }
@@ -597,6 +766,7 @@ export function C4View({
   const handlePin = useCallback(async () => {
     if (!model) return
     setBusyAction('pin')
+    setActionError(null)
     try {
       const payload: CreatePinnedReportInput = {
         view_id: 'c4',
@@ -604,9 +774,11 @@ export function C4View({
         kind: 'diagram',
         data: {
           level: model.level,
+          projection,
           nodes: model.nodes.slice(0, 20).map((n) => ({
             id: n.id,
             label: n.label,
+            namespace: n.namespace ?? null,
             kind: n.kind,
             technology: n.technology ?? null
           })),
@@ -621,10 +793,13 @@ export function C4View({
       }
       setPinned(true)
       setNotice(msg('Đã ghim sơ đồ C4 vào Báo cáo.'))
+    } catch (err: unknown) {
+      setNotice(null)
+      setActionError(errorMsg(err))
     } finally {
       setBusyAction(null)
     }
-  }, [model, onPinReport, projectId])
+  }, [model, onPinReport, projectId, projection])
 
   const handleCrossLink = useCallback(
     (target: CrossLinkTarget, entity?: CrossLinkEntity) => {
@@ -653,7 +828,7 @@ export function C4View({
   const isEmpty = !model || model.nodes.length === 0
 
   const toolbar = (
-    <div className="c4-toolbar">
+    <div className="c4-toolbar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
       <div className="c4-level-tabs" role="tablist" aria-label={tr('Cấp độ sơ đồ C4')}>
         {C4_LEVELS.map((lv) => (
           <button
@@ -675,6 +850,21 @@ export function C4View({
 
       {!isEmpty && (
         <>
+          <div className="c4-level-tabs" role="tablist" aria-label={tr('Phép chiếu C4')}>
+            {C4_PROJECTIONS.map((proj) => (
+              <button
+                key={proj.id}
+                type="button"
+                role="tab"
+                aria-selected={projection === proj.id}
+                className="c4-level-tab"
+                title={tr(proj.hint)}
+                onClick={() => setProjection(proj.id)}
+              >
+                {tr(proj.label)}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className="c4-filter-btn"
@@ -701,7 +891,7 @@ export function C4View({
       title={tr('Kiến trúc C4')}
       summary={summaryData}
       toolbar={toolbar}
-      filters={{ level, showExternalsOnly }}
+      filters={{ level, projection, showExternalsOnly }}
       entityIds={selectedNode ? [selectedNode.id] : visibleNodes.slice(0, 12).map((n) => n.id)}
       exportFormats={isEmpty ? undefined : C4_EXPORT_FORMATS}
       onExport={isEmpty ? undefined : (fmt) => void handleExport(fmt)}
@@ -714,7 +904,7 @@ export function C4View({
         selectedNode
           ? {
               id: selectedNode.node_id ?? selectedNode.id,
-              label: selectedNode.label,
+              label: selectedNode.namespace ? `${selectedNode.label} (${selectedNode.namespace})` : selectedNode.label,
               kind: selectedNode.kind,
               file: selectedNode.file ?? undefined,
               line: selectedNode.line ?? undefined
@@ -737,6 +927,15 @@ export function C4View({
     >
       {model && !isEmpty && (
         <div className="c4-root">
+          {actionError && (
+            <p
+              className="c4-notice"
+              role="alert"
+              style={{ borderColor: 'var(--color-error-red)', color: 'var(--color-error-red)' }}
+            >
+              {msgText(actionError)}
+            </p>
+          )}
           {notice && (
             <p className="c4-notice" role="status">
               {msgText(notice)}
@@ -760,7 +959,7 @@ export function C4View({
                 >
                   <Background />
                   <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ C4')} />
-                  <AutoFit padding={0.12} resetKey={`${model.level}:${visibleNodes.length}:${showExternalsOnly}`} />
+                  <AutoFit padding={0.12} resetKey={`${model.level}:${projection}:${visibleNodes.length}:${showExternalsOnly}`} />
                 </ReactFlow>
               ) : (
                 <CanvasState kind="loading" message={tr('Đang sắp xếp bố cục C4…')} />
@@ -774,6 +973,7 @@ export function C4View({
                     {C4_KIND_BADGE[selectedNode.kind]?.tag ?? `[${selectedNode.kind}]`}
                   </span>
                   <strong className="c4-inspector-title">{selectedNode.label}</strong>
+                  {selectedNode.namespace && <span className="c4-node-tech">ns:{selectedNode.namespace}</span>}
                   {selectedNode.technology && <span className="c4-node-tech">{selectedNode.technology}</span>}
                   <button
                     type="button"
@@ -784,7 +984,39 @@ export function C4View({
                     <Icon name="close" size={14} />
                   </button>
                 </div>
+                <div className="c4-node-meta">
+                  ID: <code>{selectedNode.id}</code>
+                  {selectedNode.node_id ? ` · static: ${selectedNode.node_id}` : ''}
+                </div>
                 {selectedNode.description && <p className="c4-inspector-desc">{selectedNode.description}</p>}
+                {(selectedProjectionLink || selectedNode.provenance) && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5 }}>
+                    <div>
+                      <span style={{ color: 'var(--color-muted)' }}>{tr('Xuất xứ')}: </span>
+                      <strong>
+                        {tr(PROVENANCE_META[selectedProjectionLink?.provenance ?? selectedNode.provenance ?? 'declared'].label)}
+                      </strong>
+                    </div>
+                    {(selectedProjectionLink?.flow_ids ?? selectedNode.flow_ids)?.length ? (
+                      <div>
+                        <span style={{ color: 'var(--color-muted)' }}>{tr('Luồng')}: </span>
+                        {(selectedProjectionLink?.flow_ids ?? selectedNode.flow_ids ?? []).map((fid) => `#${fid}`).join(', ')}
+                      </div>
+                    ) : null}
+                    {(selectedProjectionLink?.route_ids ?? selectedNode.route_ids)?.length ? (
+                      <div>
+                        <span style={{ color: 'var(--color-muted)' }}>Routes: </span>
+                        {(selectedProjectionLink?.route_ids ?? selectedNode.route_ids ?? []).join(', ')}
+                      </div>
+                    ) : null}
+                    {(selectedProjectionLink?.deployment_ids ?? selectedNode.deployment_ids)?.length ? (
+                      <div>
+                        <span style={{ color: 'var(--color-muted)' }}>{tr('Triển khai')}: </span>
+                        {(selectedProjectionLink?.deployment_ids ?? selectedNode.deployment_ids ?? []).join(', ')}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
                 <div className="c4-inspector-actions">
                   {selectedNode.file && (
                     <button
@@ -804,10 +1036,141 @@ export function C4View({
                       {tr('Mở trong Graph')}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="c4-filter-btn"
+                    onClick={() => setProjection(projection === 'sequence' ? 'deployment' : 'sequence')}
+                  >
+                    {projection === 'sequence' ? tr('Xem triển khai') : tr('Xem trình tự')}
+                  </button>
+                  {onOpenTab && (
+                    <button
+                      type="button"
+                      className="c4-filter-btn"
+                      onClick={() => onOpenTab('infra')}
+                    >
+                      {tr('Mở Hạ tầng')}
+                    </button>
+                  )}
                 </div>
               </aside>
             )}
           </div>
+
+          {projection !== 'structure' && (
+            <section
+              aria-label={tr('Chi tiết chiếu C4')}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                padding: '10px 12px',
+                border: '1px solid var(--color-border)',
+                borderRadius: 8,
+                background: 'var(--color-surface)',
+                minWidth: 0
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <strong style={{ fontSize: 13 }}>
+                  {projection === 'sequence' ? tr('Chiếu Trình tự nghiệp vụ (Sequence)') : tr('Chiếu Triển khai & Namespace (Deployment)')}
+                </strong>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {(onCrossLink || onOpenTab) && projection === 'sequence' && (
+                    <button
+                      type="button"
+                      className="c4-filter-btn"
+                      onClick={() => handleCrossLink('flows', selectedNode ? { id: selectedNode.node_id ?? selectedNode.id, label: selectedNode.label } : undefined)}
+                    >
+                      {tr('Mở Luồng')}
+                    </button>
+                  )}
+                  {onOpenTab && projection === 'deployment' && (
+                    <button
+                      type="button"
+                      className="c4-filter-btn"
+                      onClick={() => onOpenTab('infra')}
+                    >
+                      {tr('Mở Hạ tầng')}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {projection === 'deployment' && activeProjectionData?.missing_manifests && (
+                <p className="c4-notice" role="note">
+                  {tr('Chưa có manifest triển khai — không suy đoán hạ tầng từ tên thư mục.')}
+                </p>
+              )}
+              {activeProjectionData?.unobserved_runtime && (
+                <p className="c4-notice" role="note">
+                  {tr('Chưa có vết chạy quan sát — liên kết đang dựa trên khai báo và suy luận tĩnh.')}
+                </p>
+              )}
+              {!activeProjectionData && (
+                <p className="c4-notice" role="note">
+                  {projection === 'deployment'
+                    ? tr('Chưa có dữ liệu chiếu triển khai cho cấp độ này; chưa có manifest không suy đoán từ tên thư mục.')
+                    : tr('Chưa có dữ liệu chiếu trình tự cho cấp độ này.')}
+                </p>
+              )}
+
+              <div style={{ width: '100%', overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid var(--color-border)' }}>{tr('Thành phần')}</th>
+                      <th style={{ textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid var(--color-border)' }}>Namespace / ID</th>
+                      <th style={{ textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid var(--color-border)' }}>{tr('Xuất xứ')}</th>
+                      <th style={{ textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid var(--color-border)' }}>
+                        {projection === 'sequence' ? tr('Luồng & Route') : tr('Vị trí triển khai')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleNodes.map((node) => {
+                      const link = projectionLinkByNodeId.get(node.id)
+                      const provenance = link?.provenance ?? node.provenance
+                      const ns = inferNodeNamespace(node)
+                      const flows = link?.flow_ids ?? node.flow_ids ?? []
+                      const routes = link?.route_ids ?? node.route_ids ?? []
+                      const deploys = link?.deployment_ids ?? node.deployment_ids ?? []
+                      const hasTargets = projection === 'sequence' ? (flows.length > 0 || routes.length > 0) : deploys.length > 0
+                      if (activeProjectionData && !link && !hasTargets) return null
+                      return (
+                        <tr
+                          key={`proj-row:${node.id}`}
+                          style={node.id === selectedNodeId ? { background: 'var(--accent-soft)' } : undefined}
+                        >
+                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)' }}>
+                            <button
+                              type="button"
+                              className="c4-link-btn"
+                              onClick={() => setSelectedNodeId(node.id)}
+                            >
+                              {node.label}
+                            </button>
+                          </td>
+                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                            {ns ? <span className="c4-node-tech">ns:{ns}</span> : null}{' '}
+                            <code>{node.id}</code>
+                          </td>
+                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)' }}>
+                            {provenance ? tr(PROVENANCE_META[provenance].label) : '—'}
+                          </td>
+                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                            {projection === 'sequence'
+                              ? [...flows.map((f) => `flow#${f}`), ...routes].join(', ') || '—'
+                              : deploys.join(', ') || '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </div>
       )}
     </ViewShell>

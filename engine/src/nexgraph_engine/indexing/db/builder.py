@@ -34,8 +34,10 @@ from nexgraph_engine.indexing.index.discovery import (
     _inside_subdir,
     _load_ignore,
     _should_enter_dir,
+    compile_include_spec,
     discover_sqlite_files,
     is_flutter_project,
+    matches_include_spec,
 )
 from nexgraph_engine.storage.store.db_store import (
     DbColumnRecord,
@@ -75,12 +77,14 @@ def _scan_db_candidate_files(
     *,
     subdir: str | None = None,
     exclude: list[str] | None = None,
+    include_globs: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Quét đĩa tôn trọng `.gitignore`, `exclude`, `subdir`, chặn symlink/junction; trả `(sql_files, prisma_files, orm_files)`."""
     root = Path(root)
     canonical_root = root.resolve()
     is_junction = getattr(os.path, "isjunction", None)
     flutter_root = is_flutter_project(root)
+    include_spec = compile_include_spec(include_globs)
     base_rules = []
     if exclude:
         spec = pathspec.PathSpec.from_lines("gitignore", exclude)
@@ -119,6 +123,8 @@ def _scan_db_candidate_files(
                 if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):
                     walk(Path(entry.path), rel, rules)
             elif is_file and _inside_subdir(rel_dir, subdir):
+                if not matches_include_spec(include_spec, rel):
+                    continue
                 ext = os.path.splitext(entry.name)[1].lower()
                 if ext == ".sql" and not _ignored(rel, rules):
                     sql_files.append(rel)
@@ -383,6 +389,7 @@ def build_database_schema(
     run_id: int | None = None,
     subdir: str | None = None,
     exclude: list[str] | None = None,
+    include_globs: list[str] | None = None,
     postgres_dsn: str | None = None,
     cancel: threading.Event | None = None,
 ) -> DbBuildSummary:
@@ -390,8 +397,10 @@ def build_database_schema(
     if cancel is not None and cancel.is_set():
         return DbBuildSummary()
     root = Path(root)
-    sql_files, prisma_files, orm_files = _scan_db_candidate_files(root, subdir=subdir, exclude=exclude)
-    sqlite_files = discover_sqlite_files(root, subdir=subdir, exclude=exclude)
+    sql_files, prisma_files, orm_files = _scan_db_candidate_files(
+        root, subdir=subdir, exclude=exclude, include_globs=include_globs,
+    )
+    sqlite_files = discover_sqlite_files(root, subdir=subdir, exclude=exclude, include_globs=include_globs)
 
     extractions: list[DbSchemaExtraction] = []
     if sql_files:

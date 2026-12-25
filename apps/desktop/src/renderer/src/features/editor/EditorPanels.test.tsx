@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+
+import type { LspDiagnosticsEvent, LspDocumentSymbol, LspRange } from '@nexgraph/contracts/api'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LspDiagnosticsEvent, LspDocumentSymbol, LspRange } from '@nexgraph/contracts/api'
+import { setLocale } from '../../shared/lib/locale'
 import type { ActiveEditor } from './activeEditor'
 import { startDiagnostics } from './diagnostics'
-import { setLocale } from '../../shared/lib/locale'
 import { DiagnosticsPanel, OutlinePanel } from './EditorPanels'
 
 const range = (startLine: number, endLine: number): LspRange => ({
@@ -111,6 +112,107 @@ describe('OutlinePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'childFn' }))
     expect(editor.handle.revealPosition).toHaveBeenCalledWith(2, 1)
   })
+
+  it('C06 UX: không nhảy preview outline khi chỉ hover chuột và chỉ áp độ sâu mở mặc định sau khi outline có dữ liệu', () => {
+    const { editor } = editorAt('a.ts', 30)
+    const nested = [symbol('outer', 0, 10, [symbol('inner', 1, 9, [symbol('leaf', 2, 5)])])]
+    const view = render(<OutlinePanel editor={editor} symbols={[]} error={null} source="cst" defaultExpandDepth={1} />)
+
+    // Lúc outline còn rỗng -> chưa đánh dấu đã áp defaultExpand; khi tải xong có dữ liệu -> thu gọn tầng >= 1
+    expect(screen.getByText('Không có ký hiệu trong tệp.')).toBeTruthy()
+    view.rerender(<OutlinePanel editor={editor} symbols={nested} error={null} source="cst" defaultExpandDepth={1} />)
+    expect(screen.getByRole('button', { name: 'outer' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'inner' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'leaf' })).toBeNull()
+
+    // Hover chuột không được nhảy hay reveal vị trí trong editor
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'inner' }))
+    fireEvent.mouseOver(screen.getByRole('button', { name: 'inner' }))
+    expect(editor.handle.revealPosition).not.toHaveBeenCalled()
+    expect(editor.handle.revealLines).not.toHaveBeenCalled()
+  })
+
+  it('G06: affordance dòng trong EditorPanels điều hướng vùng sửa, mở ảnh hưởng nhanh và giữ con trỏ khi đóng', async () => {
+    const hunks = vi.fn(async () => [
+      { id: 'h1', header: '@@ -5,3 +5,3 @@', oldStart: 5, newStart: 5 },
+      { id: 'h2', header: '@@ -20,2 +20,2 @@', oldStart: 20, newStart: 20 }
+    ])
+    const locate = vi.fn(async () => ({
+      node: {
+        id: 'a.ts::outer#class', kind: 'class', label: 'outer', qualified_name: 'outer',
+        language: 'typescript', file: 'a.ts', line_start: 1, line_end: 10,
+        is_test: false, origin: 'ast', signature: null, community: null
+      }
+    }))
+    const impactOf = vi.fn(async () => ({
+      node: { id: 'a.ts::outer#class' },
+      impacted: [{ node: { id: 'b.ts::use#function', label: 'use' }, score: 1, hops: 1 }],
+      tests: [{ id: 't1', label: 'testOuter', file: 'a.test.ts', line_start: 4 }],
+      truncated: false
+    }))
+    const testsFor = vi.fn(async () => ({
+      node_id: 'a.ts::outer#class',
+      source: 'graph',
+      tests: [{ id: 't1', label: 'testOuter', file: 'a.test.ts', line_start: 4 }]
+    }))
+    Object.assign(window, { nexgraph: { git: { hunks }, graph: { locate, impactOf, testsFor } } })
+
+    const { editor, cursor } = editorAt('a.ts', 6)
+    const onOpenDiff = vi.fn()
+    render(<OutlinePanel editor={editor} symbols={symbols} error={null} projectId="p1" onOpenDiff={onOpenDiff} />)
+
+    await screen.findByRole('button', { name: 'Vùng sửa sau' })
+    expect(screen.getByRole('status')).toHaveTextContent('Đang ở vùng sửa @@ -5,3 +5,3 @@')
+
+    // Nhảy sang vùng sửa sau
+    fireEvent.click(screen.getByRole('button', { name: 'Vùng sửa sau' }))
+    expect(editor.handle.revealPosition).toHaveBeenCalledWith(20, 1)
+    act(() => cursor(20, 1))
+    expect(screen.getByTestId('editor-cursor-line').textContent).toContain('a.ts:20')
+
+    // Mở ảnh hưởng nhanh rồi đóng -> giữ nguyên tọa độ con trỏ dòng 20
+    fireEvent.click(screen.getByRole('button', { name: 'Mở ảnh hưởng nhanh' }))
+    const overlay = await screen.findByRole('region', { name: 'Ảnh hưởng tại dòng hiện tại' })
+    expect(overlay).toHaveTextContent('1 nút bị ảnh hưởng')
+    expect(overlay).toHaveTextContent('testOuter')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Đóng' }))
+    expect(screen.queryByRole('region', { name: 'Ảnh hưởng tại dòng hiện tại' })).toBeNull()
+    expect(screen.getByTestId('editor-cursor-line').textContent).toContain('a.ts:20')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xem diff' }))
+    expect(onOpenDiff).toHaveBeenCalledWith('a.ts', 20)
+  })
+
+  it('EditorLineAffordance phân biệt insufficient_test_index vs no_linked_tests và hiện role=alert khi API lỗi', async () => {
+    const hunks = vi.fn(async () => [])
+    const locate = vi.fn(async () => ({
+      node: {
+        id: 'a.ts::outer#class', kind: 'class', label: 'outer', qualified_name: 'outer',
+        language: 'typescript', file: 'a.ts', line_start: 1, line_end: 10,
+        is_test: false, origin: 'ast', signature: null, community: null
+      }
+    }))
+    const impactOf = vi.fn(async () => ({ node: null, impacted: [], tests: [], truncated: false }))
+    const testsFor = vi.fn()
+      .mockResolvedValueOnce({ node_id: 'a.ts::outer#class', status: 'insufficient_test_index', tests: [] })
+      .mockResolvedValueOnce({ node_id: 'a.ts::outer#class', status: 'no_linked_tests', tests: [] })
+      .mockRejectedValueOnce(new Error('testsFor boom'))
+
+    Object.assign(window, { nexgraph: { git: { hunks }, graph: { locate, impactOf, testsFor } } })
+    const { editor, cursor } = editorAt('a.ts', 1)
+    render(<OutlinePanel editor={editor} symbols={symbols} error={null} projectId="p1" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mở ảnh hưởng nhanh' }))
+    const overlay = await screen.findByRole('region', { name: 'Ảnh hưởng tại dòng hiện tại' })
+    expect(await within(overlay).findByText(/Chỉ mục test chưa đủ độ phủ/)).toBeInTheDocument()
+
+    act(() => cursor(3, 1))
+    expect(await within(overlay).findByText('Chưa tìm thấy test liên kết trực tiếp.')).toBeInTheDocument()
+
+    act(() => cursor(4, 1))
+    expect(await within(overlay).findByRole('alert')).toHaveTextContent('testsFor boom')
+  })
 })
 
 describe('DiagnosticsPanel', () => {
@@ -176,5 +278,89 @@ describe('DiagnosticsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Làm mới chẩn đoán' }))
     await waitFor(() => expect(open).toHaveBeenCalledWith('p1', 'a.ts', 'nội dung từ đĩa'))
     expect(open).not.toHaveBeenCalledWith('p2', 'b.ts', expect.anything())
+  })
+
+  it('F08: nối lsp.unifiedDiagnostics, lọc theo nguồn không mất bằng chứng nguồn khác, báo lỗi rõ và giữ nút không gãy dòng', async () => {
+    const unifiedDiagnostics = vi.fn(async () => ({
+      scope: 'project',
+      revision: 'rev-1',
+      items: [
+        {
+          id: 'diag-shared',
+          file: 'src/app.ts',
+          range: { start_line: 10, start_col: 5, end_line: 10, end_col: 18 },
+          severity: 'error' as const,
+          rule_id: 'no-eval',
+          message: 'Cấm gọi eval()',
+          origins: ['parser' as const, 'lint' as const],
+          source_evidences: [
+            { origin: 'parser' as const, rule_id: 'no-eval', message: 'Parser: eval()', severity: 'error' as const },
+            { origin: 'lint' as const, rule_id: 'no-eval', message: 'Lint: eval()', severity: 'warning' as const }
+          ],
+          stale: false,
+          working_tree_status: 'current' as const
+        },
+        {
+          id: 'diag-sarif',
+          file: 'src/db.ts',
+          range: { start_line: 4, start_col: 1, end_line: 4, end_col: 12 },
+          severity: 'warning' as const,
+          rule_id: 'sql-inj',
+          message: 'Cảnh báo SARIF',
+          origins: ['sarif' as const],
+          source_evidences: [
+            { origin: 'sarif' as const, rule_id: 'sql-inj', message: 'Cảnh báo SARIF', severity: 'warning' as const }
+          ],
+          stale: false,
+          working_tree_status: 'current' as const
+        }
+      ],
+      counts_by_origin: { parser: 1, lint: 1, sarif: 1 },
+      counts_by_severity: { error: 1, warning: 1, info: 0, hint: 0 },
+      adapter_limitations: [],
+      truncated: false
+    }))
+
+    Object.assign(window, {
+      nexgraph: {
+        fs: { read: vi.fn(async () => ({ text: '' })) },
+        lsp: { onDiagnostics: () => () => {}, open: vi.fn(async () => {}), close: vi.fn(async () => {}), unifiedDiagnostics }
+      }
+    })
+
+    const onOpen = vi.fn()
+    render(<DiagnosticsPanel projectId="p1" onOpen={onOpen} />)
+
+    await waitFor(() => expect(unifiedDiagnostics).toHaveBeenCalledWith('p1'))
+    const sharedText = await screen.findByText(/Cấm gọi eval\(\)/)
+    const sharedLi = sharedText.closest('li')
+    expect(sharedLi?.getAttribute('data-origins')).toBe('parser,lint')
+    expect(screen.getByText(/Xác nhận bởi 2 nguồn/)).toBeInTheDocument()
+
+    // Kiểm tra kiểu nút thanh công cụ không bị bẻ chữ "Làm mới"
+    const refreshBtn = screen.getByRole('button', { name: 'Làm mới chẩn đoán' })
+    const warnBtn = screen.getByRole('button', { name: 'Bao gồm cảnh báo' })
+    const studioBtn = screen.getByRole('button', { name: 'Rule Studio AST' })
+    expect(refreshBtn.style.whiteSpace).toBe('nowrap')
+    expect(warnBtn.style.whiteSpace).toBe('nowrap')
+    expect(studioBtn.style.whiteSpace).toBe('nowrap')
+    expect(refreshBtn.style.border).toBeTruthy()
+    expect(refreshBtn.parentElement?.style.gap).toBe('6px')
+
+    // Bấm lọc theo Parser: giữ nguyên origins "parser,lint" và ẩn item chỉ có SARIF
+    fireEvent.click(screen.getByRole('button', { name: 'Parser (1)' }))
+    expect(screen.getByText(/Cấm gọi eval\(\)/).closest('li')?.getAttribute('data-origins')).toBe('parser,lint')
+    expect(screen.queryByText(/Cảnh báo SARIF/)).toBeNull()
+
+    // Bấm vào lỗi -> mở đúng dòng:cột 1-based
+    fireEvent.click(screen.getByText(/Cấm gọi eval\(\)/).closest('button') as HTMLButtonElement)
+    expect(onOpen).toHaveBeenCalledWith('src/app.ts', 10, 5)
+
+    // Báo lỗi rõ ràng nếu unifiedDiagnostics thất bại khi Làm mới
+    unifiedDiagnostics.mockRejectedValueOnce(new Error('unifiedDiagnostics boom'))
+    await act(async () => {
+      fireEvent.click(refreshBtn)
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('unifiedDiagnostics boom')
   })
 })

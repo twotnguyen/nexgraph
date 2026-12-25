@@ -19,7 +19,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 
 from nexgraph_engine.analysis.query.model_view import MODEL_AUDIENCE_HEADER
-from nexgraph_engine.interfaces.api import routes_m4, routes_projects, routes_workspace
+from nexgraph_engine.interfaces.api import (
+    routes_arch,
+    routes_changes,
+    routes_m4,
+    routes_projects,
+    routes_prs,
+    routes_query,
+    routes_verify,
+    routes_workspace,
+)
 from nexgraph_engine.interfaces.api.errors import ApiError, error_response
 from nexgraph_engine.interfaces.api.services import Services
 
@@ -62,6 +71,11 @@ def _build_test_app(*, services: Services | None = None, app_db: Path | None = N
     if services is not None:
         app.include_router(routes_projects.router)
     app.include_router(routes_workspace.router)
+    app.include_router(routes_arch.router)
+    app.include_router(routes_changes.router)
+    app.include_router(routes_prs.router)
+    app.include_router(routes_query.router)
+    app.include_router(routes_verify.router)
     app.include_router(routes_m4.router)
     return app
 
@@ -213,6 +227,16 @@ def test_git_hotspots_git_and_non_git_and_validation(m4_api: _M4Api, tmp_path: P
     res_one = m4_api.client.get(f"/v1/projects/{git_pid}/git/hotspots", params={"max_commits": 1, "lang": "en"})
     assert res_one.status_code == 200, res_one.text
     assert len(res_one.json()["timeline"]) == 1
+
+    # scope & window filter
+    res_scoped = m4_api.client.get(
+        f"/v1/projects/{git_pid}/git/hotspots",
+        params={"scope": "src", "window": "all", "lang": "vi"},
+    )
+    assert res_scoped.status_code == 200, res_scoped.text
+    assert res_scoped.json()["scope"] == "src"
+    assert res_scoped.json()["window"] == "all"
+    assert all(h["file"].startswith("src/") for h in res_scoped.json()["hotspots"])
 
     # Validation & unknown project
     assert m4_api.client.get(f"/v1/projects/{git_pid}/git/hotspots", params={"max_commits": 0}).status_code == 400
@@ -516,3 +540,368 @@ def test_standalone_app_db_v5_migration_for_study_progress(tmp_path: Path) -> No
     assert res.json()["understood_pct"] == 20.0
     assert res.json()["items"][0]["stage_id"] == "tong_quan"
     assert res.json()["items"][0]["quiz_score"] == 85
+
+
+def test_architecture_delta_recomputes_summary_and_cycle_flag_after_model_filter(
+    m4_api: _M4Api, tmp_path: Path
+) -> None:
+    """[Wave1 Security #1] GET /architecture/delta model audience phải lọc .gitignore/.nexgraphignore và tính lại summary."""
+    root = tmp_path / "api_delta_policy"
+    root.mkdir(parents=True)
+    _git(root, "init")
+
+    _write(root, "src/app.py", "def app_entry():\n    return 1\n")
+    _write(root, "secret/vault.py", "def secret_v1():\n    return 0\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c1: base", name="Alice", email="alice@example.com")
+
+    _write(
+        root,
+        "src/app.py",
+        "from src_extra.helper import run_helper\nfrom secret.vault import secret_v2\n\ndef app_entry():\n    return run_helper() + secret_v2()\n",
+    )
+    _write(root, "src_extra/__init__.py", "")
+    _write(root, "src_extra/helper.py", "def run_helper():\n    return 2\n")
+    _write(
+        root,
+        "secret/vault.py",
+        "from secret_aux.gate import check\nfrom src.app import app_entry\n\ndef secret_v2():\n    return check() + app_entry()\n",
+    )
+    _write(root, "secret_aux/__init__.py", "")
+    _write(
+        root,
+        "secret_aux/gate.py",
+        "from secret.vault import secret_v2\n\ndef check():\n    return secret_v2()\n",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c2: add src_extra and secret_aux cycle", name="Bob", email="bob@example.com")
+
+    pid = m4_api.open_and_index(root)
+    # Thêm .gitignore sau khi index để kiểm tra lọc động khi DB vẫn chứa bản ghi cũ
+    _write(root, ".gitignore", "secret/\nsecret_aux/\n")
+
+    for scope_val in ("files", "folder"):
+        ui_res = m4_api.client.get(
+            f"/v1/projects/{pid}/architecture/delta",
+            params={"base": "HEAD~1", "head": "HEAD", "scope": scope_val},
+        )
+        assert ui_res.status_code == 200, ui_res.text
+        ui_data = ui_res.json()
+        assert ui_data["new_cycle_link"] is True
+        assert ui_data["summary"]["new_cycle_links"] >= 1
+
+        model_res = m4_api.client.get(
+            f"/v1/projects/{pid}/architecture/delta",
+            params={"base": "HEAD~1", "head": "HEAD", "scope": scope_val},
+            headers={MODEL_AUDIENCE_HEADER: "model"},
+        )
+        assert model_res.status_code == 200, model_res.text
+        model_data = model_res.json()
+        dumped = json.dumps(model_data, ensure_ascii=False)
+        assert "secret/" not in dumped
+        assert "secret_aux/" not in dumped
+        assert "vault.py" not in dumped
+        assert "gate.py" not in dumped
+        assert model_data["new_cycle_links"] == []
+        assert model_data["new_cycle_link"] is False
+        for key in (
+            "added_blocks",
+            "removed_blocks",
+            "changed_blocks",
+            "added_links",
+            "removed_links",
+            "changed_links",
+            "new_reverse_links",
+            "new_cycle_links",
+        ):
+            assert model_data["summary"][key] == len(model_data[key]), (scope_val, key)
+        assert model_data["summary"]["added_blocks"] < ui_data["summary"]["added_blocks"]
+
+
+def test_verify_http_extended_and_doc_drift_and_changes_filter(m4_api: _M4Api, tmp_path: Path) -> None:
+    """M4.2a: kiểm tra POST/GET /verify, GET /doc-drift và lọc structural_delta mở rộng ở GET /changes."""
+    root = tmp_path / "verify_m4_repo"
+    root.mkdir(parents=True)
+    _git(root, "init")
+
+    _write(root, "src/pay.py", "def charge(amount):\n    return amount\n")
+    _write(root, "src/checkout.py", "from src.pay import charge\n\ndef run():\n    return charge(10)\n")
+    _write(root, "docs/guide.md", "# Guide\n[Pay](src/pay.py)\n[Removed](src/gone.py)\n")
+    _write(root, "config.json", json.dumps({"api": {"endpoint_v1": "https://x", "secret": "RAW_VAL_1"}}))
+    _write(root, "secret/vault.py", "def secret_fn(x):\n    return x\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "base", name="Alice", email="alice@example.com")
+
+    _write(root, "src/pay.py", "def charge(amount, currency):\n    return f'{amount}:{currency}'\n")
+    _write(root, "config.json", json.dumps({"api": {"endpoint_v2": "https://y", "secret": "RAW_VAL_2"}}))
+    _write(root, "secret/vault.py", "def secret_fn(x, y):\n    return x + y\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "head", name="Bob", email="bob@example.com")
+
+    pid = m4_api.open_and_index(root)
+    _write(root, ".gitignore", "secret/\n")
+
+    # 1. Default POST /verify giữ nguyên 8 key gốc
+    r_def = m4_api.client.post(f"/v1/projects/{pid}/verify", json={})
+    assert r_def.status_code == 200, r_def.text
+    assert set(r_def.json()) == {
+        "ok",
+        "status",
+        "elapsed_ms",
+        "structural_delta",
+        "lsp_diagnostics",
+        "architecture_rules",
+        "targeted_tests",
+        "risk_summary",
+    }
+
+    # 2. Mở rộng POST /verify và GET /verify với scope đường dẫn + sections='doc_drift,signature_diff,callers,hunks'
+    r_post = m4_api.client.post(
+        f"/v1/projects/{pid}/verify",
+        json={
+            "include_hunks": True,
+            "sections": ["doc_drift", "signature_diff", "callers"],
+            "base": "HEAD~1",
+            "head": "HEAD",
+            "scope": "src",
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_post.status_code == 200, r_post.text
+    body = r_post.json()
+    assert body["scope"] == "src"
+    assert any(h["file"] == "src/pay.py" for h in body["hunks"])
+    assert all(h["file"].startswith("src/") for h in body["hunks"])
+    assert "secret/vault.py" not in json.dumps(body)
+    assert "RAW_VAL_1" not in json.dumps(body) and "RAW_VAL_2" not in json.dumps(body)
+
+    r_get = m4_api.client.get(
+        f"/v1/projects/{pid}/verify",
+        params={
+            "include_hunks": "true",
+            "sections": "doc_drift,signature_diff,callers",
+            "base": "HEAD~1",
+            "head": "HEAD",
+            "scope": "src",
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_get.status_code == 200, r_get.text
+    assert r_get.json()["hunks"] == body["hunks"]
+    assert r_get.json()["signature_diff"] == body["signature_diff"]
+
+    # 3. GET /doc-drift
+    r_dd = m4_api.client.get(
+        f"/v1/projects/{pid}/doc-drift",
+        params={"base": "HEAD~1", "head": "HEAD"},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_dd.status_code == 200, r_dd.text
+    dd = r_dd.json()
+    assert dd["comparable"] is True
+    by_ref = {it["target_ref"]: it for it in dd["items"]}
+    assert by_ref["src/gone.py"]["status"] == "missing_target"
+    assert by_ref["api.endpoint_v1"]["status"] == "renamed"
+    assert by_ref["api.endpoint_v1"]["yaml_json_key_drift"]["values_redacted"] is True
+    assert "RAW_VAL_1" not in json.dumps(dd) and "RAW_VAL_2" not in json.dumps(dd)
+
+    # 4. GET /changes lọc structural_delta theo SourcePolicy
+    _write(root, "secret/vault.py", "def secret_fn():\n    return 0\n")
+    r_chg = m4_api.client.get(
+        f"/v1/projects/{pid}/changes",
+        params={"refresh": "false"},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert r_chg.status_code == 200, r_chg.text
+    assert "secret/vault.py" not in json.dumps(r_chg.json())
+
+
+def test_post_ast_search_rewrite_preview_and_verify_session(m4_api: _M4Api, tmp_path: Path) -> None:
+    """M4.3a: kiểm tra POST /ast-search (rewrite_preview 0 ghi đĩa + luat_kien_truc + SourcePolicy) và /verify?scope=session."""
+    root = tmp_path / "m43_http_repo"
+    _write(root, "UI/page.py", "from Service.svc import save_order\n\ndef render(x):\n    return save_order(x)\n")
+    _write(root, "Service/svc.py", "from DB.repo import write_db\n\ndef save_order(x):\n    return write_db(x)\n")
+    _write(root, "DB/repo.py", "def write_db(x):\n    return x\n")
+    _write(root, "secret/vault.py", "def secret_fn(x):\n    return x\n")
+
+    pid = m4_api.open_and_index(root)
+    _write(root, ".gitignore", "secret/\n")
+
+    # Lưu luật G035 UI -> DB bị cấm trong app.db
+    put_rules = m4_api.client.put(
+        f"/v1/projects/{pid}/architecture/rules",
+        json={
+            "version": 1,
+            "rules": [
+                {
+                    "id": "no-ui-to-db",
+                    "version": 1,
+                    "kind": "forbidden",
+                    "direct_only": True,
+                    "from": {"path": "^UI/"},
+                    "to": {"path": "^DB/"},
+                }
+            ],
+        },
+    )
+    assert put_rules.status_code == 200, put_rules.text
+
+    ui_before = (root / "UI" / "page.py").read_bytes()
+    rw_res = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "write_db($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert rw_res.status_code == 200, rw_res.text
+    rw_data = rw_res.json()
+    assert rw_data["mode"] == "rewrite_preview"
+    pv = rw_data["rewrite_preview"]
+    assert pv["in_memory_only"] is True and pv["files_written"] == 0
+    assert pv["blocked"] is True
+    assert any(v["rule_id"] == "no-ui-to-db" for v in pv["arch_violations"])
+    assert (root / "UI" / "page.py").read_bytes() == ui_before
+
+    # Rewrite hợp lệ không vi phạm luật -> blocked=False
+    rw_ok = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert rw_ok.status_code == 200 and rw_ok.json()["rewrite_preview"]["blocked"] is False
+
+    # Model audience bị chặn 403 protected_source khi phạm vi chạm tệp bí mật
+    denied = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rename",
+            "target": "secret/vault.py::secret_fn",
+            "new_name": "public_fn",
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert denied.status_code == 403 and denied.json()["error"]["code"] == "protected_source"
+
+    # mode='pattern' giữ tương thích
+    pat_res = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={"mode": "pattern", "pattern": "save_order($X)", "lang": "python"},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert pat_res.status_code == 200 and len(pat_res.json()["matches"]) == 1
+
+    # verify scope='session' vs default 8 keys
+    v_def = m4_api.client.post(f"/v1/projects/{pid}/verify", json={})
+    assert v_def.status_code == 200
+    assert set(v_def.json()) == {
+        "ok",
+        "status",
+        "elapsed_ms",
+        "structural_delta",
+        "lsp_diagnostics",
+        "architecture_rules",
+        "targeted_tests",
+        "risk_summary",
+    }
+    v_sess = m4_api.client.post(f"/v1/projects/{pid}/verify", json={"scope": "session"})
+    assert v_sess.status_code == 200 and v_sess.json()["scope"] == "session"
+    v_sess_get = m4_api.client.get(f"/v1/projects/{pid}/verify", params={"scope": "session"})
+    assert v_sess_get.status_code == 200 and v_sess_get.json()["scope"] == "session"
+
+
+def test_ast_search_rewrite_preview_surfaces_app_db_read_error(
+    m4_api: _M4Api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[Wave 3 Silent #4] app.db lỗi schema hoặc file hỏng khi rewrite_preview phải báo arch_rules_unavailable + warning."""
+    root = tmp_path / "m43_appdb_err"
+    _write(root, "UI/page.py", "from Service.svc import save_order\n\ndef render(x):\n    return save_order(x)\n")
+    _write(root, "Service/svc.py", "def save_order(x):\n    return x\n")
+    pid = m4_api.open_and_index(root)
+
+    # 1. Lỗi schema trên bảng luat_kien_truc trong app.db -> HTTP POST /ast-search báo cảnh báo rõ ràng
+    data_dir = Path(m4_api.app.state.services.data_dir)
+    app_conn = sqlite3.connect(data_dir / "app.db")
+    try:
+        app_conn.execute("DROP TABLE luat_kien_truc")
+        app_conn.execute("CREATE TABLE luat_kien_truc (id TEXT)")
+        app_conn.commit()
+    finally:
+        app_conn.close()
+
+    res_schema = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert res_schema.status_code == 200, res_schema.text
+    pv_schema = res_schema.json()["rewrite_preview"]
+    assert pv_schema["arch_rules_unavailable"] is True
+    assert any(
+        w["kind"] == "app_db_read_error"
+        and "app_db_read_error:" in w["detail"]
+        and w["blocking"] is False
+        for w in pv_schema["warnings"]
+    )
+    assert str(data_dir) not in json.dumps(pv_schema, ensure_ascii=False)
+
+    # 2. Tệp app.db hỏng hoàn toàn -> _load_arch_rules_for_rewrite cũng bắt và gắn cảnh báo qua HTTP
+    corrupt_dir = tmp_path / "corrupt_appdir"
+    corrupt_dir.mkdir(parents=True)
+    (corrupt_dir / "app.db").write_bytes(b"NOT_A_VALID_SQLITE_FILE_CORRUPT")
+    monkeypatch.setattr(m4_api.app.state.services, "data_dir", corrupt_dir)
+
+    res_corrupt = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert res_corrupt.status_code == 200, res_corrupt.text
+    pv_corrupt = res_corrupt.json()["rewrite_preview"]
+    assert pv_corrupt["arch_rules_unavailable"] is True
+    assert any(
+        w["kind"] == "app_db_read_error" and "DatabaseError" in w["detail"]
+        for w in pv_corrupt["warnings"]
+    )
+    assert str(corrupt_dir) not in json.dumps(pv_corrupt, ensure_ascii=False)
+
+    # 3. Nếu người gọi truyền inline rule_set -> vẫn kiểm được luật mà không gắn cảnh báo app.db
+    res_inline = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+            "rule_set": {"version": 1, "rules": []},
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert res_inline.status_code == 200, res_inline.text
+    pv_inline = res_inline.json()["rewrite_preview"]
+    assert "arch_rules_unavailable" not in pv_inline
+    assert all(w["kind"] != "app_db_read_error" for w in pv_inline["warnings"])

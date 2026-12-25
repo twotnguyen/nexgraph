@@ -12,8 +12,83 @@ interface Props {
   /** Đường dẫn không đọc được từ lần lập chỉ mục gần nhất (nếu có) để hiện cảnh báo ngay trong hộp thoại. */
   unreadablePaths?: string[]
   onSubmit: (opts: Required<Pick<IndexOptions, 'exclude' | 'includeDocs' | 'includeMedia' | 'includeImages' | 'includeConfig' | 'graphifyCompat' | 'force'>>
-    & Pick<IndexOptions, 'workers' | 'sources' | 'whisperModel' | 'precisionMode'>) => void
+    & Pick<IndexOptions, 'includeGlobs' | 'scopeSnapshot' | 'workers' | 'sources' | 'whisperModel' | 'precisionMode'>) => void
+  /** Callback tuỳ chọn nhận snapshot phạm vi bất biến tại thời điểm xác nhận (A05). */
+  onConfirmSnapshot?: (snapshot: FrozenScopeSnapshot) => void
   onClose: () => void
+}
+
+export interface FrozenScopeSnapshot {
+  readonly projectId: string
+  readonly exclude: readonly string[]
+  readonly includeGlobs: readonly string[]
+  readonly includeDocs: boolean
+  readonly includeMedia: boolean
+  readonly includeImages: boolean
+  readonly includeConfig: boolean
+  readonly graphifyCompat: boolean
+  readonly force: boolean
+  readonly workers?: number
+  readonly precisionMode: 'standard' | 'scip'
+  readonly preflightDigest: string | null
+}
+
+interface ExtendedPreflightPhase {
+  phase: string
+  files: number
+  loc: number
+  estimated_seconds: number
+  estimated_ram_mb: number
+  estimated_chunks?: number
+}
+
+interface ExtendedHeavyFile {
+  path: string
+  bytes: number
+  loc: number
+  language: string
+  reason: string
+}
+
+interface ExtendedLongLineFile {
+  path: string
+  bytes: number
+  max_line_bytes: number
+  avg_bytes_per_line: number
+  language: string
+  reason: string
+}
+
+interface ExtendedGeneratedDir {
+  path: string
+  files: number
+  bytes: number
+  reason: string
+}
+
+interface ExtendedPreflightData {
+  total_files: number
+  total_loc: number
+  total_bytes: number
+  estimated_seconds: number
+  estimated_ram_mb: number
+  heavy_files?: ExtendedHeavyFile[]
+  long_line_files?: ExtendedLongLineFile[]
+  generated_dirs?: ExtendedGeneratedDir[]
+  exclusion_reasons?: Record<string, number>
+  excluded_count?: number
+  policy_enforced?: boolean
+  phase_estimates?: Record<string, ExtendedPreflightPhase>
+  scope_snapshot?: { digest?: string; effective_files?: number; policy_enforced?: boolean }
+}
+
+interface ExtendedScanData {
+  files: number
+  by_language: Record<string, number>
+  large: boolean
+  threshold: number
+  top_dirs: { path: string; files: number }[]
+  preflight?: ExtendedPreflightData
 }
 
 const DEFAULT_WHISPER_MODELS: WhisperModelInfo[] = [
@@ -40,8 +115,11 @@ function FileList({ label, add, kind, value, onChange }: { label: string; add: s
   )
 }
 
-export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadablePaths = [], onSubmit, onClose }: Props) {
+export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadablePaths = [], onSubmit, onConfirmSnapshot, onClose }: Props) {
   const [text, setText] = useState('')
+  const [includeGlobsText, setIncludeGlobsText] = useState('')
+  const [scanInfo, setScanInfo] = useState<ExtendedScanData | null>(null)
+  const [scanError, setScanError] = useState<Message | null>(null)
   const [includeDocs, setDocs] = useState(false)
   const [includeMedia, setMedia] = useState(false)
   const [includeImages, setImages] = useState(false)
@@ -130,6 +208,7 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
   }, [onClose])
 
   const exclude = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  const includeGlobs = includeGlobsText.split('\n').map((l) => l.trim()).filter(Boolean)
   const workers = Number.parseInt(workersText, 10)
   const scipFiles = lines(scipText)
   const mcpFiles = lines(mcpText)
@@ -137,6 +216,34 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
   // Luôn gửi tường minh: bỏ chọn hết là tắt nguồn đã nhớ (nút Index lại không gửi thì main dùng bản đã nhớ).
   const sources = { sources: { postgres: usePostgres, cargo, manifests, scipFiles, mcpFiles } }
   const needDsn = usePostgres && !hasDsn && !dsn.trim()
+
+  useEffect(() => {
+    let active = true
+    const scanFn = window.nexgraph.index.scan
+    if (!scanFn) return
+    const nextExclude = text.split('\n').map((l) => l.trim()).filter(Boolean)
+    const nextIncludeGlobs = includeGlobsText.split('\n').map((l) => l.trim()).filter(Boolean)
+    setScanError(null)
+    scanFn(projectId, {
+      ...(nextExclude.length ? { exclude: nextExclude } : {}),
+      ...(nextIncludeGlobs.length ? { includeGlobs: nextIncludeGlobs } : {}),
+      includeDocs,
+      includeMedia,
+      includeImages,
+      includeConfig
+    })
+      .then((res) => {
+        if (active && res) {
+          setScanError(null)
+          setScanInfo(res as ExtendedScanData)
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) setScanError(errorMsg(err))
+      })
+    return () => { active = false }
+  }, [projectId, text, includeGlobsText, includeDocs, includeMedia, includeImages, includeConfig])
+
   const submit = async (): Promise<void> => {
     // DSN đi thẳng xuống kho khoá của main; tuỳ chọn index chỉ mang cờ `postgres`.
     if (usePostgres && dsn.trim()) {
@@ -148,7 +255,24 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
       }
     }
     const includeWhisper = includeMedia || whisperModelTouched || whisperModel !== 'small'
+    const frozenSnapshot: FrozenScopeSnapshot = Object.freeze({
+      projectId,
+      exclude: Object.freeze([...exclude]),
+      includeGlobs: Object.freeze([...includeGlobs]),
+      includeDocs,
+      includeMedia,
+      includeImages,
+      includeConfig,
+      graphifyCompat,
+      force,
+      ...(workers >= 1 && workers <= 64 ? { workers } : {}),
+      precisionMode,
+      preflightDigest: scanInfo?.preflight?.scope_snapshot?.digest ?? null
+    })
+    onConfirmSnapshot?.(frozenSnapshot)
     onSubmit({ exclude, includeDocs, includeMedia, includeImages, includeConfig, graphifyCompat, force,
+      ...(includeGlobs.length ? { includeGlobs } : {}),
+      ...(scanInfo?.preflight?.scope_snapshot || includeGlobs.length ? { scopeSnapshot: frozenSnapshot } : {}),
       ...(workers >= 1 && workers <= 64 ? { workers } : {}),
       ...(includeWhisper ? { whisperModel } : {}),
       ...(precisionMode === 'scip' ? { precisionMode } : {}),
@@ -247,6 +371,69 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
             value={text} onChange={(e) => setText(e.target.value)} />
           <small className="muted">{vi.overview.excludeHint}</small>
         </label>
+        <label className="field">
+          <span>{tr('Mẫu chỉ gồm (include globs)')}</span>
+          <textarea aria-label={tr('Mẫu chỉ gồm (include globs)')} rows={2} className="mono" placeholder={'src/**\nlib/**'}
+            value={includeGlobsText} onChange={(e) => setIncludeGlobsText(e.target.value)} />
+          <small className="muted">{tr('Chính sách loại trừ (.gitignore / loại trừ đã lưu / tệp nhạy cảm) luôn thắng mẫu gồm.')}</small>
+        </label>
+        {scanError && (
+          <p role="alert" className="error small" style={{ margin: 0 }}>
+            {tr('Không quét được ước lượng phạm vi: {error}', { error: msgText(scanError) })}
+          </p>
+        )}
+        {scanInfo && (
+          <section className="preflight-preview" role="region" aria-label={tr('Xem trước phạm vi quét')}>
+            <div className="row">
+              <strong>{tr('Ước lượng phạm vi quét')}</strong>
+              <span className="muted small tabular-num">
+                {tr('{files} tệp', { files: scanInfo.preflight?.total_files ?? scanInfo.files })}
+                {scanInfo.preflight ? ` · ${scanInfo.preflight.total_loc.toLocaleString()} LOC · ~${scanInfo.preflight.estimated_seconds}s · ~${scanInfo.preflight.estimated_ram_mb} MB RAM` : ''}
+              </span>
+            </div>
+            {scanInfo.preflight?.phase_estimates && (
+              <small className="muted">
+                {tr('Pha 1 cấu trúc: ~{s1}s ({f1} tệp) · Pha 2 ngữ nghĩa: ~{s2}s ({f2} tệp)', {
+                  s1: scanInfo.preflight.phase_estimates.structural?.estimated_seconds ?? scanInfo.preflight.estimated_seconds,
+                  f1: scanInfo.preflight.phase_estimates.structural?.files ?? scanInfo.preflight.total_files,
+                  s2: scanInfo.preflight.phase_estimates.semantic?.estimated_seconds ?? 0,
+                  f2: scanInfo.preflight.phase_estimates.semantic?.files ?? 0
+                })}
+              </small>
+            )}
+            {scanInfo.preflight?.heavy_files && scanInfo.preflight.heavy_files.length > 0 && (
+              <small className="muted">
+                {tr('Tệp nặng ({n}): {items}', {
+                  n: scanInfo.preflight.heavy_files.length,
+                  items: scanInfo.preflight.heavy_files.slice(0, 3).map((h) => h.path).join(', ')
+                })}
+              </small>
+            )}
+            {scanInfo.preflight?.long_line_files && scanInfo.preflight.long_line_files.length > 0 && (
+              <small className="muted">
+                {tr('Tệp dòng dài ({n}): {items}', {
+                  n: scanInfo.preflight.long_line_files.length,
+                  items: scanInfo.preflight.long_line_files.slice(0, 3).map((l) => l.path).join(', ')
+                })}
+              </small>
+            )}
+            {scanInfo.preflight?.generated_dirs && scanInfo.preflight.generated_dirs.length > 0 && (
+              <small className="muted">
+                {tr('Thư mục mã sinh ({n}): {items}', {
+                  n: scanInfo.preflight.generated_dirs.length,
+                  items: scanInfo.preflight.generated_dirs.slice(0, 3).map((g) => g.path).join(', ')
+                })}
+              </small>
+            )}
+            {scanInfo.preflight?.exclusion_reasons && Object.keys(scanInfo.preflight.exclusion_reasons).length > 0 && (
+              <small className="muted">
+                {tr('Đã loại theo lý do: {reasons}', {
+                  reasons: Object.entries(scanInfo.preflight.exclusion_reasons).map(([k, v]) => `${k}: ${v}`).join(' · ')
+                })}
+              </small>
+            )}
+          </section>
+        )}
         <label className="field">
           <span>{vi.overview.workers}</span>
           <input type="number" min={1} max={64} aria-label={vi.overview.workers} placeholder={vi.overview.workersHint}

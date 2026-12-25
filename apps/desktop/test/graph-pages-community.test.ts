@@ -134,7 +134,7 @@ describe('phục vụ trang cộng đồng qua nxpage://', () => {
     const dirLink = mkdtempSync(join(tmpdir(), 'ng-community-'))
     const outsideDir = mkdtempSync(join(tmpdir(), 'ng-outside-'))
     writeFileSync(join(outsideDir, 'graph.json'), leaked)
-    symlinkSync(outsideDir, join(dirLink, '.nexgraph'))
+    symlinkSync(outsideDir, join(dirLink, '.nexgraph'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(readGraphJsonCommunity(dirLink, 1)).resolves.toBeNull()
   })
 

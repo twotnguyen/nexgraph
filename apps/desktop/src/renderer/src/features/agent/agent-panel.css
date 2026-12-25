@@ -302,6 +302,17 @@
 }
 .agent-attachment .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-attachment .agent-icon-button { width: 20px; height: 20px; border-radius: 6px; }
+.agent-context-preview { display: grid; gap: 6px; margin: 8px 14px 0; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 10px; background: color-mix(in srgb, var(--color-text) 3%, transparent); font-size: 11px; }
+.agent-context-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--color-muted); }
+.agent-context-excluded { margin: 0; color: var(--amber); font-size: 11px; }
+.agent-context-entity-list { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 92px; overflow-y: auto; }
+.agent-context-entity-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding-inline-start: 6px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); font-size: 10.5px; }
+.agent-context-entity-chip .mono { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-context-entity-chip .agent-icon-button { width: 16px; height: 16px; border-radius: 4px; }
+.agent-summary-gate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 8px; background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--color-text); }
+.agent-summary-confirm-btn { padding: 3px 8px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); font-size: 11px; cursor: pointer; }
+.agent-summary-confirm-btn:hover:not(:disabled) { background: var(--agent-hover); }
+.agent-summary-confirmed { color: var(--green); font-weight: 500; }
 
 .agent-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 42px; padding: 2px 8px 8px; }
 .agent-round, .agent-send {
@@ -371,6 +382,7 @@
 /* Quyền & giới hạn, trạng thái tác vụ */
 .agent-subpanel { display: grid; gap: 10px; padding: 8px 12px 12px; background: transparent; }
 .agent-subpanel label { display: flex; align-items: center; justify-content: space-between; gap: 7px; font-size: 12px; }
+.agent-subpanel label:has(> input[type=checkbox]) { justify-content: flex-start; gap: 8px; cursor: pointer; }
 .agent-subpanel select { max-width: 65%; padding: 4px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); }
 .agent-subpanel input[type=checkbox] { width: auto; margin: 0; }
 .agent-subpanel form { display: grid; gap: 7px; }

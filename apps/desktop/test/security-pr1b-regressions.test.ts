@@ -11,7 +11,7 @@ import type { ApprovalRequest } from '@nexgraph/contracts/agent-types'
 import { createApprovalGate, needsExplicitApproval } from '../src/main/features/agent/approval'
 import { AgentFileScope } from '../src/main/features/agent/file-scope'
 import {
-  nexAccountsSidecarConfig, nexBasePermissionRules, nexGenerateConfig, nexNonChatConfigFiles, NEX_REMOVED_PLUGINS
+  nexAccountsSidecarConfig, nexBasePermissionRules, nexGenerateConfig, nexNonChatConfigFiles, NEX_NON_CHAT_REMOVED_PLUGINS
 } from '../src/main/features/agent/nex/config'
 import { FREE_GENERATE_PERMISSIONS, FREE_PROMPT_PERMISSIONS, nexGenerateText, type NexGenerateClient } from '../src/main/features/agent/nex/generate'
 import { checkWebfetchUrl, NexSession, permissionRulesForTools, type NexSessionClient } from '../src/main/features/agent/nex/session'
@@ -83,12 +83,14 @@ describe('PR 1B — SEC-01: chặn silent tool execution ở luồng phân tích
     expect(replies).toEqual([{ id: 'p_sh', decision: 'reject' }])
   })
 
-  it('sidecar không phải chat nạp đủ NEX_REMOVED_PLUGINS, shell-env plugin và deny-all permission.evaluate plugin', async () => {
+  it('sidecar không phải chat nạp đủ NEX_NON_CHAT_REMOVED_PLUGINS (gỡ cả question/subagent), shell-env plugin và deny-all permission.evaluate plugin', async () => {
     const accountsCfg = nexAccountsSidecarConfig()
     const genCfg = nexGenerateConfig({ label: 'Custom', model: 'm1' })
-    const expectedRemoved = NEX_REMOVED_PLUGINS.map((id) => `-${id}`)
+    const expectedRemoved = NEX_NON_CHAT_REMOVED_PLUGINS.map((id) => `-${id}`)
     expect(accountsCfg.plugins).toEqual(expectedRemoved)
     expect(genCfg.plugins).toEqual(expectedRemoved)
+    expect(accountsCfg.plugins).toEqual(expect.arrayContaining(['-opencode.tool.question', '-opencode.tool.subagent']))
+    expect(genCfg.plugins).toEqual(expect.arrayContaining(['-opencode.tool.question', '-opencode.tool.subagent']))
     expect(accountsCfg.permissions).toEqual([{ action: '*', resource: '*', effect: 'deny' }])
     expect(genCfg.permissions).toEqual([{ action: '*', resource: '*', effect: 'deny' }])
 

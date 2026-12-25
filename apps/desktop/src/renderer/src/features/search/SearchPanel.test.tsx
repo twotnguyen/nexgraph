@@ -2,6 +2,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { GraphNode, SearchHit } from '@nexgraph/contracts/graph-types'
 import { installNexgraph } from '../../test-utils'
 import { SearchPanel } from './SearchPanel'
@@ -16,7 +17,11 @@ const hit = (id: string, score = 1, over: Partial<GraphNode> = {}): SearchHit =>
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
 afterEach(() => vi.useRealTimers())
 
-const setup = (search = vi.fn(async (): Promise<SearchHit[]> => [hit('lib/a.dart::AuthService.login#method')])) => {
+const setup = (
+  search: NexGraphApi['graph']['search'] = vi.fn(
+    async (): Promise<SearchHit[]> => [hit('lib/a.dart::AuthService.login#method')]
+  )
+) => {
   installNexgraph({ graph: { search } })
   const onOpen = vi.fn()
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
@@ -249,5 +254,165 @@ describe('SearchPanel', () => {
 
     expect(ask).toHaveBeenCalledWith('p1', 'login flow', { mode: 'dfs', depth: 4, budget: 4000 })
     expect(await screen.findByText('Đã cắt theo ngân sách 4.000 token')).toBeInTheDocument()
+  })
+
+  it('D01: bật Vì sao khớp gửi explain=true và hiển thị đóng góp RRF + trạng thái vector tắt', async () => {
+    const search = vi.fn(async (_pid: string, _q: string, opts?: { explain?: boolean }) => [
+      {
+        ...hit('lib/a.dart::AuthService.login#method'),
+        ...(opts?.explain ? {
+          explain: {
+            mode: 'keyword',
+            ranks: { search: 1 },
+            contributions: { search: 1 / 61 },
+            reasons: ['search', 'exact_label'],
+            compound_boost: 0.5,
+            hub_degree: 3,
+            hub_penalty: 0,
+            tie_breaker: { rule: 'id_asc', id: 'lib/a.dart::AuthService.login#method' },
+            vector_enabled: false
+          }
+        } : {})
+      }
+    ])
+    const { user } = setup(search)
+    await user.type(screen.getByLabelText('Tìm trong đồ thị'), 'login')
+    await tick(250)
+    expect(search).toHaveBeenLastCalledWith('p1', 'login', { limit: 30 })
+
+    await user.click(screen.getByRole('button', { name: 'Vì sao khớp' }))
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith('p1', 'login', { limit: 30, explain: true }))
+    const box = await screen.findByTestId('search-explain-box')
+    expect(box).toHaveTextContent('search #1')
+    expect(box).toHaveTextContent('Vector: tắt')
+  })
+
+  it('D03: Đối chiếu mã tách Graph CALLS, Text-only, Comment/Chuỗi không tăng caller và che giá trị config', async () => {
+    const target = gnode('payments.py::pay#function', { kind: 'function', label: 'pay', file: 'payments.py', line_start: 1 })
+    const caller = gnode('checkout.py::run#function', { kind: 'function', label: 'run', file: 'checkout.py', line_start: 4 })
+    const neighbors = vi.fn(async () => ({
+      nodes: [target, caller],
+      edges: [{ id: 1, source: caller.id, target: target.id, type: 'CALLS', subtype: null, confidence: 'EXTRACTED' as const, confidence_score: 1, origin: 'ast', evidence: { file: 'checkout.py', line: 8, col: 4 } }],
+      truncated: false
+    }))
+    const fileGrep = vi.fn(async () => ({
+      matches: [
+        { file: 'checkout.py', line: 8, text: 'pay(10)', enclosing: { name: 'run', kind: 'function' } },
+        { file: 'checkout.py', line: 5, text: '# pay(comment)', enclosing: { name: 'run', kind: 'function' } },
+        { file: 'checkout.py', line: 6, text: "msg = 'pay(str)'", enclosing: { name: 'run', kind: 'function' } },
+        { file: 'legacy.py', line: 12, text: 'dynamic_pay(pay)', enclosing: { name: 'old_fn', kind: 'function' } },
+        { file: 'config.yaml', line: 2, text: 'payment_handler: pay', enclosing: null },
+        { file: 'config.yaml', line: 3, text: 'API_SECRET: pay_secret_999', enclosing: null }
+      ],
+      truncated: false,
+      files_scanned: 3
+    }))
+    installNexgraph({
+      graph: {
+        search: vi.fn(async () => [{ node: target, score: 1 }]),
+        callers: undefined as never,
+        neighbors,
+        fileGrep
+      }
+    })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(<SearchPanel projectId="p1" onOpen={vi.fn()} onOpenCode={vi.fn()} />)
+    await user.type(screen.getByLabelText('Tìm trong đồ thị'), 'pay')
+    await tick(250)
+    await user.click(await screen.findByRole('button', { name: 'Đối chiếu mã' }))
+
+    const region = await screen.findByRole('region', { name: 'Đối chiếu văn bản và đồ thị' })
+    expect(region).toHaveTextContent('Graph CALLS: 1')
+    expect(region).toHaveTextContent('Text-only: 1')
+    expect(region).toHaveTextContent('old_fn')
+    expect(region).not.toHaveTextContent('[object Object]')
+    expect(region).toHaveTextContent('Comment/Chuỗi: 2 (không tính caller)')
+    expect(region).toHaveTextContent('Cấu hình (chỉ tên key): 1')
+    expect(region).toHaveTextContent('payment_handler')
+    expect(region).not.toHaveTextContent('pay_secret_999')
+    expect(region).not.toHaveTextContent('API_SECRET')
+  })
+
+  it('D03 callers: hiển thị enclosing object từ grep(enclosing=True) không ra [object Object] và không fallback neighbors khi callers lỗi', async () => {
+    const target = gnode('payments.py::pay#function', { kind: 'function', label: 'pay', file: 'payments.py', line_start: 1 })
+    const neighbors = vi.fn(async () => ({ nodes: [target], edges: [], truncated: false }))
+    const callers = vi.fn()
+      .mockResolvedValueOnce({
+        nodes: [target],
+        edges: [],
+        total: 0,
+        truncated: false,
+        cross_check: {
+          target,
+          graph_caller_count: 0,
+          graph_calls: [],
+          text_only: [{ file: 'legacy.py', line: 12, text: 'pay()', enclosing: { name: 'handlerObj', kind: 'function' } }],
+          aliases: [],
+          unresolved: [],
+          comments: [],
+          strings: [],
+          config: [],
+          non_caller_count: 0
+        }
+      })
+      .mockRejectedValueOnce(new Error('callers endpoint failed'))
+
+    installNexgraph({
+      graph: {
+        search: vi.fn(async () => [{ node: target, score: 1 }]),
+        callers,
+        neighbors
+      }
+    })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(<SearchPanel projectId="p1" onOpen={vi.fn()} onOpenCode={vi.fn()} />)
+    await user.type(screen.getByLabelText('Tìm trong đồ thị'), 'pay')
+    await tick(250)
+
+    await user.click(await screen.findByRole('button', { name: 'Đối chiếu mã' }))
+    const region = await screen.findByRole('region', { name: 'Đối chiếu văn bản và đồ thị' })
+    expect(region).toHaveTextContent('handlerObj')
+    expect(region).not.toHaveTextContent('[object Object]')
+    expect(neighbors).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Đối chiếu mã' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('callers endpoint failed')
+    expect(neighbors).not.toHaveBeenCalled()
+  })
+
+  it('D04: Trình dựng mẫu AST tạo $ARG từ vùng chọn và hiển thị lỗi parse inline không xoá kết quả cũ', async () => {
+    const astSearch = vi.fn()
+      .mockResolvedValueOnce({
+        matches: [{
+          file: 'checkout.py', line: 8, column: 5, end_line: 8, end_column: 12, text: 'pay(10)',
+          captures: { ARG: '10' },
+          context_before: [{ line: 7, text: '# before' }],
+          context_after: [{ line: 9, text: 'return True' }]
+        }],
+        truncated: false,
+        lang: 'python',
+        elapsed_s: 0.01
+      })
+      .mockRejectedValueOnce(new Error('Pattern ast-grep không hợp lệ'))
+    installNexgraph({ graph: { astSearch } })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(<SearchPanel projectId="p1" onOpen={vi.fn()} onOpenCode={vi.fn()} />)
+
+    await user.click(screen.getByRole('radio', { name: 'Mẫu AST' }))
+    await user.type(screen.getByLabelText('Vùng chọn lời gọi'), 'pay(order.total)')
+    await user.click(screen.getByRole('button', { name: 'Tạo mẫu ($ARG)' }))
+    expect(screen.getByLabelText('Mẫu AST')).toHaveValue('pay($ARG)')
+
+    await user.click(screen.getByRole('button', { name: 'Tìm theo mẫu AST' }))
+    expect(await screen.findByText('pay(10)')).toBeInTheDocument()
+    expect(screen.getByText('$ARG=10')).toBeInTheDocument()
+
+    // Nhập mẫu lỗi -> hiện lỗi inline nhưng kết quả hợp lệ trước đó vẫn còn nguyên.
+    const patInput = screen.getByLabelText('Mẫu AST')
+    await user.clear(patInput)
+    await user.type(patInput, 'pay(((')
+    await user.click(screen.getByRole('button', { name: 'Tìm theo mẫu AST' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Pattern ast-grep không hợp lệ')
+    expect(screen.getByText('pay(10)')).toBeInTheDocument()
   })
 })

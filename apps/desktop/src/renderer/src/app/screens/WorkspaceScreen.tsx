@@ -103,6 +103,7 @@ export function WorkspaceScreen({
   })
 
   const { pattern: archPattern } = useArchPattern(project.project_id, projectState.revision)
+  const [studyInvRefreshKey, setStudyInvRefreshKey] = useState(0)
 
   const openArchPattern = (layerId?: string) => {
     projectState.markPagesManuallyChosen()
@@ -134,7 +135,17 @@ export function WorkspaceScreen({
       else selectView('graph')
       return
     }
-    if (target === 'flows' || target === 'database' || target === 'api' || target === 'history') {
+    if (target === 'flows') {
+      projectState.markPagesManuallyChosen()
+      const numericId = entity?.id != null ? Number(entity.id) : NaN
+      if (entity?.kind === 'flow' && Number.isSafeInteger(numericId) && numericId >= 1) {
+        graph.openFlow(numericId)
+      } else {
+        selectView('flows')
+      }
+      return
+    }
+    if (target === 'database' || target === 'api' || target === 'history') {
       selectView(target)
       return
     }
@@ -271,12 +282,17 @@ export function WorkspaceScreen({
     editor: editorTabs.activeEditor,
     symbols: editorTabs.documentSymbols.symbols,
     symbolError: editorTabs.documentSymbols.error,
+    symbolSource: editorTabs.documentSymbols.source,
+    symbolSupported: editorTabs.documentSymbols.supported,
+    symbolPartial: editorTabs.documentSymbols.partial,
+    symbolUnsupportedLanguage: editorTabs.documentSymbols.unsupportedLanguage,
     debugTarget: dockAndTasks.debugTarget,
     worktreeAvailable: !!openWorktree && !!window.nexgraph.git,
     chatDock: dockAndTasks.chatDock,
     hosted,
     openFlow: graph.openFlow,
     openArch: graph.openArch,
+    openImpact: (nodeId) => { void graph.showImpactById(nodeId) },
     openNode: graph.openNode,
     openNodeId: graph.openNodeId,
     openCode: editorTabs.openCode,
@@ -297,7 +313,7 @@ export function WorkspaceScreen({
     callResolutionRate: graph.live.callResolutionRate,
     unresolvedRefCount: graph.live.unresolvedRefCount,
     reloadChanges: graph.live.reload,
-    reloadImpact: () => { if (graph.nodeImpact) void graph.showImpact(graph.nodeImpact.node) },
+    reloadImpact: () => { if (graph.nodeImpact?.node) void graph.showImpact(graph.nodeImpact.node) },
     clearImpact: () => graph.setNodeImpact(null),
     verifyRequest,
     runTargetedTests: !hosted && window.nexgraph.tasks ? () => dockAndTasks.setTaskPicker(true) : undefined
@@ -331,6 +347,37 @@ export function WorkspaceScreen({
         <aside id={toolsId} className={`sidebar ws-tools ws-tools-${dockAndTasks.panel}`} aria-label={activePanel?.title()}>
           <div className="ws-tools-head">
             <h2>{activePanel?.title()}</h2>
+            {dockAndTasks.panel === 'changes' && graph.changes && (graph.changes.changed_nodes.length > 0 || graph.changes.impacted.length > 0) && (
+              <button
+                type="button"
+                className="ws-icon-button"
+                aria-label={tr('Hỏi tại đây về vùng ảnh hưởng')}
+                title={tr('Hỏi Nex về các nút đang đổi và bị ảnh hưởng')}
+                onClick={() => {
+                  const currentChanges = graph.changes
+                  if (!currentChanges) return
+                  const ids = Array.from(new Set([
+                    ...currentChanges.changed_nodes.map((n) => n.id),
+                    ...currentChanges.impacted.map((i) => i.node.id)
+                  ]))
+                  dockAndTasks.askNex(
+                    tr('Phân tích {n} nút thay đổi và ảnh hưởng hiện tại.', { n: ids.length }),
+                    {
+                      mode: 'ask',
+                      context: {
+                        kind: 'view',
+                        viewId: 'changes-selection',
+                        title: tr('Thay đổi & Vùng ảnh hưởng ({n} nút)', { n: ids.length }),
+                        summary: currentChanges.changed_nodes.slice(0, 5).map((n) => n.label).join(', '),
+                        entityIds: ids
+                      }
+                    }
+                  )
+                }}
+              >
+                <Icon name="spark" size={14} />
+              </button>
+            )}
             <button type="button" className="ws-icon-button" aria-label={vi.workspace.closePanel} title={vi.workspace.closePanel}
               onClick={() => dockAndTasks.setPanel(null)}><Icon name="close" size={15} /></button>
           </div>
@@ -342,13 +389,41 @@ export function WorkspaceScreen({
       center={
         <WorkbenchCenter centered={dockAndTasks.centered}>
           <WorkspaceHeader
-            projectPath={project.path} archPattern={archPattern} hosted={hosted} hidden={hidden} chatOpen={dockAndTasks.chatOpen} chatId={chatId}
-            backLabel={backLabel} indexNotice={indexNotice} pathFrom={graph.pathFrom}
-            pathMaxHops={graph.pathMaxHops} pathDirected={graph.pathDirected}
-            onChangePathMaxHops={graph.setPathMaxHops} onChangePathDirected={graph.setPathDirected}
-            onBack={editorTabs.guardLeave(onBack)} onOpenArchPattern={openArchPattern} onAskNex={dockAndTasks.askNex}
+            projectPath={project.path}
+            archPattern={archPattern}
+            freshness={
+              graph.live.freshness &&
+              ((graph.live.stats?.files ?? 0) > 0 ||
+                graph.live.freshness.indexed_at != null ||
+                graph.live.freshness.stale ||
+                Boolean(graph.live.freshness.resolution_config_changed))
+                ? graph.live.freshness
+                : null
+            }
+            lastIndexedFallback={project.last_indexed_at}
+            freshnessRefreshing={graph.live.refreshing}
+            freshnessError={graph.live.refreshError}
+            hosted={hosted}
+            hidden={hidden}
+            chatOpen={dockAndTasks.chatOpen}
+            chatId={chatId}
+            backLabel={backLabel}
+            indexNotice={indexNotice}
+            pathFrom={graph.pathFrom}
+            pathMaxHops={graph.pathMaxHops}
+            pathDirected={graph.pathDirected}
+            onChangePathMaxHops={graph.setPathMaxHops}
+            onChangePathDirected={graph.setPathDirected}
+            onBack={editorTabs.guardLeave(onBack)}
+            onOpenArchPattern={openArchPattern}
+            onAskNex={dockAndTasks.askNex}
+            onRefreshGraph={graph.live.triggerRefresh}
+            onReindex={onReindex ? () => editorTabs.guardLeave(() => onReindex({}))?.() : undefined}
+            onOpenCode={(file, line) => editorTabs.openCode(file, line)}
             onToggleChat={() => dockAndTasks.setChatOpen((v) => !v)}
-            onExport={graph.exportCurrent} onCancelPath={() => graph.setPathFrom(null)} />
+            onExport={graph.exportCurrent}
+            onCancelPath={() => graph.setPathFrom(null)}
+          />
           <WorkspaceTabBar
             tab={editorTabs.tab} viewId={viewId} tabId={tabId} hasPages={projectState.hasPages}
             prsAvailable={projectState.prsAvailable}
@@ -379,17 +454,31 @@ export function WorkspaceScreen({
               <WorkspaceMainViews
                 projectId={project.project_id} projectName={project.name} revision={projectState.revision} hidden={hidden} tab={editorTabs.tab}
                 openSeq={editorTabs.openSeq} pagesStatus={projectState.pagesStatus} hasPages={projectState.hasPages}
-                archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId} focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
-                overlay={graph.overlay} notice={graph.notice} selected={graph.selected} menu={graph.menu}
+                archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId}
+                flowStepIndex={graph.flowStepIndex} flowSiteByStep={graph.flowSiteByStep} flowReturnAnchor={graph.flowReturnAnchor}
+                graphFocusMode={graph.graphFocusMode} graphFocusBackStack={graph.graphFocusBackStack} graphFocusSelection={graph.graphFocusSelection}
+                studyNav={graph.studyNav} studyInvRefreshKey={studyInvRefreshKey}
+                focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
+                overlay={graph.overlay} restoreViewport={graph.restoreViewport}
+                onViewportReady={graph.setViewportApi} onOverlayPageChange={graph.changeOverlayPage}
+                notice={graph.notice} selected={graph.selected} menu={graph.menu}
                 files={editorTabs.files} multiBuffers={editorTabs.multiBuffers} previewFile={editorTabs.previewFile}
                 previewSide={editorTabs.previewSide} previewSideShown={editorTabs.previewSideShown}
                 side={editorTabs.side} sideShown={editorTabs.sideShown} readOnlyFiles={editorTabs.readOnlyFiles}
-                lockedFiles={editorTabs.lockedFiles} viewerErrors={editorTabs.viewerErrors} inspections={editorTabs.inspections}
+                lockedFiles={editorTabs.lockedFiles} dirtyFiles={editorTabs.dirtyFiles} activeEditor={editorTabs.activeEditor}
+                viewerErrors={editorTabs.viewerErrors} inspections={editorTabs.inspections}
                 collab={dockAndTasks.collab} diffs={editorTabs.diffs} feedback={feedback}
                 onOpenProjects={onOpenProjects ? editorTabs.guardLeave(onOpenProjects) : undefined}
                 onArchContextChange={graph.setArchContext} onArchLayerChange={graph.setArchLayerId} onFlowContextChange={graph.setFlowContext}
+                onFlowIdChange={graph.selectFlowId} onFlowStepIndexChange={graph.setFlowStepIndex}
+                onFlowSiteByStepChange={graph.setFlowSiteByStep} onFlowReturnAnchorChange={graph.setFlowReturnAnchor}
+                onGraphFocusModeChange={graph.setGraphFocusMode} onGraphFocusBackStackChange={graph.setGraphFocusBackStack}
+                onGraphFocusSelectionChange={graph.setGraphFocusSelection}
+                onStudyNavChange={graph.setStudyNav}
                 onOpenNode={graph.openNode} onOpenNodeId={graph.openNodeId} onOpenCode={editorTabs.openCode}
                 onOpenArch={graph.openArch} onSelectView={selectView} onOpenTour={openTourPanel} onOpenSettings={openWorkspaceSettings}
+                onOpenDiagnostics={() => dockAndTasks.togglePanel('diagnostics')}
+                onOpenDiff={editorTabs.openDiff}
                 onImpactById={(nodeId) => void graph.showImpactById(nodeId)}
                 onImpactNode={(node) => void graph.showImpact(node)} onAskNex={dockAndTasks.askNex}
                 onAskNexView={dockAndTasks.askNexAboutView}
@@ -436,6 +525,11 @@ export function WorkspaceScreen({
             projectState.markPagesManuallyChosen()
             projectState.refreshPagesStatus()
             setFeedback(msg('Đã ghim sơ đồ "{title}" vào thẻ Sơ đồ.', { title: result.title }))
+          }}
+          onOpenStudyInvestigation={() => {
+            setStudyInvRefreshKey((k) => k + 1)
+            graph.setStudyNav((prev) => ({ ...prev, subView: 'investigation' }))
+            selectView('study')
           }} />
       )}>
       <ErrorBoundary name={tr('Bảng phụ')} resetKey={project.project_id}>
@@ -447,7 +541,7 @@ export function WorkspaceScreen({
           finder={dockAndTasks.finder} recentFiles={editorTabs.recentFiles}
           taskPicker={dockAndTasks.taskPicker} taskHistory={dockAndTasks.taskHistory} worktrees={dockAndTasks.worktrees}
           openWorktree={openWorktree || undefined} joining={dockAndTasks.joining}
-          onOpenCode={editorTabs.openCode} onOpenDiagnostics={() => dockAndTasks.togglePanel('diagnostics')}
+          onOpenCode={editorTabs.openCode} onOpenNodeId={graph.openNodeId} onOpenDiagnostics={() => dockAndTasks.togglePanel('diagnostics')}
           onError={setFeedback} onCloseExport={graph.closeExport}
           onCloseConnectOpenCode={() => dockAndTasks.setConnectOpenCode(false)}
           onCloseIntegrations={() => setIntegrationsOpen(false)}

@@ -30,6 +30,10 @@ _MAX_AREA_CONTRIBUTORS = 5
 _MAX_AREA_FILES = 50
 _SHA_HEADER_RE = re.compile(r"^\x1e([0-9a-fA-F]{40,64})$")
 _NUMSTAT_RE = re.compile(r"^\n?(\d+|-)\t(\d+|-)\t(.+)$", re.DOTALL)
+_SAFE_SINCE_RE = re.compile(r"^[A-Za-z0-9 .,:T_+/@-]{1,64}$")
+_SAFE_SCOPE_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,256}$")
+_SHORT_WINDOW_RE = re.compile(r"^(\d{1,4})([dwmy])$", re.IGNORECASE)
+_COMMIT_ROLE_RE = re.compile(r"^(feat|fix|refactor|perf|test|docs|chore|build|ci|style)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -42,11 +46,23 @@ class _CommitRecord:
     files: list[tuple[str, int, int]]
 
 
-def _empty_git_history() -> dict[str, Any]:
+def _empty_git_history(
+    *,
+    reason: str | None = "not_repo",
+    shallow_clone: bool = False,
+    scope: str | None = None,
+    window: str | None = None,
+) -> dict[str, Any]:
     return {
         "has_git": False,
+        "reason": reason,
         "head_sha": None,
         "branch": None,
+        "shallow_clone": shallow_clone,
+        "history_limited": True,
+        "history_limit_reason": reason,
+        "scope": scope,
+        "window": window,
         "timeline": [],
         "hotspots": [],
         "bus_factor": [],
@@ -64,7 +80,7 @@ def _empty_git_history() -> dict[str, Any]:
     }
 
 
-def _run_git(root: Path, *args: str) -> bytes | None:
+def _run_git_detailed(root: Path, *args: str) -> tuple[bytes | None, str | None]:
     try:
         proc = run_captured(
             safe_git_cmd(*args, config=("core.quotepath=off",)),
@@ -72,23 +88,93 @@ def _run_git(root: Path, *args: str) -> bytes | None:
             env=safe_git_env(),
             timeout=_GIT_TIMEOUT,
         )
+    except FileNotFoundError:
+        return None, "no_git"
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, "failed"
     if proc.returncode != 0:
-        return None
-    return proc.stdout
+        return None, "failed"
+    return proc.stdout, None
 
 
-def _resolve_head(root: Path) -> str | None:
-    """SHA của HEAD khi `root` nằm trong work tree Git (gốc repo hoặc thư mục con)."""
-    inside = _run_git(root, "rev-parse", "--is-inside-work-tree")
+def _run_git(root: Path, *args: str) -> bytes | None:
+    out, _ = _run_git_detailed(root, *args)
+    return out
+
+
+def _resolve_git_state(root: Path) -> tuple[str | None, bool, str | None]:
+    """Trả `(head_sha, is_shallow, fail_reason)` cho `root` mà không sửa working tree."""
+    inside, err = _run_git_detailed(root, "rev-parse", "--is-inside-work-tree")
+    if err == "no_git":
+        return None, False, "no_git"
     if inside is None or inside.decode("utf-8", "replace").strip() != "true":
-        return None
-    head_raw = _run_git(root, "rev-parse", "--verify", "HEAD")
+        return None, False, "not_repo"
+    head_raw, herr = _run_git_detailed(root, "rev-parse", "--verify", "--end-of-options", "HEAD")
+    if herr == "no_git":
+        return None, False, "no_git"
     if head_raw is None:
-        return None
+        return None, False, "no_commit"
     sha = head_raw.decode("utf-8", "replace").strip()
-    return sha if len(sha) >= 40 else None
+    if len(sha) < 40:
+        return None, False, "no_commit"
+    shallow_raw, _ = _run_git_detailed(root, "rev-parse", "--is-shallow-repository")
+    is_shallow = shallow_raw is not None and shallow_raw.decode("utf-8", "replace").strip().lower() == "true"
+    return sha, is_shallow, None
+
+
+def _normalize_window(window: str | None) -> tuple[str | None, str | None]:
+    if window is None:
+        return None, None
+    if not isinstance(window, str) or "\0" in window or "\n" in window or "\r" in window:
+        raise ValueError("Cửa sổ thời gian không hợp lệ")
+    cleaned = window.strip()
+    if not cleaned:
+        return None, None
+    if cleaned.startswith("-"):
+        raise ValueError("Cửa sổ thời gian không hợp lệ")
+    if cleaned.lower() == "all":
+        return None, "all"
+    m = _SHORT_WINDOW_RE.fullmatch(cleaned)
+    if m:
+        num = int(m.group(1))
+        unit = {"d": "days", "w": "weeks", "m": "months", "y": "years"}[m.group(2).lower()]
+        return f"{num} {unit} ago", cleaned
+    if not _SAFE_SINCE_RE.fullmatch(cleaned):
+        raise ValueError("Cửa sổ thời gian không hợp lệ")
+    return cleaned, cleaned
+
+
+def _resolve_scope_filter(
+    store: GraphStore,
+    scope: str | None,
+) -> tuple[Callable[[str], bool] | None, str | None]:
+    if scope is None:
+        return None, None
+    if not isinstance(scope, str) or "\0" in scope or "\n" in scope or "\r" in scope:
+        raise ValueError("Phạm vi scope không hợp lệ")
+    cleaned = scope.strip().replace("\\", "/")
+    if not cleaned or cleaned.lower() in ("all", "project"):
+        return None, None
+    if cleaned.startswith("-") or ".." in cleaned.split("/") or not _SAFE_SCOPE_RE.fullmatch(cleaned):
+        raise ValueError("Phạm vi scope không hợp lệ")
+    if cleaned.startswith(("com:", "cluster:")):
+        _, _, raw_cid = cleaned.partition(":")
+        if not raw_cid.isdigit():
+            raise ValueError("Mã cụm scope không hợp lệ")
+        cid = int(raw_cid)
+        cluster_files = {
+            str(r[0])
+            for r in store.conn.execute(
+                "SELECT t.duong_dan_tuong_doi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+                " WHERE n.loai_nut = 'file' AND n.ma_khoi = ?",
+                (cid,),
+            )
+        }
+        return (lambda rel: rel in cluster_files), cleaned
+    prefix = cleaned.strip("/")
+    if not prefix:
+        return None, None
+    return (lambda rel: rel == prefix or rel.startswith(prefix + "/")), prefix
 
 
 def _normalize_git_path(raw: str) -> str:
@@ -215,9 +301,19 @@ def _build_timeline(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
     ]
 
 
+def _commit_role(message: str) -> str:
+    m = _COMMIT_ROLE_RE.match((message or "").strip())
+    return m.group(1).lower() if m else "other"
+
+
 def _build_hotspots(
     commits: list[_CommitRecord],
     complexity_map: dict[str, int],
+    *,
+    coupling_by_file: dict[str, tuple[float, int]] | None = None,
+    shallow_clone: bool = False,
+    history_limited: bool = False,
+    history_limit_reason: str | None = None,
 ) -> list[dict[str, Any]]:
     file_commits: Counter[str] = Counter()
     file_churn: Counter[str] = Counter()
@@ -225,8 +321,10 @@ def _build_hotspots(
     file_dels: Counter[str] = Counter()
     file_last_mod: dict[str, str] = {}
     file_authors: dict[str, Counter[str]] = defaultdict(Counter)
+    file_roles: dict[str, Counter[str]] = defaultdict(Counter)
 
     for c in commits:
+        role = _commit_role(c.message)
         for rel, ins, dels in c.files:
             file_commits[rel] += 1
             file_churn[rel] += ins + dels
@@ -235,6 +333,7 @@ def _build_hotspots(
             if rel not in file_last_mod:
                 file_last_mod[rel] = c.timestamp
             file_authors[rel][c.author] += 1
+            file_roles[rel][role] += 1
 
     hotspots: list[dict[str, Any]] = []
     for rel, cnt in file_commits.items():
@@ -248,6 +347,7 @@ def _build_hotspots(
                 key=lambda item: (-item[1], item[0]),
             )[:3]
         ]
+        c_info = coupling_by_file.get(rel) if coupling_by_file else None
         hotspots.append(
             {
                 "file": rel,
@@ -256,10 +356,17 @@ def _build_hotspots(
                 "insertions": file_ins[rel],
                 "deletions": file_dels[rel],
                 "authors_count": len(file_authors[rel]),
+                "primary_author": top_authors[0] if top_authors else None,
                 "complexity": comp,
                 "hotspot_score": score,
                 "last_modified": file_last_mod.get(rel, ""),
                 "top_authors": top_authors,
+                "role_summary": dict(sorted(file_roles[rel].items())),
+                "shallow_clone": shallow_clone,
+                "history_limited": history_limited,
+                "history_limit_reason": history_limit_reason,
+                "coupling_max": c_info[0] if c_info is not None else None,
+                "max_denom": c_info[1] if c_info is not None else cnt,
             }
         )
 
@@ -333,6 +440,7 @@ def _build_bus_factor(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
 
 def _build_change_coupling(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
     pair_counts: Counter[tuple[str, str]] = Counter()
+    pair_commits: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     file_commits: Counter[str] = Counter()
     eligible_commits = 0
     for c in commits:
@@ -342,24 +450,39 @@ def _build_change_coupling(commits: list[_CommitRecord]) -> list[dict[str, Any]]
         eligible_commits += 1
         file_commits.update(rels)
         if 2 <= len(rels) <= _MAX_COUPLING_FILES_PER_COMMIT:
+            cref = {
+                "sha": c.sha,
+                "short_sha": c.sha[:7],
+                "subject": c.message,
+                "timestamp": c.timestamp,
+                "author": c.author,
+            }
             for a, b in combinations(rels, 2):
                 pair_counts[(a, b)] += 1
+                if len(pair_commits[(a, b)]) < 20:
+                    pair_commits[(a, b)].append(cref)
 
     denom = max(1, eligible_commits)
     pairs: list[dict[str, Any]] = []
     for (a, b), count in pair_counts.items():
         if count < 2:
             continue
+        ca, cb = file_commits[a], file_commits[b]
+        max_denom = max(1, ca, cb)
+        coupling_max = round(count / max_denom, 4)
         pairs.append(
             {
                 "file_a": a,
                 "file_b": b,
                 "co_changes": count,
                 "support_pct": round(count * 100.0 / denom, 1),
-                "commits_a": file_commits[a],
-                "commits_b": file_commits[b],
-                # Tỉ lệ đồng biến động: số lần sửa cùng nhau / số commit của tệp ít thay đổi hơn.
-                "coupling_pct": round(count * 100.0 / max(1, min(file_commits[a], file_commits[b])), 1),
+                "commits_a": ca,
+                "commits_b": cb,
+                "max_denom": max_denom,
+                "coupling_max": coupling_max,
+                # Tỉ lệ đồng biến động (tương thích ngược): số lần sửa cùng nhau / số commit của tệp ít thay đổi hơn.
+                "coupling_pct": round(count * 100.0 / max(1, min(ca, cb)), 1),
+                "shared_commits": pair_commits[(a, b)],
             }
         )
 
@@ -446,18 +569,35 @@ def build_git_history(
     keep_file: Callable[[str], bool] | None = None,
     max_commits: int = 200,
     lang: str = "vi",
+    scope: str | None = None,
+    window: str | None = None,
 ) -> dict[str, Any]:
     """Phân tích lịch sử Git và ảnh chụp kiến trúc cho dự án tại `root`."""
     root_path = Path(root)
-    head_sha = _resolve_head(root_path)
+    try:
+        since_arg, window_label = _normalize_window(window)
+    except ValueError:
+        return _empty_git_history(reason="invalid_window", scope=scope, window=window)
+
+    try:
+        scope_pred, scope_label = _resolve_scope_filter(store, scope)
+    except ValueError:
+        return _empty_git_history(reason="invalid_scope", scope=scope, window=window_label)
+
+    head_sha, is_shallow, fail_reason = _resolve_git_state(root_path)
     if head_sha is None:
-        return _empty_git_history()
+        return _empty_git_history(
+            reason=fail_reason or "not_repo",
+            shallow_clone=is_shallow,
+            scope=scope_label,
+            window=window_label,
+        )
 
     limit = max(1, min(int(max_commits), 1000))
-    raw_log = _run_git(
-        root_path,
-        "log",
-        f"-n{limit}",
+    log_args: list[str] = ["log", f"-n{limit}"]
+    if since_arg is not None:
+        log_args.append(f"--since={since_arg}")
+    log_args.extend([
         "--no-renames",
         "--date=iso-strict",
         "--numstat",
@@ -466,19 +606,65 @@ def build_git_history(
         "--format=%x1e%H%x00%an%x00%ae%x00%aI%x00%s",
         "--",
         ".",
-    )
+    ])
+    raw_log, log_err = _run_git_detailed(root_path, *log_args)
     if raw_log is None:
-        return _empty_git_history()
+        return _empty_git_history(
+            reason=log_err or "not_repo",
+            shallow_clone=is_shallow,
+            scope=scope_label,
+            window=window_label,
+        )
 
     policy = SourcePolicy(root_path, store.last_exclude())
-    commits = _parse_git_log_z(raw_log, policy, keep_file)
+    effective_keep = keep_file
+    if scope_pred is not None:
+        prev_keep = keep_file
+
+        def _scoped_keep(rel: str) -> bool:
+            return scope_pred(rel) and (prev_keep is None or prev_keep(rel))
+
+        effective_keep = _scoped_keep
+
+    parsed_commits = _parse_git_log_z(raw_log, policy, effective_keep)
+    commits = [c for c in parsed_commits if c.files] if scope_pred is not None else parsed_commits
     complexity_map = _load_file_complexity(store)
 
+    capped = len(parsed_commits) >= limit
+    if is_shallow:
+        history_limited = True
+        history_limit_reason: str | None = "shallow_clone"
+    elif capped:
+        history_limited = True
+        history_limit_reason = "max_commits_limit"
+    elif not commits:
+        history_limited = True
+        history_limit_reason = "insufficient_history"
+    else:
+        history_limited = False
+        history_limit_reason = None
+
     timeline = _build_timeline(commits)
-    hotspots = _build_hotspots(commits, complexity_map)
-    bus_factor = _build_bus_factor(commits)
     change_coupling = _build_change_coupling(commits)
-    snapshots = _build_snapshots(store, policy, keep_file)
+    coupling_by_file: dict[str, tuple[float, int]] = {}
+    for pair in change_coupling:
+        cmax = float(pair["coupling_max"])
+        mden = int(pair["max_denom"])
+        for fk in (str(pair["file_a"]), str(pair["file_b"])):
+            prev = coupling_by_file.get(fk)
+            if prev is None or cmax > prev[0]:
+                coupling_by_file[fk] = (cmax, mden)
+
+    hotspots = _build_hotspots(
+        commits,
+        complexity_map,
+        coupling_by_file=coupling_by_file,
+        shallow_clone=is_shallow,
+        history_limited=history_limited,
+        history_limit_reason=history_limit_reason,
+    )
+    bus_factor = _build_bus_factor(commits)
+    snapshots = _build_snapshots(store, policy, effective_keep)
 
     unique_authors = {c.author for c in commits}
     unique_files = {rel for c in commits for rel, _, _ in c.files}
@@ -501,8 +687,14 @@ def build_git_history(
 
     return {
         "has_git": True,
+        "reason": history_limit_reason,
         "head_sha": head_sha,
         "branch": branch,
+        "shallow_clone": is_shallow,
+        "history_limited": history_limited,
+        "history_limit_reason": history_limit_reason,
+        "scope": scope_label,
+        "window": window_label,
         "timeline": timeline,
         "hotspots": hotspots,
         "bus_factor": bus_factor,

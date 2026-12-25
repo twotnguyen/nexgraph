@@ -139,8 +139,9 @@ def test_get_node_and_graph_stats_expose_hyperedges_and_resolution_metrics_with_
     assert blocked.isError is True
 
     stats = payload(call(server, "graph_stats", {}))
-    assert stats["hyperedge_count"] == 2
-    assert stats["hyperedges"] == 2
+    # SourcePolicy loại bỏ `he:secret` (chứa `secret/vault.py`) trước khi đếm trên MCP `graph_stats`.
+    assert stats["hyperedge_count"] == 1
+    assert stats["hyperedges"] == 1
     assert isinstance(stats["unresolved_ref_count"], int)
     assert "call_resolution_rate" in stats
 

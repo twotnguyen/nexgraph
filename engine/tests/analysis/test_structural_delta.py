@@ -212,3 +212,311 @@ def test_live_delta_only_reports_imports_on_changed_lines(tmp_path):
     for line, expected in [(21, 0), (1, 1)]:
         change = FileChange("svc.py", "M", ranges=[(line, line)])
         assert len(fallback_live_delta(store.conn, [change]).dangling_importers) == expected
+
+
+def test_git_show_bytes_uses_no_textconv_and_rejects_null_byte_paths(tmp_path, monkeypatch):
+    """G016: _git_show_bytes chèn --no-textconv + 1 lần --no-optional-locks, và từ chối NUL byte an toàn."""
+    from types import SimpleNamespace
+    from nexgraph_engine.analysis.changes import structural_delta as sd
+
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    captured_cmds: list[list[str]] = []
+
+    def fake_run_captured(argv, *, cwd, timeout, env=None):
+        captured_cmds.append(list(argv))
+        return SimpleNamespace(returncode=0, stdout=b"def ok():\n    return 1\n", stderr=b"")
+
+    monkeypatch.setattr(sd, "run_captured", fake_run_captured)
+
+    out = sd._git_show_bytes(root, "HEAD", "src/app.py")
+    assert out == b"def ok():\n    return 1\n"
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--no-textconv" in cmd
+    assert cmd.count("--no-optional-locks") == 1
+    assert cmd.index("show") < cmd.index("--no-textconv") < cmd.index("HEAD:src/app.py")
+
+    # NUL byte trong đường dẫn phải bị từ chối trước khi gọi subprocess.run
+    assert sd._normalize_rel_file("src/a\x00b.py") == ""
+    assert sd._git_show_bytes(root, "HEAD", "src/a\x00b.py") is None
+    assert len(captured_cmds) == 1
+
+    store = _build_base(tmp_path)
+    try:
+        res = sd.resolve_historical_cursor(store.conn, file="src/a\x00b.py", line=1, side="left", root=root)
+        assert res.found is False
+        assert res.source_kind == "missing"
+    finally:
+        store.conn.close()
+
+
+def _init_git_repo(repo_dir, files: dict[str, str]):
+    import subprocess
+    from nexgraph_engine.core.subprocesses import safe_git_env
+
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    for rel, text in files.items():
+        p = repo_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    env = safe_git_env()
+    for args in (
+        ["git", "init"],
+        ["git", "config", "user.email", "test@nexgraph.local"],
+        ["git", "config", "user.name", "NexGraph Test"],
+        ["git", "add", "."],
+        ["git", "commit", "-m", "base"],
+    ):
+        subprocess.run(args, cwd=repo_dir, env=env, check=True, capture_output=True)
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo_dir, env=env, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    return sha
+
+
+def _make_git_store(tmp_path, repo_dir, files: dict[str, str]) -> GraphStore:
+    conn = open_graph_db(tmp_path / "graph_git.db")
+    store = GraphStore(conn)
+    store.init_project("g04-git", True, project_id="00000000-0000-0000-0000-000000000037")
+    run_id = store.begin_run(files_total=len(files))
+    for i, rel in enumerate(sorted(files)):
+        lang = "python" if rel.endswith(".py") else "typescript"
+        store.add_file(run_id, FileRec(rel, lang, len(files[rel]), 1, f"{i + 1:064x}"))
+    store.add_nodes([
+        Node(file_node_id(rel), NodeKind.FILE, rel.rsplit("/", 1)[-1], rel, file=rel)
+        for rel in sorted(files)
+    ])
+    store.set_run_state(run_id, "hoan_tat", files_done=len(files), files_total=len(files))
+    store.commit()
+    return store
+
+
+def test_deleted_symbol_checks_base(tmp_path):
+    """G037 G04 Bước 01: Xóa thuần (`addedLines == 0`) vẫn chụp symbol & caller từ base; không báo lỗi nếu caller cũng bị xóa."""
+    from nexgraph_engine.analysis.changes.structural_delta import analyze_contract_delta
+    from nexgraph_engine.analysis.verify.runner import run_verify
+
+    repo = tmp_path / "repo_pure_del"
+    base_files = {
+        "svc.py": (
+            "def keep():\n"
+            "    return 1\n\n"
+            "def pay(x):\n"
+            "    return x * 2\n"
+        ),
+        "caller.py": (
+            "from svc import pay\n\n"
+            "def checkout():\n"
+            "    return pay(10)\n"
+        ),
+    }
+    _init_git_repo(repo, base_files)
+    store = _make_git_store(tmp_path, repo, base_files)
+    try:
+        # Head 1: xóa thuần `pay` (`addedLines == 0`), `checkout` vẫn còn gọi `pay`
+        (repo / "svc.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
+
+        res = run_verify(store, repo, include_hunks=True)
+        assert res["ok"] is False
+        assert res["status"] == "fail"
+        assert res["structural_delta"]["status"] == "fail"
+        assert any(h["added_lines"] == 0 and h["removed_lines"] > 0 for h in res["hunks"])
+
+        data = res["structural_delta"]["data"]
+        assert [s["label"] for s in data["removed_symbols"]] == ["pay"]
+        assert len(data["dangling_callers"]) == 1
+        assert data["dangling_callers"][0]["caller_label"] == "checkout"
+        assert data["dangling_callers"][0]["target_label"] == "pay"
+        assert len(res["caller_snapshots"]) == 1
+        csnap = res["caller_snapshots"][0]
+        assert csnap["snapshot_side"] == "base"
+        assert csnap["caller_still_exists"] is True
+        assert csnap["target_removed"] is True
+        assert csnap["pure_deletion"] is True
+        assert res["signature_diff"][0]["breaking_kind"] == "removed"
+
+        # Head 2: cả caller `checkout` cũng bị xóa -> không gắn lỗi caller còn tồn tại
+        (repo / "caller.py").write_text("def other():\n    return 0\n", encoding="utf-8")
+        info_both_del = analyze_contract_delta(store.conn, repo)
+        assert info_both_del is not None
+        assert info_both_del["delta"]["dangling_callers"] == []
+        assert any(c["caller_still_exists"] is False for c in info_both_del["delta"]["caller_snapshots"])
+    finally:
+        store.conn.close()
+
+
+def test_signature_contract_arity_keyword_async_and_default_param(tmp_path):
+    """G037 G04 Bước 02: pay(x, y) gãy caller pay(x), pay(x, y=0) an toàn, đổi keyword/async gãy."""
+    from nexgraph_engine.analysis.verify.runner import run_verify
+
+    repo = tmp_path / "repo_sig"
+    base_files = {
+        "svc.py": "def pay(x):\n    return x\n",
+        "caller.py": (
+            "from svc import pay\n\n"
+            "def run_pos():\n"
+            "    return pay(10)\n\n"
+            "def run_kw():\n"
+            "    return pay(x=10)\n"
+        ),
+    }
+    _init_git_repo(repo, base_files)
+    store = _make_git_store(tmp_path, repo, base_files)
+    try:
+        # 1. Thêm tham số bắt buộc pay(x, y) -> gãy cả run_pos và run_kw
+        (repo / "svc.py").write_text("def pay(x, y):\n    return x + y\n", encoding="utf-8")
+        res_break = run_verify(store, repo, files=["svc.py"], include_hunks=True)
+        assert res_break["ok"] is False
+        assert res_break["structural_delta"]["status"] == "fail"
+        sig_break = res_break["signature_diff"][0]
+        assert sig_break["breaking_kind"] == "arity_required_added"
+        assert sig_break["contract_status"] == "breaking"
+        assert sig_break["fail_closed"] is False
+        assert len(sig_break["affected_callers"]) == 2
+
+        # 2. Thêm tham số có default pay(x, y=0) -> KHÔNG gãy caller pay(x) / pay(x=10)
+        (repo / "svc.py").write_text("def pay(x, y=0):\n    return x + y\n", encoding="utf-8")
+        res_safe = run_verify(store, repo, files=["svc.py"], include_hunks=True)
+        assert res_safe["structural_delta"]["status"] != "fail"
+        sig_safe = res_safe["signature_diff"][0]
+        assert sig_safe["breaking_kind"] is None
+        assert sig_safe["contract_status"] == "compatible"
+        assert sig_safe["fail_closed"] is False
+        assert sig_safe["affected_callers"] == []
+
+        # 3. Đổi tên tham số pay(amount) -> gãy caller truyền keyword pay(x=10)
+        (repo / "svc.py").write_text("def pay(amount):\n    return amount\n", encoding="utf-8")
+        res_kw = run_verify(store, repo, files=["svc.py"], include_hunks=True)
+        assert res_kw["structural_delta"]["status"] == "fail"
+        assert res_kw["signature_diff"][0]["breaking_kind"] == "keyword_changed"
+
+        # 4. Đổi sang async def pay(x) trong khi caller gọi không await -> gãy async_changed
+        (repo / "svc.py").write_text("async def pay(x):\n    return x\n", encoding="utf-8")
+        res_async = run_verify(store, repo, files=["svc.py"], include_hunks=True)
+        assert res_async["structural_delta"]["status"] == "fail"
+        assert res_async["signature_diff"][0]["breaking_kind"] == "async_changed"
+    finally:
+        store.conn.close()
+
+
+def test_fail_closed_dynamic_exports_and_spread(tmp_path):
+    """G037 G04 (#4063): `__all__.append(...)`, `*args`/`**kwargs`, spread `...args` -> uncertain / fail_closed (không báo xanh)."""
+    from nexgraph_engine.analysis.verify.runner import run_verify
+
+    repo = tmp_path / "repo_dyn"
+    base_files = {
+        "svc.py": "def pay(x):\n    return x\n",
+        "caller.py": "from svc import pay\n\ndef run():\n    return pay(1)\n",
+        "mod.ts": "export function send(a: string) { return a; }\n",
+        "use.ts": "import { send } from './mod';\nexport function go(items: string[]) { return send(items[0]); }\n",
+    }
+    _init_git_repo(repo, base_files)
+    store = _make_git_store(tmp_path, repo, base_files)
+    try:
+        # 1. __all__.append(...) -> uncertain / fail_closed
+        (repo / "svc.py").write_text(
+            "__all__ = []\n__all__.append('pay')\n\ndef pay(x):\n    return x\n",
+            encoding="utf-8",
+        )
+        res_all = run_verify(store, repo, files=["svc.py"], lsp_diagnostics=[], include_hunks=True)
+        assert res_all["status"] != "pass"
+        assert res_all["structural_delta"]["status"] != "pass"
+        assert res_all["structural_delta"]["data"]["fail_closed"] is True
+        assert any(
+            s["breaking_kind"] == "dynamic_export_unknown" and s["fail_closed"] is True
+            and s["contract_status"] == "uncertain"
+            for s in res_all["signature_diff"]
+        )
+
+        # 2. *args / **kwargs -> spread_unknown / fail_closed
+        (repo / "svc.py").write_text("def pay(*args, **kwargs):\n    return args\n", encoding="utf-8")
+        res_var = run_verify(store, repo, files=["svc.py"], lsp_diagnostics=[], include_hunks=True)
+        assert res_var["status"] != "pass"
+        assert res_var["structural_delta"]["data"]["fail_closed"] is True
+        assert any(
+            s["breaking_kind"] == "spread_unknown" and s["fail_closed"] is True
+            and s["contract_status"] == "uncertain"
+            for s in res_var["signature_diff"]
+        )
+
+        # 3. TS spread `...args` -> spread_unknown / fail_closed
+        (repo / "mod.ts").write_text("export function send(...args: string[]) { return args[0]; }\n", encoding="utf-8")
+        res_ts = run_verify(store, repo, files=["mod.ts"], lsp_diagnostics=[], include_hunks=True)
+        assert res_ts["status"] != "pass"
+        assert res_ts["structural_delta"]["data"]["fail_closed"] is True
+        assert res_ts["signature_diff"][0]["breaking_kind"] == "spread_unknown"
+        assert res_ts["signature_diff"][0]["contract_status"] == "uncertain"
+    finally:
+        store.conn.close()
+
+
+def test_analyze_contract_delta_fails_closed_on_git_errors_and_unparseable_signatures(tmp_path, monkeypatch):
+    """Silent-failure guard: Git lỗi/timeout, thiếu HEAD, git show lỗi, và chữ ký unparseable đều fail-closed."""
+    import subprocess
+    from types import SimpleNamespace
+    from nexgraph_engine.analysis.changes import structural_delta as sd
+    from nexgraph_engine.core.subprocesses import safe_git_env
+
+    # 1. Kho Git chưa có commit (thiếu HEAD) -> comparable=False
+    empty_sub = tmp_path / "empty_sub"
+    empty_sub.mkdir()
+    empty_repo = empty_sub / "empty_git"
+    empty_repo.mkdir()
+    subprocess.run(["git", "init"], cwd=empty_repo, env=safe_git_env(), check=True, capture_output=True)
+    store_empty = _make_git_store(empty_sub, empty_repo, {"svc.py": "def pay(x): return x\n"})
+    try:
+        res_no_head = sd.analyze_contract_delta(store_empty.conn, empty_repo)
+        assert res_no_head is not None
+        assert res_no_head["comparable"] is False
+        assert res_no_head["missing_sides_reason"]
+    finally:
+        store_empty.conn.close()
+
+    # 2. git diff lỗi/timeout khi files=None -> comparable=False (không trả comparable=True rỗng)
+    err_sub = tmp_path / "err_sub"
+    err_sub.mkdir()
+    repo = err_sub / "git_err_repo"
+    base_files = {"svc.py": "def pay(x):\n    return x\n"}
+    _init_git_repo(repo, base_files)
+    store = _make_git_store(err_sub, repo, base_files)
+    try:
+        real_run_captured = sd.run_captured
+
+        def fail_diff(argv, *, cwd, timeout, env=None):
+            if "diff" in argv:
+                return SimpleNamespace(returncode=128, stdout=b"", stderr=b"fatal: diff failed")
+            return real_run_captured(argv, cwd=cwd, timeout=timeout, env=env)
+
+        monkeypatch.setattr(sd, "run_captured", fail_diff)
+        res_diff_err = sd.analyze_contract_delta(store.conn, repo)
+        assert res_diff_err is not None
+        assert res_diff_err["comparable"] is False
+        assert "git diff" in (res_diff_err["missing_sides_reason"] or "")
+
+        # 3. git show lỗi/timeout -> comparable=False
+        def fail_show(argv, *, cwd, timeout, env=None):
+            if "show" in argv:
+                raise OSError("git show timeout")
+            return real_run_captured(argv, cwd=cwd, timeout=timeout, env=env)
+
+        monkeypatch.setattr(sd, "run_captured", fail_show)
+        res_show_err = sd.analyze_contract_delta(store.conn, repo, files=["svc.py"])
+        assert res_show_err is not None
+        assert res_show_err["comparable"] is False
+        assert "git show" in (res_show_err["missing_sides_reason"] or "")
+    finally:
+        store.conn.close()
+
+    # 4. Chữ ký không parse được -> fail_closed=True, contract_status="uncertain" (không so khớp sai max_pos_count=0)
+    old_sym = sd.SymbolSnap("svc.py::pay#function", "pay", "pay", "function", "svc.py", 1, 2, "def pay(x)", "fp1")
+    bad_sym = sd.SymbolSnap("svc.py::pay#function", "pay", "pay", "function", "svc.py", 1, 2, "not a signature", "fp2")
+    caller = sd.CallerSnap("c.py::go#function", "go", "c.py", 2, "svc.py::pay#function", "pay", "svc.py")
+    sig_item, affected, is_fc = sd._assess_signature_contract(
+        old_sym, bad_sym, [caller], root=None, file_texts={"c.py": "def go():\n    pay(1)\n"}, source=None,
+    )
+    assert is_fc is True
+    assert sig_item["fail_closed"] is True
+    assert sig_item["contract_status"] == "uncertain"
+    assert sig_item["breaking_kind"] == "unparseable_signature"
+    assert affected == []

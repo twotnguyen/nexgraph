@@ -199,3 +199,51 @@ def test_bundle_export_accepts_optional_overview_and_empty_pins(
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         assert zf.testzip() is None
         ElementTree.fromstring(zf.read("word/document.xml"))
+
+
+def test_shared_pack_filters_revoked_sources_and_private_markers(tmp_path: Path) -> None:
+    from nexgraph_engine.analysis.export.shared_pack import export_shared_pack
+    from nexgraph_engine.analysis.memory import remember
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.core.ids import file_node_id, node_id
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.enums import NodeKind
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import FileRec, Node
+
+    root = tmp_path / "pack_repo"
+    _write(root, ".gitignore", "secret/\n")
+    _write(root, "public.py", "def ok():\n    return 1\n")
+    _write(root, "secret/hidden.py", "def secret_fn():\n    return 2\n")
+
+    conn = open_graph_db(tmp_path / "graph.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("pack_repo", False)
+        run_id = store.begin_run(files_total=2)
+        store.add_file(run_id, FileRec("public.py", "python", 20, 2, "a" * 64))
+        store.add_file(run_id, FileRec("secret/hidden.py", "python", 20, 2, "b" * 64))
+        n_pub = node_id("public.py", "ok", NodeKind.FUNCTION)
+        n_sec = node_id("secret/hidden.py", "secret_fn", NodeKind.FUNCTION)
+        store.add_nodes([
+            Node(file_node_id("public.py"), NodeKind.FILE, "public.py", "public.py", file="public.py"),
+            Node(file_node_id("secret/hidden.py"), NodeKind.FILE, "hidden.py", "secret/hidden.py", file="secret/hidden.py"),
+            Node(n_pub, NodeKind.FUNCTION, "ok", "ok", file="public.py", line_start=1, line_end=2),
+            Node(n_sec, NodeKind.FUNCTION, "secret_fn", "secret_fn", file="secret/hidden.py", line_start=1, line_end=2),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=2, files_total=2)
+        remember(conn, "decision", "Ghi chú công khai hợp lệ", [n_pub], "nguoi_dung", root=root)
+        remember(conn, "decision", "PRIVATE_SECRET_MARKER không được xuất", [n_pub], "nguoi_dung", root=root)
+        remember(conn, "decision", "Ghi chú gắn tệp bị thu hồi", [n_sec], "nguoi_dung", root=root)
+        store.commit()
+
+        policy = SourcePolicy(root)
+        out_dir = tmp_path / "pack_out"
+        stats = export_shared_pack(store, root, out_dir=out_dir, source=policy, redact_secrets=True)
+        assert stats["memory"] == 1
+        mem_text = (out_dir / "memory.jsonl").read_text(encoding="utf-8")
+        assert "Ghi chú công khai hợp lệ" in mem_text
+        assert "PRIVATE_SECRET_MARKER" not in mem_text
+        assert "secret_fn" not in mem_text
+    finally:
+        conn.close()

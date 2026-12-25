@@ -11,16 +11,16 @@
 // for TypeScript plan/preview/apply/remove flows, `resolveInside` symlink safety, Windows shell
 // argument quoting, and NexGraph MCP/skill integration across 21 external agent platforms.
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentId, IntegrationOptions, IntegrationPart, IntegrationPlan, IntegrationScope } from '@nexgraph/contracts/integration-types'
 import { ABSTAIN_RULE, CITATION_RULE, UNTRUSTED_DATA_RULE, skillMarkdown } from '../agent/skill'
 import { PYTHON_ENV_GUARD } from '../../platform/engine/python-env'
 import type { EngineCommand } from '../../platform/engine/launcher'
-import { resolveInside } from '../../platform/project-fs'
+import { FsError, isProtectedRel, isWithin, resolveInside } from '../../platform/project-fs'
 
 export type { AgentId, IntegrationOptions, IntegrationPlan, IntegrationScope }
 
@@ -518,14 +518,64 @@ const USER_PLATFORMS: Record<AgentId, Part[]> = {
   agents: userAgentsMd('.agents', join('.agents', 'skills'))
 }
 
+function isOpenCodeOwnedRel(relPath: string): boolean {
+  const parts = relPath.toLowerCase().split(/[/\\]/).filter(Boolean)
+  return parts[0] === '.opencode' && parts.slice(1).every((seg) => !isProtectedRel(seg))
+}
+
+/**
+ * Riêng thao tác cài/gỡ tích hợp OpenCode của người dùng được phép chạm `.opencode/` (vẫn chặn
+ * symlink, path traversal qua `isWithin` + `lstatSync`, và vẫn chặn mọi tên nhạy cảm khác như `.env`/`.git`).
+ * Mọi đường đọc/ghi khác qua `resolveInside` & `isProtectedRel` vẫn khoá cứng `.opencode`.
+ */
+function resolveIntegrationPartPath(agent: AgentId, root: string, relPath: string): string {
+  if (agent !== 'opencode' || !isOpenCodeOwnedRel(relPath)) {
+    return resolveInside(root, relPath)
+  }
+  if (isAbsolute(relPath) || (process.platform === 'win32' && relPath.includes(':'))) {
+    throw new FsError('outside_project', `Đường dẫn nằm ngoài dự án: ${relPath}`)
+  }
+  const realRoot = realpathSync.native(root)
+  const target = resolve(realRoot, relPath)
+  const segments = relPath.split(/[/\\]/).filter(Boolean)
+  let cur = realRoot
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') {
+      throw new FsError('outside_project', `Đường dẫn nằm ngoài dự án: ${relPath}`)
+    }
+    cur = join(cur, seg)
+    try {
+      if (lstatSync(cur).isSymbolicLink()) {
+        throw new FsError('outside_project', `Đường dẫn nằm ngoài dự án: ${relPath}`)
+      }
+    } catch (error) {
+      if (error instanceof FsError) throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  if (!isWithin(realRoot, target)) {
+    throw new FsError('outside_project', `Đường dẫn nằm ngoài dự án: ${relPath}`)
+  }
+  try {
+    const realTarget = realpathSync.native(target)
+    if (!isOpenCodeOwnedRel(relative(realRoot, realTarget))) {
+      throw new FsError('protected_path', `Tệp hoặc thư mục được bảo vệ: ${relPath}`)
+    }
+  } catch (error) {
+    if (error instanceof FsError) throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  return target
+}
+
 /**
  * Tính tuần tự qua lớp phủ trong bộ nhớ: hai phần cùng một tệp (MCP + hook của Gemini) cho xem trước khớp kết quả cuối.
- * Plan không ghi gì; resolveInside chặn mọi symlink (kể cả treo, kể cả symlink trung gian) thoát khỏi thư mục gốc đích.
+ * Plan không ghi gì; resolveInside (và resolveIntegrationPartPath cho `.opencode/*` của OpenCode) chặn mọi symlink thoát khỏi thư mục gốc đích.
  */
 function plan(agent: AgentId, parts: Part[], ctx: Ctx, mode: 'install' | 'remove'): IntegrationPlan[] {
   const overlay = new Map<string, string | null>()
   return parts.map((p) => {
-    const path = resolveInside(ctx.root, p.rel(ctx.root))
+    const path = resolveIntegrationPartPath(agent, ctx.root, p.rel(ctx.root))
     const text = overlay.has(path) ? (overlay.get(path) ?? null) : existsSync(path) ? readFileSync(path, 'utf8') : null
     const r = p[mode](text, ctx)
     if (r.status !== 'up_to_date' && r.status !== 'invalid') overlay.set(path, r.status === 'delete' ? null : r.after)

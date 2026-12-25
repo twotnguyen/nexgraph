@@ -5,13 +5,17 @@ from pathlib import Path
 from typing import Any
 
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 MODEL_AUDIENCE_HEADER = "X-NexGraph-Audience"
 _OMIT = object()
-_PATH_FIELDS = ("file", "path", "old_path")
-_NODE_REFS = ("source", "target", "caller")
+_PATH_FIELDS = ("file", "path", "old_path", "source_file", "target_file", "caller_file", "callee_file", "via_file")
+_NODE_REFS = (
+    "source", "target", "caller", "target_id", "node_id", "source_id",
+    "caller_id", "callee_id", "via_target_id", "test_id", "via_caller",
+)
 # Khi một nút chính bị ẩn, bỏ cả bản ghi để nhãn, tên hoặc điểm của nó cũng không lộ.
 _REQUIRED_RECORDS = {"node", "entry", "edge", "evidence", "flow", "parent", "community"}
 
@@ -104,24 +108,32 @@ class ModelGraph:
     def _record_blocked(self, value: dict) -> bool:
         for key in _PATH_FIELDS:
             path = value.get(key)
-            if isinstance(path, str) and not self.source.allows(path):
+            if (
+                isinstance(path, str)
+                and not (key in ("callee_file", "via_file") and path == EXTERNAL_FILE)
+                and not self.source.allows(path)
+            ):
                 return True
         for key in _NODE_REFS:
             ref = value.get(key)
             if isinstance(ref, str) and not self._allows_ref(ref):
                 return True
-        for key in ("id", "from", "to"):
-            ref = value.get(key)
-            if isinstance(ref, str) and not self._allows_block(ref):
-                return True
-        raw_nodes = value.get("nodes")
-        if (
-            isinstance(raw_nodes, list)
-            and raw_nodes
-            and all(isinstance(x, str) for x in raw_nodes)
-            and any(not self.allows_node(nid) for nid in raw_nodes)
-        ):
+        ref_id = value.get("id")
+        if isinstance(ref_id, str) and not self._allows_block(ref_id):
             return True
+        for key in ("from", "to"):
+            ref = value.get(key)
+            if isinstance(ref, str) and not self._allows_ref(ref):
+                return True
+        for key in ("nodes", "path_ids", "node_chain", "covered_node_ids"):
+            raw_nodes = value.get(key)
+            if (
+                isinstance(raw_nodes, list)
+                and raw_nodes
+                and all(isinstance(x, str) for x in raw_nodes)
+                and any(not self.allows_node(nid) for nid in raw_nodes)
+            ):
+                return True
         node_id = value.get("id")
         if value.get("kind") == "directory" and isinstance(node_id, str) and not self.allows_node(node_id):
             return True

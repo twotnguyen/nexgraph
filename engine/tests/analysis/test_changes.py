@@ -2,14 +2,16 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from nexgraph_engine.analysis.changes import gitdiff
 from nexgraph_engine.analysis.changes.baseline import baseline_changes
-from nexgraph_engine.analysis.changes.gitdiff import MAX_FILES, git_changes
+from nexgraph_engine.analysis.changes.gitdiff import MAX_FILES, git_changes, git_file_diff
 from nexgraph_engine.analysis.changes.model import read_changes
+from nexgraph_engine.core.paths import UnsafeProjectPathError
 from nexgraph_engine.pipeline.legacy_refresh import refresh_project
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="cần git trong PATH")
@@ -191,3 +193,139 @@ def test_read_changes_prefers_git(repo, index_project):
 
 def test_nested_project_identifies_parent_repo_without_using_its_head(repo):
     assert gitdiff.git_changes_or_reason(repo / "lib") == (None, "parent_repo")
+
+
+def test_unstaged_diff_separates_index_from_worktree(repo):
+    """[K06 Bước 05] Diff unstaged (index vs worktree) tách bạch phần đã stage với phần sửa tiếp trên đĩa."""
+    write(repo, "lib/c.dart", "void c1() {}\nvoid c2() {}\nvoid c3() {}\n")
+    git(repo, "add", "lib/c.dart")
+    git(repo, "commit", "-q", "-m", "add c")
+
+    # 1. lib/a.dart chỉ stage (worktree == index) -> mode='unstaged' KHÔNG báo lib/a.dart
+    write(repo, "lib/a.dart", "void a_staged() {}\nvoid b() {}\nvoid c() {}\n")
+    git(repo, "add", "lib/a.dart")
+
+    # 2. lib/b.dart chỉ sửa trong worktree
+    write(repo, "lib/b.dart", "void d_unstaged() {}\n")
+
+    # 3. lib/c.dart vừa stage dòng 1, vừa sửa tiếp dòng 3 trong worktree
+    write(repo, "lib/c.dart", "void c1_staged() {}\nvoid c2() {}\nvoid c3() {}\n")
+    git(repo, "add", "lib/c.dart")
+    write(repo, "lib/c.dart", "void c1_staged() {}\nvoid c2() {}\nvoid c3_unstaged() {}\n")
+
+    cs_unstaged = git_changes(repo, mode="unstaged")
+    assert cs_unstaged is not None
+    got_unstaged = by_path(cs_unstaged)
+    assert "lib/a.dart" not in got_unstaged
+    assert got_unstaged["lib/b.dart"].ranges == [(1, 1)]
+    assert got_unstaged["lib/c.dart"].ranges == [(3, 3)]
+
+    cs_staged = git_changes(repo, mode="staged")
+    assert cs_staged is not None
+    got_staged = by_path(cs_staged)
+    assert set(got_staged) == {"lib/a.dart", "lib/c.dart"}
+    assert got_staged["lib/c.dart"].ranges == [(1, 1)]
+
+    fdiff = git_file_diff(repo, "lib/c.dart", mode="unstaged")
+    assert fdiff["status"] == "M"
+    assert fdiff["deleted"] is False
+    assert fdiff["is_binary"] is False
+    assert "c1_staged" in fdiff["before_text"]
+    assert "c3_unstaged" in fdiff["after_text"]
+    assert len(fdiff["hunks"]) == 1 and fdiff["hunks"][0]["new_start"] >= 1
+
+
+def test_deleted_text_and_binary_files_edge_cases(repo):
+    """[K06 Bước 05] Tệp bị xóa (văn bản & nhị phân, staged & unstaged) không lỗi và giữ đủ metadata."""
+    bin_bytes = b"\x89PNG\r\n\x1a\n\x00\x01\x02deleted-binary"
+    write(repo, "assets/icon.bin", bin_bytes)
+    git(repo, "add", "assets/icon.bin")
+    git(repo, "commit", "-q", "-m", "add bin")
+
+    # Xóa unstaged cả tệp mã nguồn lẫn tệp nhị phân
+    (repo / "lib/a.dart").unlink()
+    (repo / "assets/icon.bin").unlink()
+
+    cs_unstaged = git_changes(repo, mode="unstaged")
+    assert cs_unstaged is not None
+    assert by_path(cs_unstaged)["lib/a.dart"].status == "D"
+    assert by_path(cs_unstaged)["lib/a.dart"].ranges is None
+
+    text_del = git_file_diff(repo, "lib/a.dart", mode="unstaged")
+    assert text_del["status"] == "D"
+    assert text_del["deleted"] is True
+    assert text_del["is_binary"] is False
+    assert text_del["after_text"] is None
+    assert text_del["after_sha256"] is None
+    assert "void a()" in (text_del["before_text"] or "")
+
+    bin_del = git_file_diff(repo, "assets/icon.bin", mode="unstaged")
+    assert bin_del["status"] == "D"
+    assert bin_del["deleted"] is True
+    assert bin_del["is_binary"] is True
+    assert bin_del["hunks"] == []
+    assert bin_del["before_sha256"] == hashlib.sha256(bin_bytes).hexdigest()
+    assert bin_del["after_sha256"] is None
+
+
+def test_binary_file_with_checkout_filter_never_executes_filter_or_corrupts_diff(repo, tmp_path):
+    """[K06 Bước 05 · wu@fdb32cca] Tắt filter.*.smudge/clean/process & textconv khi đọc Git nhị phân."""
+    v1 = b"\x00\x01\x02binary-payload-v1\xff\xfe"
+    v2 = b"\x00\x01\x02binary-payload-v2\xff\xfd"
+    write(repo, ".gitattributes", "*.bin filter=evil diff=evil\n*.py filter=evil diff=evil\n")
+    write(repo, "assets/secret.bin", v1)
+    write(repo, "lib/bin_mod.py", v1)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "add filtered binaries")
+
+    marker = tmp_path / "filter_executed.marker"
+    evil_cmd = f'"{sys.executable}" -c "from pathlib import Path; Path(r\'{marker}\').write_text(\'pwned\')"'
+    git(repo, "config", "filter.evil.clean", evil_cmd)
+    git(repo, "config", "filter.evil.smudge", evil_cmd)
+    git(repo, "config", "filter.evil.process", evil_cmd)
+    git(repo, "config", "diff.evil.textconv", evil_cmd)
+
+    write(repo, "assets/secret.bin", v2)
+    write(repo, "lib/bin_mod.py", v2)
+    git_dir_before = snapshot(repo / ".git")
+
+    cs_head, reason = gitdiff.git_changes_or_reason(repo, mode="head")
+    assert reason is None and cs_head is not None
+    # Tệp nhị phân đuôi .py phải bị loại đúng mà không chạy filter
+    assert "lib/bin_mod.py" not in by_path(cs_head)
+
+    cs_unstaged, reason_u = gitdiff.git_changes_or_reason(repo, mode="unstaged")
+    assert reason_u is None and cs_unstaged is not None
+    assert "lib/bin_mod.py" not in by_path(cs_unstaged)
+
+    fdiff = git_file_diff(repo, "assets/secret.bin", mode="unstaged")
+    assert fdiff["status"] == "M"
+    assert fdiff["is_binary"] is True
+    assert fdiff["filters_disabled"] is True
+    assert fdiff["hunks"] == []
+    assert fdiff["before_sha256"] == hashlib.sha256(v1).hexdigest()
+    assert fdiff["after_sha256"] == hashlib.sha256(v2).hexdigest()
+    assert not marker.exists(), "Checkout filter hoặc textconv đã bị thực thi!"
+    assert snapshot(repo / ".git") == git_dir_before
+
+
+def test_gitdiff_rejects_unsafe_refs_and_paths(repo):
+    """[K06 Bước 05] Chặn ref injection (`-`/`..`) và path traversal/symlink."""
+    for bad_ref in ("-bad", "--exec=evil", "HEAD..main", "main\x00", "a b"):
+        with pytest.raises(ValueError, match="Git ref không hợp lệ"):
+            gitdiff.git_changes_or_reason(repo, base_ref=bad_ref)
+        with pytest.raises(ValueError, match="Git ref không hợp lệ"):
+            git_file_diff(repo, "lib/a.dart", base_ref=bad_ref)
+
+    for bad_path in ("../outside.py", "/etc/passwd", "lib\\a.dart", "bad\x00.py"):
+        with pytest.raises(UnsafeProjectPathError):
+            git_file_diff(repo, bad_path)
+
+
+def test_build_diff_args_always_disables_textconv_and_ext_diff():
+    """[Defense-in-depth] Mọi lệnh diff trong gitdiff đều phải bật --no-textconv và --no-ext-diff."""
+    for mode in ("head", "unstaged", "staged"):
+        for name_status in (True, False):
+            args = gitdiff._build_diff_args(mode, "HEAD", name_status=name_status, unified=0)  # type: ignore[arg-type]
+            assert "--no-textconv" in args
+            assert "--no-ext-diff" in args

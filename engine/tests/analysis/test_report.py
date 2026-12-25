@@ -317,3 +317,20 @@ def test_report_markdown_never_points_to_vendor_commands(copy_fixture, index_pro
     assert "NexGraph updates the graph automatically after code changes" in english
     assert "mở màn đồ thị để xem các nút cô lập" in vietnamese
     assert "NexGraph tự cập nhật đồ thị sau khi sửa mã" in vietnamese
+
+
+def test_report_json_freshness_respects_source_policy(copy_fixture, index_project):
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    root = copy_fixture("py_mini")
+    (root / "secret.py").write_text("def hidden():\n    return 9\n", encoding="utf-8")
+    store, _, _ = index_project(root)
+    (root / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+    (root / "util.py").write_text("def helper(x):\n    return x + 2\n", encoding="utf-8")
+    (root / "secret.py").write_text("def hidden():\n    return 99\n", encoding="utf-8")
+
+    unfiltered = report_json(store, root)
+    assert set(unfiltered["freshness"]["changed_file_paths"]) == {"secret.py", "util.py"}
+
+    filtered = report_json(store, root, SourcePolicy(root, store.last_exclude()))
+    assert filtered["freshness"]["changed_file_paths"] == ["util.py"]

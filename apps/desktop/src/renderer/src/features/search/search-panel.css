@@ -1,0 +1,149 @@
+.search-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.search-explain-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+.search-hit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-hit-actions > button.link {
+  width: auto;
+  font-size: 12px;
+}
+
+.search-explain-box {
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  font-size: 11px;
+  display: grid;
+  gap: 4px;
+}
+
+.search-explain-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.search-explain-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  font-family: var(--font-mono, monospace);
+}
+
+.cross-check-card {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--color-surface);
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.cross-check-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cross-check-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cross-check-badge {
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  font-size: 11px;
+}
+
+.cross-check-section {
+  display: grid;
+  gap: 4px;
+}
+
+.cross-check-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+}
+
+.cross-check-item {
+  width: 100%;
+  text-align: left;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border);
+  background: transparent;
+  display: grid;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.ast-builder-box {
+  display: grid;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+.ast-builder-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ast-builder-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ast-options-row {
+  display: grid;
+  grid-template-columns: 1fr 72px;
+  gap: 6px;
+}
+
+.ast-captures-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.ast-context-lines {
+  margin: 2px 0 0;
+  padding: 4px 6px;
+  border-left: 2px solid var(--color-border);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--color-muted);
+  white-space: pre-wrap;
+}

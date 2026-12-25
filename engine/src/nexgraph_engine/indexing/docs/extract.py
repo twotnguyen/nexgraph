@@ -4,6 +4,7 @@ Dùng lại bộ đọc Markdown của Graphify; chữ từ docx/xlsx/PDF/bản 
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 import tempfile
 from pathlib import Path
@@ -11,12 +12,195 @@ from pathlib import Path
 from nexgraph_engine.adapters.graphify.extract import extract_markdown
 
 from nexgraph_engine.indexing.dart.extractor import FileExtraction
+from nexgraph_engine.indexing.docs.secrets import sanitize_untrusted_doc_text
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.core.ids import node_id
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
 
 MIN_MENTION = 3  # `id`, `db`… quá chung, nối vào symbol chỉ ra cạnh sai
+
+_PAGE_MARKER_RE = re.compile(r"^(?:<!--\s*page\s+(\d+)\s*-->|\[page\s+(\d+)\]|##?\s+page\s+(\d+)\b)", re.IGNORECASE)
+_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)")
+_TABLE_SEP_RE = re.compile(r"^[ \t]*\|[ \t:|-]+\|[ \t]*$")
+
+
+@dataclass(frozen=True)
+class DocLocation:
+    """Vị trí chuẩn hoá trong tài liệu ngoài (page, image, table, cell, heading, chunk)."""
+
+    location_id: str
+    location_kind: str
+    location_label: str
+    line_start: int
+    line_end: int
+    untrusted_warnings: tuple[str, ...] = ()
+
+
+def _safe_doc_label(raw: str, fallback: str) -> str:
+    cleaned, _ = sanitize_untrusted_doc_text(raw, redact_secrets_flag=False, neutralize_injections=True)
+    text = " ".join(cleaned.split()).strip()[:200]
+    return text or fallback
+
+
+def extract_doc_locations(rel_path: str, text: str, *, language: str | None = None) -> list[DocLocation]:
+    """Chuẩn hoá vị trí trang, hình, bảng, cell và heading từ văn bản tài liệu (không dùng basename làm khoá)."""
+    if not text or not text.strip():
+        return []
+    lines = text.splitlines()
+    locations: list[DocLocation] = []
+    current_page = 1
+    saw_explicit_page = False
+    image_idx = 0
+    table_idx = 0
+    i = 0
+    in_fence = False
+
+    while i < len(lines):
+        line_no = i + 1
+        raw_line = lines[i]
+        stripped = raw_line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            i += 1
+            continue
+        if in_fence:
+            i += 1
+            continue
+
+        if "\f" in raw_line:
+            saw_explicit_page = True
+            current_page += raw_line.count("\f")
+            locations.append(
+                DocLocation(
+                    location_id=f"{rel_path}::page:{current_page}",
+                    location_kind="page",
+                    location_label=f"Page {current_page}",
+                    line_start=line_no,
+                    line_end=line_no,
+                )
+            )
+
+        pm = _PAGE_MARKER_RE.match(stripped)
+        if pm:
+            saw_explicit_page = True
+            current_page = int(next(g for g in pm.groups() if g is not None))
+            locations.append(
+                DocLocation(
+                    location_id=f"{rel_path}::page:{current_page}",
+                    location_kind="page",
+                    location_label=f"Page {current_page}",
+                    line_start=line_no,
+                    line_end=line_no,
+                )
+            )
+
+        if stripped.startswith("#"):
+            m_head = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)$", raw_line)
+            if m_head:
+                raw_title = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", m_head.group(2).strip())
+                clean_title, warns = sanitize_untrusted_doc_text(raw_title, redact_secrets_flag=True)
+                label = " ".join(clean_title.split())[:200] or f"Heading L{line_no}"
+                locations.append(
+                    DocLocation(
+                        location_id=f"{rel_path}::heading:{line_no}",
+                        location_kind="heading",
+                        location_label=label,
+                        line_start=line_no,
+                        line_end=line_no,
+                        untrusted_warnings=tuple(warns),
+                    )
+                )
+
+        for img in _IMAGE_RE.finditer(raw_line):
+            image_idx += 1
+            alt = img.group(1).strip()
+            src = img.group(2).strip()
+            clean_alt, warns = sanitize_untrusted_doc_text(alt or src, redact_secrets_flag=False)
+            locations.append(
+                DocLocation(
+                    location_id=f"{rel_path}::image:{image_idx}@L{line_no}",
+                    location_kind="image",
+                    location_label=f"Image {image_idx}: {' '.join(clean_alt.split())[:120] or src}",
+                    line_start=line_no,
+                    line_end=line_no,
+                    untrusted_warnings=tuple(warns),
+                )
+            )
+
+        if (
+            stripped.startswith("|")
+            and stripped.endswith("|")
+            and i + 1 < len(lines)
+            and _TABLE_SEP_RE.match(lines[i + 1].strip())
+        ):
+            table_idx += 1
+            t_start = line_no
+            headers = [c.strip() for c in stripped.strip("|").split("|")]
+            t_end = line_no + 1
+            row_idx = 0
+            j = i + 2
+            while j < len(lines):
+                row_s = lines[j].strip()
+                if not (row_s.startswith("|") and row_s.endswith("|")):
+                    break
+                row_idx += 1
+                t_end = j + 1
+                cells = [c.strip() for c in row_s.strip("|").split("|")]
+                for c_idx, cell_val in enumerate(cells, start=1):
+                    if not cell_val:
+                        continue
+                    clean_cell, warns = sanitize_untrusted_doc_text(cell_val, redact_secrets_flag=True)
+                    col_name = headers[c_idx - 1] if c_idx - 1 < len(headers) and headers[c_idx - 1] else f"col{c_idx}"
+                    locations.append(
+                        DocLocation(
+                            location_id=f"{rel_path}::cell:{table_idx}:{row_idx}:{c_idx}",
+                            location_kind="cell",
+                            location_label=f"Table {table_idx} [{row_idx},{col_name}]: {' '.join(clean_cell.split())[:80]}",
+                            line_start=t_end,
+                            line_end=t_end,
+                            untrusted_warnings=tuple(warns),
+                        )
+                    )
+                j += 1
+            locations.append(
+                DocLocation(
+                    location_id=f"{rel_path}::table:{table_idx}@L{t_start}",
+                    location_kind="table",
+                    location_label=f"Table {table_idx} ({len(headers)} cols, {row_idx} rows)",
+                    line_start=t_start,
+                    line_end=t_end,
+                )
+            )
+            i = j
+            continue
+
+        i += 1
+
+    if language == "pdf" and not saw_explicit_page:
+        locations.insert(
+            0,
+            DocLocation(
+                location_id=f"{rel_path}::page:1",
+                location_kind="page",
+                location_label="Page 1",
+                line_start=1,
+                line_end=max(1, len(lines)),
+            ),
+        )
+    elif not locations:
+        clean_preview, warns = sanitize_untrusted_doc_text(text[:200], redact_secrets_flag=True)
+        locations.append(
+            DocLocation(
+                location_id=f"{rel_path}::chunk:1",
+                location_kind="chunk",
+                location_label=" ".join(clean_preview.split())[:120] or rel_path,
+                line_start=1,
+                line_end=max(1, len(lines)),
+                untrusted_warnings=tuple(warns),
+            )
+        )
+    return locations
 
 
 def _line(loc: str | None) -> int:
@@ -45,7 +229,7 @@ def extract_document(rel_path: str, text: str, *, file_id: str, fallback_label: 
     if not heads and fallback_label:
         # Bản chép lời media thường không có heading Markdown: vẫn tạo một nút tài liệu phủ toàn bộ
         # để Inspector mở được nội dung chép lời (section_json đọc qua read_code + transcript_dir).
-        label = fallback_label.strip()[:200] or "Bản chép lời"
+        label = _safe_doc_label(fallback_label, "Bản chép lời")
         nid = node_id(rel_path, label, NodeKind.DOCUMENT)
         used.add(nid)
         nodes.append(Node(id=nid, kind=NodeKind.DOCUMENT, label=label, qualified_name=label, file=rel_path,
@@ -55,7 +239,7 @@ def extract_document(rel_path: str, text: str, *, file_id: str, fallback_label: 
     for i, h in enumerate(heads):
         start = _line(h.get("source_location"))
         end = _line(heads[i + 1].get("source_location")) - 1 if i + 1 < len(heads) else total
-        label = h["label"].strip()[:200] or f"Mục dòng {start}"
+        label = _safe_doc_label(h["label"], f"Mục dòng {start}")
         nid = node_id(rel_path, label, NodeKind.DOCUMENT)
         if nid in used:  # hai heading cùng chữ: cùng quy ước `@dòng` với code
             nid = node_id(rel_path, f"{label}@{start}", NodeKind.DOCUMENT)

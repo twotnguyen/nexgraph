@@ -1,36 +1,77 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
-import type { WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import type { AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
+import { dirname, join } from 'node:path'
+import type {
+  AgentContextItem,
+  AgentContextItemM5Extension,
+  AgentEditorState,
+  AgentExecutionSettings,
+  AgentMode,
+  AgentPromptOptions,
+  AgentSessionUsageDetails,
+  AiConsentTarget,
+  AuthEventView,
+  AuthPromptView,
+  CompactionPreviewResult,
+  DeliveryQueueKind,
+  ForkSessionRequest,
+  RuntimeCapabilitiesReport
+} from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
-import { AccountService, type AccountDevHooks, type AccountNexBackend } from './accounts'
-import { EditorStateRegistry } from './editor-state'
-import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profiles'
-import { validatePromptImages } from './images'
-import { NexAccountManager, checkNexAuthUrl, nexAuthNoOpenAllowed, withAppKeys, withCustomProviders } from './nex/accounts'
-import { NexClient } from './nex/client'
+import type { VoiceTranscribeResult } from '@nexgraph/contracts/m5-extensions'
+import type { WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, webContents } from 'electron'
+import { EngineApi } from '../../platform/engine/api'
+import { externalWebUrl } from '../../platform/external-links'
+import { assertTrustedSender, type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
+import { toIpcResult } from '../../platform/ipc-result'
+import { prefsFile, readJson, secretBox } from '../../platform/prefs'
+import { isProtectedRel, resolveInside } from '../../platform/project-fs'
+import { SecretStore, writeJson } from '../../platform/settings'
+import { UserError } from '../../platform/user-error'
+import { git } from '../git/repo'
 import {
-  nexAccountsSidecarConfig, nexGenerateConfig, nexNonChatConfigFiles, nexProjectKey, nexProviderEnv, type NexProvider
+  buildOfflineExportManifest,
+  formatDiagramReviewForNex,
+  formatExportPreviewForNex,
+  OFFLINE_EXPORT_FORMATS
+} from '../export/quality-gate-ipc'
+import { planDiagramFromIpc } from '../graph-pages/ipc'
+import { nexComplete } from '../semantic/semantic-models'
+import { type AccountDevHooks, type AccountNexBackend, AccountService } from './accounts'
+import { sanitizeApprovalFeedback } from './approval'
+import { ARTIFACT_DEFAULT_PAGE_BYTES, readSessionArtifact } from './artifacts'
+import { verifyCitationClick } from './citations'
+import { type CompactionSourceMessage, executeCompaction, formatCompactionForNex, previewCompaction } from './compaction'
+import { previewAgentContext, simulateContextBudget } from './context'
+import { EditorStateRegistry } from './editor-state'
+import { FormBridge, FormCancelledError, FormToolFailure, isFormToolFailure, normalizeRuntimeFormRequest } from './form-bridge'
+import { validatePromptImages } from './images'
+import {
+  buildToolCatalog,
+  deleteQueryTemplateFromPrefs,
+  readQueryTemplatesFromPrefs,
+  saveQueryTemplateToPrefs
+} from './tool-catalog'
+import { checkNexAuthUrl, NexAccountManager, nexAuthNoOpenAllowed, withAppKeys, withCustomProviders } from './nex/accounts'
+import { NexClient } from './nex/client'
+import {type NexProvider,
+  nexAccountsSidecarConfig, nexGenerateConfig, nexNonChatConfigFiles, nexProjectKey, nexProviderEnv
 } from './nex/config'
 import { NexConsentStore, nexAgentAccounts, nexDestination, nexReady } from './nex/destination'
 import { nexGenerateText } from './nex/generate'
 import { createNexSession, nexAvailable } from './nex/runtime'
+import type { NexChildSessionEvent, NexSession } from './nex/session'
 import { NexSidecar, resolveNexBinary } from './nex/sidecar'
 import { notifyAgent } from './notify'
 import { detectProjectCommands } from './process-tools'
+import { formatRuntimeCapabilitiesForNex, RuntimeCapabilitiesRegistry } from './runtime-capabilities'
 import { AgentError, AgentService } from './session'
-import { nexComplete } from '../semantic/semantic-models'
-import { SecretStore, writeJson } from '../../platform/settings'
-import { EngineApi } from '../../platform/engine/api'
-import { externalWebUrl } from '../../platform/external-links'
-import { resolveInside } from '../../platform/project-fs'
-import { git } from '../git/repo'
-import { toIpcResult } from '../../platform/ipc-result'
-import { assertTrustedSender, type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
-import { prefsFile, readJson, secretBox } from '../../platform/prefs'
-import { UserError } from '../../platform/user-error'
+import { formatSessionUsageForNex, reduceTurnUsageEvents, type UsageEventInput } from './session-transcript'
+import { formatTasksStatusText, SUBAGENT_FEATURE_ENABLED, SubagentTreeError, SubagentTreeManager } from './subagent-tree'
+import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profiles'
+import { createWorkspaceTrustStore, type EffectiveToolPolicyReport, formatToolPolicyMentionText, resolveEffectiveToolPolicy } from './trust'
+import { VoiceDictationService } from './voice-dictation'
 import { WindowOwners } from './window-owners'
 
 let agents: AgentService | null = null
@@ -275,6 +316,72 @@ const nexReadyFor = (a: AccountService | null): boolean => nexReady(a)
 const nexId = (value: unknown, max = 512): string => {
   if (typeof value !== 'string' || !value || value.length > max) throw new AgentError('bad_param', 'Tham số không hợp lệ')
   return value
+}
+const assertSafeId = (value: unknown, label: string, max = 128): string => {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value.length > max ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.includes('..') ||
+    value.includes('\0')
+  ) {
+    throw new AgentError('bad_param', `${label} không hợp lệ`)
+  }
+  return value.trim()
+}
+
+type SanitizedHunkRollbackOpts = {
+  sessionId?: string
+  hunkIds?: string[]
+  requiredGroups?: Array<{ group_id: string; hunk_ids: string[]; reason: string }>
+}
+
+const sanitizeHunkId = (value: unknown, label = 'Mã hunk'): string => {
+  if (typeof value !== 'string' || !value.trim() || value.length > 512 || value.includes('\0') || value.includes('..')) {
+    throw new AgentError('bad_param', `${label} không hợp lệ`)
+  }
+  return value.trim()
+}
+
+const sanitizeHunkRollbackOpts = (raw: unknown): SanitizedHunkRollbackOpts | undefined => {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new AgentError('bad_param', 'Tuỳ chọn hoàn tác hunk không hợp lệ')
+  }
+  const rec = raw as Record<string, unknown>
+  const out: SanitizedHunkRollbackOpts = {}
+  if (rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== '') {
+    out.sessionId = assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+  }
+  if (rec.hunkIds !== undefined && rec.hunkIds !== null) {
+    if (!Array.isArray(rec.hunkIds) || rec.hunkIds.length > 500) {
+      throw new AgentError('bad_param', 'Danh sách hunkIds không hợp lệ')
+    }
+    out.hunkIds = rec.hunkIds.map((id) => sanitizeHunkId(id))
+  }
+  if (rec.requiredGroups !== undefined && rec.requiredGroups !== null) {
+    if (!Array.isArray(rec.requiredGroups) || rec.requiredGroups.length > 100) {
+      throw new AgentError('bad_param', 'Danh sách requiredGroups không hợp lệ')
+    }
+    out.requiredGroups = rec.requiredGroups.map((g) => {
+      if (!g || typeof g !== 'object' || Array.isArray(g)) {
+        throw new AgentError('bad_param', 'Phần tử requiredGroups không hợp lệ')
+      }
+      const gr = g as Record<string, unknown>
+      const group_id = assertSafeId(gr.group_id, 'Mã nhóm hunk', 128)
+      if (!Array.isArray(gr.hunk_ids) || gr.hunk_ids.length > 500) {
+        throw new AgentError('bad_param', 'Danh sách hunk_ids trong nhóm không hợp lệ')
+      }
+      const hunk_ids = gr.hunk_ids.map((id) => sanitizeHunkId(id))
+      if (typeof gr.reason !== 'string' || !gr.reason.trim() || gr.reason.includes('\0') || gr.reason.length > 1000) {
+        throw new AgentError('bad_param', 'Lý do nhóm phụ thuộc không hợp lệ')
+      }
+      return { group_id, hunk_ids, reason: gr.reason.trim() }
+    })
+  }
+  return out
 }
 const customProviderArg = (value: unknown): Parameters<AccountService['saveCustomProvider']>[0] => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AgentError('bad_param', 'Tham số không hợp lệ')
@@ -683,7 +790,316 @@ export function registerAgentIpc(ctx: IpcContext): void {
   // EngineApi đọc baseUrl/token mỗi lần gọi nên theo kịp engine khởi động lại.
   const liveApi = new EngineApi({ get baseUrl() { return handle().baseUrl }, get token() { return handle().token } })
   const editorStates = (editors = new EditorStateRegistry(rootOf))
+  const trustStore = createWorkspaceTrustStore({ persistedFile: join(dirname(prefsFile()), 'workspace-trust.json') })
+  const runtimeCapabilitiesRegistry = new RuntimeCapabilitiesRegistry()
+  const formOwnerFor = (projectId: string, ownerWebContentsId?: number): WebContents | null => {
+    if (typeof ownerWebContentsId === 'number') {
+      const target = webContents.fromId(ownerWebContentsId)
+      if (target && !target.isDestroyed()) return target
+    }
+    return agentOwners.ownerOf(projectId) ?? getWindow()?.webContents ?? null
+  }
+  const formBridge = new FormBridge({
+    onRequested: (event) => {
+      sendOwned(formOwnerFor(event.projectId, event.ownerWebContentsId), 'agent:form-event', {
+        projectId: event.projectId,
+        request: event.request
+      })
+    },
+    onResolved: (event) => {
+      sendOwned(formOwnerFor(event.projectId, event.ownerWebContentsId), 'agent:form-event', {
+        projectId: event.projectId,
+        request: null
+      })
+    }
+  })
+  const activeNexSessionsByChild = new Map<string, NexSession>()
+  const childSeqByTask = new Map<string, number>()
+  const subagentTree = new SubagentTreeManager({
+    subagentFeatureEnabled: SUBAGENT_FEATURE_ENABLED,
+    isSourceAllowed: (src) => !isProtectedRel(src),
+    onInterrupt: (ev) => {
+      const nexSess = activeNexSessionsByChild.get(ev.taskId)
+      if (nexSess) {
+        void nexSess.interruptChildSessions(ev.taskId).catch(() => {})
+      }
+    }
+  })
+  const voiceService = new VoiceDictationService({
+    getEngineHandle: ctx.getHandle,
+    fetchImpl: (...args) => globalThis.fetch(...args)
+  })
+  ctx.onProjectRemove((pid) => {
+    runtimeCapabilitiesRegistry.clearProject(pid)
+    formBridge.cancelForProject(pid, 'project_closed')
+    voiceService.cleanupProjectVoice(pid)
+  })
+  ctx.onProjectLeave((pid, owner) => {
+    formBridge.cancelForProject(pid, 'project_closed')
+    voiceService.cleanupProjectVoice(pid)
+    if (owner) {
+      const wid = ownerIdOf(owner)
+      voiceService.cleanupWindowVoice(wid)
+      subagentTree.releaseWindow(wid)
+    }
+  })
+  const inspectProjectRuntimeCapabilities = async (pid: string, root: string): Promise<RuntimeCapabilitiesReport> => {
+    const mode = agent.getMode(pid)
+    const trust = trustStore.getTrust(root)
+    const settings = await derivedSettings({ passive: true }).catch(() => null)
+    const disabledTools = getDisabledTools(pid)
+    const allowedMcpTools = allToolNames().filter((name) => !disabledTools.includes(name))
+    const usageDetails = accountsInstance ? await collectProjectUsageDetails(pid).catch(() => null) : null
+    const observedUsage =
+      usageDetails &&
+      (usageDetails.turns.length > 0 || usageDetails.total.inputTokens > 0 || usageDetails.total.outputTokens > 0)
+        ? usageDetails
+        : null
+    return runtimeCapabilitiesRegistry.inspect(pid, {
+      mode,
+      readOnly: mode !== 'edit' || !trust.trusted,
+      allowNetwork: false,
+      allowedMcpTools,
+      observedUsage,
+      provider: settings
+        ? {
+            id: settings.provider ?? null,
+            model: settings.model ?? null,
+            supportsTools: null
+          }
+        : undefined
+    })
+  }
+  const collectProjectUsageDetails = async (pid: string, requestedSessionId?: string): Promise<AgentSessionUsageDetails> => {
+    const snap = await agent.snapshot(pid)
+    const sessionId = requestedSessionId ?? snap.session?.id ?? `session-${pid}`
+    const events: UsageEventInput[] = []
+    if (!requestedSessionId || snap.session?.id === requestedSessionId) {
+      let turnIndex = 0
+      for (const msg of snap.messages) {
+        if (msg.role === 'assistant') {
+          turnIndex += 1
+          const msgUsage = (msg as { usage?: AgentSessionUsageDetails['total'] }).usage
+          if (msgUsage) {
+            events.push({
+              turnId: msg.id || `turn-${turnIndex}`,
+              eventId: `${sessionId}:${msg.id || turnIndex}`,
+              inputTokens: msgUsage.inputTokens,
+              outputTokens: msgUsage.outputTokens,
+              cacheReadTokens: msgUsage.cacheReadTokens,
+              cacheWriteTokens: msgUsage.cacheWriteTokens,
+              costUsd: msgUsage.costUsd,
+              timestamp: msg.timestamp
+            })
+          }
+        }
+      }
+      if (events.length === 0 && (snap.usage.inputTokens > 0 || snap.usage.outputTokens > 0)) {
+        events.push({
+          turnId: 'session-total',
+          eventId: `${sessionId}:total`,
+          inputTokens: snap.usage.inputTokens,
+          outputTokens: snap.usage.outputTokens,
+          cacheReadTokens: snap.usage.cacheReadTokens,
+          cacheWriteTokens: snap.usage.cacheWriteTokens,
+          costUsd: snap.usage.costUsd
+        })
+      }
+    }
+    return reduceTurnUsageEvents(sessionId, events)
+  }
+  const runProjectCompaction = async (
+    pid: string,
+    rawOpts: unknown,
+    execute: boolean
+  ): Promise<CompactionPreviewResult & { compacted?: boolean }> => {
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new AgentError('bad_param', 'Tuỳ chọn nén ngữ cảnh không hợp lệ')
+    }
+    const rec = (rawOpts ?? {}) as Record<string, unknown>
+    const requestedSessionId =
+      rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== ''
+        ? assertSafeId(rec.sessionId, 'Mã phiên', 128)
+        : undefined
+    let reserveTokens: number | undefined
+    if (rec.reserveTokens !== undefined && rec.reserveTokens !== null) {
+      if (typeof rec.reserveTokens !== 'number' || !Number.isSafeInteger(rec.reserveTokens) || rec.reserveTokens < 512 || rec.reserveTokens > 200_000) {
+        throw new AgentError('bad_param', 'reserveTokens không hợp lệ')
+      }
+      reserveTokens = rec.reserveTokens
+    }
+    let backgroundTokens: number | undefined
+    if (rec.backgroundTokens !== undefined && rec.backgroundTokens !== null) {
+      if (typeof rec.backgroundTokens !== 'number' || !Number.isSafeInteger(rec.backgroundTokens) || rec.backgroundTokens < 1024 || rec.backgroundTokens > 1_000_000) {
+        throw new AgentError('bad_param', 'backgroundTokens không hợp lệ')
+      }
+      backgroundTokens = rec.backgroundTokens
+    }
+    const snap = await agent.snapshot(pid)
+    const sessionId = requestedSessionId ?? snap.session?.id ?? `session-${pid}`
+    const messages: CompactionSourceMessage[] =
+      !requestedSessionId || snap.session?.id === requestedSessionId ? snap.messages : []
+    let sourcePolicyUnavailable = false
+    let excludePatterns: string[] = []
+    if (typeof liveApi.aiSourceExcludes === 'function') {
+      try {
+        excludePatterns = await liveApi.aiSourceExcludes(pid)
+      } catch {
+        sourcePolicyUnavailable = true
+      }
+    }
+    const thresholds =
+      reserveTokens !== undefined || backgroundTokens !== undefined
+        ? {
+            ...(reserveTokens !== undefined ? { reserveTokens } : {}),
+            ...(backgroundTokens !== undefined ? { backgroundTokens } : {})
+          }
+        : undefined
+    const input = {
+      sessionId,
+      messages,
+      contextWindow: snap.context?.window ?? undefined,
+      modelId: snap.session?.model ?? undefined,
+      thresholds,
+      excludePatterns,
+      sourcePolicyUnavailable
+    }
+    if (!execute) {
+      const res = await previewCompaction(input)
+      return res.preview
+    }
+    const executed = await executeCompaction({ ...input, confirmed: true })
+    return {
+      ...executed.preview,
+      compacted: executed.committed
+    }
+  }
+  const buildToolPolicyReport = async (pid: string, root: string): Promise<EffectiveToolPolicyReport> => {
+    const mode = agent.getMode(pid)
+    const execution = agent.getExecution(pid)
+    const disabledTools = getDisabledTools(pid)
+    const trustStatus = trustStore.getTrust(root)
+    const settings = await derivedSettings({ passive: true }).catch(() => null)
+    let hasConsent = false
+    if (settings?.model && settings.baseUrl) {
+      const consentTarget: AiConsentTarget = {
+        runtime: 'nex',
+        provider: settings.provider ?? 'opencode',
+        baseUrl: settings.baseUrl,
+        ...(settings.accountId ? { accountId: settings.accountId } : {}),
+        ...(settings.freeTier ? { freeTier: true } : {})
+      }
+      hasConsent = settings.nexDestination
+        ? await nexConsent.hasConsent(pid, consentTarget).catch(() => false)
+        : await (await acc()).hasConsent(pid, consentTarget).catch(() => false)
+    }
+    return resolveEffectiveToolPolicy({
+      root,
+      mode,
+      execution,
+      disabledTools,
+      trustStatus,
+      integration: settings?.provider
+        ? {
+            provider: settings.provider,
+            model: settings.model,
+            method: settings.freeTier ? 'free' : settings.hasKey ? 'api_key' : 'none',
+            hasConsent
+          }
+        : null
+    })
+  }
   // Runtime duy nhất là Nex (OpenCode 2.4.1 — ADR 0029).
+  const resolveDiagramReviewText = async (
+    pid: string,
+    item: Extract<AgentContextItem, { kind: 'diagram_review' }>
+  ): Promise<string> => {
+    if (typeof liveApi.reviewDiagramExport === 'function') {
+      const review = await liveApi.reviewDiagramExport(pid, {
+        ...(item.scope ? { scope: item.scope } : {}),
+        ...(item.density ? { density: item.density } : {}),
+        ...(item.direction ? { direction: item.direction } : {}),
+        ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+        ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+      })
+      return formatDiagramReviewForNex(review)
+    }
+    const manifest = buildOfflineExportManifest({
+      ...(item.scope ? { scope: item.scope } : {}),
+      ...(item.density
+        ? { density: item.density === 'normal' ? 'balanced' : item.density === 'spacious' ? 'detailed' : item.density }
+        : {}),
+      ...(item.direction ? { direction: item.direction === 'TD' ? 'TB' : item.direction } : {}),
+      ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+      ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+    })
+    return formatDiagramReviewForNex(manifest.quality_gate)
+  }
+
+  const resolveExportPreviewText = async (
+    pid: string,
+    item: Extract<AgentContextItem, { kind: 'export_preview' }>
+  ): Promise<string> => {
+    const formats = item.formats && item.formats.length > 0 ? item.formats : [...OFFLINE_EXPORT_FORMATS]
+    if (typeof liveApi.previewOfflineExport === 'function') {
+      const preview = await liveApi.previewOfflineExport(pid, {
+        formats,
+        ...(item.scope ? { scope: item.scope } : {}),
+        ...(item.density ? { density: item.density } : {}),
+        ...(item.direction ? { direction: item.direction } : {}),
+        ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+        ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+      })
+      return formatExportPreviewForNex(preview.manifest, formats)
+    }
+    const manifest = buildOfflineExportManifest({
+      ...(item.scope ? { scope: item.scope } : {}),
+      ...(item.density
+        ? { density: item.density === 'normal' ? 'balanced' : item.density === 'spacious' ? 'detailed' : item.density }
+        : {}),
+      ...(item.direction ? { direction: item.direction === 'TD' ? 'TB' : item.direction } : {}),
+      ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+      ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+    })
+    return formatExportPreviewForNex(manifest, formats)
+  }
+
+  const resolveSessionFormText = async (
+    pid: string,
+    item: Extract<AgentContextItemM5Extension, { kind: 'session_form' }>
+  ): Promise<string> => {
+    const snap = await agent.snapshot(pid)
+    const activeSessionId = snap.session?.id ?? `session-${pid}`
+    if (item.sessionId && snap.session?.id && item.sessionId !== snap.session.id) {
+      throw new AgentError('forbidden_owner', 'Phiếu hỏi không thuộc phiên đang mở của cửa sổ này')
+    }
+    const sessionId = item.sessionId ?? activeSessionId
+    if (!item.requestId) {
+      return '## @session.form (chỉ đọc · approval_granting: false)\n- Phiếu hỏi cấu trúc hoạt động ở cả 3 chế độ Hỏi/Kế hoạch/Sửa và không cấp quyền duyệt ghi.'
+    }
+    const payload = formBridge.buildMentionPayload(pid, sessionId, item.requestId)
+    return JSON.stringify(payload)
+  }
+
+  const resolveTasksStatusText = async (
+    pid: string,
+    item: Extract<AgentContextItemM5Extension, { kind: 'tasks_status' }>
+  ): Promise<string> => {
+    const snap = await agent.snapshot(pid)
+    const sessionId = item.sessionId ?? snap.session?.id ?? `session-${pid}`
+    return formatTasksStatusText(subagentTree.getTree(sessionId, undefined, { recheckSources: true }))
+  }
+
+  const resolveComposerDraftText = (
+    item: Extract<AgentContextItemM5Extension, { kind: 'composer_draft' }>
+  ): string => {
+    const text = typeof item.transcript === 'string' ? item.transcript.trim() : ''
+    return [
+      '## @composer.draft (chỉ đọc · cục bộ · auto_sent: false)',
+      text ? `- Bản nháp giọng nói: ${text}` : '- Chưa có bản nháp giọng nói.'
+    ].join('\n')
+  }
+
   const agent = (agents = new AgentService({
     api: liveApi, dataDir,
     accounts: async () => {
@@ -692,25 +1108,178 @@ export function registerAgentIpc(ctx: IpcContext): void {
       return nexAgentAccounts(a, nexConsent)
     },
     rootOf,
+    getToolPolicyText: async (pid) => formatToolPolicyMentionText(await buildToolPolicyReport(pid, await rootOf(pid))),
+    getDiagramReviewText: (pid, item) => resolveDiagramReviewText(pid, item),
+    getExportPreviewText: (pid, item) => resolveExportPreviewText(pid, item),
+    getSessionFormText: (pid, item) => resolveSessionFormText(pid, item),
+    getTasksStatusText: (pid, item) => resolveTasksStatusText(pid, item),
+    getComposerDraftText: (_pid, item) => resolveComposerDraftText(item),
     editorState: (projectId) => editorStates.get(projectId),
     emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event }),
-    createSession: (spec) => createNexSession(spec, {
-      dataDir, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
-      engineCommand: getCommand,
-      nexDataDir: join(app.getPath('userData'), 'nex'),
-      getProvider: async () => {
-        const a = await acc()
-        await a.ensureSelectionReady?.()
-        return a.nexProviderFor(a.nexSelectedModel()) ?? a.nexProvider()
-      },
-      getAccountModel: async () => {
-        const a = await acc()
-        const selected = await a.ensureSelectionReady?.() ?? a.nexSelectedModel()
-        // Nhà cung cấp OpenAI-compatible tuỳ chỉnh đi qua provider env riêng (`nexConfig`), built-in/OAuth/free đi qua `nexAccountConfig`.
-        return selected && !a.nexProviderFor(selected) ? selected : null
-      },
-      getBuiltinEnv: async () => (await acc()).builtinProviderEnv?.() ?? {}
-    })
+    createSession: async (spec) => {
+      const pid = spec.projectId ?? ''
+      const getOwnerId = (): number | null => {
+        const owner = (pid ? agentOwners.ownerOf(pid) : null) ?? getWindow()?.webContents ?? null
+        return owner ? ownerIdOf(owner) : null
+      }
+      // Neo cố định appSessionId cho đúng phiên vừa tạo (không trượt sang phiên khác nếu người dùng đổi phiên giữa chừng).
+      const initialSnap = pid ? await agent.snapshot(pid).catch(() => null) : null
+      const boundSessionId = initialSnap?.session?.id ?? spec.ocId ?? `session-${pid || 'local'}`
+      let createdSession: NexSession | null = null
+      const handleChildEvent = (ev: NexChildSessionEvent): void => {
+        const ownerId = getOwnerId()
+        if (ownerId === null) return
+        const sessionKey = boundSessionId
+        const rootTaskId = `root:${sessionKey}`
+        if (ev.kind === 'created') {
+          if (createdSession) activeNexSessionsByChild.set(ev.childSessionId, createdSession)
+          try {
+            subagentTree.createRootTask({
+              taskId: rootTaskId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              title: 'Phiên Nex hiện tại',
+              mode: spec.getMode?.() ?? 'ask'
+            })
+          } catch (err) {
+            if (!(err instanceof SubagentTreeError && err.code === 'invalid_state')) {
+              console.warn('[nex:subagent] createRootTask bị từ chối:', err instanceof Error ? err.message : String(err))
+            }
+          }
+          try {
+            subagentTree.spawnChild({
+              taskId: ev.childSessionId,
+              parentTaskId: rootTaskId,
+              ownerWebContentsId: ownerId,
+              title: ev.title || 'Trợ lý phụ chỉ đọc (nexgraph_reader)',
+              parentMode: spec.getMode?.() ?? 'ask',
+              childProfile: {
+                profileId: 'nexgraph_reader',
+                permissions: ['read', 'graph', 'nexgraph_read_file', 'nexgraph_grep', 'nexgraph_glob', 'nexgraph_search', 'nexgraph_get_node', 'nexgraph_get_neighbors', 'nexgraph_get_impact', 'nexgraph_trace_flow']
+              },
+              parentAllowedTools: ['read', 'graph', 'nexgraph_read_file', 'nexgraph_grep', 'nexgraph_glob', 'nexgraph_search', 'nexgraph_get_node', 'nexgraph_get_neighbors', 'nexgraph_get_impact', 'nexgraph_trace_flow'],
+              workspaceTrusted: false,
+              hasApprovalGate: false
+            })
+          } catch (err) {
+            console.warn('[nex:subagent] spawnChild vượt giới hạn/chính sách, ngắt phiên con ngay:', err instanceof Error ? err.message : String(err))
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+            void createdSession?.interruptChildSessions(ev.childSessionId)
+          }
+          return
+        }
+        const nextSeq = (childSeqByTask.get(ev.childSessionId) ?? 0) + 1
+        childSeqByTask.set(ev.childSessionId, nextSeq)
+        try {
+          if (ev.kind === 'source_read' && ev.sourcePath) {
+            subagentTree.applyRuntimeEvent({
+              taskId: ev.childSessionId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              seq: nextSeq,
+              kind: 'source_read',
+              sourcePath: ev.sourcePath
+            })
+          } else if (ev.kind === 'completed') {
+            subagentTree.applyRuntimeEvent({
+              taskId: ev.childSessionId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              seq: nextSeq,
+              kind: 'completed',
+              costUsd: ev.costUsd ?? null
+            })
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          } else if (ev.kind === 'failed') {
+            subagentTree.applyRuntimeEvent({
+              taskId: ev.childSessionId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              seq: nextSeq,
+              kind: 'failed',
+              error: ev.error || 'Trợ lý phụ gặp lỗi'
+            })
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          } else if (ev.kind === 'interrupted') {
+            subagentTree.stopTree(ev.childSessionId, ownerId, 'interrupted_by_runtime')
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          }
+        } catch (err) {
+          if (ev.kind === 'completed' || ev.kind === 'failed' || ev.kind === 'interrupted') {
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          }
+          console.warn('[nex:subagent] không áp được sự kiện phiên con:', err instanceof Error ? err.message : String(err))
+        }
+      }
+
+      const session = await createNexSession(spec, {
+        dataDir, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
+        engineCommand: getCommand,
+        nexDataDir: join(app.getPath('userData'), 'nex'),
+        getProvider: async () => {
+          const a = await acc()
+          await a.ensureSelectionReady?.()
+          return a.nexProviderFor(a.nexSelectedModel()) ?? a.nexProvider()
+        },
+        getAccountModel: async () => {
+          const a = await acc()
+          const selected = await a.ensureSelectionReady?.() ?? a.nexSelectedModel()
+          // Nhà cung cấp OpenAI-compatible tuỳ chỉnh đi qua provider env riêng (`nexConfig`), built-in/OAuth/free đi qua `nexAccountConfig`.
+          return selected && !a.nexProviderFor(selected) ? selected : null
+        },
+        getBuiltinEnv: async () => (await acc()).builtinProviderEnv?.() ?? {},
+        onFormRequested: (rawForm, actions) => {
+          const ownerId = getOwnerId()
+          if (ownerId === null) {
+            void actions.cancel('Không có cửa sổ sở hữu hợp lệ cho phiếu hỏi.').catch((err) => {
+              console.warn('[nex:form] huỷ phiếu hỏi khi thiếu cửa sổ sở hữu thất bại:', err instanceof Error ? err.message : String(err))
+            })
+            return
+          }
+          try {
+            const normalized = normalizeRuntimeFormRequest(rawForm, {
+              projectId: pid || 'default',
+              sessionId: boundSessionId,
+              turnId: rawForm.id,
+              mode: spec.getMode?.() ?? 'ask',
+              ownerWebContentsId: ownerId
+            })
+            const { promise } = formBridge.openRequest(normalized)
+            void promise.then(
+              (ans) => actions.reply(ans.answers).catch((err) => {
+                const detail = err instanceof Error ? err.message : String(err)
+                console.warn('[nex:form] gửi trả lời phiếu hỏi thất bại:', detail)
+                if (pid) {
+                  sendOwned(agentOwners.ownerOf(pid), 'agent:form-event', {
+                    kind: 'error',
+                    projectId: pid,
+                    sessionId: boundSessionId,
+                    requestId: normalized.requestId,
+                    error: `Không gửi được phản hồi phiếu hỏi tới runtime Nex: ${detail}`
+                  })
+                }
+              }),
+              (err) => actions.cancel(isFormToolFailure(err) ? err.reason : undefined).catch((cancelErr) => {
+                console.warn('[nex:form] huỷ phiếu hỏi thất bại:', cancelErr instanceof Error ? cancelErr.message : String(cancelErr))
+              })
+            )
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : 'Schema phiếu hỏi không hợp lệ'
+            void actions.cancel(reason).catch((cancelErr) => {
+              console.warn('[nex:form] huỷ phiếu hỏi lỗi schema thất bại:', cancelErr instanceof Error ? cancelErr.message : String(cancelErr))
+            })
+          }
+        },
+        onChildSessionEvent: handleChildEvent
+      })
+      createdSession = session as NexSession
+      return session
+    }
   }))
 
   agentPrompt('agent:prompt', async (pid, text, target, options, accepted) => {
@@ -745,18 +1314,254 @@ export function registerAgentIpc(ctx: IpcContext): void {
   })
   agentOn('agent:get-disabled-tools', async (pid: string) => getDisabledTools(pid))
   on('agent:tool-names', async () => allToolNames())
-  agentOn('agent:approve', async (pid: string, id: string, allow: boolean) => {
+  agentOn('agent:approve', async (pid: string, id: string, allow: boolean, feedback?: unknown) => {
     if (allow === true) await editorStates.wait(pid)
-    return agent.approve(pid, id, allow === true)
+    const safeFeedback = typeof feedback === 'string' ? sanitizeApprovalFeedback(feedback) : undefined
+    return agent.approve(pid, id, allow === true, safeFeedback || undefined)
+  }, 'owner')
+  agentOn('agent:reopen-approval', async (pid: string, rejectedRequestId: unknown) => {
+    await rootOf(pid)
+    if (typeof rejectedRequestId !== 'string' || !rejectedRequestId.trim() || rejectedRequestId.length > 128) {
+      throw new AgentError('bad_param', 'Mã đề xuất cần mở lại không hợp lệ')
+    }
+    return agent.reopenApproval(pid, rejectedRequestId.trim())
+  }, 'owner')
+  agentOn('agent:tool-policy', async (pid: string) => buildToolPolicyReport(pid, await rootOf(pid)))
+  agentOn('agent:tool-catalog', async (pid: string, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new AgentError('bad_param', 'Tuỳ chọn danh mục công cụ không hợp lệ')
+    }
+    const rec = (rawOpts ?? {}) as Record<string, unknown>
+    const snap = await agent.snapshot(safePid)
+    let mode = snap.mode
+    if (rec.mode !== undefined && rec.mode !== null) {
+      if (rec.mode !== 'ask' && rec.mode !== 'plan' && rec.mode !== 'edit') {
+        throw new AgentError('bad_param', 'Chế độ danh mục công cụ không hợp lệ')
+      }
+      mode = rec.mode
+    }
+    let runtimeTools: string[] | undefined
+    if (rec.runtimeTools !== undefined && rec.runtimeTools !== null) {
+      if (!Array.isArray(rec.runtimeTools) || rec.runtimeTools.length > 256 || !rec.runtimeTools.every((x) => typeof x === 'string')) {
+        throw new AgentError('bad_param', 'Danh sách runtimeTools không hợp lệ')
+      }
+      runtimeTools = rec.runtimeTools as string[]
+    }
+    return buildToolCatalog({
+      mode,
+      execution: snap.execution,
+      projectId: safePid,
+      disabledTools: getDisabledTools(safePid),
+      trusted: trustStore.getTrust(root).trusted,
+      subagentControl: {
+        enabled: SUBAGENT_FEATURE_ENABLED,
+        isolationVerified: SUBAGENT_FEATURE_ENABLED
+      },
+      runtimeTools,
+      batchQueryEnabled: true
+    })
+  })
+  agentOn('agent:query-studio-list', async (pid: string) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return readQueryTemplatesFromPrefs(prefsFile(), safePid)
+  })
+  agentOn('agent:query-studio-save', async (pid: string, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu mẫu Query Studio không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    try {
+      return saveQueryTemplateToPrefs(prefsFile(), {
+        ...(typeof rec.id === 'string' && rec.id.trim() ? { id: rec.id.trim() } : {}),
+        name: typeof rec.name === 'string' ? rec.name : '',
+        ...(typeof rec.description === 'string' ? { description: rec.description } : {}),
+        projectId: safePid,
+        steps: Array.isArray(rec.steps) ? rec.steps : []
+      })
+    } catch (err) {
+      throw new AgentError('bad_param', err instanceof Error ? err.message : 'Mẫu truy vấn Query Studio không hợp lệ')
+    }
+  })
+  agentOn('agent:query-studio-delete', async (pid: string, templateId: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeId = assertSafeId(templateId, 'Mã mẫu truy vấn', 128)
+    return { deleted: deleteQueryTemplateFromPrefs(prefsFile(), safeId) }
+  })
+  agentOn('agent:get-workspace-trust', async (pid: string) => trustStore.getTrust(await rootOf(pid)))
+  agentOn('agent:set-workspace-trust', async (pid: string, trusted: unknown) => {
+    if (typeof trusted !== 'boolean') {
+      throw new AgentError('bad_param', 'Trạng thái tin cậy workspace phải là boolean')
+    }
+    return trustStore.setTrust(await rootOf(pid), trusted)
   }, 'owner')
   agentClose('agent:close', async (pid: string) => {
     editorStates.clear(pid)
+    formBridge.cancelForProject(pid, 'project_closed')
+    voiceService.cleanupProjectVoice(pid)
     return agent.close(pid)
   })
   agentOn('agent:snapshot', (pid: string) => agent.snapshot(pid))
   agentOn('agent:list-sessions', (pid: string) => agent.listSessions(pid))
   agentOn('agent:new-session', (pid: string) => agent.newSession(pid))
-  agentOn('agent:fork-session', (pid: string, sessionId: string) => agent.forkSession(pid, sessionId))
+  const parseForkRequest = (raw: unknown): ForkSessionRequest => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new AgentError('bad_param', 'Yêu cầu rẽ nhánh hội thoại không hợp lệ')
+    }
+    const rec = raw as Record<string, unknown>
+    const sessionId = assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+    const out: ForkSessionRequest = { sessionId }
+    if (rec.beforeMessageId !== undefined && rec.beforeMessageId !== null && rec.beforeMessageId !== '') {
+      out.beforeMessageId = assertSafeId(rec.beforeMessageId, 'Mã tin nhắn mốc', 128)
+    }
+    if (rec.forkPolicy !== undefined && rec.forkPolicy !== null) {
+      if (rec.forkPolicy !== 'initial' && rec.forkPolicy !== 'asOf') {
+        throw new AgentError('bad_param', 'Chính sách forkPolicy không hợp lệ')
+      }
+      out.forkPolicy = rec.forkPolicy
+    }
+    if (rec.title !== undefined && rec.title !== null) {
+      if (typeof rec.title !== 'string' || rec.title.includes('\0') || rec.title.length > 200) {
+        throw new AgentError('bad_param', 'Tiêu đề nhánh không hợp lệ')
+      }
+      if (rec.title.trim()) out.title = rec.title.trim()
+    }
+    return out
+  }
+  agentOn('agent:fork-session', (pid: string, sessionIdOrRequest: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    if (typeof sessionIdOrRequest === 'string') {
+      return agent.forkSession(safePid, assertSafeId(sessionIdOrRequest, 'Mã hội thoại', 128))
+    }
+    return agent.forkSession(safePid, parseForkRequest(sessionIdOrRequest))
+  })
+  agentOn('agent:preview-branch', async (pid: unknown, rawReq: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return agent.previewBranch(safePid, parseForkRequest(rawReq))
+  })
+  agentOn('agent:fork-session-options', async (pid: unknown, rawReq: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return agent.forkSession(safePid, parseForkRequest(rawReq))
+  })
+  agentOn('agent:rewind-session', async (pid: unknown, targetMessageId: unknown, opts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTargetId = assertSafeId(targetMessageId, 'Mã tin nhắn mục tiêu', 128)
+    let sessionId: string | undefined
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts)) {
+        throw new AgentError('bad_param', 'Tuỳ chọn tua lại hội thoại không hợp lệ')
+      }
+      const rec = opts as Record<string, unknown>
+      if (rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== '') {
+        sessionId = assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+      }
+    }
+    return agent.rewindSession(safePid, safeTargetId, sessionId ? { sessionId } : undefined)
+  }, 'owner')
+  agentOn('agent:delivery-state', async (pid: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = sessionId === undefined || sessionId === null || sessionId === ''
+      ? undefined
+      : assertSafeId(sessionId, 'Mã hội thoại', 128)
+    return agent.getDeliveryState(safePid, safeSessionId)
+  })
+  agentOn('agent:enqueue-delivery', async (pid: unknown, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Yêu cầu hàng đợi điều phối không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    if (
+      rec.kind !== 'send_now' &&
+      rec.kind !== 'steer' &&
+      rec.kind !== 'queue_next' &&
+      rec.kind !== 'side_question'
+    ) {
+      throw new AgentError('bad_param', 'Loại yêu cầu hàng đợi không hợp lệ')
+    }
+    if (typeof rec.text !== 'string' || !rec.text.trim() || rec.text.includes('\0') || rec.text.length > 32_000) {
+      throw new AgentError('bad_param', 'Nội dung yêu cầu hàng đợi không hợp lệ')
+    }
+    const id = rec.id !== undefined && rec.id !== null && rec.id !== '' ? assertSafeId(rec.id, 'Mã mục hàng đợi', 128) : undefined
+    const sessionId = rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== ''
+      ? assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+      : undefined
+    const turnId = rec.turnId === null
+      ? null
+      : (rec.turnId !== undefined ? assertSafeId(rec.turnId, 'Mã lượt', 128) : undefined)
+    let status: 'composing' | 'queued' | undefined
+    if (rec.status !== undefined && rec.status !== null) {
+      if (rec.status !== 'composing' && rec.status !== 'queued') {
+        throw new AgentError('bad_param', 'Trạng thái hàng đợi không hợp lệ')
+      }
+      status = rec.status
+    }
+    return agent.enqueueDelivery(safePid, {
+      ...(id ? { id } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      kind: rec.kind as DeliveryQueueKind,
+      text: rec.text,
+      ...(status ? { status } : {}),
+      ...(turnId !== undefined ? { turnId } : {})
+    })
+  }, 'owner')
+  agentOn('agent:withdraw-delivery', async (pid: unknown, sessionId: unknown, itemId: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return agent.withdrawDelivery(
+      safePid,
+      assertSafeId(sessionId, 'Mã hội thoại', 128),
+      assertSafeId(itemId, 'Mã mục hàng đợi', 128)
+    )
+  }, 'owner')
+  agentOn('agent:reorder-delivery', async (pid: unknown, sessionId: unknown, orderedIds: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = assertSafeId(sessionId, 'Mã hội thoại', 128)
+    if (!Array.isArray(orderedIds) || orderedIds.length > 200) {
+      throw new AgentError('bad_param', 'Danh sách sắp xếp hàng đợi không hợp lệ')
+    }
+    const safeIds = orderedIds.map((id) => assertSafeId(id, 'Mã mục hàng đợi', 128))
+    return agent.reorderDelivery(safePid, safeSessionId, safeIds)
+  }, 'owner')
+  agentOn('agent:reconcile-delivery', async (pid: unknown, sessionId: unknown, serverDeliveredIds: unknown, opts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = assertSafeId(sessionId, 'Mã hội thoại', 128)
+    if (!Array.isArray(serverDeliveredIds) || serverDeliveredIds.length > 500) {
+      throw new AgentError('bad_param', 'Danh sách ID đối chiếu không hợp lệ')
+    }
+    const safeDeliveredIds = serverDeliveredIds.map((id) => assertSafeId(id, 'Mã lượt server', 128))
+    let completeAuthoritativeList: boolean | undefined
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts)) {
+        throw new AgentError('bad_param', 'Tuỳ chọn đối chiếu hàng đợi không hợp lệ')
+      }
+      const rawComplete = (opts as Record<string, unknown>).completeAuthoritativeList
+      if (rawComplete !== undefined) {
+        if (typeof rawComplete !== 'boolean') {
+          throw new AgentError('bad_param', 'completeAuthoritativeList không hợp lệ')
+        }
+        completeAuthoritativeList = rawComplete
+      }
+    }
+    return agent.reconcileDelivery(
+      safePid,
+      safeSessionId,
+      safeDeliveredIds,
+      completeAuthoritativeList !== undefined ? { completeAuthoritativeList } : undefined
+    )
+  }, 'owner')
   agentOn('agent:switch-session', (pid: string, sessionId: string) => agent.switchSession(pid, sessionId))
   agentOn('agent:rename-session', (pid: string, sessionId: string, title: string) => agent.renameSession(pid, sessionId, title))
   agentOn('agent:delete-session', (pid: string, sessionId: string) => agent.deleteSession(pid, sessionId))
@@ -767,10 +1572,450 @@ export function registerAgentIpc(ctx: IpcContext): void {
   agentOn('agent:get-execution', async (pid: string) => agent.getExecution(pid))
   agentOn('agent:project-commands', async (pid: string) => detectProjectCommands(await rootOf(pid)))
   agentOn('agent:checkpoints', (pid: string, taskId: string) => agent.checkpoints(pid, taskId), 'owner')
-  agentOn('agent:rollback', async (pid: string, taskId: string) => {
-    await editorStates.wait(pid)
-    return agent.rollback(pid, taskId)
+  agentOn('agent:rollback', async (pid: string, taskId: string, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const opts = sanitizeHunkRollbackOpts(rawOpts)
+    await editorStates.wait(safePid)
+    return opts ? agent.rollback(safePid, safeTaskId, opts) : agent.rollback(safePid, safeTaskId)
+  }, 'owner')
+  agentOn('agent:preview-hunk-rollback', async (pid: unknown, taskId: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const opts = sanitizeHunkRollbackOpts(rawOpts)
+    return agent.previewHunkRollback(
+      safePid,
+      safeTaskId,
+      opts
+        ? {
+            ...(opts.hunkIds !== undefined ? { hunkIds: opts.hunkIds } : {}),
+            ...(opts.requiredGroups !== undefined ? { requiredGroups: opts.requiredGroups } : {})
+          }
+        : undefined
+    )
+  }, 'owner')
+  agentOn('agent:rollback-hunks', async (pid: unknown, taskId: unknown, approved: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    if (typeof approved !== 'boolean') {
+      throw new AgentError('bad_param', 'Trạng thái duyệt hoàn tác phải là boolean')
+    }
+    const opts = sanitizeHunkRollbackOpts(rawOpts)
+    await editorStates.wait(safePid)
+    return agent.rollbackWithApproval(safePid, safeTaskId, approved, opts)
   }, 'owner')
   agentOn('agent:editor-state', (pid: string, states: AgentEditorState[]) => editorStates.update(pid, states))
+  agentOn('agent:preview-context', async (pid: string, rawItems: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
+    if (!Array.isArray(rawItems)) throw new AgentError('bad_param', 'Danh sách ngữ cảnh không hợp lệ')
+    return previewAgentContext({
+      root,
+      api: liveApi,
+      projectId: safePid,
+      items: rawItems as AgentContextItem[],
+      getToolPolicyText: async () => formatToolPolicyMentionText(await buildToolPolicyReport(safePid, root)),
+      getApprovalPreviewText: (requestId, feedback, opts) => agent.previewApprovalForContext(safePid, requestId, feedback, opts),
+      getRuntimeCapabilitiesText: async () =>
+        formatRuntimeCapabilitiesForNex(await inspectProjectRuntimeCapabilities(safePid, root)),
+      getSessionUsageText: async (sessionId) =>
+        formatSessionUsageForNex(await collectProjectUsageDetails(safePid, sessionId)),
+      getContextCompactionText: async (sessionId) =>
+        formatCompactionForNex(await runProjectCompaction(safePid, sessionId ? { sessionId } : undefined, false)),
+      getSessionDeliveryText: async (sessionId) => agent.formatDeliveryMention(safePid, sessionId),
+      getBranchPreviewText: async (item) => {
+        const snap = await agent.snapshot(safePid)
+        const targetSessionId = item.sessionId ?? snap.session?.id
+        if (!targetSessionId) {
+          return '## @session.branch_preview\n- Chưa có hội thoại đang hoạt động để xem trước điểm rẽ nhánh.'
+        }
+        const preview = await agent.previewBranch(safePid, {
+          sessionId: targetSessionId,
+          ...(item.beforeMessageId ? { beforeMessageId: item.beforeMessageId } : {}),
+          ...(item.forkPolicy ? { forkPolicy: item.forkPolicy } : {})
+        })
+        return [
+          `## @session.branch_preview (${preview.sessionId})`,
+          `- Chính sách: ${preview.forkPolicy}`,
+          `- Giữ lại: ${preview.keptCount} tin (cuối: ${preview.lastKeptMessageId ?? 'không'})`,
+          `- Bỏ khỏi nhánh: ${preview.droppedCount} tin (đầu: ${preview.firstDroppedMessageId ?? 'không'})`,
+          `- Thiếu history replay: ${preview.missingHistoryReplay ? 'có' : 'không'}`,
+          '- Tệp workspace trên đĩa: không thay đổi (workspaceFilesUntouched=true)'
+        ].join('\n')
+      },
+      getDiagramPlanData: async (item) => {
+        if (typeof liveApi.diagramPlan === 'function') {
+          const planned = await liveApi.diagramPlan(safePid, {
+            intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
+            ...(item.question ? { question: item.question } : {}),
+            ...(item.diagramKind ? { kind: item.diagramKind } : {}),
+            ...(item.focusNodeIds ? { focusNodeIds: item.focusNodeIds } : {}),
+            ...(item.parentBlock ? { parentBlock: item.parentBlock } : {})
+          })
+          return { mention: '@diagram.plan', readOnly: true, suggestion: planned }
+        }
+        const suggestion = await planDiagramFromIpc({ rootOf }, safePid, {
+          intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
+          ...(item.diagramKind ? { kind: item.diagramKind } : {}),
+          ...(item.title ? { title: item.title } : {})
+        })
+        return { mention: '@diagram.plan', readOnly: true, suggestion }
+      },
+      getDiagramReviewText: (item) => resolveDiagramReviewText(safePid, item),
+      getExportPreviewText: (item) => resolveExportPreviewText(safePid, item),
+      getSessionFormText: (item) => resolveSessionFormText(safePid, item),
+      getTasksStatusText: (item) => resolveTasksStatusText(safePid, item),
+      getComposerDraftText: (item) => resolveComposerDraftText(item)
+    })
+  })
+  const mapFormError = (err: unknown): never => {
+    if (err instanceof FormToolFailure) {
+      throw new AgentError(err.code, err.reason)
+    }
+    if (err instanceof FormCancelledError) {
+      throw new AgentError('cancelled', err.message)
+    }
+    throw err
+  }
+  onFrom('agent:submit-form', async (owner, pid: unknown, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu trả lời phiếu hỏi không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    const requestId = assertSafeId(rec.requestId, 'Mã phiếu hỏi', 128)
+    const sessionId = assertSafeId(rec.sessionId, 'Mã phiên', 128)
+    const idempotencyKey =
+      typeof rec.idempotencyKey === 'string' && rec.idempotencyKey.trim()
+        ? rec.idempotencyKey.trim().slice(0, 128)
+        : undefined
+    if (!rec.answers || typeof rec.answers !== 'object' || Array.isArray(rec.answers)) {
+      throw new AgentError('invalid_schema', 'Thiếu câu trả lời hợp lệ cho phiếu hỏi')
+    }
+    const activeSnap = await agent.snapshot(safePid).catch(() => null)
+    if (activeSnap?.session?.id && sessionId !== activeSnap.session.id) {
+      throw new AgentError('forbidden_owner', 'Phiếu hỏi không thuộc phiên đang mở của dự án')
+    }
+    try {
+      formBridge.submitAnswer({
+        projectId: safePid,
+        sessionId,
+        requestId,
+        answers: rec.answers as Record<string, string | string[]>,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        callerWebContentsId: ownerIdOf(owner)
+      })
+      return { ok: true, approval_granting: false as const }
+    } catch (err) {
+      return mapFormError(err)
+    }
+  })
+  onFrom('agent:cancel-form', async (owner, pid: unknown, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu huỷ phiếu hỏi không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    const requestId = assertSafeId(rec.requestId, 'Mã phiếu hỏi', 128)
+    const sessionId = assertSafeId(rec.sessionId, 'Mã phiên', 128)
+    const note = typeof rec.note === 'string' ? rec.note.slice(0, 2000) : undefined
+    const activeSnap = await agent.snapshot(safePid).catch(() => null)
+    if (activeSnap?.session?.id && sessionId !== activeSnap.session.id) {
+      throw new AgentError('forbidden_owner', 'Phiếu hỏi không thuộc phiên đang mở của dự án')
+    }
+    try {
+      formBridge.cancel({
+        projectId: safePid,
+        sessionId,
+        requestId,
+        ...(note ? { note } : {}),
+        callerWebContentsId: ownerIdOf(owner)
+      })
+      return { ok: true, approval_granting: false as const }
+    } catch (err) {
+      return mapFormError(err)
+    }
+  })
+  onFrom('agent:list-background-tasks', async (owner, pid: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const snap = await agent.snapshot(safePid)
+    const safeSessionId =
+      typeof sessionId === 'string' && sessionId.trim()
+        ? assertSafeId(sessionId, 'Mã phiên', 128)
+        : (snap.session?.id ?? `session-${safePid}`)
+    try {
+      return subagentTree.getTree(safeSessionId, ownerIdOf(owner), { recheckSources: true })
+    } catch (err) {
+      if (err instanceof SubagentTreeError) throw new AgentError(err.code, err.message)
+      throw err
+    }
+  })
+  onFrom('agent:unfollow-task', async (owner, pid: unknown, taskId: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const snap = await agent.snapshot(safePid)
+    const safeSessionId =
+      typeof sessionId === 'string' && sessionId.trim()
+        ? assertSafeId(sessionId, 'Mã phiên', 128)
+        : (snap.session?.id ?? `session-${safePid}`)
+    try {
+      subagentTree.unfollowTask(safeTaskId, ownerIdOf(owner))
+      return subagentTree.getTree(safeSessionId, ownerIdOf(owner), { recheckSources: true })
+    } catch (err) {
+      if (err instanceof SubagentTreeError) throw new AgentError(err.code, err.message)
+      throw err
+    }
+  })
+  onFrom('agent:cancel-task-tree', async (owner, pid: unknown, taskId: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const snap = await agent.snapshot(safePid)
+    const safeSessionId =
+      typeof sessionId === 'string' && sessionId.trim()
+        ? assertSafeId(sessionId, 'Mã phiên', 128)
+        : (snap.session?.id ?? `session-${safePid}`)
+    try {
+      subagentTree.cancelTree(safeTaskId, ownerIdOf(owner))
+      return subagentTree.getTree(safeSessionId, ownerIdOf(owner), { recheckSources: true })
+    } catch (err) {
+      if (err instanceof SubagentTreeError) throw new AgentError(err.code, err.message)
+      throw err
+    }
+  })
+  on('agent:voice-status', async (pid?: unknown, modelId?: unknown) => {
+    if (pid !== undefined && pid !== null && pid !== '') {
+      const safePid = assertSafeId(pid, 'Mã dự án', 128)
+      await rootOf(safePid)
+    }
+    const requestedModel = typeof modelId === 'string' && modelId.trim() ? modelId.trim().slice(0, 64) : undefined
+    const status = await voiceService.checkEngineStatus(requestedModel)
+    return { ...status, local_only: true as const }
+  })
+  onFrom('agent:voice-transcribe', async (owner, pid: unknown, rawInput: unknown): Promise<
+    VoiceTranscribeResult & {
+      status: VoiceTranscribeResult['status'] | 'model_missing'
+      deferred_unavailable?: boolean
+      error_code?: string
+      message?: string
+    }
+  > => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu ghi âm không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    const captureId = assertSafeId(rec.captureId, 'Mã thu âm', 128)
+    const sessionId =
+      typeof rec.sessionId === 'string' && rec.sessionId.trim()
+        ? assertSafeId(rec.sessionId, 'Mã phiên', 128)
+        : null
+    const mimeType = typeof rec.mimeType === 'string' ? rec.mimeType.trim() : ''
+    const audioBase64 = typeof rec.audioBase64 === 'string' ? rec.audioBase64.trim() : ''
+    if (!mimeType || !audioBase64) {
+      throw new AgentError('bad_param', 'Thiếu dữ liệu âm thanh hoặc mimeType')
+    }
+    const audioBuf = Buffer.from(audioBase64, 'base64')
+    const durationMs = typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs) && rec.durationMs >= 0
+      ? Math.round(rec.durationMs)
+      : undefined
+    const modelId = typeof rec.modelId === 'string' && rec.modelId.trim() ? rec.modelId.trim().slice(0, 64) : undefined
+    const outcome = await voiceService.transcribe({
+      projectId: safePid,
+      captureId,
+      sessionId,
+      windowId: ownerIdOf(owner),
+      audio: audioBuf,
+      mimeType,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(modelId ? { modelId } : {})
+    })
+    if (outcome.result) return outcome.result
+    const preservedStatus =
+      outcome.status === 'model_missing' || outcome.status === 'cancelled'
+        ? outcome.status
+        : 'error'
+    return {
+      capture_id: captureId,
+      project_id: safePid,
+      session_id: sessionId,
+      status: preservedStatus,
+      transcript: '',
+      model_id: outcome.model_id,
+      ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+      ...(outcome.deferred_unavailable !== undefined ? { deferred_unavailable: outcome.deferred_unavailable } : {}),
+      ...(outcome.error_code ? { error_code: outcome.error_code } : {}),
+      ...(outcome.message ? { message: outcome.message } : {}),
+      local_only: true,
+      temp_file_cleaned: true,
+      auto_sent: false,
+      logged_draft: false
+    }
+  })
+  onFrom('agent:voice-cancel-transcribe', async (_owner, pid: unknown, captureId: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeCaptureId = assertSafeId(captureId, 'Mã thu âm', 128)
+    return { cancelled: voiceService.cancelCapture(safeCaptureId) }
+  })
+  onFrom('agent:voice-cleanup-project', async (_owner, pid: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return { cleaned: voiceService.cleanupProjectVoice(safePid) }
+  })
+  agentOn('agent:runtime-capabilities', async (pid: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
+    return inspectProjectRuntimeCapabilities(safePid, root)
+  })
+  agentOn('agent:usage-details', async (pid: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId =
+      sessionId === undefined || sessionId === null || sessionId === ''
+        ? undefined
+        : assertSafeId(sessionId, 'Mã phiên', 128)
+    return collectProjectUsageDetails(safePid, safeSessionId)
+  })
+  agentOn('agent:preview-compaction', async (pid: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return runProjectCompaction(safePid, rawOpts, false)
+  })
+  agentOn('agent:execute-compaction', async (pid: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return runProjectCompaction(safePid, rawOpts, true)
+  }, 'owner')
+  agentOn('agent:read-artifact', async (pid: unknown, sessionId: unknown, artifactId: unknown, offset?: unknown, limitBytes?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = assertSafeId(sessionId, 'Mã phiên', 128)
+    const safeArtifactId = assertSafeId(artifactId, 'Mã artifact', 128)
+    if (!/^[A-Za-z0-9_-]{4,128}$/.test(safeArtifactId)) {
+      throw new AgentError('bad_param', 'Mã artifact không hợp lệ')
+    }
+    const safeOffset = offset === undefined || offset === null
+      ? 0
+      : (typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 ? offset : -1)
+    if (safeOffset < 0) throw new AgentError('bad_param', 'offset đọc artifact không hợp lệ')
+    let safeLimit = ARTIFACT_DEFAULT_PAGE_BYTES
+    if (limitBytes !== undefined && limitBytes !== null) {
+      if (typeof limitBytes !== 'number' || !Number.isSafeInteger(limitBytes) || limitBytes < 1 || limitBytes > 65536) {
+        throw new AgentError('bad_param', 'limitBytes đọc artifact không hợp lệ')
+      }
+      safeLimit = limitBytes
+    }
+    return readSessionArtifact(safePid, safeSessionId, safeArtifactId, safeOffset, safeLimit)
+  })
+  agentOn('agent:session-activity', async (pid: unknown, sessionId?: unknown, opts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = sessionId === undefined || sessionId === null || sessionId === ''
+      ? undefined
+      : assertSafeId(sessionId, 'Mã phiên', 128)
+    let safeOpts: { offset?: number; limit?: number } | undefined
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts)) throw new AgentError('bad_param', 'Tuỳ chọn activity không hợp lệ')
+      const rec = opts as Record<string, unknown>
+      safeOpts = {}
+      if (rec.offset !== undefined && rec.offset !== null) {
+        if (typeof rec.offset !== 'number' || !Number.isSafeInteger(rec.offset) || rec.offset < 0) {
+          throw new AgentError('bad_param', 'offset activity không hợp lệ')
+        }
+        safeOpts.offset = rec.offset
+      }
+      if (rec.limit !== undefined && rec.limit !== null) {
+        if (typeof rec.limit !== 'number' || !Number.isSafeInteger(rec.limit) || rec.limit < 1 || rec.limit > 500) {
+          throw new AgentError('bad_param', 'limit activity không hợp lệ')
+        }
+        safeOpts.limit = rec.limit
+      }
+    }
+    return agent.sessionActivity(safePid, safeSessionId, safeOpts)
+  })
+  agentOn('agent:simulate-context-budget', async (pid: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new AgentError('bad_param', 'Tham số mô phỏng ngân sách ngữ cảnh không hợp lệ')
+    }
+    const rec = (rawOpts ?? {}) as Record<string, unknown>
+    const items = rec.items === undefined ? [] : rec.items
+    if (!Array.isArray(items) || items.length > 200) {
+      throw new AgentError('bad_param', 'Danh sách ngữ cảnh không hợp lệ')
+    }
+    let exclude: string[] | undefined
+    if (rec.exclude !== undefined && rec.exclude !== null) {
+      if (!Array.isArray(rec.exclude) || rec.exclude.length > 200) {
+        throw new AgentError('bad_param', 'Danh sách loại trừ không hợp lệ')
+      }
+      exclude = rec.exclude.map((item) => {
+        if (typeof item !== 'string' || !item.trim() || item.includes('\0') || item.length > 1024) {
+          throw new AgentError('bad_param', 'Mục loại trừ không hợp lệ')
+        }
+        return item.trim()
+      })
+    }
+    let tokenBudget: number | null | undefined
+    if (rec.tokenBudget !== undefined) {
+      if (rec.tokenBudget === null) tokenBudget = null
+      else if (typeof rec.tokenBudget === 'number' && Number.isSafeInteger(rec.tokenBudget) && rec.tokenBudget >= 100 && rec.tokenBudget <= 2_000_000) {
+        tokenBudget = rec.tokenBudget
+      } else {
+        throw new AgentError('bad_param', 'tokenBudget không hợp lệ')
+      }
+    }
+    let measured: { instructions?: number; history?: number; toolOutputs?: number } | undefined
+    if (rec.measured !== undefined && rec.measured !== null) {
+      if (typeof rec.measured !== 'object' || Array.isArray(rec.measured)) {
+        throw new AgentError('bad_param', 'Số liệu measured không hợp lệ')
+      }
+      const m = rec.measured as Record<string, unknown>
+      measured = {}
+      for (const k of ['instructions', 'history', 'toolOutputs'] as const) {
+        const v = m[k]
+        if (v !== undefined && v !== null) {
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 10_000_000) {
+            throw new AgentError('bad_param', `measured.${k} không hợp lệ`)
+          }
+          measured[k] = Math.floor(v)
+        }
+      }
+    }
+    return simulateContextBudget({
+      root,
+      api: liveApi,
+      projectId: safePid,
+      items: items as AgentContextItem[],
+      ...(exclude !== undefined ? { exclude } : {}),
+      ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+      ...(measured !== undefined ? { measured } : {})
+    })
+  })
+  agentOn('agent:verify-citation-click', async (pid: string, rawCitation: unknown) => {
+    await rootOf(pid)
+    if (!rawCitation || typeof rawCitation !== 'object' || Array.isArray(rawCitation)) {
+      throw new AgentError('bad_param', 'Trích dẫn không hợp lệ')
+    }
+    const c = rawCitation as Record<string, unknown>
+    const file = typeof c.file === 'string' ? c.file.trim() : ''
+    const start = typeof c.start === 'number' && Number.isSafeInteger(c.start) && c.start >= 1 ? c.start : 0
+    const end = typeof c.end === 'number' && Number.isSafeInteger(c.end) && c.end >= start ? c.end : 0
+    const snippet_hash = c.snippet_hash === undefined || c.snippet_hash === null
+      ? null
+      : (typeof c.snippet_hash === 'string' && /^[0-9a-f]{64}$/i.test(c.snippet_hash) ? c.snippet_hash : null)
+    if (!file || file.length > 2048 || start < 1 || end < start) {
+      throw new AgentError('bad_param', 'Trích dẫn không hợp lệ')
+    }
+    return verifyCitationClick(liveApi.forModel(), pid, { file, start, end, snippet_hash })
+  })
   onFrom('agent:notify', async (owner, title: string, body: string) => notifyAgent(BrowserWindow.fromWebContents(owner) ?? getWindow(), title, body))
 }

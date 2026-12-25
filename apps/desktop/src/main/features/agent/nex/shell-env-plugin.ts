@@ -1,16 +1,24 @@
+import { mkdirSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 /**
- * Plugin OpenCode 2.4.1 lọc sạch biến môi trường bí mật khỏi mọi lệnh `shell` (H-01, R0 câu 7, ADR 0029).
+ * Plugin OpenCode 2.4.1+ lọc sạch biến môi trường bí mật khỏi mọi lệnh `shell` (H-01, R0 câu 7, ADR 0029).
  *
  * Vì sao cần: trong chế độ `opencode serve`, OpenCode KHÔNG xoá `OPENCODE_SERVER_PASSWORD` khỏi `process.env`
  * và `Shell.create` thừa kế `process.env` (chứa API key provider do NexGraph bơm qua env). Plugin đăng ký
  * hook chính thức `ctx.shell.hook("create.before")` và gán `event.env[key] = undefined` (cả `PersistentPty`
- * lẫn `CrossSpawnSpawner` của OpenCode 2.4.1 đều bỏ hẳn biến mang giá trị `undefined`).
+ * lẫn `CrossSpawnSpawner` của OpenCode đều bỏ hẳn biến mang giá trị `undefined`).
+ *
+ * Trên Windows (`wu@29137441`), biến môi trường không phân biệt hoa/thường (`PATH`/`Path`/`path`,
+ * `OpenAI_Api_Key`…), nên plugin chuẩn hoá gộp `PATH`/`Path` và lọc bí mật không phân biệt hoa/thường.
  *
  * Giới hạn mô hình mối đe doạ: ngăn tiến trình shell con đọc bí mật từ môi trường của chính nó; không chống
  * lại mã độc cùng UID chủ động đọc `/proc`/bộ nhớ tiến trình cha hoặc đọc `opencode.db` khi người dùng bật
  * `allowCommands` và duyệt lệnh độc hại.
  *
- * Mã là chuỗi JavaScript thuần, không import gì: tệp đặt trong `<configDir>/plugins/` không phân giải được npm.
+ * Mã `NEX_SHELL_ENV_PLUGIN` là chuỗi JavaScript thuần, không import npm: tệp đặt trong `<configDir>/plugins/`
+ * không phân giải được gói ngoài.
  */
 export const NEX_SHELL_ENV_PLUGIN_FILE = 'plugins/nexgraph-shell-env.js'
 export const NEX_DENY_ALL_TOOLS_PLUGIN_FILE = 'plugins/nexgraph-deny-tools.js'
@@ -39,17 +47,114 @@ export const NEX_SHELL_REDACTED_ENV_VARS: readonly string[] = [
   'GITHUB_TOKEN'
 ]
 
+const REDACTED_LOWER = new Set(NEX_SHELL_REDACTED_ENV_VARS.map((key) => key.toLowerCase()))
+const ISOLATED_XDG_KEYS = new Set([
+  'home',
+  'xdg_data_home',
+  'xdg_config_home',
+  'xdg_state_home',
+  'xdg_cache_home',
+  'opencode_config_dir'
+])
+
+function readCaseInsensitive(env: Record<string, string | undefined>, targetKey: string): string {
+  const exact = env[targetKey]
+  if (typeof exact === 'string' && exact.trim()) return exact.trim()
+  const lower = targetKey.toLowerCase()
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === lower && typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
+/**
+ * Chuẩn hoá môi trường shell (`wu@29137441`): lọc bí mật không phân biệt hoa/thường và gộp
+ * `PATH`/`Path` không phân biệt hoa/thường trên Windows trước khi cấp cho tiến trình shell con.
+ */
+export function sanitizeShellEnv(
+  env: Record<string, string | undefined>,
+  opts: { platform?: NodeJS.Platform; isolatedHome?: string } = {}
+): Record<string, string | undefined> {
+  const platform = opts.platform ?? process.platform
+  const isWin = platform === 'win32'
+  const pathDelimiter = isWin ? ';' : ':'
+
+  let isolatedHome = opts.isolatedHome?.trim() || readCaseInsensitive(env, NEX_SHELL_ISOLATED_HOME_ENV)
+  if (!isolatedHome) {
+    isolatedHome = mkdtempSync(join(tmpdir(), 'nexgraph-shell-home-'))
+  }
+  try { mkdirSync(isolatedHome, { recursive: true, mode: 0o700 }) } catch { /* ignore */ }
+
+  if (isWin) {
+    const seen = new Set<string>()
+    const merged: string[] = []
+    const pathKeys: string[] = []
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() !== 'path') continue
+      pathKeys.push(key)
+      const raw = env[key]
+      if (typeof raw !== 'string' || !raw) continue
+      for (const segment of raw.split(pathDelimiter)) {
+        const clean = segment.trim()
+        if (!clean) continue
+        const dedupeKey = clean.toLowerCase()
+        if (seen.has(dedupeKey)) continue
+        seen.add(dedupeKey)
+        merged.push(clean)
+      }
+    }
+    if (pathKeys.length > 0) {
+      for (const key of pathKeys) {
+        if (key !== 'PATH') env[key] = undefined
+      }
+      env.PATH = merged.join(pathDelimiter)
+    }
+  }
+
+  for (const key of Object.keys(env)) {
+    const lower = key.toLowerCase()
+    if (
+      REDACTED_LOWER.has(lower) ||
+      ISOLATED_XDG_KEYS.has(lower) ||
+      /^NEXGRAPH_NEX_/i.test(key) ||
+      /^OPENCODE_(?:SERVER_)?PASSWORD$/i.test(key)
+    ) {
+      env[key] = undefined
+    }
+  }
+
+  env.HOME = isolatedHome
+  env.XDG_DATA_HOME = join(isolatedHome, '.local', 'share')
+  env.XDG_CONFIG_HOME = join(isolatedHome, '.config')
+  env.XDG_STATE_HOME = join(isolatedHome, '.local', 'state')
+  env.XDG_CACHE_HOME = join(isolatedHome, '.cache')
+  env.OPENCODE_CONFIG_DIR = undefined
+  return env
+}
+
 export const NEX_SHELL_ENV_PLUGIN = `// Sinh bởi NexGraph (apps/desktop/src/main/features/agent/nex/shell-env-plugin.ts). Đừng sửa tay.
 import { mkdirSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 
 const REDACTED = new Set(${JSON.stringify(NEX_SHELL_REDACTED_ENV_VARS)})
+const REDACTED_LOWER = new Set(Array.from(REDACTED, (key) => key.toLowerCase()))
+const ISOLATED_XDG_KEYS = new Set(["home", "xdg_data_home", "xdg_config_home", "xdg_state_home", "xdg_cache_home", "opencode_config_dir"])
 const ISOLATED_ENV = ${JSON.stringify(NEX_SHELL_ISOLATED_HOME_ENV)}
 let fallbackHome = ""
 
+function readCaseInsensitive(env, targetKey) {
+  const exact = env[targetKey]
+  if (typeof exact === "string" && exact.trim()) return exact.trim()
+  const lower = targetKey.toLowerCase()
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === lower && typeof env[key] === "string" && env[key].trim()) return env[key].trim()
+  }
+  return ""
+}
+
 function resolveIsolatedHome(env) {
-  const provided = typeof env[ISOLATED_ENV] === "string" && env[ISOLATED_ENV].trim() ? env[ISOLATED_ENV].trim() : ""
+  const provided = readCaseInsensitive(env, ISOLATED_ENV)
   if (provided) {
     try { mkdirSync(provided, { recursive: true, mode: 0o700 }) } catch {}
     return provided
@@ -61,18 +166,49 @@ function resolveIsolatedHome(env) {
   return fallbackHome
 }
 
-// Chỉ export mặc định: trình nạp plugin của OpenCode 2.4.1 có thể coi mọi export là plugin.
+function normalizeWindowsPath(env) {
+  if (process.platform !== "win32") return
+  const seen = new Set()
+  const merged = []
+  const pathKeys = []
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() !== "path") continue
+    pathKeys.push(key)
+    const raw = env[key]
+    if (typeof raw !== "string" || !raw) continue
+    for (const segment of raw.split(delimiter)) {
+      const clean = segment.trim()
+      if (!clean) continue
+      const dedupeKey = clean.toLowerCase()
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      merged.push(clean)
+    }
+  }
+  if (pathKeys.length > 0) {
+    for (const key of pathKeys) {
+      if (key !== "PATH") env[key] = undefined
+    }
+    env.PATH = merged.join(delimiter)
+  }
+}
+
+// Chỉ export mặc định: trình nạp plugin của OpenCode 2.4.1+ có thể coi mọi export là plugin.
 export default {
   id: "nexgraph-shell-env",
   async setup(ctx) {
     ctx.shell.hook("create.before", (event) => {
       if (!event || !event.env || typeof event.env !== "object") return
       const isolatedHome = resolveIsolatedHome(event.env)
-      for (const key of REDACTED) {
-        if (key in event.env) event.env[key] = undefined
-      }
+      normalizeWindowsPath(event.env)
       for (const key of Object.keys(event.env)) {
-        if (/^NEXGRAPH_NEX_/i.test(key) || /^OPENCODE_(?:SERVER_)?PASSWORD$/i.test(key)) {
+        const lower = key.toLowerCase()
+        if (
+          REDACTED_LOWER.has(lower) ||
+          ISOLATED_XDG_KEYS.has(lower) ||
+          /^NEXGRAPH_NEX_/i.test(key) ||
+          /^OPENCODE_(?:SERVER_)?PASSWORD$/i.test(key)
+        ) {
           event.env[key] = undefined
         }
       }

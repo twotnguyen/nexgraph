@@ -186,3 +186,132 @@ def test_bridge_id_mode_graphify_collision_and_json_export_roundtrip(tmp_path):
     assert rep["hyperedges"][0]["id"] == "he_core"
     assert rep["diagnostics"]["hyperedge_count"] == 1
     assert rep["diagnostics"]["directed_same_endpoint_collapsed_edges"] == 1
+
+
+def test_b11_hyperedges_preserve_roles_origin_shared_and_never_flatten(tmp_path):
+    """[G022 B11] Siêu cạnh {P,Q,R} và {Q,T} giữ nguyên vai_tro, nguon, shared_with_hyperedges, lọc SourcePolicy."""
+    from nexgraph_engine.analysis.arch.communities import (
+        read_hyperedges_with_roles,
+        write_hyperedges_with_roles,
+    )
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.analysis.query.contracts import hyperedge_json
+
+    (tmp_path / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    conn = open_graph_db(tmp_path / "b11.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("b11", False, project_id="00000000-0000-0000-0000-000000000111")
+        files = ["p.py", "q.py", "r.py", "t.py", "secret/s.py"]
+        rid = store.begin_run(files_total=len(files))
+        for idx, rel in enumerate(files):
+            store.add_file(rid, FileRec(rel, "python", 50, 1, f"{idx}" * 64))
+        n_p = node_id("p.py", "P", NodeKind.FUNCTION)
+        n_q = node_id("q.py", "Q", NodeKind.FUNCTION)
+        n_r = node_id("r.py", "R", NodeKind.FUNCTION)
+        n_t = node_id("t.py", "T", NodeKind.FUNCTION)
+        n_s = node_id("secret/s.py", "S", NodeKind.FUNCTION)
+        store.add_nodes([
+            Node(n_p, NodeKind.FUNCTION, "P", "P", file="p.py", line_start=1, line_end=5),
+            Node(n_q, NodeKind.FUNCTION, "Q", "Q", file="q.py", line_start=1, line_end=5),
+            Node(n_r, NodeKind.FUNCTION, "R", "R", file="r.py", line_start=1, line_end=5),
+            Node(n_t, NodeKind.FUNCTION, "T", "T", file="t.py", line_start=1, line_end=5),
+            Node(n_s, NodeKind.FUNCTION, "S", "S", file="secret/s.py", line_start=1, line_end=5),
+        ])
+        store.set_run_state(rid, "hoan_tat", files_done=len(files), files_total=len(files))
+
+        calls_before = conn.execute("SELECT count(*) FROM canh WHERE loai_canh = 'CALLS'").fetchone()[0]
+        written = write_hyperedges_with_roles(conn, [
+            {
+                "id": "he:pqr",
+                "label": "Pipeline PQR",
+                "relation": "co_orchestrates",
+                "origin": "ast",
+                "confidence": "EXTRACTED",
+                "confidence_score": 1.0,
+                "file": "p.py",
+                "members": [
+                    {"node_id": n_p, "vai_tro": "initiator"},
+                    {"node_id": n_q, "vai_tro": "orchestrator"},
+                    {"node_id": n_r, "vai_tro": "sink"},
+                ],
+            },
+            {
+                "id": "he:qt",
+                "label": "Pair QT",
+                "relation": "coordinates",
+                "origin": "llm",
+                "confidence": "INFERRED",
+                "confidence_score": 0.75,
+                "file": "q.py",
+                "members": [
+                    {"node_id": n_q, "vai_tro": "relay"},
+                    {"node_id": n_t, "vai_tro": "target"},
+                ],
+            },
+            {
+                "id": "he:secret",
+                "label": "Secret Group",
+                "relation": "co_orchestrates",
+                "origin": "llm",
+                "confidence": "INFERRED",
+                "confidence_score": 0.6,
+                "file": "secret/s.py",
+                "members": [
+                    {"node_id": n_q, "vai_tro": "bridge"},
+                    {"node_id": n_s, "vai_tro": "vault"},
+                ],
+            },
+        ])
+        conn.commit()
+        assert written == 3
+
+        # Không được làm phẳng siêu cạnh thành các cạnh CALLS trong bảng `canh`
+        calls_after = conn.execute("SELECT count(*) FROM canh WHERE loai_canh = 'CALLS'").fetchone()[0]
+        assert calls_after == calls_before == 0
+
+        policy = SourcePolicy(tmp_path)
+        layer = read_hyperedges_with_roles(conn, source=policy)
+        assert layer["total_before_filter"] == 3
+        assert layer["total_after_filter"] == 2
+        by_id = {he["id"]: he for he in layer["hyperedges"]}
+        assert set(by_id) == {"he:pqr", "he:qt"}
+        assert "secret/s.py" not in json.dumps(layer)
+
+        pqr = by_id["he:pqr"]
+        assert pqr["nguon"] == "ast"
+        assert pqr["inferred"] is False
+        assert pqr["shared_with_hyperedges"] == ["he:qt"]
+        assert [(m["node_id"], m["vai_tro"]) for m in pqr["members"]] == [
+            (n_p, "initiator"),
+            (n_q, "orchestrator"),
+            (n_r, "sink"),
+        ]
+
+        qt = by_id["he:qt"]
+        assert qt["nguon"] == "llm"
+        assert qt["inferred"] is True
+        assert qt["shared_with_hyperedges"] == ["he:pqr"]
+
+        # `hyperedge_json` giữ nguyên cấu trúc + nguon + vai_tro
+        he_model = Hyperedge(
+            id="he:pqr",
+            label="Pipeline PQR",
+            relation="co_orchestrates",
+            nodes=(n_p, n_q, n_r),
+            confidence=Confidence.EXTRACTED,
+            confidence_score=1.0,
+            origin=Origin.AST,
+            file="p.py",
+        )
+        as_json = hyperedge_json(
+            he_model,
+            nguon="ast",
+            member_roles={n_p: "initiator", n_q: "orchestrator", n_r: "sink"},
+        )
+        assert as_json["nguon"] == "ast"
+        assert as_json["inferred"] is False
+        assert [m["vai_tro"] for m in as_json["members"]] == ["initiator", "orchestrator", "sink"]
+        assert as_json["nodes"] == [n_p, n_q, n_r]
+    finally:
+        conn.close()

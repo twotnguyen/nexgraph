@@ -2,7 +2,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { GraphNode, NodeExplain } from '@nexgraph/contracts/graph-types'
+import type { EdgeEvidenceDetail, GraphNode, NodeExplain } from '@nexgraph/contracts/graph-types'
 import { installNexgraph } from '../../test-utils'
 import { NodeInspector } from './NodeInspector'
 
@@ -93,5 +93,330 @@ describe('NodeInspector — kết quả AI (W9)', () => {
     installNexgraph({ graph: { explain: vi.fn(async () => explain()) } })
     render(<NodeInspector node={gnode('README.md::Ý tưởng#concept', 'Ý tưởng', { kind: 'concept', origin: 'llm' })} projectId="p1" onOpenNode={vi.fn()} />)
     expect(await screen.findByText(/Suy luận bởi AI/)).toBeInTheDocument()
+  })
+})
+
+describe('NodeInspector — C01 hai chiều A ↔ B, phân trang nhóm & C12 Bằng chứng cạnh', () => {
+  it('hiển thị nhãn A ↔ B và Đệ quy trong Giải thích và phân trang Xem thêm từng nhóm', async () => {
+    const user = userEvent.setup()
+    const mutualNode = gnode('b.py::peer#function', 'peer')
+    const manyNodes = Array.from({ length: 12 }, (_, idx) => gnode(`m${idx}.py::fn${idx}#function`, `fn${idx}`))
+    const biExplain: NodeExplain = {
+      node: target,
+      degree: 14,
+      community: null,
+      groups: [
+        { direction: 'in', type: 'CALLS', total: 14, nodes: [target, mutualNode, ...manyNodes], more_by_file: [] },
+        { direction: 'out', type: 'CALLS', total: 1, nodes: [mutualNode], more_by_file: [] }
+      ]
+    }
+    installNexgraph({ graph: { explain: vi.fn(async () => biExplain) } })
+    render(<NodeInspector node={target} projectId="p1" onOpenNode={vi.fn()} />)
+
+    expect(await screen.findByText('← CALLS (14)')).toBeInTheDocument()
+    expect(screen.getAllByText('A ↔ B').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('Đệ quy')).toBeInTheDocument()
+
+    // Nhóm in có 14 nút, ban đầu hiện 10 nút -> fn10 chưa hiện cho đến khi bấm Xem thêm của nhóm
+    expect(screen.queryByRole('button', { name: 'fn10' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Xem thêm' }))
+    expect(await screen.findByRole('button', { name: 'fn10' })).toBeInTheDocument()
+  })
+
+  it('C12: hiển thị chuỗi phân giải của cạnh có dòng bấm được và không bịa dòng cho cạnh suy luận thiếu dòng', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    installNexgraph({ graph: { explain: vi.fn(async () => explain({ groups: [] })) } })
+
+    const { rerender } = render(
+      <NodeInspector
+        node={target}
+        projectId="p1"
+        onOpenCode={onOpenCode}
+        selectedEdge={{
+          id: 99,
+          source: target.id,
+          target: 't.py::helper#function',
+          type: 'CALLS',
+          subtype: null,
+          confidence: 'EXTRACTED',
+          confidence_score: 1,
+          origin: 'ast',
+          rationale: 'Lời gọi trực tiếp trong thân hàm target',
+          resolution_method: 'tree_sitter_ast',
+          evidence: { file: 'src/t.py', source_file: 'src/t.py', line: 14, col: 6 }
+        }}
+      />
+    )
+
+    const drawer = await screen.findByRole('region', { name: 'Bằng chứng cạnh' })
+    expect(drawer).toHaveTextContent('tree_sitter_ast')
+    expect(drawer).toHaveTextContent('Dòng 14, cột 6')
+    expect(drawer).toHaveTextContent('Lời gọi trực tiếp trong thân hàm target')
+    await user.click(screen.getByRole('button', { name: 'src/t.py:14:6' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/t.py', 14, undefined, 6)
+
+    // Cạnh suy luận không có line -> tuyệt đối không bịa dòng 1 hay link giả
+    rerender(
+      <NodeInspector
+        node={target}
+        projectId="p1"
+        onOpenCode={onOpenCode}
+        selectedEdge={{
+          id: 100,
+          source: target.id,
+          target: 'ext.py::remote#function',
+          type: 'INFERRED_CALL',
+          subtype: null,
+          confidence: 'INFERRED',
+          confidence_score: 0.72,
+          origin: 'llm',
+          resolution_method: 'semantic_inference',
+          missing_reason: 'Không có vị trí AST tĩnh cho lời gọi suy luận.',
+          evidence: null
+        }}
+      />
+    )
+
+    const inferredDrawer = await screen.findByRole('region', { name: 'Bằng chứng cạnh' })
+    expect(inferredDrawer).toHaveTextContent('semantic_inference')
+    expect(inferredDrawer).toHaveTextContent('Chưa có dòng bằng chứng')
+    expect(inferredDrawer).toHaveTextContent('Không có vị trí AST tĩnh cho lời gọi suy luận.')
+    expect(inferredDrawer.querySelector('button.link')).toBeNull()
+  })
+
+  it('M1.3c: tải live edgeEvidence với bộ chặn phản hồi cũ (stale-request guard) và fallback siêu dữ liệu tĩnh khi lỗi', async () => {
+    let resolveSlow!: (v: EdgeEvidenceDetail) => void
+    const edgeEvidence = vi.fn((_pid: string, opts: { sourceId: string; targetId: string; line?: number }): Promise<EdgeEvidenceDetail> => {
+      if (opts.targetId === 't.py::slow#function') {
+        return new Promise<EdgeEvidenceDetail>((resolve) => { resolveSlow = resolve })
+      }
+      if (opts.targetId === 't.py::broken#function') {
+        return Promise.reject(new Error('network down'))
+      }
+      return Promise.resolve({
+        source_id: opts.sourceId,
+        target_id: opts.targetId,
+        edge_count: 2,
+        source_file: 'src/live.ts',
+        line: 22,
+        col: 9,
+        resolution_method: 'resolver.exact',
+        confidence: 'EXTRACTED' as const,
+        confidence_score: 1,
+        rationale: 'Live resolution rationale',
+        missing_reason: null,
+        resolution_chain: [
+          { edge_id: 1, edge_type: 'CALLS', source_file: 'src/live.ts', line: 22, col: 9, resolution_method: 'resolver.exact' },
+          { edge_id: 2, edge_type: 'CALLS', source_file: 'src/live.ts', line: 35, col: 4, resolution_method: 'resolver.exact' }
+        ]
+      })
+    })
+    installNexgraph({ graph: { explain: vi.fn(async () => explain({ groups: [] })), edgeEvidence } })
+
+    const onOpenCode = vi.fn()
+    const { rerender } = render(
+      <NodeInspector
+        node={target}
+        projectId="p1"
+        onOpenCode={onOpenCode}
+        selectedEdge={{
+          id: 1,
+          source: target.id,
+          target: 't.py::slow#function',
+          type: 'CALLS',
+          subtype: null,
+          confidence: 'INFERRED',
+          confidence_score: 0.7,
+          origin: 'resolver',
+          resolution_method: 'static_fallback_slow',
+          evidence: { file: 'src/static.ts', line: 5, col: 1 }
+        }}
+      />
+    )
+
+    // Chuyển nhanh sang cạnh fast trước khi cạnh slow kịp trả về
+    rerender(
+      <NodeInspector
+        node={target}
+        projectId="p1"
+        onOpenCode={onOpenCode}
+        selectedEdge={{
+          id: 2,
+          source: target.id,
+          target: 't.py::fast#function',
+          type: 'CALLS',
+          subtype: null,
+          confidence: 'INFERRED',
+          confidence_score: 0.7,
+          origin: 'resolver',
+          evidence: { file: 'src/static.ts', line: 8, col: 2 }
+        }}
+      />
+    )
+
+    const drawer = await screen.findByRole('region', { name: 'Bằng chứng cạnh' })
+    expect(await screen.findByText('Live resolution rationale')).toBeInTheDocument()
+    expect(drawer).toHaveTextContent('src/live.ts:22:9')
+    expect(drawer).toHaveTextContent('Chuỗi phân giải (2)')
+
+    // Phản hồi chậm của cạnh slow trả về sau -> bị bỏ qua, không ghi đè cạnh fast
+    resolveSlow({
+      source_id: target.id,
+      target_id: 't.py::slow#function',
+      edge_count: 1,
+      source_file: 'src/stale.ts',
+      line: 99,
+      col: 1,
+      resolution_method: 'stale_method',
+      confidence: 'EXTRACTED',
+      confidence_score: 1,
+      rationale: 'STALE_RESPONSE',
+      missing_reason: null,
+      resolution_chain: []
+    })
+    await screen.findByText('Live resolution rationale')
+    expect(screen.queryByText('STALE_RESPONSE')).not.toBeInTheDocument()
+
+    // Cạnh lỗi API -> fallback sạch về siêu dữ liệu tĩnh
+    rerender(
+      <NodeInspector
+        node={target}
+        projectId="p1"
+        onOpenCode={onOpenCode}
+        selectedEdge={{
+          id: 3,
+          source: target.id,
+          target: 't.py::broken#function',
+          type: 'CALLS',
+          subtype: null,
+          confidence: 'EXTRACTED',
+          confidence_score: 1,
+          origin: 'ast',
+          resolution_method: 'static_ast_method',
+          rationale: 'Static fallback rationale',
+          evidence: { file: 'src/fallback.ts', line: 17, col: 3 }
+        }}
+      />
+    )
+    expect(await screen.findByText('Static fallback rationale')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'src/fallback.ts:17:3' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/network down/i)
+
+    // edge_count === 0 vẫn giữ missing_reason trả về từ engine
+    edgeEvidence.mockResolvedValueOnce({
+      source_id: target.id,
+      target_id: 't.py::zero#function',
+      edge_count: 0,
+      missing_reason: 'Không có dòng AST trong bảng cạnh cho liên kết tổng hợp.',
+      resolution_chain: []
+    })
+    rerender(
+      <NodeInspector
+        node={target}
+        projectId="p1"
+        onOpenCode={onOpenCode}
+        selectedEdge={{
+          id: 4,
+          source: target.id,
+          target: 't.py::zero#function',
+          type: 'CALLS',
+          subtype: null,
+          confidence: null,
+          confidence_score: null,
+          origin: null,
+          evidence: null
+        }}
+      />
+    )
+    expect(await screen.findByText('Không có dòng AST trong bảng cạnh cho liên kết tổng hợp.')).toBeInTheDocument()
+  })
+})
+
+describe('NodeInspector — C05 Hồ sơ phân giải theo ngữ cảnh & khoá nhảy dòng khi thiếu vị trí thực', () => {
+  it('hiển thị exports, callers, mục đích tất định, tác động dữ liệu, tác giả VCS và tên trùng', async () => {
+    const onOpenNode = vi.fn()
+    const onOpenCode = vi.fn()
+    const loadA = gnode('a.py::load#function', 'load', { file: 'a.py', line_start: 4, line_end: 10 })
+    const loadB = gnode('b.py::load#function', 'load', { file: 'b.py', line_start: 4, line_end: 8 })
+    installNexgraph({ graph: { explain: vi.fn(async () => explain({ node: loadA, groups: [] })) } })
+
+    render(
+      <NodeInspector
+        node={loadA}
+        projectId="p1"
+        onOpenNode={onOpenNode}
+        onOpenCode={onOpenCode}
+        profile={{
+          resolved: true,
+          node: loadA,
+          has_real_location: true,
+          summary_only: false,
+          intent: 'Tải cấu hình dịch vụ và đồng bộ bảng sessions.',
+          depth: 2,
+          reachable_from_entries: [
+            { flow_id: 1, flow_name: 'login', entry_kind: 'route', entry_id: 'r1', entry_label: 'POST /login', depth: 2, reason: 'Đi từ POST /login qua 2 bước' }
+          ],
+          exports: [{ id: 'a.py::load#function', label: 'load', kind: 'function' }],
+          callers: [{ node: gnode('c.py::init#function', 'init', { file: 'c.py' }), line: 12 }],
+          data_touches: [{ id: 'db::sessions#table', label: 'sessions', kind: 'table' }],
+          authors: [{ author: 'Tinh Dev', commits: 4, last_timestamp: 1735000000, source: 'git' }],
+          vcs_source: 'git',
+          duplicates: [loadB]
+        }}
+      />
+    )
+
+    expect(screen.getByText('Tải cấu hình dịch vụ và đồng bộ bảng sessions.')).toBeInTheDocument()
+    expect(screen.getByText('Độ sâu từ điểm vào: 2')).toBeInTheDocument()
+    expect(screen.getByText('Đi từ POST /login qua 2 bước')).toBeInTheDocument()
+    expect(screen.getByText(/Tinh Dev/)).toBeInTheDocument()
+    expect(screen.getByText(/sessions \(table\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'b.py:4' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mở mã' })).toBeEnabled()
+  })
+
+  it('bắt chọn ngữ cảnh khi trùng tên và khoá nút Mở mã khi node chỉ có tóm tắt không có line_start', async () => {
+    const user = userEvent.setup()
+    const onSelectCandidate = vi.fn()
+    const loadA = gnode('a.py::load#function', 'load', { file: 'a.py', line_start: 4, line_end: 8 })
+    const loadB = gnode('b.py::load#function', 'load', { file: 'b.py', line_start: 4, line_end: 8 })
+
+    const { rerender } = render(
+      <NodeInspector node={null} candidates={[loadA, loadB]} onSelectCandidate={onSelectCandidate} />
+    )
+    expect(screen.getByText('Chọn ngữ cảnh cho load')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /b\.py/ }))
+    expect(onSelectCandidate).toHaveBeenCalledWith(loadB)
+
+    const summaryOnly = gnode('docs.py::Summary#concept', 'Summary', {
+      kind: 'concept', file: 'docs.py', line_start: null, line_end: null
+    })
+    installNexgraph({ graph: { explain: vi.fn(async () => explain({ node: summaryOnly, groups: [] })) } })
+    rerender(<NodeInspector node={summaryOnly} projectId="p1" onOpenCode={vi.fn()} />)
+    expect(screen.getByText('Chỉ có tóm tắt — không có vị trí dòng thực.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mở mã' })).toBeDisabled()
+  })
+
+  it('G012: hiển thị thông báo lỗi nhẹ khi graph.symbolProfile reject, nhưng im lặng nếu hàm không tồn tại', async () => {
+    installNexgraph({
+      graph: {
+        explain: vi.fn(async () => explain({ groups: [] })),
+        symbolProfile: vi.fn(async () => { throw new Error('Profile endpoint error') })
+      }
+    })
+    const view = render(<NodeInspector node={target} projectId="p1" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Profile endpoint error')
+    view.unmount()
+
+    installNexgraph({
+      graph: {
+        explain: vi.fn(async () => explain({ groups: [] })),
+        symbolProfile: undefined as never
+      }
+    })
+    render(<NodeInspector node={target} projectId="p1" />)
+    await screen.findByText('← CALLS (25)').catch(() => {})
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

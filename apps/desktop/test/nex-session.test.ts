@@ -417,7 +417,7 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     const root = mkdtempSync(join(tmpdir(), 'n1a1-session-'))
     const outside = mkdtempSync(join(tmpdir(), 'n1a1-outside-'))
     writeFileSync(join(outside, 'secret.txt'), 'secret\n')
-    symlinkSync(outside, join(root, 'link'), 'dir')
+    symlinkSync(outside, join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
     const { client, calls, emit } = fakeClient()
     const request = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
     const session = sessionOf(client, { root, gate: { request } })
@@ -1054,5 +1054,159 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
 
     emit({ type: 'session.execution.interrupted', data: { sessionID: 'ses_double_abort', reason: 'user' } })
     await Promise.all([abort1, abort2])
+  })
+
+  it('G034 K01: forkOcSession(beforeMessageId) truyền đúng { before } sang client.forkSession và trả null an toàn khi thiếu hỗ trợ', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const forkCalls: Array<{ id: string; before?: string }> = []
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_parent_fork' } },
+      async forkSession(id, input) {
+        forkCalls.push({ id, before: input?.before })
+        return { id: 'ses_child_at_m2' }
+      },
+      async prompt() {},
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const session = sessionOf(client)
+    session.subscribe(() => {})
+    const run = session.prompt('M1')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_parent_fork' } })
+    await run
+
+    const childOcId = await session.forkOcSession('msg_M3')
+    expect(childOcId).toBe('ses_child_at_m2')
+    expect(forkCalls).toEqual([{ id: 'ses_parent_fork', before: 'msg_M3' }])
+
+    // Khi client không hỗ trợ forkSession hoặc lỗi: trả null thay vì ném lỗi sập luồng
+    const noForkClient: NexSessionClient = {
+      async createSession() { return { id: 'ses_no_fork' } },
+      async forkSession() { throw new Error('not supported') },
+      async prompt() {},
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const s2 = sessionOf(noForkClient)
+    s2.subscribe(() => {})
+    const r2 = s2.prompt('M1')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_no_fork' } })
+    await r2
+    await expect(s2.forkOcSession('msg_M3')).resolves.toBeNull()
+  })
+
+  it('G049: form.created tạm dừng idleTimer, chuyển tiếp reply/cancel qua client và tự huỷ form khi abort', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const formReplies: Array<{ sid: string; formID: string; values: Record<string, unknown> }> = []
+    const formCancels: Array<{ sid: string; formID: string; message?: string }> = []
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_form' } },
+      async prompt() {},
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      async replyForm(sid, formID, values) { formReplies.push({ sid, formID, values }) },
+      async cancelForm(sid, formID, message) { formCancels.push({ sid, formID, ...(message ? { message } : {}) }) },
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const requested: string[] = []
+    const closed: Array<{ formID: string; reason: string }> = []
+    const session = sessionOf(client, {
+      onFormRequested: (form, actions) => {
+        requested.push(form.id)
+        if (form.id === 'frm_reply') void actions.reply({ q0: 'Atlas 3D' })
+      },
+      onFormSettled: (formID, reason) => closed.push({ formID, reason })
+    })
+    session.subscribe(() => {})
+
+    const t1 = session.prompt('hỏi cấu trúc')
+    await flush()
+    emit({
+      type: 'form.created',
+      data: {
+        sessionID: 'ses_form',
+        form: {
+          id: 'frm_reply',
+          sessionID: 'ses_form',
+          title: 'Questions',
+          fields: [{ key: 'q0', title: 'Chọn', type: 'string' }]
+        }
+      }
+    })
+    await flush()
+    expect(requested).toEqual(['frm_reply'])
+    expect(formReplies).toEqual([{ sid: 'ses_form', formID: 'frm_reply', values: { q0: 'Atlas 3D' } }])
+    emit({ type: 'form.replied', data: { sessionID: 'ses_form', formID: 'frm_reply' } })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_form' } })
+    await t1
+    expect(closed).toContainEqual({ formID: 'frm_reply', reason: 'replied' })
+
+    // Khi người dùng bấm dừng giữa lúc đang mở form -> tự động huỷ im lặng form đó.
+    const t2 = session.prompt('hỏi rồi huỷ')
+    await flush()
+    emit({
+      type: 'form.created',
+      data: {
+        sessionID: 'ses_form',
+        form: { id: 'frm_abort', sessionID: 'ses_form', title: 'Questions', fields: [] }
+      }
+    })
+    await flush()
+    await session.abort()
+    await t2
+    expect(formCancels).toContainEqual({ sid: 'ses_form', formID: 'frm_abort' })
+  })
+
+  it('G050 Tầng 3: chặn cứng permission.asked & form.created từ phiên con, không chạm ApprovalGate và lan truyền abort sang phiên con', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const interrupts: string[] = []
+    const replies: Array<{ sid: string; id: string; decision: string }> = []
+    const formCancels: Array<{ sid: string; formID: string }> = []
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_parent' } },
+      async prompt() {},
+      async interrupt(sid) { interrupts.push(sid) },
+      async setModel() {},
+      async replyPermission(sid, id, decision) { replies.push({ sid, id, decision }) },
+      async cancelForm(sid, formID) { formCancels.push({ sid, formID }) },
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const gateRequest = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
+    const childEvents: Array<{ childSessionId: string; kind: string }> = []
+    const session = sessionOf(client, {
+      gate: { request: gateRequest },
+      onChildSessionEvent: (ev) => childEvents.push({ childSessionId: ev.childSessionId, kind: ev.kind }),
+      settleTimeoutMs: 40
+    })
+    session.subscribe(() => {})
+
+    const run = session.prompt('chạy subagent chỉ đọc')
+    await flush()
+    emit({ type: 'session.created', data: { session: { id: 'ses_child_1', parentID: 'ses_parent', title: 'Đọc phụ thuộc' } } })
+    expect(session.getChildSessionIds()).toEqual(['ses_child_1'])
+
+    // Phiên con cố xin quyền edit & mở form -> Layer 3 chặn ngay, ApprovalGate cha = 0 lần!
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_child_1', id: 'per_child_edit', action: 'edit', resources: ['a.ts'], metadata: {} } })
+    emit({ type: 'form.created', data: { sessionID: 'ses_child_1', form: { id: 'frm_child', sessionID: 'ses_child_1', title: 'X', fields: [] } } })
+    await flush()
+
+    expect(gateRequest).not.toHaveBeenCalled()
+    expect(replies).toEqual([{ sid: 'ses_child_1', id: 'per_child_edit', decision: 'reject' }])
+    expect(formCancels).toEqual([{ sid: 'ses_child_1', formID: 'frm_child' }])
+
+    // Dừng phiên cha -> stopTree lan truyền interrupt sang cả phiên con lẫn phiên cha.
+    await session.abort()
+    await run
+    expect(interrupts).toContain('ses_child_1')
+    expect(interrupts).toContain('ses_parent')
+    expect(childEvents.some((e) => e.childSessionId === 'ses_child_1' && e.kind === 'created')).toBe(true)
+    expect(childEvents.some((e) => e.childSessionId === 'ses_child_1' && e.kind === 'interrupted')).toBe(true)
   })
 })

@@ -74,13 +74,54 @@ if (mode === 'never-ready') {
     }
     if (url.pathname === '/v1/tools') return json(200, { ffmpeg: true, faster_whisper: false, git: true, gh: false, yt_dlp: false })
     if (url.pathname === '/v1/projects') return json(200, [{ project_id: 'p1', path: '/demo', name: 'demo', is_git: false, storage: 'in_project', last_indexed_at: null, last_index_commit: null }])
-    const ECHO = ['/v1/projects/p1/report', '/v1/projects/p1/tour', '/v1/projects/p1/paths', '/v1/projects/p1/impact', '/v1/projects/p1/ask',
-      '/v1/projects/p1/communities', '/v1/projects/p1/export', '/v1/projects/p1/export/push',
-      '/v1/projects/p1/semantic-search', '/v1/projects/p1/semantic-search/index', '/v1/projects/p1/semantic-search/index/cancel',
-      '/v1/projects/p1/semantic-search/download', '/v1/projects/p1/semantic-search/download/cancel',
-      '/v1/projects/p%201/flows', '/v1/projects/p1/flows', '/v1/projects/p1/flows/7', '/v1/projects/p1/map', '/v1/projects/p1/cycles',
-      '/v1/projects/p1/database/dfd', '/v1/projects/p%201/database/dfd']
-    if (ECHO.includes(url.pathname)) {
+    const ECHO_ROUTES = new Map([
+      ['/v1/projects/p1/report', ['GET']],
+      ['/v1/projects/p1/tour', ['GET']],
+      ['/v1/projects/p1/paths', ['POST']],
+      ['/v1/projects/p1/impact', ['GET']],
+      ['/v1/projects/p1/affected', ['POST']],
+      ['/v1/projects/p1/tests-for', ['GET']],
+      ['/v1/projects/p1/ask', ['POST']],
+      ['/v1/projects/p1/communities', ['POST']],
+      ['/v1/projects/p1/communities/c1', ['GET']],
+      ['/v1/projects/p1/callers', ['GET']],
+      ['/v1/projects/p1/search/ast', ['POST']],
+      ['/v1/projects/p1/export', ['POST']],
+      ['/v1/projects/p1/export/push', ['POST']],
+      ['/v1/projects/p1/semantic-search', ['GET', 'PUT']],
+      ['/v1/projects/p1/semantic-search/index', ['POST']],
+      ['/v1/projects/p1/semantic-search/index/cancel', ['POST']],
+      ['/v1/projects/p1/semantic-search/download', ['POST']],
+      ['/v1/projects/p1/semantic-search/download/cancel', ['POST']],
+      ['/v1/projects/p%201/flows', ['GET']],
+      ['/v1/projects/p1/flows', ['GET']],
+      ['/v1/projects/p1/flows/7', ['GET']],
+      ['/v1/projects/p1/flows/twin', ['GET']],
+      ['/v1/projects/p1/implementations', ['GET']],
+      ['/v1/projects/p1/scip', ['GET']],
+      ['/v1/projects/p1/symbol-profile', ['GET']],
+      ['/v1/projects/p1/files/read', ['GET']],
+      ['/v1/projects/p1/files/grep', ['GET']],
+      ['/v1/projects/p1/context', ['POST']],
+      ['/v1/projects/p1/map', ['GET']],
+      ['/v1/projects/p1/cycles', ['GET']],
+      ['/v1/projects/p1/topo', ['GET']],
+      ['/v1/projects/p1/overview', ['GET']],
+      ['/v1/projects/p1/architecture/edge-evidence', ['GET']],
+      ['/v1/projects/p1/database/dfd', ['GET']],
+      ['/v1/projects/p%201/database/dfd', ['GET']],
+      ['/v1/projects/p1/study/trails', ['GET', 'POST']],
+      ['/v1/projects/p1/study/trails/t1', ['PUT', 'DELETE']],
+      ['/v1/projects/p1/study/trails/t1/steps/0/resolve', ['POST']],
+      ['/v1/projects/p1/study/trails/t1/rebind', ['POST']],
+      ['/v1/projects/p1/study/challenges/ch-1/grade', ['POST']],
+      ['/v1/projects/p1/pages/wiki', ['GET']],
+    ])
+    const allowedMethods = ECHO_ROUTES.get(url.pathname)
+    if (allowedMethods) {
+      if (!allowedMethods.includes(req.method)) {
+        return json(405, { detail: 'Method Not Allowed' })
+      }
       let body = ''
       req.on('data', (c) => (body += c))
       req.on('end', () => json(200, { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams),
@@ -107,7 +148,8 @@ if (mode === 'never-ready') {
         blocks: [{ id: 'dir:lib', label: 'lib', kind: 'directory', size: 8, symbols: 30, drillable: true },
                  { id: 'file:lib/main.dart', label: 'main.dart', kind: 'file', size: 1, symbols: 2, drillable: false }],
         links: [{ from: 'dir:lib', to: 'file:lib/main.dart', count: 3, types: { CALLS: 2, IMPORTS: 1 } }],
-        received_parent: parent
+        received_parent: parent,
+        query: Object.fromEntries(url.searchParams)
       })
     }
     if (url.pathname === '/v1/projects/p1/architecture/evidence') {
@@ -117,7 +159,13 @@ if (mode === 'never-ready') {
     }
     if (url.pathname === '/v1/projects/p1/scan') {
       return json(200, { files: 12345, by_language: { dart: 12000 }, large: true, threshold: 5000,
-        top_dirs: [{ path: 'lib', files: 9000 }, { path: 'lib/Đồ án', files: 3000 }] })
+        top_dirs: [{ path: 'lib', files: 9000 }, { path: 'lib/Đồ án', files: 3000 }],
+        query: Object.fromEntries(url.searchParams),
+        queryAll: {
+          exclude: url.searchParams.getAll('exclude'),
+          policy_exclude: url.searchParams.getAll('policy_exclude'),
+          include_globs: url.searchParams.getAll('include_globs')
+        } })
     }
     if (url.pathname === '/v1/projects/p1/refresh' && req.method === 'POST') {
       refreshCount += 1
@@ -136,8 +184,61 @@ if (mode === 'never-ready') {
       if (id === 'nope') return json(404, { error: { code: 'unknown_node', message: 'Không có nút nope' } })
       return json(200, { nodes: [node(id), node('b')], edges: [], truncated: false, query: Object.fromEntries(url.searchParams) })
     }
-    if (url.pathname.startsWith('/v1/projects/p1/nodes/')) return json(200, node(decodeURIComponent(url.pathname.slice('/v1/projects/p1/nodes/'.length))))
-    if (url.pathname === '/v1/projects/p1/stats') return json(200, { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 })
+    if (url.pathname.startsWith('/v1/projects/p1/nodes/')) {
+      return json(200, { ...node(decodeURIComponent(url.pathname.slice('/v1/projects/p1/nodes/'.length))), query: Object.fromEntries(url.searchParams) })
+    }
+    if (url.pathname === '/v1/projects/p1/stats') {
+      return json(200, { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0, query: Object.fromEntries(url.searchParams) })
+    }
+    if (url.pathname === '/v1/projects/p1/study') {
+      return json(200, {
+        project_id: 'p1',
+        project_name: 'demo',
+        stages: [],
+        glossary: [],
+        feature_lessons: [
+          {
+            id: 'lesson-orders',
+            feature_id: 'fg-orders',
+            flow_id: 7,
+            title: 'Luồng đặt hàng',
+            goal: 'learn',
+            rationale: 'Đọc từ controller xuống service',
+            ephemeral: true,
+            steps: [
+              {
+                step: 1,
+                node_id: 'src/orders.ts::createOrder#function',
+                label: 'createOrder',
+                phase: 'entry',
+                kind: 'function',
+                file: 'src/orders.ts',
+                line_start: 10,
+                line_end: 25,
+                purpose: 'Khởi tạo đơn hàng'
+              }
+            ]
+          }
+        ],
+        lessons: [
+          {
+            id: 'lesson-orders',
+            feature_id: 'fg-orders',
+            title: 'Luồng đặt hàng',
+            goal: 'learn',
+            steps: [
+              {
+                step: 1,
+                file: 'src/orders.ts',
+                line_start: 10,
+                line_end: 25,
+                purpose: 'Khởi tạo đơn hàng'
+              }
+            ]
+          }
+        ]
+      })
+    }
     if (url.pathname === '/v1/projects/p1/code') return json(200, { file: url.searchParams.get('file'), start: 1, end: 1, text: 'x', language: 'dart', stale: false })
     return json(404, { error: { code: 'not_found', message: req.url } })
   })

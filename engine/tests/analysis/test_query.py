@@ -273,3 +273,123 @@ def test_ask_same_file_duplicate_name_lists_candidates(tmp_path, index_project):
     r = ask_graph(store, "run")
     assert sorted(n["id"] for n in r["ambiguous"]) == ["m.py::A.run#method", "m.py::B.run#method"]
     assert r["nodes"] == []
+
+
+def test_partial_extraction_minimal_db_without_loi_phan_tich_table():
+    import sqlite3
+    from nexgraph_engine.analysis.query.contracts import (
+        partial_extraction_by_file,
+        partial_extraction_for_file,
+    )
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "CREATE TABLE tep (ma_tep INTEGER PRIMARY KEY, duong_dan_tuong_doi TEXT UNIQUE, "
+            "ngon_ngu TEXT, kich_thuoc INTEGER, mtime INTEGER, ma_bam TEXT, la_kiem_thu INTEGER)"
+        )
+        conn.execute("INSERT INTO tep VALUES (1, 'app.py', 'python', 10, 1, '0', 0)")
+        store = GraphStore(conn)
+
+        assert partial_extraction_for_file(store, "app.py") is None
+        assert partial_extraction_by_file(store, ["app.py"]) == {}
+
+        # Khi bảng loi_phan_tich tồn tại nhưng lỗi SQLite khác (vd thiếu bảng tep), vẫn phải ném lỗi thật.
+        conn.execute("DROP TABLE tep")
+        conn.execute("CREATE TABLE loi_phan_tich (ma_loi INTEGER PRIMARY KEY, ma_tep INTEGER, loai TEXT, chi_tiet TEXT)")
+        with pytest.raises(sqlite3.OperationalError, match="no such table: tep"):
+            partial_extraction_for_file(store, "app.py")
+        with pytest.raises(sqlite3.OperationalError, match="no such table: tep"):
+            partial_extraction_by_file(store, ["app.py"])
+    finally:
+        conn.close()
+
+
+def _build_g014_fixture(tmp_path):
+    """Dựng fixture chuẩn G014: A→B, B→C, C→A (import type), A→D, D→C và E cô lập."""
+    from nexgraph_engine.core.ids import file_node_id
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+    root = tmp_path / "g014_proj"
+    root.mkdir(parents=True, exist_ok=True)
+    files = ["a.py", "b.py", "c.py", "d.py", "e.py"]
+    for f in files:
+        (root / f).write_text("# x\n", encoding="utf-8")
+
+    conn = open_graph_db(tmp_path / "g014.db")
+    store = GraphStore(conn)
+    store.init_project("g014", False)
+    run = store.begin_run(files_total=len(files))
+    for i, rel in enumerate(files):
+        store.add_file(run, FileRec(rel, "python", 10, 1, f"{i:064x}", is_test=False))
+    store.add_nodes([
+        Node(file_node_id(rel), NodeKind.FILE, rel, rel, file=rel) for rel in files
+    ])
+    a, b, c, d, e = (file_node_id(x) for x in files)
+    store.insert_edges([
+        Edge(a, b, EdgeType.IMPORTS, subtype="runtime", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=1),
+        Edge(b, c, EdgeType.IMPORTS, subtype="runtime", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=2),
+        Edge(c, a, EdgeType.IMPORTS, subtype="type_only", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=3),
+        Edge(a, d, EdgeType.IMPORTS, subtype="runtime", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=4),
+        Edge(d, c, EdgeType.CALLS, subtype="ast.direct", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=5),
+    ])
+    store.set_run_state(run, "hoan_tat", files_done=len(files), files_total=len(files))
+    store.commit()
+    return root, conn, store, (a, b, c, d, e)
+
+
+def test_b04_g014_alternatives_relations_direction_depth_and_source_policy(tmp_path):
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.core.errors import ApiError
+
+    root, conn, store, (a, b, c, d, e) = _build_g014_fixture(tmp_path)
+    try:
+        # 1. A -> C có 2 đường độ dài 2: [A, B, C] và [A, D, C] (không phụ thuộc thứ tự liệt kê)
+        res = find_paths(store, [a, c], max_hops=4, alternatives=5)
+        assert res["unconnected"] == []
+        got_paths = {tuple(p["node_ids"]) for p in res["paths"]}
+        assert got_paths == {(a, b, c), (a, d, c)}
+        assert all(p["hops"] == 2 for p in res["paths"])
+
+        # 2. Không có đường tới E cô lập
+        isolated = find_paths(store, [a, e], max_hops=4, alternatives=3)
+        assert isolated["unconnected"] == [e]
+        assert isolated["paths"] == [] and isolated["edges"] == []
+
+        # 3. Lọc quan hệ trước khi duyệt: chỉ giữ IMPORTS thì bỏ đường A->D->C (D->C là CALLS)
+        imports_only = find_paths(store, [a, c], max_hops=4, relations=["imports"], alternatives=5)
+        assert {tuple(p["node_ids"]) for p in imports_only["paths"]} == {(a, b, c)}
+
+        # 4. Đảo chiều trên đường một chiều: C -> D không có đường theo chiều thuận (out) với CALLS; D -> C theo chiều ngược (in) cũng trả rỗng
+        rev_dir = find_paths(store, [c, d], max_hops=4, direction="out", relations=["calls"])
+        assert rev_dir["unconnected"] == [d]
+        assert rev_dir["paths"] == []
+
+        in_dir_dc = find_paths(store, [d, c], max_hops=4, direction="in", relations=["calls"])
+        assert in_dir_dc["unconnected"] == [c]
+        assert in_dir_dc["paths"] == []
+
+        # direction="in" từ A tới C đi ngược qua C->A (1 hop)
+        in_dir_ac = find_paths(store, [a, c], max_hops=4, direction="in")
+        assert in_dir_ac["unconnected"] == []
+        assert [tuple(p["node_ids"]) for p in in_dir_ac["paths"]] == [(a, c)]
+
+        # 5. depth=1 (max_hops=1) chặn đường độ dài 2 từ A -> C
+        depth1 = find_paths(store, [a, c], max_hops=1, alternatives=5)
+        assert depth1["unconnected"] == [c]
+        assert depth1["paths"] == []
+
+        # 6. SourcePolicy lọc trước khi tìm đường: chặn b.py thì chỉ còn [A, D, C], không dùng b.py làm cầu nối
+        policy = SourcePolicy(root, ["b.py"])
+        filtered = find_paths(store, [a, c], max_hops=4, alternatives=5, source=policy)
+        assert {tuple(p["node_ids"]) for p in filtered["paths"]} == {(a, d, c)}
+        with pytest.raises(ApiError) as exc_info:
+            find_paths(store, [a, b], source=policy)
+        assert exc_info.value.status == 403
+    finally:
+        conn.close()

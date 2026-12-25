@@ -377,4 +377,84 @@ describe('useAgentWorkbench ordering', () => {
     expect(result.current.task?.checkpointIds).toEqual(['conflict'])
     expect(msgText(result.current.notice)).toContain('b.ts')
   })
+
+  it('M4.3b: WorkbenchStatus nối previewHunkRollback + rollbackHunks, giữ preview khi thất bại và hiện lỗi IPC', async () => {
+    const initial: AgentSessionSnapshot = {
+      ...emptyAgentSnapshot(),
+      session: info,
+      task: {
+        id: 'task-hunk',
+        sessionId: 's1',
+        status: 'completed',
+        startedAt: 1,
+        finishedAt: 2,
+        turns: 1,
+        checkpointIds: ['cp1']
+      }
+    }
+    const previewData = {
+      sessionId: 's1',
+      taskId: 'task-hunk',
+      hunks: [
+        {
+          hunk_id: 'src/a.ts#0',
+          checkpoint_id: 'cp1',
+          path: 'src/a.ts',
+          old_start: 1,
+          old_lines: 1,
+          new_start: 1,
+          new_lines: 1,
+          before_sha256: '1'.repeat(64),
+          after_sha256: '2'.repeat(64),
+          eol: 'LF',
+          can_restore: true,
+          preview_diff: '-old\n+new'
+        }
+      ],
+      requiredGroups: [],
+      conflicts: [],
+      can_apply: true,
+      preserved_preview: true as const
+    }
+    const previewHunkRollback = vi.fn()
+      .mockRejectedValueOnce(new Error('preview failed'))
+      .mockResolvedValueOnce(previewData)
+    const rollbackHunks = vi.fn(async () => ({
+      sessionId: 's1',
+      taskId: 'task-hunk',
+      applied_hunks: [],
+      conflicted_hunks: [],
+      files_not_restored: [{ path: 'src/a.ts', reason: 'Quyền ghi bị từ chối' }],
+      preserved_preview: true,
+      eol_preserved: true
+    }))
+    installNexgraph({
+      agent: {
+        snapshot: vi.fn(async () => initial),
+        previewHunkRollback,
+        rollbackHunks,
+        checkpoints: vi.fn(async () => [{ id: 'cp1', path: 'src/a.ts', before: 'old', after: 'new', createdAt: 1 }])
+      }
+    })
+
+    render(<Controls />)
+    const rollbackBtn = await enabledButton('Hoàn tác')
+
+    // 1. Lỗi previewHunkRollback không bị nuốt mà hiện role="alert"
+    fireEvent.click(rollbackBtn)
+    await waitFor(() => expect(previewHunkRollback).toHaveBeenCalledTimes(1))
+    expect((await screen.findAllByRole('alert')).some((el) => el.textContent?.includes('preview failed'))).toBe(true)
+
+    // 2. Tải preview thành công -> hiển thị HunkRollbackPreview -> bấm áp dụng -> giữ nguyên preview khi files_not_restored
+    fireEvent.click(rollbackBtn)
+    const previewRegion = await screen.findByRole('region', { name: 'Xem trước hoàn tác theo hunk' })
+    expect(previewRegion).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Hoàn tác các hunk đã chọn' }))
+    await waitFor(() => expect(rollbackHunks).toHaveBeenCalledWith('p1', 'task-hunk', true, {
+      sessionId: 's1',
+      hunkIds: ['src/a.ts#0']
+    }))
+    expect(screen.getByRole('region', { name: 'Xem trước hoàn tác theo hunk' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Xem trước hoàn tác theo hunk' })).toHaveTextContent('Quyền ghi bị từ chối')
+  })
 })

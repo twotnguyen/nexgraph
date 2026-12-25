@@ -1,21 +1,89 @@
+import { createHash } from 'node:crypto'
 import { type Dirent, lstatSync, realpathSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
+import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import ignore, { type Ignore } from 'ignore'
-import { readProjectFileBytes, resolveInside } from '../../platform/project-fs'
+import { FsError, isProtectedRel, readProjectFileBytes, resolveInside } from '../../platform/project-fs'
 import { toProjectRelative } from './approval'
 
 const DEFAULT_SKIP_DIRS = new Set(['build', '.dart_tool', 'node_modules'])
 const MAX_ENTRIES = 20_000
 const MAX_IGNORE_BYTES = 1024 * 1024
 const posix = (path: string) => path.split(sep).join('/')
-const blocked = () => new Error('Đường dẫn không khả dụng theo phạm vi truy cập của AI')
+const blocked = () => new FsError('protected_path', 'Đường dẫn không khả dụng theo phạm vi truy cập của AI')
 
 export type ScopedEntry = {
   absolute: string
   relative: string
   directory: boolean
+}
+
+export type ScopedTargetInspection = {
+  relativePath: string
+  displayPath: string
+  escapedPath: string
+  hasHiddenChars: boolean
+  absolutePath: string
+  exists: boolean
+  sha256: string | null
+  mtimeMs: number | null
+}
+
+/**
+ * Xác minh trước khi dựng preview/diff (`K05`):
+ * chuẩn hoá đường dẫn tương đối, kiểm tra `isProtectedRel` (`.git`, `.nexgraph`, `.opencode`, `.env`…),
+ * containment symlink qua `resolveInside`, phát hiện ký tự Bidi/vô hình và chụp dấu revision SHA-256.
+ */
+export function inspectScopedFileTarget(root: string, rawPath: string): ScopedTargetInspection {
+  if (!rawPath || typeof rawPath !== 'string') {
+    throw new FsError('bad_param', 'Thiếu đường dẫn tệp')
+  }
+  const relRaw = toProjectRelative(root, rawPath)
+  const normalizedRel = relRaw.split('\\').join('/').replace(/^\.\//, '')
+  if (!normalizedRel || normalizedRel === '.') {
+    throw new FsError('bad_param', 'Đường dẫn tệp không hợp lệ')
+  }
+  if (isProtectedRel(normalizedRel)) {
+    throw new FsError('protected_path', `Tệp hoặc thư mục được bảo vệ: ${escapeDisplayIdentifier(normalizedRel)}`)
+  }
+  const absolutePath = resolveInside(root, normalizedRel)
+  const realRoot = realpathSync.native(root)
+  const canonicalRel = posix(relative(realRoot, absolutePath))
+  if (isProtectedRel(canonicalRel)) {
+    throw new FsError('protected_path', `Tệp hoặc thư mục được bảo vệ: ${escapeDisplayIdentifier(canonicalRel)}`)
+  }
+  const escapedPath = escapeDisplayIdentifier(canonicalRel)
+  const hasHiddenChars = escapedPath !== canonicalRel
+
+  let exists = false
+  let sha256: string | null = null
+  let mtimeMs: number | null = null
+  try {
+    const stat = lstatSync(absolutePath)
+    if (stat.isSymbolicLink()) throw new FsError('outside_project', `Từ chối symlink: ${escapedPath}`)
+    if (stat.isDirectory()) throw new FsError('bad_param', `Đích là thư mục: ${escapedPath}`)
+    if (stat.isFile()) {
+      exists = true
+      mtimeMs = stat.mtimeMs
+      const bytes = readProjectFileBytes(realRoot, canonicalRel)
+      sha256 = createHash('sha256').update(bytes).digest('hex')
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+  }
+
+  return {
+    relativePath: canonicalRel,
+    displayPath: canonicalRel,
+    escapedPath,
+    hasHiddenChars,
+    absolutePath,
+    exists,
+    sha256,
+    mtimeMs
+  }
 }
 
 /** Phạm vi cho một lần gọi tool. Luật bỏ qua của dự án và từng thư mục không được đưa vào kết quả. */

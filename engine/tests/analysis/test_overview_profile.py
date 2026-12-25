@@ -196,3 +196,241 @@ def test_build_overview_ignores_client_only_http_calls_in_routes_metric_and_proj
     assert ov["identity"]["project_type"] != "backend"
     api_card = next(c for c in ov["preview_cards"] if c["id"] == "api")
     assert api_card["count"] == 0 and api_card["status"] == "empty"
+
+
+def test_two_groups_share_entry(tmp_path: Path, index_project) -> None:
+    """Hai nhóm chức năng cùng gọi một dịch vụ dùng chung giữ nguyên canonical node_id, không suy diễn DB theo tên."""
+    root = tmp_path / "shared_service_api"
+    _write(root, "pyproject.toml", '[project]\nname = "shop"\ndependencies = ["fastapi>=0.110"]\n')
+    _write(
+        root,
+        "db/schema.sql",
+        (
+            "CREATE TABLE public.audit_logs (id uuid PRIMARY KEY);\n"
+            "CREATE TABLE public.billing_accounts (id uuid PRIMARY KEY);\n"
+        ),
+    )
+    _write(
+        root,
+        "src/shared/audit.py",
+        (
+            "def record_audit(event, conn=None):\n"
+            "    return conn.execute('INSERT INTO audit_logs (id) VALUES (?)', event)\n"
+        ),
+    )
+    _write(
+        root,
+        "src/orders/controller.py",
+        (
+            "from fastapi import FastAPI\n"
+            "from src.shared.audit import record_audit\n\n"
+            "app = FastAPI()\n\n"
+            "@app.post('/orders')\n"
+            "def create_order(body):\n"
+            "    return record_audit(body)\n"
+        ),
+    )
+    _write(
+        root,
+        "src/billing/controller.py",
+        (
+            "from fastapi import FastAPI\n"
+            "from src.shared.audit import record_audit\n\n"
+            "app = FastAPI()\n\n"
+            "@app.post('/billing')\n"
+            "def charge_billing(body):\n"
+            "    return record_audit(body)\n"
+        ),
+    )
+    _write(
+        root,
+        "secrets/credentials.py",
+        "def read_master_key():\n    return 'secret'\n",
+    )
+
+    store, _, _ = index_project(root)
+    policy = SourcePolicy(root, store.last_exclude())
+    ov = build_overview(store, root, keep_file=policy.allows, lang="en")
+    dumped = json.dumps(ov, ensure_ascii=False)
+    assert "secrets/" not in dumped
+    assert "credentials" not in dumped
+    assert "read_master_key" not in dumped
+
+    groups = {g["id"]: g for g in ov["feature_groups"]}
+    assert "feature:orders" in groups and "feature:billing" in groups
+    orders_g = groups["feature:orders"]
+    billing_g = groups["feature:billing"]
+    assert orders_g["rationale"] and billing_g["rationale"]
+
+    shared_canonical = "src/shared/audit.py::record_audit#function"
+    orders_ids = [n["node_id"] for n in orders_g["nodes"]]
+    billing_ids = [n["node_id"] for n in billing_g["nodes"]]
+    # Khử trùng lặp trong từng nhóm, giữ nguyên canonical node_id ở cả hai nhóm
+    assert len(orders_ids) == len(set(orders_ids))
+    assert len(billing_ids) == len(set(billing_ids))
+    assert shared_canonical in orders_ids
+    assert shared_canonical in billing_ids
+    assert shared_canonical in orders_g["shared_node_ids"]
+    assert shared_canonical in billing_g["shared_node_ids"]
+    assert any(x["group_id"] == "feature:billing" for x in orders_g["cross_references"])
+    assert any(x["group_id"] == "feature:orders" for x in billing_g["cross_references"])
+
+    # Không bao giờ suy diễn bảng DB theo tên service khi không có cạnh REFERENCES thật
+    billing_table_names = {t["name"] for t in billing_g["tables"]}
+    assert "billing_accounts" not in billing_table_names
+    assert ov["ungrouped_overview"] is None
+
+
+def test_build_overview_monorepo_balanced_budget(tmp_path: Path, index_project) -> None:
+    """Monorepo phân bổ ngân sách điểm vào cân đối giữa các gói lớn/nhỏ để gói nhỏ không bị bỏ đói."""
+    root = tmp_path / "mono_balanced"
+    _write(
+        root,
+        "package.json",
+        json.dumps({"name": "mono", "workspaces": ["apps/*", "packages/*"]}),
+    )
+    _write(
+        root,
+        "apps/big_api/pyproject.toml",
+        '[project]\nname = "big_api"\ndependencies = ["fastapi>=0.110"]\n',
+    )
+    big_lines = [
+        "from fastapi import FastAPI\napp = FastAPI()\n",
+        "def helper():\n    return 1\n",
+    ]
+    for i in range(18):
+        big_lines.append(f"@app.get('/items/{i}')\ndef route_{i}():\n    return helper()\n")
+    _write(root, "apps/big_api/src/routes.py", "\n".join(big_lines))
+    _write(
+        root,
+        "apps/admin/src/routes.py",
+        (
+            "from fastapi import FastAPI\napp = FastAPI()\n"
+            "def audit():\n    return 1\n"
+            "@app.get('/admin/users')\ndef list_users():\n    return audit()\n"
+        ),
+    )
+    _write(
+        root,
+        "packages/billing/src/routes.py",
+        (
+            "from fastapi import FastAPI\napp = FastAPI()\n"
+            "def calc():\n    return 1\n"
+            "@app.post('/pay')\ndef pay():\n    return calc()\n"
+        ),
+    )
+    _write(root, "apps/big_api/secrets/credentials.py", "def leak():\n    return 'top-secret'\n")
+
+    store, _, _ = index_project(root)
+    policy = SourcePolicy(root, store.last_exclude())
+    ov = build_overview(store, root, keep_file=policy.allows, lang="en")
+    assert ov["identity"]["project_type"] == "monorepo"
+
+    entries = ov["start_here"]["entry_points"]
+    assert len(entries) <= 12
+    entry_pkgs = {
+        "/".join(str(ep["file"]).split("/")[:2])
+        for ep in entries
+        if ep.get("file") and "/" in str(ep["file"])
+    }
+    assert {"apps/big_api", "apps/admin", "packages/billing"} <= entry_pkgs
+    budgets = ov["start_here"]["package_budgets"]
+    assert all(budgets[p]["allocated"] >= 1 for p in ("apps/big_api", "apps/admin", "packages/billing"))
+    assert "secrets/" not in json.dumps(ov, ensure_ascii=False)
+
+
+def test_build_overview_library_public_api_and_ungrouped_overview_fallback(
+    tmp_path: Path, index_project
+) -> None:
+    """Thư viện không có route ưu tiên ký hiệu public và trả về `ungrouped_overview` với tệp + cạnh thật."""
+    root = tmp_path / "py_lib"
+    _write(root, "pyproject.toml", '[project]\nname = "mylib"\nversion = "0.1.0"\n')
+    _write(
+        root,
+        "src/mylib/__init__.py",
+        "from src.mylib.core import parse_document\n\ndef entry_export(x):\n    return parse_document(x)\n",
+    )
+    _write(
+        root,
+        "src/mylib/core.py",
+        (
+            "def _private_detail(x):\n    return x\n\n"
+            "def parse_document(x):\n    return _private_detail(x)\n"
+        ),
+    )
+    _write(root, "secrets/credentials.py", "def secret_token():\n    return 'abc'\n")
+
+    store, _, _ = index_project(root)
+    policy = SourcePolicy(root, store.last_exclude())
+    ov = build_overview(store, root, keep_file=policy.allows, lang="en")
+    dumped = json.dumps(ov, ensure_ascii=False)
+    assert "secrets/" not in dumped
+    assert "credentials" not in dumped
+    assert "secret_token" not in dumped
+
+    assert ov["identity"]["project_type"] == "library"
+    assert ov["feature_groups"] == []
+    ungrouped = ov["ungrouped_overview"]
+    assert ungrouped is not None
+    assert ungrouped["reason"]
+    file_paths = {f["file"] for f in ungrouped["files"]}
+    assert "src/mylib/__init__.py" in file_paths
+    assert "src/mylib/core.py" in file_paths
+    assert "secrets/credentials.py" not in file_paths
+    assert ungrouped["total_edges"] >= 1
+    assert any(
+        e["source_file"] == "src/mylib/__init__.py" and e["target_file"] == "src/mylib/core.py"
+        for e in ungrouped["edges"]
+    )
+    # Ưu tiên ký hiệu public exported (không bắt đầu bằng '_')
+    ep_labels = [ep["label"].removesuffix("()") for ep in ov["start_here"]["entry_points"]]
+    assert any(lbl in ("entry_export", "parse_document") for lbl in ep_labels)
+    assert not ep_labels[0].startswith("_")
+
+    # Goal-based reading_orders đi kèm overview tôn trọng SourcePolicy
+    for goal_key in ("learn", "debug", "modify"):
+        assert goal_key in ov["reading_orders"]
+        assert all("secrets/" not in str(it.get("file") or "") for it in ov["reading_orders"][goal_key])
+
+
+def test_a02_overview_reading_order_ranks_public_api_above_private_helpers(tmp_path: Path, index_project) -> None:
+    """A02: overview reading_orders['learn'] và entry_points đặt hàm/lớp public trên helper '_' và dunder."""
+    root = tmp_path / "markitdown_overview"
+    _write(root, "pyproject.toml", '[project]\nname = "docconv"\nversion = "0.1.0"\n')
+    _write(
+        root,
+        "src/docconv/__init__.py",
+        (
+            "from src.docconv.core import DocConverter, _convert_picture_to_markdown\n\n"
+            "def main():\n"
+            "    return DocConverter().convert('a.txt')\n"
+        ),
+    )
+    _write(
+        root,
+        "src/docconv/core.py",
+        (
+            "def _convert_picture_to_markdown(img):\n"
+            "    return 'md'\n\n"
+            "class DocConverter:\n"
+            "    def __unicode__(self):\n"
+            "        return 'DocConverter'\n\n"
+            "    def _private_step(self, x):\n"
+            "        return x\n\n"
+            "    def convert(self, x):\n"
+            "        return self._private_step(x)\n"
+        ),
+    )
+    store, _, _ = index_project(root)
+    ov = build_overview(store, root, lang="en")
+    learn_labels = [
+        it["label"].removesuffix("()").rsplit(".", 1)[-1]
+        for it in ov["reading_orders"]["learn"]
+        if it["kind"] != "file"
+    ]
+    assert "main" in learn_labels
+    assert "convert" in learn_labels or "DocConverter" in learn_labels
+    pub_idx = min(learn_labels.index(lbl) for lbl in ("main", "DocConverter", "convert") if lbl in learn_labels)
+    for priv in ("_convert_picture_to_markdown", "__unicode__", "_private_step"):
+        if priv in learn_labels:
+            assert pub_idx < learn_labels.index(priv), learn_labels

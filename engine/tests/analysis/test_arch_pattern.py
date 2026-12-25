@@ -192,3 +192,203 @@ def test_detects_frameworks_via_shared_manifests_polyglot(tmp_path: Path, index_
     for fw in ("Gin", "Axum", "Laravel", "Ruby on Rails", "Vapor", "Spring Boot"):
         assert fw in res["frameworks"], (fw, res["frameworks"])
     assert "Web API" in res["secondary_tags"]
+
+
+def test_cycle_edges_exist(tmp_path: Path) -> None:
+    """B05: kiểm Tarjan SCC, chuỗi cạnh có hướng thật (không theo bảng chữ cái), phân loại & cắt cạnh mô phỏng."""
+    from nexgraph_engine.analysis.arch.cycles import analyze_cycles, import_cycles
+    from nexgraph_engine.core.ids import file_node_id
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+    root = tmp_path / "cyc_proj"
+    root.mkdir()
+    files = ["a.py", "b.py", "c.py", "d.py", "e.py"]
+    for f in files:
+        (root / f).write_text("# x\n", encoding="utf-8")
+
+    conn = open_graph_db(tmp_path / "cyc.db")
+    store = GraphStore(conn)
+    try:
+        store.init_project("cyc", False)
+        run = store.begin_run(files_total=len(files))
+        for i, rel in enumerate(files):
+            store.add_file(run, FileRec(rel, "python", 10, 1, f"{i:064x}", is_test=False))
+        store.add_nodes([Node(file_node_id(rel), NodeKind.FILE, rel, rel, file=rel) for rel in files])
+        a, b, c, d, _e = (file_node_id(f) for f in files)
+        # Fixture chuẩn G014: A->B, B->C, C->A (type_only), A->D, D->C, E cô lập.
+        store.insert_edges([
+            Edge(a, b, EdgeType.IMPORTS, subtype="runtime", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=1),
+            Edge(b, c, EdgeType.IMPORTS, subtype="deferred", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=2),
+            Edge(c, a, EdgeType.IMPORTS, subtype="type_only", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=3),
+            Edge(a, d, EdgeType.IMPORTS, confidence=Confidence.EXTRACTED, origin=Origin.AST, line=4),  # thiếu subtype -> unknown
+            Edge(d, c, EdgeType.IMPORTS, subtype="runtime", confidence=Confidence.EXTRACTED, origin=Origin.AST, line=5),
+        ])
+        store.set_run_state(run, "hoan_tat", files_done=len(files), files_total=len(files))
+        store.commit()
+
+        # Tương thích ngược mặc định giữ nguyên format cũ
+        legacy = import_cycles(conn)
+        assert legacy == {"cycles": [{"files": ["a.py", "b.py", "c.py", "d.py"], "size": 4}], "total": 1}
+
+        # Phân tích B05 đầy đủ: 1 SCC gồm 4 tệp, 2 chu trình đơn dùng chung C->A
+        detailed = analyze_cycles(conn)
+        assert detailed["total"] == 1
+        assert detailed["is_partial"] is False
+        cyc = detailed["cycles"][0]
+        assert cyc["files"] == ["a.py", "b.py", "c.py", "d.py"]
+        simple_chains = {tuple(sc["node_chain"]) for sc in cyc["simple_cycles"]}
+        assert simple_chains == {
+            ("a.py", "b.py", "c.py", "a.py"),
+            ("a.py", "d.py", "c.py", "a.py"),
+        }
+        # Mọi cạnh trong edge_chain đều có thật và được phân loại đúng (không đoán bừa cho A->D thiếu subtype)
+        kinds = {(e["source"], e["target"]): e["dependency_kind"] for e in cyc["edges"]}
+        assert kinds[("a.py", "b.py")] == "runtime"
+        assert kinds[("b.py", "c.py")] == "deferred"
+        assert kinds[("c.py", "a.py")] == "type_only"
+        assert kinds[("a.py", "d.py")] == "unknown"
+
+        # Điểm cắt ưu tiên C->A (type_only & breaks_scc=True)
+        top_cut = cyc["cut_candidates"][0]
+        assert (top_cut["source"], top_cut["target"]) == ("c.py", "a.py")
+        assert top_cut["dependency_kind"] == "type_only"
+        assert top_cut["breaks_scc"] is True
+
+        # Ẩn thử C->A trong mô phỏng làm hết vòng; DB thật không bị sửa
+        sim = analyze_cycles(conn, exclude_edges=[("c.py", "a.py")])
+        assert sim["total"] == 0
+        assert sim["status"] == "no_cycles_detected"
+        assert analyze_cycles(conn)["total"] == 1
+
+        # Đồ thị chỉ quét một phần (partial_scan) không khẳng định "không có chu trình"
+        partial = analyze_cycles(conn, exclude_edges=[("c.py", "a.py")], partial_scan=True)
+        assert partial["total"] == 0
+        assert partial["is_partial"] is True
+        assert partial["status"] == "inconclusive_partial_scan"
+        assert "không thể khẳng định không có chu trình" in partial["summary"]
+    finally:
+        conn.close()
+
+
+def test_cycle_edge_chain_preserves_directed_order_not_alphabetical(tmp_path: Path) -> None:
+    """B05: chu trình A->C->B->A không được nối thành A->B->C->A theo bảng chữ cái."""
+    from nexgraph_engine.analysis.arch.cycles import analyze_cycles
+    from nexgraph_engine.core.ids import file_node_id
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+    conn = open_graph_db(tmp_path / "order.db")
+    store = GraphStore(conn)
+    try:
+        store.init_project("ord", False)
+        files = ["a.py", "b.py", "c.py"]
+        run = store.begin_run(files_total=len(files))
+        for i, rel in enumerate(files):
+            store.add_file(run, FileRec(rel, "python", 10, 1, f"{i:064x}"))
+        store.add_nodes([Node(file_node_id(rel), NodeKind.FILE, rel, rel, file=rel) for rel in files])
+        a, b, c = (file_node_id(f) for f in files)
+        store.insert_edges([
+            Edge(a, c, EdgeType.IMPORTS, line=1),
+            Edge(c, b, EdgeType.IMPORTS, line=2),
+            Edge(b, a, EdgeType.IMPORTS, line=3),
+        ])
+        store.set_run_state(run, "hoan_tat", files_done=3, files_total=3)
+        store.commit()
+
+        res = analyze_cycles(conn)
+        assert res["total"] == 1
+        cyc = res["cycles"][0]
+        assert cyc["node_chain"] == ["a.py", "c.py", "b.py", "a.py"]
+        assert [(e["source"], e["target"]) for e in cyc["edge_chain"]] == [
+            ("a.py", "c.py"),
+            ("c.py", "b.py"),
+            ("b.py", "a.py"),
+        ]
+    finally:
+        conn.close()
+
+
+def test_cycle_detects_ts_import_type_from_source_line_with_imports_gid(tmp_path: Path) -> None:
+    """G014: Cạnh IMPORTS TS với subtype='imports.gid' phải nhận diện 'type_only' khi dòng nguồn là import/export type."""
+    from nexgraph_engine.analysis.arch.cycles import analyze_cycles, classify_cycle_edge
+    from nexgraph_engine.core.ids import file_node_id
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+    root = tmp_path / "ts_type_only"
+    root.mkdir()
+    _write(root, "A.ts", "import { bVal } from './B';\nexport interface AType { id: string }\n")
+    _write(root, "B.ts", "import { cVal } from './C';\nexport const bVal = () => cVal();\n")
+    _write(root, "C.ts", "import type { AType } from './A';\nexport const cVal = 1;\n")
+    _write(root, "D.ts", "import { type AType } from './A';\n")
+    _write(root, "E.ts", "export type { AType } from './A';\n")
+    (root / "F_bom.ts").write_bytes(b"\xef\xbb\xbfimport type { AType } from './A';\n")
+    _write(root, "secret.ts", "import type { AType } from './A';\n")
+
+    # Fail-closed với ngoài root / symlink / file bị SourcePolicy chặn / dòng không khớp
+    policy = SourcePolicy(root, ["secret.ts"])
+    assert classify_cycle_edge(
+        "IMPORTS", "imports.gid", "EXTRACTED", "resolver", 1, None,
+        source_file="C.ts", root=root, source=policy,
+    ) == "type_only"
+    assert classify_cycle_edge(
+        "IMPORTS", "imports.gid", "EXTRACTED", "resolver", 1, None,
+        source_file="F_bom.ts", root=root, source=policy,
+    ) == "type_only"
+    assert classify_cycle_edge(
+        "IMPORTS", "imports.gid", "EXTRACTED", "resolver", 1, None,
+        source_file="D.ts", root=root, source=policy,
+    ) == "type_only"
+    assert classify_cycle_edge(
+        "IMPORTS", "imports.gid", "EXTRACTED", "resolver", 1, None,
+        source_file="E.ts", root=root, source=policy,
+    ) == "type_only"
+    assert classify_cycle_edge(
+        "IMPORTS", "imports.gid", "EXTRACTED", "resolver", 1, None,
+        source_file="A.ts", root=root, source=policy,
+    ) == "unknown"
+    assert classify_cycle_edge(
+        "IMPORTS", "imports.gid", "EXTRACTED", "resolver", 1, None,
+        source_file="secret.ts", root=root, source=policy,
+    ) == "unknown"
+    assert classify_cycle_edge(
+        "IMPORTS", "imports.gid", "EXTRACTED", "resolver", 99, None,
+        source_file="C.ts", root=root, source=policy,
+    ) == "unknown"
+
+    conn = open_graph_db(tmp_path / "ts_cyc.db")
+    store = GraphStore(conn)
+    try:
+        store.init_project("ts_type_only", False)
+        files = ["A.ts", "B.ts", "C.ts"]
+        run = store.begin_run(files_total=len(files))
+        for i, rel in enumerate(files):
+            store.add_file(run, FileRec(rel, "typescript", 50, 2, f"{i:064x}"))
+        store.add_nodes([Node(file_node_id(rel), NodeKind.FILE, rel, rel, file=rel) for rel in files])
+        a, b, c = (file_node_id(f) for f in files)
+        store.insert_edges([
+            Edge(a, b, EdgeType.IMPORTS, subtype="imports.gid", confidence=Confidence.EXTRACTED, origin=Origin.RESOLVER, line=1),
+            Edge(b, c, EdgeType.IMPORTS, subtype="imports.gid", confidence=Confidence.EXTRACTED, origin=Origin.RESOLVER, line=1),
+            Edge(c, a, EdgeType.IMPORTS, subtype="imports.gid", confidence=Confidence.EXTRACTED, origin=Origin.RESOLVER, line=1),
+        ])
+        store.set_run_state(run, "hoan_tat", files_done=3, files_total=3)
+        store.commit()
+
+        res = analyze_cycles(conn, root=root)
+        assert res["total"] == 1
+        kinds = {(e["source"], e["target"]): e["dependency_kind"] for e in res["cycles"][0]["edges"]}
+        assert kinds[("C.ts", "A.ts")] == "type_only"
+        assert kinds[("A.ts", "B.ts")] == "unknown"
+        assert (res["cycles"][0]["cut_candidates"][0]["source"], res["cycles"][0]["cut_candidates"][0]["target"]) == ("C.ts", "A.ts")
+
+        sim = analyze_cycles(conn, root=root, exclude_edges=[("C.ts", "A.ts")])
+        assert sim["total"] == 0
+    finally:
+        conn.close()

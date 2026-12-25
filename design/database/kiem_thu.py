@@ -396,9 +396,20 @@ def kiem_thu_do_thi():
     am(G, "v7 bo_nho_dem_ngu_nghia trùng khoa", con,
        "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
 
-    # v9: db_bang, db_cot, db_khoa_ngoai, db_chi_muc
-    duong(G, "graph.sql đặt PRAGMA user_version = 11",
-          con.execute("PRAGMA user_version").fetchone()[0] == 11)
+    # v9/v12/v14: db_bang, db_cot, db_khoa_ngoai, db_chi_muc, resolution_inputs_digest
+    duong(G, "graph.sql đặt PRAGMA user_version = 14",
+          con.execute("PRAGMA user_version").fetchone()[0] == 14)
+    duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận SHA-256 hex 64 ký tự", con,
+               "update lan_lap_chi_muc set resolution_inputs_digest = ? where ma_lan = ?", (sha("cfg"), lan))
+    duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận NULL", con,
+               "update lan_lap_chi_muc set resolution_inputs_digest = NULL where ma_lan = ?", (lan,))
+    for ten, bad_digest in [
+        ("v12 resolution_inputs_digest quá ngắn", "abc"),
+        ("v12 resolution_inputs_digest quá dài", "a" * 65),
+        ("v12 resolution_inputs_digest chứa chữ hoa", "A" * 64),
+        ("v12 resolution_inputs_digest không phải hex", "g" * 64),
+    ]:
+        am(G, ten, con, "update lan_lap_chi_muc set resolution_inputs_digest = ? where ma_lan = ?", (bad_digest, lan), CHECK)
     n_tbl = nut("lib/main.dart::public.orders#table", "table", "orders", "public.orders", t_main, 1, 10)
     b_cust = chen(con, "db_bang", schema_ten="public", ten_bang="customers", ten_day_du="public.customers",
                   loai="table", nguon="sql", ma_tep=t_main, dong_bat_dau=1, dong_ket_thuc=5)
@@ -546,18 +557,167 @@ def kiem_thu_do_thi():
     am(G, "v10 ky_uc valid_from_commit ngắn", con,
        "insert into ky_uc(loai, noi_dung, tao_luc, nguon, valid_from_commit) values ('lesson', 'x', 1, 'mcp', 'short')",
        (), CHECK)
+
+    # v13: sieu_canh_thanh_vien.vai_tro (G022 B11), ky_uc.valid_at (G030 H07), vet_chay_lan & vet_chay_quan_sat (G029 F04/F05)
+    duong_chay(G, "v13 sieu_canh_thanh_vien.vai_tro nhận NULL và chuỗi <= 64 ký tự", con,
+               "update sieu_canh_thanh_vien set vai_tro = ? where ma_sieu_canh = ? and ma_nut = ?",
+               ("entry", sc_id, n_build))
+    duong_chay(G, "v13 sieu_canh_thanh_vien.vai_tro nhận đúng 64 ký tự", con,
+               "update sieu_canh_thanh_vien set vai_tro = ? where ma_sieu_canh = ? and ma_nut = ?",
+               ("r" * 64, sc_id, n_auth))
+    am(G, "v13 sieu_canh_thanh_vien.vai_tro vượt 64 ký tự", con,
+       "update sieu_canh_thanh_vien set vai_tro = ? where ma_sieu_canh = ? and ma_nut = ?",
+       ("r" * 65, sc_id, n_build), CHECK)
+
+    duong(G, "v13 ky_uc.valid_at mặc định NULL cho bản ghi cũ",
+          con.execute("select valid_at from ky_uc where id = ?", (k1,)).fetchone()[0] is None)
+    duong_chay(G, "v13 ky_uc.valid_at lưu mốc hiệu lực bitemporal hợp lệ", con,
+               "insert into ky_uc(loai, noi_dung, tao_luc, nguon, valid_at, invalid_at) values ('decision', 'Quyết định B', 10, 'nguoi_dung', 5, 12)")
+
+    r1_id = chen(con, "vet_chay_lan", run_id="run-1", dinh_dang="nexgraph_json", loai_tin_hieu="call_count",
+                 source_fingerprint=sha("run-1"), commit_sha="a" * 40, nap_luc=5000)
+    r2_id = chen(con, "vet_chay_lan", run_id="run-2", dinh_dang="coverage_py", loai_tin_hieu="line_coverage",
+                 source_fingerprint=sha("run-2"), commit_sha=None, nap_luc=0)
+    duong(G, "v13 ghi vet_chay_lan hợp lệ (R1 + R2)", r1_id > 0 and r2_id > 0)
+    duong_chay(G, "v13 vet_chay_lan nhận đủ dinh_dang và loai_tin_hieu hợp lệ", con,
+               "insert into vet_chay_lan(run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc) values"
+               " ('r-ist', 'istanbul', 'line_coverage', ?, 1),"
+               " ('r-v8', 'v8', 'cpu_sample', ?, 1),"
+               " ('r-cpu', 'cpu_profile', 'cpu_sample', ?, 1),"
+               " ('r-pprof', 'pprof', 'cpu_sample', ?, 1),"
+               " ('r-har', 'har', 'http_request', ?, 1),"
+               " ('r-otlp', 'otlp', 'span', ?, 1)",
+               (sha("1"), sha("2"), sha("3"), sha("4"), sha("5"), sha("6")))
+
+    obs1 = chen(con, "vet_chay_quan_sat", ma_lan_chay=r1_id, ma_nut_nguon=n_build, ma_nut_dich=n_auth,
+                ma_tep=t_login, dong=30, cot=8, loai_tin_hieu="call_count", don_vi="calls", so_luong=2.0)
+    obs2 = chen(con, "vet_chay_quan_sat", ma_lan_chay=r1_id, ma_nut_nguon=None, ma_nut_dich=None,
+                ma_tep=t_login, dong=7, cot=None, loai_tin_hieu="line_coverage", don_vi="lines", so_luong=1.0)
+    obs_r2 = chen(con, "vet_chay_quan_sat", ma_lan_chay=r2_id, ma_nut_nguon=n_auth, ma_nut_dich=None,
+                  ma_tep=None, dong=None, cot=None, loai_tin_hieu="cpu_sample", don_vi="samples", so_luong=0.0)
+    duong(G, "v13 ghi vet_chay_quan_sat hợp lệ (call_count, line_coverage theo tệp, cpu_sample theo nút)",
+          obs1 > 0 and obs2 > 0 and obs_r2 > 0)
+
+    con.execute("savepoint s_vc_del_r1")
+    con.execute("delete from vet_chay_lan where ma_lan_chay = ?", (r1_id,))
+    duong(G, "v13 xóa vet_chay_lan R1 chỉ xóa quan sát của R1, giữ R2 và cạnh tĩnh",
+          con.execute("select count(*) from vet_chay_quan_sat where ma_lan_chay = ?", (r1_id,)).fetchone()[0] == 0
+          and con.execute("select count(*) from vet_chay_quan_sat where ma_lan_chay = ?", (r2_id,)).fetchone()[0] == 1
+          and con.execute("select count(*) from canh where loai_canh = 'CALLS'").fetchone()[0] == 2)
+    con.execute("rollback to s_vc_del_r1"); con.execute("release s_vc_del_r1")
+
+    con.execute("savepoint s_vc_del_tep")
+    con.execute("delete from tep where ma_tep = ?", (t_login,))
+    duong(G, "v13 xóa tep xóa dây chuyền vet_chay_quan_sat tham chiếu tệp đó",
+          con.execute("select count(*) from vet_chay_quan_sat where ma_quan_sat in (?, ?)", (obs1, obs2)).fetchone()[0] == 0
+          and con.execute("select count(*) from vet_chay_quan_sat where ma_quan_sat = ?", (obs_r2,)).fetchone()[0] == 1)
+    con.execute("rollback to s_vc_del_tep"); con.execute("release s_vc_del_tep")
+
+    def vcl_sql(**doi):
+        d = dict(run_id="run-new", dinh_dang="nexgraph_json", loai_tin_hieu="call_count",
+                 source_fingerprint=sha("new"), commit_sha="b" * 40, nap_luc=10)
+        d.update(doi)
+        return ("insert into vet_chay_lan (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v13 vet_chay_lan run_id toàn khoảng trắng", dict(run_id="   "), CHECK),
+        ("v13 vet_chay_lan run_id quá 128 ký tự", dict(run_id="r" * 129), CHECK),
+        ("v13 vet_chay_lan trùng run_id", dict(run_id="run-1"), UNIQUE),
+        ("v13 vet_chay_lan dinh_dang không hợp lệ", dict(dinh_dang="xml"), CHECK),
+        ("v13 vet_chay_lan loai_tin_hieu không hợp lệ", dict(loai_tin_hieu="memory"), CHECK),
+        ("v13 vet_chay_lan source_fingerprint ngắn", dict(source_fingerprint="abc"), CHECK),
+        ("v13 vet_chay_lan source_fingerprint có chữ hoa", dict(source_fingerprint="A" * 64), CHECK),
+        ("v13 vet_chay_lan source_fingerprint không phải hex", dict(source_fingerprint="g" * 64), CHECK),
+        ("v13 vet_chay_lan commit_sha ngắn", dict(commit_sha="short"), CHECK),
+        ("v13 vet_chay_lan commit_sha quá 64 ký tự", dict(commit_sha="a" * 65), CHECK),
+        ("v13 vet_chay_lan nap_luc âm", dict(nap_luc=-1), CHECK),
+    ]:
+        s, p = vcl_sql(**doi); am(G, ten, con, s, p, mong)
+
+    def vcqs_sql(**doi):
+        d = dict(ma_lan_chay=r1_id, ma_nut_nguon=n_build, ma_nut_dich=n_auth, ma_tep=t_login,
+                 dong=30, cot=8, loai_tin_hieu="call_count", don_vi="calls", so_luong=1.0)
+        d.update(doi)
+        return ("insert into vet_chay_quan_sat (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v13 vet_chay_quan_sat ma_lan_chay không tồn tại", dict(ma_lan_chay=999999), FK),
+        ("v13 vet_chay_quan_sat ma_nut_nguon không tồn tại", dict(ma_nut_nguon=999999), FK),
+        ("v13 vet_chay_quan_sat ma_nut_dich không tồn tại", dict(ma_nut_dich=999999), FK),
+        ("v13 vet_chay_quan_sat ma_tep không tồn tại", dict(ma_tep=999999), FK),
+        ("v13 vet_chay_quan_sat dong = 0", dict(dong=0), CHECK),
+        ("v13 vet_chay_quan_sat cot = -1", dict(cot=-1), CHECK),
+        ("v13 vet_chay_quan_sat có cot nhưng thiếu dong", dict(dong=None, cot=0), CHECK),
+        ("v13 vet_chay_quan_sat thiếu cả ma_tep và ma_nut_nguon", dict(ma_tep=None, ma_nut_nguon=None), CHECK),
+        ("v13 vet_chay_quan_sat loai_tin_hieu không hợp lệ", dict(loai_tin_hieu="gc"), CHECK),
+        ("v13 vet_chay_quan_sat don_vi toàn khoảng trắng", dict(don_vi="   "), CHECK),
+        ("v13 vet_chay_quan_sat don_vi quá 32 ký tự", dict(don_vi="u" * 33), CHECK),
+        ("v13 vet_chay_quan_sat so_luong âm", dict(so_luong=-0.5), CHECK),
+    ]:
+        s, p = vcqs_sql(**doi); am(G, ten, con, s, p, mong)
+
+    # v14: vet_chay_lan.dinh_dang ('playwright_trace') & vet_chay_http_quan_sat (G043 E11)
+    r_pw = chen(con, "vet_chay_lan", run_id="run-pw", dinh_dang="playwright_trace", loai_tin_hieu="http_request",
+                source_fingerprint=sha("run-pw"), commit_sha=None, nap_luc=6000)
+    duong(G, "v14 vet_chay_lan nhận dinh_dang = 'playwright_trace'", r_pw > 0)
+    h1 = chen(con, "vet_chay_http_quan_sat", ma_lan_chay=r_pw, method="GET", path_pattern="/orders",
+              status_code=200, so_luong=3, ma_nut_route=n_route)
+    h_null = chen(con, "vet_chay_http_quan_sat", ma_lan_chay=r_pw, method="POST", path_pattern="/orders/:id",
+                  status_code=None, so_luong=1, ma_nut_route=None)
+    duong(G, "v14 ghi vet_chay_http_quan_sat hợp lệ (status 200 & status NULL)", h1 > 0 and h_null > 0)
+    duong_chay(G, "v14 vet_chay_http_quan_sat nhận đủ 8 method hợp lệ", con,
+               "insert into vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) values"
+               " (?, 'PUT', '/a', 201, 1), (?, 'PATCH', '/b', 204, 1), (?, 'DELETE', '/c', 404, 1),"
+               " (?, 'HEAD', '/d', 100, 1), (?, 'OPTIONS', '/e', 599, 1), (?, 'ALL', '/f', 500, 1)",
+               (r_pw, r_pw, r_pw, r_pw, r_pw, r_pw))
+
+    con.execute("savepoint s_vchttp_nut")
+    con.execute("delete from nut where ma_nut = ?", (n_route,))
+    duong(G, "v14 xóa nut route đặt vet_chay_http_quan_sat.ma_nut_route về NULL",
+          con.execute("select ma_nut_route from vet_chay_http_quan_sat where ma_http_qs = ?", (h1,)).fetchone()[0] is None)
+    con.execute("rollback to s_vchttp_nut"); con.execute("release s_vchttp_nut")
+
+    con.execute("savepoint s_vchttp_del")
+    con.execute("delete from vet_chay_lan where ma_lan_chay = ?", (r_pw,))
+    duong(G, "v14 xóa vet_chay_lan xóa dây chuyền vet_chay_http_quan_sat",
+          con.execute("select count(*) from vet_chay_http_quan_sat where ma_lan_chay = ?", (r_pw,)).fetchone()[0] == 0)
+    con.execute("rollback to s_vchttp_del"); con.execute("release s_vchttp_del")
+
+    def vchttp_sql(**doi):
+        d = dict(ma_lan_chay=r_pw, method="GET", path_pattern="/items", status_code=200, so_luong=1, ma_nut_route=None)
+        d.update(doi)
+        return ("insert into vet_chay_http_quan_sat (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v14 vet_chay_http_quan_sat ma_lan_chay không tồn tại", dict(ma_lan_chay=999999), FK),
+        ("v14 vet_chay_http_quan_sat ma_nut_route không tồn tại", dict(ma_nut_route=999999), FK),
+        ("v14 vet_chay_http_quan_sat method không hợp lệ", dict(method="TRACE"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern chứa ?query", dict(path_pattern="/orders?token=secret"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern chứa #fragment", dict(path_pattern="/orders#top"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern không bắt đầu bằng /", dict(path_pattern="orders"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern rỗng", dict(path_pattern="   "), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern quá 512 ký tự", dict(path_pattern="/" + "a" * 512), CHECK),
+        ("v14 vet_chay_http_quan_sat status_code < 100", dict(status_code=99), CHECK),
+        ("v14 vet_chay_http_quan_sat status_code > 599", dict(status_code=600), CHECK),
+        ("v14 vet_chay_http_quan_sat so_luong < 1", dict(so_luong=0), CHECK),
+        ("v14 vet_chay_http_quan_sat uq_vchttp_entry trùng khi status_code IS NULL",
+         dict(method="POST", path_pattern="/orders/:id", status_code=None), UNIQUE),
+        ("v14 vet_chay_http_quan_sat uq_vchttp_entry trùng khi status_code = 200",
+         dict(method="GET", path_pattern="/orders", status_code=200), UNIQUE),
+    ]:
+        s, p = vchttp_sql(**doi); am(G, ten, con, s, p, mong)
     con.close()
 
 
-# ------------------------------------------------------------ CSDL cá nhân (app.sql v6)
+# ------------------------------------------------------------ CSDL cá nhân (app.sql v9)
 def kiem_thu_ca_nhan():
     P = "Cá nhân"
     con = mo("app.sql")
-    duong(P, "app.sql đặt PRAGMA user_version = 6",
-          con.execute("PRAGMA user_version").fetchone()[0] == 6)
+    duong(P, "app.sql đặt PRAGMA user_version = 9",
+          con.execute("PRAGMA user_version").fetchone()[0] == 9)
     tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
     triggers = {r[0] for r in con.execute("select name from sqlite_master where type='trigger'")}
-    duong(P, "app.sql v6 có đúng 6 bảng và 0 trigger chết",
+    duong(P, "app.sql v9 có đúng 12 bảng và 0 trigger chết",
           tables == {
               "du_an_da_mo",
               "ai_theo_du_an",
@@ -565,6 +725,12 @@ def kiem_thu_ca_nhan():
               "tuy_chon_the",
               "bao_cao_ghim",
               "tien_do_hoc",
+              "lo_trinh_hoc",
+              "so_dieu_tra",
+              "ghi_chu_neo",
+              "luat_kien_truc",
+              "moc_vi_pham_kien_truc",
+              "hunk_da_doc",
           } and triggers == set(),
           f"tables={sorted(tables)}, triggers={sorted(triggers)}")
 
@@ -613,13 +779,64 @@ def kiem_thu_ca_nhan():
                " (?, 'stage-2', 'da_hieu', 100, 1),"
                " (?, 'stage-3', 'da_hieu', 0, 2)", (ma_da, ma_da, ma_da))
 
+    # v7: lo_trinh_hoc & so_dieu_tra
+    chen(con, "lo_trinh_hoc", id="trail-1", project_id=ma_da, title="Luồng đăng nhập",
+         payload_json='{"steps":[{"id":"s1"}],"current":1,"viewport":{"zoom":1.0},"filters":{},"anchors":[],"notes":""}',
+         revision=1, updated_at=1700000000003, user_edited_at=1700000000003)
+    duong(P, "v7 ghi lo_trinh_hoc hợp lệ",
+          con.execute("select count(*) from lo_trinh_hoc where id='trail-1'").fetchone()[0] == 1)
+
+    chen(con, "so_dieu_tra", id="inv-1", project_id=ma_da, title="Kiểm chứng ghi danh",
+         status="open", payload_json='{"claims":[],"revisions":[]}',
+         version=1, updated_at=1700000000004, created_at=1700000000004)
+    duong_chay(P, "v7 so_dieu_tra nhận đủ 4 trạng thái (open/inconclusive/verified/closed)", con,
+               "insert into so_dieu_tra (id, project_id, title, status, payload_json, version, updated_at, created_at) values"
+               " ('inv-2', ?, 'Q2', 'inconclusive', '{}', 1, 1, 1),"
+               " ('inv-3', ?, 'Q3', 'verified', '{}', 1, 1, 1),"
+               " ('inv-4', ?, 'Q4', 'closed', '{}', 1, 1, 1)", (ma_da, ma_da, ma_da))
+
+    # v8: ghi_chu_neo (G030 H06)
+    chen(con, "ghi_chu_neo", id="note-1", project_id=ma_da, rel_path="lib/main.dart", line=12,
+         node_id="lib/main.dart::AuthService#class", content_digest=sha("line-12"),
+         body="Ghi chú riêng tư", author="user", created_at=1700000000005, updated_at=1700000000005)
+    duong(P, "v8 ghi ghi_chu_neo mặc định shared=0 và rebind_status='bound'",
+          con.execute("select shared, rebind_status from ghi_chu_neo where id='note-1'").fetchone()[:] == (0, "bound"))
+    duong_chay(P, "v8 ghi_chu_neo nhận shared=1, node_id=NULL, nex_pinned và các rebind_status hợp lệ", con,
+               "insert into ghi_chu_neo (id, project_id, rel_path, line, node_id, content_digest, body, shared, rebind_status, author, created_at, updated_at) values"
+               " ('note-2', ?, 'lib/a.dart', 1, NULL, ?, 'Đã chia sẻ', 1, 'ambiguous', 'nex_pinned', 0, 0),"
+               " ('note-3', ?, 'lib/b.dart', 5, NULL, ?, 'Chưa gắn lại', 0, 'unbound', 'user', 1, 2)",
+               (ma_da, sha("n2"), ma_da, sha("n3")))
+
+    # v9: luat_kien_truc, moc_vi_pham_kien_truc (G035) & hunk_da_doc (G038)
+    chen(con, "luat_kien_truc", id="rule-1", project_id=ma_da, rule_set_hash=sha("rules-v1"),
+         version=1, payload_json='{"rules":[{"id":"no-ui-db","kind":"forbidden"}]}',
+         created_at=1700000000006, updated_at=1700000000006)
+    duong(P, "v9 ghi luat_kien_truc hợp lệ",
+          con.execute("select version from luat_kien_truc where id='rule-1'").fetchone()[0] == 1)
+    chen(con, "moc_vi_pham_kien_truc", id="base-1", project_id=ma_da, rule_set_hash=sha("rules-v1"),
+         scope_digest=sha("scope-1"), scope_json='{"scope":"src"}',
+         violations_json='[{"granularity":"file","stable_id":"src/ui/page.ts->src/db/repo.ts"}]',
+         created_at=1700000000007, updated_at=1700000000007)
+    duong(P, "v9 ghi moc_vi_pham_kien_truc hợp lệ",
+          con.execute("select count(*) from moc_vi_pham_kien_truc where id='base-1'").fetchone()[0] == 1)
+    chen(con, "hunk_da_doc", project_id=ma_da, repo_key="origin/main", base_sha="a" * 40, head_sha="b" * 40,
+         file_path="src/orders.ts", hunk_digest=sha("hunk-1"), read_at=1700000000008)
+    duong(P, "v9 ghi hunk_da_doc hợp lệ",
+          con.execute("select count(*) from hunk_da_doc where project_id=? and file_path='src/orders.ts'", (ma_da,)).fetchone()[0] == 1)
+
     con.execute("savepoint s")
     con.execute("delete from du_an_da_mo where ma_du_an=?", (ma_da,))
-    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an nhưng giữ tuy_chon_the, bao_cao_ghim, tien_do_hoc",
+    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an nhưng giữ tuy_chon_the, bao_cao_ghim, tien_do_hoc, lo_trinh_hoc, so_dieu_tra, ghi_chu_neo, luat_kien_truc, moc_vi_pham_kien_truc, hunk_da_doc",
           con.execute("select count(*) from ai_theo_du_an").fetchone()[0] == 0
           and con.execute("select count(*) from tuy_chon_the where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
           and con.execute("select count(*) from bao_cao_ghim where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
-          and con.execute("select count(*) from tien_do_hoc where ma_du_an=?", (ma_da,)).fetchone()[0] == 1)
+          and con.execute("select count(*) from tien_do_hoc where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from lo_trinh_hoc where project_id=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from so_dieu_tra where project_id=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from ghi_chu_neo where project_id=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from luat_kien_truc where project_id=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from moc_vi_pham_kien_truc where project_id=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from hunk_da_doc where project_id=?", (ma_da,)).fetchone()[0] == 1)
     con.execute("rollback to s"); con.execute("release s")
 
     ins = lambda b, d: ("insert into %s (%s) values (%s)" % (b, ",".join(d), ",".join("?" * len(d))), tuple(d.values()))
@@ -662,6 +879,78 @@ def kiem_thu_ca_nhan():
         ("v6 tien_do_hoc diem_quiz quá 100", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="da_hieu", diem_quiz=101, cap_nhat_luc=1)), CHECK),
         ("v6 tien_do_hoc cap_nhat_luc âm", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="chua_hoc", cap_nhat_luc=-1)), CHECK),
         ("v6 tien_do_hoc trùng (ma_du_an, chang_id)", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="stage-1", trang_thai="da_hieu", cap_nhat_luc=2)), UNIQUE),
+        ("v7 lo_trinh_hoc id rỗng", *ins("lo_trinh_hoc", D(id="  ", project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc id quá 128 ký tự", *ins("lo_trinh_hoc", D(id="t" * 129, project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc project_id sai độ dài", *ins("lo_trinh_hoc", D(id="t2", project_id="short", title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc title toàn khoảng trắng", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="   ", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc payload_json không phải object", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="[]", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc payload_json JSON lỗi", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="{bad", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc revision < 1", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="{}", revision=0, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc user_edited_at âm", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=-1)), CHECK),
+        ("v7 lo_trinh_hoc trùng id", *ins("lo_trinh_hoc", D(id="trail-1", project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), UNIQUE),
+        ("v7 so_dieu_tra id rỗng", *ins("so_dieu_tra", D(id="  ", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra project_id sai độ dài", *ins("so_dieu_tra", D(id="i2", project_id="short", title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra status không hợp lệ", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="invalid", payload_json="{}", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra payload_json không phải object", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="[]", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra version < 1", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="{}", version=0, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra created_at âm", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=-1)), CHECK),
+        ("v7 so_dieu_tra trùng id", *ins("so_dieu_tra", D(id="inv-1", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=1)), UNIQUE),
+        ("v8 ghi_chu_neo id rỗng", *ins("ghi_chu_neo", D(id="  ", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo id quá 128 ký tự", *ins("ghi_chu_neo", D(id="n" * 129, project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo trùng id", *ins("ghi_chu_neo", D(id="note-1", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), UNIQUE),
+        ("v8 ghi_chu_neo project_id sai độ dài", *ins("ghi_chu_neo", D(id="n2", project_id="short", rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path rỗng", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="   ", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path quá 1024 ký tự", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a" * 1025, line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path bắt đầu bằng /", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="/a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path chứa \\", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a\\b.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo line = 0", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=0, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo content_digest ngắn", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest="abc", body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo content_digest có chữ hoa", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest="A" * 64, body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo content_digest không phải hex", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest="g" * 64, body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo body toàn khoảng trắng", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="   ", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo body quá 8000 ký tự", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b" * 8001, author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo shared = 2", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", shared=2, author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rebind_status không hợp lệ", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", rebind_status="lost", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo author không hợp lệ", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="system", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo created_at âm", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=-1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo updated_at âm", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=-1)), CHECK),
+        ("v9 luat_kien_truc id rỗng", *ins("luat_kien_truc", D(id="   ", project_id=ma_da, rule_set_hash=sha("r"), version=1, payload_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc id quá 128 ký tự", *ins("luat_kien_truc", D(id="r" * 129, project_id=ma_da, rule_set_hash=sha("r"), version=1, payload_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc trùng id", *ins("luat_kien_truc", D(id="rule-1", project_id=ma_da, rule_set_hash=sha("r"), version=1, payload_json="{}", created_at=1, updated_at=1)), UNIQUE),
+        ("v9 luat_kien_truc project_id sai độ dài", *ins("luat_kien_truc", D(id="r2", project_id="short", rule_set_hash=sha("r"), version=1, payload_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc rule_set_hash ngắn", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash="abc", version=1, payload_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc rule_set_hash có chữ hoa", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash="A" * 64, version=1, payload_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc rule_set_hash không phải hex", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash="g" * 64, version=1, payload_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc version < 1", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash=sha("r"), version=0, payload_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc payload_json không phải object", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash=sha("r"), version=1, payload_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc payload_json JSON lỗi", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash=sha("r"), version=1, payload_json="{bad", created_at=1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc created_at âm", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash=sha("r"), version=1, payload_json="{}", created_at=-1, updated_at=1)), CHECK),
+        ("v9 luat_kien_truc updated_at âm", *ins("luat_kien_truc", D(id="r2", project_id=ma_da, rule_set_hash=sha("r"), version=1, payload_json="{}", created_at=1, updated_at=-1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc id rỗng", *ins("moc_vi_pham_kien_truc", D(id="  ", project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc id quá 128 ký tự", *ins("moc_vi_pham_kien_truc", D(id="b" * 129, project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc trùng id", *ins("moc_vi_pham_kien_truc", D(id="base-1", project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="[]", created_at=1, updated_at=1)), UNIQUE),
+        ("v9 moc_vi_pham_kien_truc project_id sai độ dài", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id="short", rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc rule_set_hash có chữ hoa", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash="A" * 64, scope_digest=sha("s"), scope_json="{}", violations_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc scope_digest ngắn", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash=sha("r"), scope_digest="abc", scope_json="{}", violations_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc scope_digest không phải hex", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash=sha("r"), scope_digest="g" * 64, scope_json="{}", violations_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc scope_json không phải object", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="[]", violations_json="[]", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc violations_json không phải array", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="{}", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc violations_json JSON lỗi", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="[bad", created_at=1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc created_at âm", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="[]", created_at=-1, updated_at=1)), CHECK),
+        ("v9 moc_vi_pham_kien_truc updated_at âm", *ins("moc_vi_pham_kien_truc", D(id="b2", project_id=ma_da, rule_set_hash=sha("r"), scope_digest=sha("s"), scope_json="{}", violations_json="[]", created_at=1, updated_at=-1)), CHECK),
+        ("v9 hunk_da_doc project_id sai độ dài", *ins("hunk_da_doc", D(project_id="short", repo_key="r", base_sha="a" * 40, head_sha="b" * 40, file_path="a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc repo_key rỗng", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="   ", base_sha="a" * 40, head_sha="b" * 40, file_path="a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc repo_key quá 255 ký tự", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r" * 256, base_sha="a" * 40, head_sha="b" * 40, file_path="a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc base_sha ngắn", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 39, head_sha="b" * 40, file_path="a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc base_sha quá 64 ký tự", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 65, head_sha="b" * 40, file_path="a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc head_sha ngắn", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 40, head_sha="b" * 39, file_path="a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc file_path rỗng", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 40, head_sha="b" * 40, file_path="   ", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc file_path bắt đầu bằng /", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 40, head_sha="b" * 40, file_path="/a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc file_path chứa \\", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 40, head_sha="b" * 40, file_path="src\\a.ts", hunk_digest=sha("h"), read_at=1)), CHECK),
+        ("v9 hunk_da_doc hunk_digest có chữ hoa", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 40, head_sha="b" * 40, file_path="a.ts", hunk_digest="A" * 64, read_at=1)), CHECK),
+        ("v9 hunk_da_doc hunk_digest không phải hex", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 40, head_sha="b" * 40, file_path="a.ts", hunk_digest="g" * 64, read_at=1)), CHECK),
+        ("v9 hunk_da_doc read_at âm", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="r", base_sha="a" * 40, head_sha="b" * 40, file_path="a.ts", hunk_digest=sha("h"), read_at=-1)), CHECK),
+        ("v9 hunk_da_doc trùng PK", *ins("hunk_da_doc", D(project_id=ma_da, repo_key="origin/main", base_sha="a" * 40, head_sha="b" * 40, file_path="src/orders.ts", hunk_digest=sha("hunk-1"), read_at=2)), UNIQUE),
     ]
     for ten, sql, tham_so, mong in ca:
         am(P, ten, con, sql, tham_so, mong)

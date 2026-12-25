@@ -166,3 +166,293 @@ def test_verify_accepts_numeric_ts_lsp_diagnostic_codes_and_normalizes_to_str(ap
             },
         )
         assert bad.status_code == 400, (bad_code, bad.status_code, bad.text)
+
+
+def test_citation_is_not_proof(tmp_path):
+    """G018 J03: 1 trích dẫn có thật trên dòng `order.save()` chỉ chứng minh neo (`anchor_valid=True`),
+    KHÔNG được đánh dấu nhận định chưa chứng minh ("đã ghi danh thành công") là `claim_supported=True`.
+    """
+    from nexgraph_engine.analysis.arch.evidence import evidence_for
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    (tmp_path / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "token.py").write_text("API_KEY = 'secret'\n", encoding="utf-8")
+
+    (tmp_path / "orders.py").write_text(
+        "def checkout(order, user):\n"
+        "    order.save()\n"
+        "    if order.status == 'PAID':\n"
+        "        create_enrollment(user, order)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_orders.py").write_text(
+        "def test_retry_callback():\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+
+    conn = open_graph_db(tmp_path / "graph_j03.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("j03", False, project_id="00000000-0000-0000-0000-000000000018")
+        run_id = store.begin_run(files_total=3)
+        store.add_file(run_id, FileRec("orders.py", "python", 120, 1, "a" * 64))
+        store.add_file(run_id, FileRec("tests/test_orders.py", "python", 50, 1, "b" * 64, is_test=True))
+        store.add_file(run_id, FileRec("secret/token.py", "python", 30, 1, "c" * 64))
+
+        fn_checkout = node_id("orders.py", "checkout", NodeKind.FUNCTION)
+        fn_save = node_id("orders.py", "save", NodeKind.FUNCTION)
+        fn_enroll = node_id("orders.py", "create_enrollment", NodeKind.FUNCTION)
+        fn_test_retry = node_id("tests/test_orders.py", "test_retry_callback", NodeKind.TEST)
+        store.add_nodes([
+            Node(file_node_id("orders.py"), NodeKind.FILE, "orders.py", "orders.py", file="orders.py"),
+            Node(file_node_id("tests/test_orders.py"), NodeKind.FILE, "test_orders.py", "tests/test_orders.py",
+                 file="tests/test_orders.py", is_test=True),
+            Node(file_node_id("secret/token.py"), NodeKind.FILE, "token.py", "secret/token.py", file="secret/token.py"),
+            Node(fn_checkout, NodeKind.FUNCTION, "checkout", "checkout", file="orders.py", line_start=1, line_end=4),
+            Node(fn_save, NodeKind.FUNCTION, "save", "order.save", file="orders.py", line_start=1, line_end=4),
+            Node(fn_enroll, NodeKind.FUNCTION, "create_enrollment", "create_enrollment",
+                 file="orders.py", line_start=1, line_end=4),
+            Node(fn_test_retry, NodeKind.TEST, "test_retry_callback", "test_retry_callback",
+                 file="tests/test_orders.py", line_start=1, line_end=2, is_test=True),
+        ])
+        store.insert_edges([
+            Edge(fn_checkout, fn_save, EdgeType.CALLS, line=2),
+            Edge(fn_checkout, fn_enroll, EdgeType.CALLS, line=4, control_label="if"),
+            Edge(fn_checkout, fn_test_retry, EdgeType.TESTED_BY, subtype="direct"),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=3, files_total=3)
+        store.commit()
+
+        policy = SourcePolicy(tmp_path)
+
+        # Cùng dòng `order.save()` (dòng 2): nhận định lưu đơn ĐÚNG, nhận định đã ghi danh thành công KHÔNG đủ bằng chứng!
+        res = run_verify(
+            store,
+            tmp_path,
+            files=["orders.py"],
+            source=policy,
+            claims=[
+                {
+                    "claim_id": "claim-save",
+                    "text": "Hàm checkout gọi order.save() để lưu đơn",
+                    "citations": [{"file": "orders.py", "line": 2}],
+                },
+                {
+                    "claim_id": "claim-enroll",
+                    "text": "Đã ghi danh thành công",
+                    "citations": [{"file": "orders.py", "line": 2}],
+                },
+                {
+                    "claim_id": "claim-conditional-enroll",
+                    "text": "Đã ghi danh thành công",
+                    "citations": [{"file": "orders.py", "line": 4}],
+                },
+                {
+                    "claim_id": "claim-retry-test",
+                    "text": "Đã ghi danh thành công",
+                    "citations": [{"file": "tests/test_orders.py", "line": 1, "node_id": fn_test_retry}],
+                },
+                {
+                    "claim_id": "claim-contra",
+                    "text": "Đơn chưa thanh toán vẫn ghi danh",
+                    "citations": [{"file": "orders.py", "line": 3, "role": "contradicting"}],
+                },
+            ],
+        )
+
+        by_id = {c["claim_id"]: c for c in res["claims"]}
+        assert by_id["claim-save"]["anchor_valid"] is True
+        assert by_id["claim-save"]["claim_role"] == "supporting"
+        assert by_id["claim-save"]["claim_supported"] is True
+        assert by_id["claim-save"]["question_open"] is False
+
+        # Mốc so sánh G018: {lineExists: true, claimSupported: false, questionOpen: true}
+        enroll_res = by_id["claim-enroll"]
+        assert enroll_res["anchor_valid"] is True
+        assert enroll_res["line_exists"] is True
+        assert enroll_res["claim_role"] == "unknown"
+        assert enroll_res["claim_supported"] is False
+        assert enroll_res["question_open"] is True
+
+        # Nhánh có điều kiện `if order.status == 'PAID'` và test chỉ kiểm gọi lại cũng không chứng minh hoàn tất
+        assert by_id["claim-conditional-enroll"]["anchor_valid"] is True
+        assert by_id["claim-conditional-enroll"]["claim_supported"] is False
+        assert by_id["claim-conditional-enroll"]["question_open"] is True
+        assert by_id["claim-retry-test"]["anchor_valid"] is True
+        assert by_id["claim-retry-test"]["claim_supported"] is False
+
+        # Phản chứng tách riêng vai trò contradicting
+        assert by_id["claim-contra"]["anchor_valid"] is True
+        assert by_id["claim-contra"]["claim_role"] == "contradicting"
+        assert by_id["claim-contra"]["claim_supported"] is False
+        assert by_id["claim-contra"]["question_open"] is True
+
+        summary = res["claim_verification"]
+        assert summary["question_open"] is True
+        assert summary["claim_supported"] is False
+        assert summary["supporting_count"] == 1
+        assert summary["contradicting_count"] == 1
+        assert summary["unknown_count"] == 3
+
+        # SourcePolicy chặn trích dẫn vào tệp bị .gitignore qua evidence_for
+        sec_ev = evidence_for(
+            store,
+            claim={"claim_id": "c-sec", "text": "API_KEY", "citations": [{"file": "secret/token.py", "line": 1}]},
+            root=tmp_path,
+            source=policy,
+        )
+        assert sec_ev["anchor_valid"] is False
+        assert sec_ev["claim_role"] == "unknown"
+        assert sec_ev["claim_supported"] is False
+    finally:
+        conn.close()
+
+
+def test_run_verify_default_keys_unchanged_and_invalid_section_raises(tmp_path):
+    """Giữ nguyên tập key JSON mặc định cũ khi không truyền `include_hunks`/`claims`/`sections`."""
+    import pytest
+
+    store = _make_store(tmp_path)
+    try:
+        res = run_verify(store, tmp_path, files=["svc.py"], lsp_diagnostics=[])
+        assert set(res.keys()) == {
+            "ok",
+            "status",
+            "elapsed_ms",
+            "structural_delta",
+            "lsp_diagnostics",
+            "architecture_rules",
+            "targeted_tests",
+            "risk_summary",
+        }
+        with pytest.raises(ValueError):
+            run_verify(store, tmp_path, files=["svc.py"], sections="unknown_section")
+    finally:
+        store.conn.close()
+
+
+def test_taint_delta_same_rule_version_and_fail_closed(tmp_path):
+    """G037 G04 Bước 03: so sánh taint base vs head dùng cùng version luật G028; fail-closed khi thiếu hoặc lệch scope/version."""
+    import subprocess
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.analysis.verify.taint_delta import G028_RULE_VERSION, compute_taint_delta
+    from nexgraph_engine.core.subprocesses import safe_git_env
+
+    repo = tmp_path / "repo_taint"
+    repo.mkdir()
+    (repo / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (repo / "secret").mkdir()
+    (repo / "secret" / "leak.py").write_text("def x():\n    display(input())\n", encoding="utf-8")
+    (repo / "handler.py").write_text(
+        "def handle():\n"
+        "    raw = input()\n"
+        "    safe = clean(raw)\n"
+        "    display(safe)\n",
+        encoding="utf-8",
+    )
+    env = safe_git_env()
+    for args in (
+        ["git", "init"],
+        ["git", "config", "user.email", "test@nexgraph.local"],
+        ["git", "config", "user.name", "NexGraph Test"],
+        ["git", "add", "."],
+        ["git", "commit", "-m", "base"],
+    ):
+        subprocess.run(args, cwd=repo, env=env, check=True, capture_output=True)
+
+    # Head bỏ sanitizer `clean(...)` -> phát hiện đường taint mới qua run_verify
+    (repo / "handler.py").write_text(
+        "def handle():\n"
+        "    raw = input()\n"
+        "    safe = raw\n"
+        "    display(safe)\n",
+        encoding="utf-8",
+    )
+
+    conn = open_graph_db(tmp_path / "graph_taint.db")
+    store = GraphStore(conn)
+    try:
+        store.init_project("g028-delta", True, project_id="00000000-0000-0000-0000-000000000038")
+        rid = store.begin_run(files_total=1)
+        store.add_file(rid, FileRec("handler.py", "python", 100, 1, "a" * 64))
+        store.add_nodes([Node(file_node_id("handler.py"), NodeKind.FILE, "handler.py", "handler.py", file="handler.py")])
+        store.set_run_state(rid, "hoan_tat", files_done=1, files_total=1)
+        store.commit()
+
+        policy = SourcePolicy(repo)
+        res = run_verify(
+            store,
+            repo,
+            files=["handler.py"],
+            sections=["taint_delta"],
+            source=policy,
+            taint_spec={"sources": ["input"], "sinks": ["display"], "sanitizers": ["clean"]},
+        )
+        td = res["taint_delta"]
+        assert td["comparable"] is True
+        assert td["status"] == "ok"
+        assert td["rule_version"].startswith(f"{G028_RULE_VERSION}:")
+        assert td["verdict_before"] == "NO_FLOW"
+        assert td["verdict_after"] == "FOUND"
+        assert len(td["new_paths"]) == 1
+        assert td["resolved_paths"] == []
+        assert len(td["removed_sanitizers"]) == 1
+        assert td["removed_sanitizers"][0]["sanitizer"] == "clean"
+        assert res["status"] != "pass"
+
+        # Lệch phiên bản luật -> fail-closed
+        mismatch_rv = compute_taint_delta(
+            store,
+            repo,
+            sources=["input"],
+            sinks=["display"],
+            rule_version_base="g028.v1",
+            rule_version_head="g028.v2",
+        )
+        assert mismatch_rv["comparable"] is False
+        assert mismatch_rv["status"] == "rule_version_mismatch"
+        assert mismatch_rv["new_paths"] == []
+
+        # Khác phạm vi -> fail-closed chưa đối chiếu (kể cả bất đối xứng files_base vs files_head)
+        mismatch_scope = compute_taint_delta(
+            store,
+            repo,
+            sources=["input"],
+            sinks=["display"],
+            scope_base="file",
+            scope_head="project",
+        )
+        assert mismatch_scope["comparable"] is False
+        assert mismatch_scope["status"] == "scope_mismatch"
+
+        for fb, fh in ((["handler.py"], None), (None, ["handler.py"]), (["a.py"], ["b.py"])):
+            asym_scope = compute_taint_delta(
+                store,
+                repo,
+                sources=["input"],
+                sinks=["display"],
+                files_base=fb,
+                files_head=fh,
+            )
+            assert asym_scope["comparable"] is False
+            assert asym_scope["status"] == "scope_mismatch"
+
+        # Thiếu đặc tả hoặc thiếu base ref -> fail-closed, không tự gán delta bằng 0
+        missing_base = compute_taint_delta(
+            store,
+            repo,
+            sources=["input"],
+            sinks=["display"],
+            base_ref="nonexistent-ref-xyz",
+        )
+        assert missing_base["comparable"] is False
+        assert missing_base["status"] == "missing_base"
+
+        missing_spec = compute_taint_delta(store, repo)
+        assert missing_spec["comparable"] is False
+        assert missing_spec["status"] == "missing_spec"
+    finally:
+        conn.close()

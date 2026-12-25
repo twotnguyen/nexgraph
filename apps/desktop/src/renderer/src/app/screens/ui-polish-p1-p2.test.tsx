@@ -97,7 +97,7 @@ describe('Hoàn thiện UI/UX P1 & P2', () => {
       />
     )
     expect(screen.getAllByText('AuthService.signIn()').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText('được gọi từ AuthController.signIn(), dòng 28')).toBeInTheDocument()
+    expect(screen.getByText('được gọi từ AuthController.signIn(), dòng 28 (src/auth.ts:28:1)')).toBeInTheDocument()
     expect(screen.queryByText(/src_apps_auth_controller_signin/)).toBeNull()
   })
 

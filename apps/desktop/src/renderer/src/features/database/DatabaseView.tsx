@@ -1,6 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type {
+  DbCrudCell as DbCrudCellContract,
   DbCrudGroup,
+  DbCrudMatrix,
+  DbCrudRef,
+  DbCrudRow,
+  DbCrudTable,
+  DbDdlParseWarning,
   DbDfdLevel,
   DbDiagnostic,
   DbExportFormat,
@@ -9,32 +14,33 @@ import type {
   DbSchemaGraph,
   DbTable
 } from '@nexgraph/contracts/db-types'
+import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { useLocale } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
 import { DbCanvasProvider } from './DbCanvasControls'
-import { CANVAS_TARGET, stageSvg, SVG_TARGETS, visibleRect, type SvgStage } from './lib/capture'
 import { DbCopyButton, useCopyFeedback } from './DbCopyButton'
 import { DbDiagBadgeProvider } from './DbDiagBadge'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
 import { DbTableInspector } from './DbTableInspector'
-import { DB_MODES, DEFAULT_DB_MODE, readStoredMode, storeMode, type DbModeId } from './dbModes'
+import { DB_MODES, type DbModeId, DEFAULT_DB_MODE, readStoredMode, storeMode } from './dbModes'
+import { CANVAS_TARGET, SVG_TARGETS, type SvgStage, stageSvg, visibleRect } from './lib/capture'
 import { DbAnnotationsProvider } from './lib/dbAnnotations'
 import { DbEnumsProvider, enumValuesByName } from './lib/dbEnums'
 import { DbQueryProvider } from './lib/dbQuery'
 import {
+  type DbCrudCell,
+  type DbInspectorTab,
   patchDbSession,
   readDbData,
   readDbSession,
   reconcileSelection,
-  writeDbData,
-  type DbCrudCell,
-  type DbInspectorTab
+  writeDbData
 } from './lib/dbSession'
 import { INSPECTOR_COLLAPSED_WIDTH, readInspectorWidth, storeInspectorWidth } from './lib/inspectorWidth'
 import { useMenu } from './lib/useMenu'
@@ -92,6 +98,35 @@ const SEVERITY_RANK: Record<DbDiagnostic['severity'], number> = {
   error: 3,
   warning: 2,
   info: 1
+}
+
+type E04Filter = 'all' | 'static' | 'dynamic' | 'columns' | 'transactions' | 'ambiguous'
+
+interface E04Entry {
+  key: string
+  row: DbCrudRow
+  table: DbCrudTable
+  cell: DbCrudCellContract
+  ref: DbCrudRef
+  isDynamic: boolean
+}
+
+function isDynamicCrudRef(ref: DbCrudRef): boolean {
+  return Boolean(ref.dynamic_sql || ref.source === 'raw_dynamic')
+}
+
+function formatCrudSourceLabel(ref: DbCrudRef): string {
+  if (isDynamicCrudRef(ref)) return tr('SQL động · chưa phân giải')
+  switch (ref.source) {
+    case 'sql':
+      return tr('SQL tĩnh')
+    case 'orm':
+      return 'ORM'
+    case 'prisma':
+      return 'Prisma'
+    default:
+      return tr('Suy luận tĩnh')
+  }
 }
 
 function readPaperPref(): boolean {
@@ -220,8 +255,16 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
 
   const [reindexing, setReindexing] = useState(false)
   const [reindexError, setReindexError] = useState<Message | null>(null)
+  const [diagError, setDiagError] = useState<Message | null>(null)
   // Dải "chỉ mục cũ" tắt theo phiên và theo dự án; mở lại app thì nhắc lại.
   const [dismissedFor, setDismissedFor] = useState<string | null>(null)
+  const [ddlWarningsOpen, setDdlWarningsOpen] = useState(true)
+  const [e04Open, setE04Open] = useState(false)
+  const [e04Filter, setE04Filter] = useState<E04Filter>('all')
+  const [e04Matrix, setE04Matrix] = useState<DbCrudMatrix | null>(null)
+  const [e04Loading, setE04Loading] = useState(false)
+  const [e04Error, setE04Error] = useState<Message | null>(null)
+  const [e04RetrySeq, setE04RetrySeq] = useState(0)
 
   const handleDfdLevelChange = useCallback((level: DbDfdLevel, processId?: string) => {
     setDfdLevel(level)
@@ -242,12 +285,21 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     const cached = reloadSeq === 0 ? readDbData(projectId, revision) : null
     setLoading(cached === null)
     setError(null)
+    setDiagError(null)
     Promise.all([
       window.nexgraph.database.schema(projectId),
-      window.nexgraph.database.diagnostics(projectId).catch(() => [] as DbDiagnostic[])
+      window.nexgraph.database.diagnostics(projectId).then(
+        (items) => ({ items, err: null as Message | null }),
+        (err: unknown) => {
+          console.warn('[DatabaseView] diagnostics failed:', err)
+          return { items: [] as DbDiagnostic[], err: errorMsg(err) }
+        }
+      )
     ])
-      .then(([schemaData, diagData]) => {
+      .then(([schemaData, diagResult]) => {
         if (!alive) return
+        setDiagError(diagResult.err)
+        const diagData = diagResult.items
         if (!cached || JSON.stringify([cached.schema, cached.diagnostics]) !== JSON.stringify([schemaData, diagData])) {
           setSchema(schemaData)
           setDiagnostics(diagData)
@@ -271,6 +323,32 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
       alive = false
     }
   }, [projectId, revision, reloadSeq])
+
+  // Tải chi tiết E04 (ma trận theo hàm/cột, SQL tĩnh vs động, transaction) khi người dùng mở bảng chi tiết E04.
+  useEffect(() => {
+    if (!e04Open) return
+    void revision
+    void reloadSeq
+    void e04RetrySeq
+    let alive = true
+    setE04Loading(true)
+    setE04Error(null)
+    window.nexgraph.database
+      .crudMatrix(projectId, 'function')
+      .then((res) => {
+        if (!alive) return
+        setE04Matrix(res)
+        setE04Loading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setE04Error(errorMsg(err))
+        setE04Loading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [e04Open, projectId, revision, reloadSeq, e04RetrySeq])
 
   // Theo dõi job reindex 1-click khi ở trạng thái `needs_reindex` / `empty`.
   useEffect(() => {
@@ -584,6 +662,113 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     return counts
   }, [schema])
 
+  const duplicateTableGroups = useMemo(() => {
+    const byName = new Map<string, DbTable[]>()
+    for (const table of schema?.tables ?? []) {
+      const key = table.name.trim().toLowerCase()
+      const list = byName.get(key)
+      if (list) list.push(table)
+      else byName.set(key, [table])
+    }
+    return [...byName.values()].filter((group) => {
+      const schemas = new Set(group.map((t) => t.schema || 'public'))
+      return group.length > 1 && schemas.size > 1
+    })
+  }, [schema])
+
+  const ddlWarnings = useMemo<DbDdlParseWarning[]>(() => {
+    const combined = [...(schema?.ddl_warnings ?? []), ...(e04Matrix?.ddl_warnings ?? [])]
+    const seen = new Set<string>()
+    const unique: DbDdlParseWarning[] = []
+    for (const w of combined) {
+      const key = `${w.file}:${w.line ?? ''}:${w.message}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      unique.push(w)
+    }
+    return unique
+  }, [schema, e04Matrix])
+
+  const e04Entries = useMemo<E04Entry[]>(() => {
+    if (!e04Matrix) return []
+    const tablesByMatrixId = new Map<string, DbCrudTable>(e04Matrix.tables.map((t) => [t.id, t]))
+    const entries: E04Entry[] = []
+    for (const row of e04Matrix.rows) {
+      for (const [tableId, cell] of Object.entries(row.cells)) {
+        const table = tablesByMatrixId.get(tableId)
+        if (!table) continue
+        if (schemaFilter && table.schema !== schemaFilter) continue
+        const q = query.trim().toLowerCase()
+        const refs = cell.refs.length > 0 ? cell.refs : [{ file: row.file, line: row.line, op: cell.ops.join('') }]
+        refs.forEach((ref, idx) => {
+          if (q) {
+            const hay = [
+              row.label,
+              row.file ?? '',
+              table.full_name,
+              ref.column ?? '',
+              ref.file ?? '',
+              ref.source ?? ''
+            ]
+              .join(' ')
+              .toLowerCase()
+            if (!hay.includes(q)) return
+          }
+          entries.push({
+            key: `${row.id}|${table.id}|${ref.file ?? ''}|${ref.line ?? ''}|${ref.column ?? ''}|${ref.op}|${idx}`,
+            row,
+            table,
+            cell,
+            ref,
+            isDynamic: isDynamicCrudRef(ref)
+          })
+        })
+      }
+    }
+    return entries
+  }, [e04Matrix, schemaFilter, query])
+
+  const e04Counts = useMemo(() => {
+    let staticOps = 0
+    let dynamicOps = 0
+    let withColumn = 0
+    let withTransaction = 0
+    let ambiguousSchema = 0
+    for (const entry of e04Entries) {
+      if (entry.isDynamic) dynamicOps += 1
+      else staticOps += 1
+      if (entry.ref.column) withColumn += 1
+      if (entry.ref.transaction) withTransaction += 1
+      if (entry.ref.schema_ambiguous) ambiguousSchema += 1
+    }
+    return {
+      total: e04Entries.length,
+      staticOps,
+      dynamicOps,
+      withColumn,
+      withTransaction,
+      ambiguousSchema,
+      unresolvedDynamic: e04Matrix?.unresolved_dynamic_count ?? 0
+    }
+  }, [e04Entries, e04Matrix])
+
+  const e04FilteredEntries = useMemo(() => {
+    switch (e04Filter) {
+      case 'static':
+        return e04Entries.filter((e) => !e.isDynamic)
+      case 'dynamic':
+        return e04Entries.filter((e) => e.isDynamic)
+      case 'columns':
+        return e04Entries.filter((e) => Boolean(e.ref.column))
+      case 'transactions':
+        return e04Entries.filter((e) => Boolean(e.ref.transaction))
+      case 'ambiguous':
+        return e04Entries.filter((e) => Boolean(e.ref.schema_ambiguous))
+      default:
+        return e04Entries
+    }
+  }, [e04Entries, e04Filter])
+
   const hasErrorDiag = diagnostics.some((d) => d.severity === 'error')
   const hasWarnDiag = diagnostics.some((d) => d.severity === 'warning')
   const diagBtnClass = hasErrorDiag ? ' is-diag-error' : hasWarnDiag ? ' is-diag-alert' : ''
@@ -878,6 +1063,17 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
 
           <button
             type="button"
+            className="db-tool-btn"
+            aria-pressed={e04Open}
+            title={tr('Xem ma trận CRUD tới vị trí hàm/cột và phân biệt đọc tĩnh vs SQL động')}
+            onClick={() => setE04Open((open) => !open)}
+          >
+            <Icon name="sliders" size={14} />
+            <span className="db-tool-label">{tr('Hàm/Cột & SQL động')}</span>
+          </button>
+
+          <button
+            type="button"
             className={`db-tool-btn${diagBtnClass}`}
             aria-pressed={inspectorOpen && inspectorTab === 'diagnostics'}
             title={tr('Chẩn đoán')}
@@ -963,6 +1159,269 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
             ×
           </button>
         </div>
+      )}
+
+      {diagError && (
+        <div className="db-ddl-warnings is-error" role="alert">
+          <span className="db-ddl-summary">
+            {tr('Không tải được chẩn đoán lược đồ: {err}', { err: msgText(diagError) })}
+          </span>
+        </div>
+      )}
+
+      {ddlWarnings.length > 0 && (
+        <section className="db-ddl-warnings" aria-label={tr('Cảnh báo phân tích DDL')}>
+          <div className="db-ddl-warnings-head">
+            <span className="db-ddl-summary">
+              {tr('{count} cảnh báo DDL hỏng một phần — các bảng hợp lệ vẫn được giữ nguyên', {
+                count: ddlWarnings.length
+              })}
+            </span>
+            <button
+              type="button"
+              className="db-pill-btn"
+              aria-expanded={ddlWarningsOpen}
+              onClick={() => setDdlWarningsOpen((open) => !open)}
+            >
+              {ddlWarningsOpen ? tr('Thu gọn') : tr('Xem chi tiết')}
+            </button>
+          </div>
+          {ddlWarningsOpen && (
+            <ul className="db-ddl-warning-list">
+              {ddlWarnings.map((w) => (
+                <li key={`${w.file}:${w.line ?? 0}:${w.message}`} className="db-ddl-warning-item">
+                  {w.file ? (
+                    <button
+                      type="button"
+                      className="db-ddl-file mono"
+                      title={`${w.file}${w.line ? `:${w.line}` : ''}`}
+                      onClick={() => onOpenCode(w.file, w.line ?? 1)}
+                    >
+                      {w.file}
+                      {w.line ? `:${w.line}` : ''}
+                    </button>
+                  ) : (
+                    <span className="db-ddl-file mono">{tr('(không rõ tệp)')}</span>
+                  )}
+                  <span className="db-ddl-msg">{w.message}</span>
+                  <span className={`db-ddl-badge${w.partial_recovered ? ' is-recovered' : ''}`}>
+                    {w.partial_recovered ? tr('Giữ bảng hợp lệ') : tr('Bỏ qua đoạn lỗi')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {duplicateTableGroups.length > 0 && (
+        <section className="db-schema-disambiguation" aria-label={tr('Bảng trùng tên khác schema')}>
+          <span className="db-disambig-label">
+            {tr('Bảng trùng tên ở khác schema (tách riêng theo schema):')}
+          </span>
+          <div className="db-disambig-list">
+            {duplicateTableGroups.map((group) => (
+              <div key={group[0].name.toLowerCase()} className="db-disambig-group">
+                {group.map((table) => (
+                  <button
+                    key={table.id}
+                    type="button"
+                    className="db-pill-btn"
+                    title={table.full_name}
+                    aria-pressed={selectedTableId === table.id}
+                    onClick={() => handleSelectTable(table.id)}
+                  >
+                    {table.full_name}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {e04Open && (
+        <section className="db-e04-panel" aria-label={tr('Chi tiết CRUD theo hàm, cột và SQL động')}>
+          <header className="db-e04-head">
+            <div className="db-e04-title-wrap">
+              <h3>{tr('Ma trận CRUD chi tiết · Hàm, Cột & SQL tĩnh / động')}</h3>
+              {e04Counts.unresolvedDynamic > 0 && (
+                <span className="db-e04-dynamic-warn" role="status">
+                  {tr('{count} truy vấn SQL động chưa phân giải được đích tĩnh (không tự đoán bảng)', {
+                    count: e04Counts.unresolvedDynamic
+                  })}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="db-inspector-close"
+              aria-label={tr('Đóng chi tiết hàm/cột & SQL động')}
+              onClick={() => setE04Open(false)}
+            >
+              ×
+            </button>
+          </header>
+
+          {e04Loading && <p className="muted db-e04-status">{tr('Đang tải chi tiết thao tác theo hàm/cột…')}</p>}
+
+          {e04Error && (
+            <div className="db-e04-error" role="alert">
+              <span>{msgText(e04Error)}</span>
+              <button type="button" className="db-tool-btn" onClick={() => setE04RetrySeq((n) => n + 1)}>
+                {tr('Thử lại')}
+              </button>
+            </div>
+          )}
+
+          {!e04Loading && !e04Error && e04Matrix && (
+            <>
+              <div className="db-e04-filters" role="group" aria-label={tr('Lọc thao tác hàm và cột')}>
+                <button
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={e04Filter === 'all'}
+                  onClick={() => setE04Filter('all')}
+                >
+                  {tr('Tất cả')} ({e04Counts.total})
+                </button>
+                <button
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={e04Filter === 'static'}
+                  onClick={() => setE04Filter('static')}
+                >
+                  {tr('Đọc/ghi tĩnh')} ({e04Counts.staticOps})
+                </button>
+                <button
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={e04Filter === 'dynamic'}
+                  onClick={() => setE04Filter('dynamic')}
+                >
+                  {tr('SQL động')} ({e04Counts.dynamicOps})
+                </button>
+                <button
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={e04Filter === 'columns'}
+                  onClick={() => setE04Filter('columns')}
+                >
+                  {tr('Có cột cụ thể')} ({e04Counts.withColumn})
+                </button>
+                <button
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={e04Filter === 'transactions'}
+                  onClick={() => setE04Filter('transactions')}
+                >
+                  {tr('Transaction')} ({e04Counts.withTransaction})
+                </button>
+                <button
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={e04Filter === 'ambiguous'}
+                  onClick={() => setE04Filter('ambiguous')}
+                >
+                  {tr('Schema mơ hồ')} ({e04Counts.ambiguousSchema})
+                </button>
+              </div>
+
+              {e04FilteredEntries.length === 0 ? (
+                <p className="muted db-e04-status">{tr('Không có thao tác nào khớp bộ lọc hiện tại.')}</p>
+              ) : (
+                <div className="db-e04-table-wrap">
+                  <table className="db-e04-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">{tr('Hàm / Vị trí')}</th>
+                        <th scope="col">{tr('Bảng (Schema)')}</th>
+                        <th scope="col">{tr('Cột')}</th>
+                        <th scope="col">{tr('Thao tác')}</th>
+                        <th scope="col">{tr('Nguồn & Loại')}</th>
+                        <th scope="col">{tr('Transaction / Schema')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {e04FilteredEntries.map((entry) => {
+                        const filePath = entry.ref.file ?? entry.row.file
+                        const lineNum = entry.ref.line ?? entry.row.line
+                        const tx = entry.ref.transaction
+                        return (
+                          <tr key={entry.key}>
+                            <td>
+                              <div className="db-e04-fn-cell">
+                                <span className="db-e04-fn-name">{entry.row.label || tr('(không rõ hàm)')}</span>
+                                {filePath ? (
+                                  <button
+                                    type="button"
+                                    className="db-e04-path mono"
+                                    title={`${filePath}${lineNum ? `:${lineNum}` : ''}`}
+                                    onClick={() => onOpenCode(filePath, lineNum ?? 1)}
+                                  >
+                                    {filePath}
+                                    {lineNum ? `:${lineNum}` : ''}
+                                  </button>
+                                ) : (
+                                  <span className="muted mono">{tr('(không rõ tệp)')}</span>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="db-crud-col"
+                                title={entry.table.full_name}
+                                aria-current={selectedTableId === entry.table.id ? 'true' : undefined}
+                                onClick={() => handleSelectTable(entry.table.id)}
+                              >
+                                {entry.table.full_name}
+                              </button>
+                            </td>
+                            <td className="mono">{entry.ref.column || '—'}</td>
+                            <td>
+                              <span className="db-crud-chip">{entry.ref.op || entry.cell.ops.join('')}</span>
+                            </td>
+                            <td>
+                              <span className={`db-e04-source-badge${entry.isDynamic ? ' is-dynamic' : ' is-static'}`}>
+                                {formatCrudSourceLabel(entry.ref)}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="db-e04-meta-cell">
+                                {tx && (
+                                  <button
+                                    type="button"
+                                    className="db-e04-tx-btn mono"
+                                    title={`${tx.file}:${tx.line_start}${tx.line_end ? `–${tx.line_end}` : ''}`}
+                                    onClick={() => onOpenCode(tx.file, tx.line_start, tx.line_end ?? undefined)}
+                                  >
+                                    {`${tx.kind} L${tx.line_start}`}
+                                  </button>
+                                )}
+                                {entry.ref.schema_ambiguous && (
+                                  <span
+                                    className="db-e04-ambig-badge"
+                                    title={(entry.ref.schema_candidates ?? []).join(', ')}
+                                  >
+                                    {tr('Schema mơ hồ: {schemas}', {
+                                      schemas: (entry.ref.schema_candidates ?? []).join(', ') || '?'
+                                    })}
+                                  </span>
+                                )}
+                                {!tx && !entry.ref.schema_ambiguous && <span className="muted">—</span>}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </section>
       )}
 
       {exportToast && (

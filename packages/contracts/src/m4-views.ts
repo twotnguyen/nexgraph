@@ -1,7 +1,44 @@
 import type { ArchDelta, ArchSnapshotSummary } from './graph-types'
+import type {
+  ArchBaselineRecord,
+  ArchRuleBaselineComparison,
+  ArchRuleItem,
+  ArchRuleSetPayload,
+  ArchRuleViolation,
+  ArchRulesCheckResult,
+  CochangeResult,
+  DeadCodeResult,
+  DocDriftItem,
+  DocDriftReport,
+  GitHotspot,
+  PrDiffTourHunk,
+  PrDiffTourResult,
+  PrTriageResult,
+  ReadPrHunkInput,
+  VerifyChanges
+} from './m4-review'
+import type { FeatureLesson, ReadingOrderGoal } from './overview-api'
 import type { ViewConfidence, ViewEvidenceItem } from './view-shell'
 
-export type { ArchSnapshotSummary }
+export type {
+  ArchBaselineRecord,
+  ArchRuleBaselineComparison,
+  ArchRuleItem,
+  ArchRuleSetPayload,
+  ArchRuleViolation,
+  ArchRulesCheckResult,
+  ArchSnapshotSummary,
+  CochangeResult,
+  DeadCodeResult,
+  DocDriftItem,
+  DocDriftReport,
+  GitHotspot,
+  PrDiffTourHunk,
+  PrDiffTourResult,
+  PrTriageResult,
+  ReadPrHunkInput,
+  VerifyChanges
+}
 
 // --- Git History & Architecture Time Rewind (M4) -------------------------------------------------
 
@@ -36,6 +73,16 @@ export interface GitHotspotItem {
   last_changed_at?: number | string | null
   line?: number | null
   confidence?: ViewConfidence
+  shallow_clone?: boolean
+  history_limited?: boolean
+  history_limit_reason?: string | null
+  coupling_max?: number | null
+  max_denom?: number | null
+  role_summary?: Record<string, number>
+  session_edits?: number
+  community_id?: number | null
+  community_label?: string | null
+  trend?: 'up' | 'down' | 'flat' | null
 }
 
 /** Đóng góp của một tác giả trong một khu vực mã nguồn. */
@@ -71,6 +118,11 @@ export interface GitChangeCouplingPair {
   commits_b?: number
   /** Tỉ lệ đồng biến động (0–100). */
   coupling_pct: number
+  max_denom?: number
+  coupling_max?: number
+  cross_cluster?: boolean
+  hidden_dependency?: boolean
+  shared_commits?: Array<{ sha: string; subject: string; timestamp?: number | string }>
   confidence?: ViewConfidence
 }
 
@@ -100,10 +152,15 @@ export interface GitHistoryData {
   reason?: string | null
   head_sha?: string | null
   branch?: string | null
+  shallow_clone?: boolean
+  history_limited?: boolean
+  history_limit_reason?: string | null
+  window?: string | null
   commits: GitCommitItem[]
   hotspots: GitHotspotItem[]
   bus_factor: GitBusFactorArea[]
   change_coupling: GitChangeCouplingPair[]
+  cochange?: CochangeResult | null
   snapshots?: ArchSnapshotSummary[]
   rewind_timeline?: GitRewindSnapshotItem[]
   stats?: GitHistoryStats
@@ -184,6 +241,237 @@ export interface StudyProgressResult {
   updated_at: number
 }
 
+export type StudySubView = 'stages' | 'glossary' | 'lessons' | 'challenges' | 'investigation'
+
+export type InvestigationStatus = 'open' | 'inconclusive' | 'resolved' | 'verified' | 'closed'
+
+export type InvestigationEvidenceRole = 'supporting' | 'contradicting' | 'unknown'
+
+export interface InvestigationEvidenceItem {
+  id: string
+  role: InvestigationEvidenceRole
+  label: string
+  file?: string | null
+  line?: number | null
+  endLine?: number | null
+  nodeId?: string | null
+  note?: string | null
+}
+
+export interface InvestigationQuestion {
+  id: string
+  text: string
+  open: boolean
+}
+
+export interface InvestigationClaimItem {
+  claimId: string
+  text: string
+  role: InvestigationEvidenceRole
+  anchorValid: boolean
+  claimSupported: boolean
+  evidenceIds: string[]
+  note?: string | null
+}
+
+export interface InvestigationRevisionPair {
+  version: number
+  oldContent: string
+  newContent: string
+  updatedAt: number
+  actor: 'user' | 'nex'
+  note?: string | null
+}
+
+export interface StudyInvestigationItem {
+  id: string
+  project_id?: string
+  session_id?: string | null
+  title: string
+  status: InvestigationStatus
+  version: number
+  created_at?: number
+  updated_at: number
+  shared?: boolean
+  hypothesis: string
+  claims?: InvestigationClaimItem[]
+  questions: InvestigationQuestion[]
+  evidence: InvestigationEvidenceItem[]
+  revisions: InvestigationRevisionPair[]
+  old_content?: string
+  new_content?: string
+}
+
+export interface SaveStudyInvestigationInput {
+  id?: string
+  title: string
+  status: InvestigationStatus
+  expected_version?: number
+  session_id?: string | null
+  shared?: boolean
+  hypothesis: string
+  claims?: InvestigationClaimItem[]
+  questions: InvestigationQuestion[]
+  evidence: InvestigationEvidenceItem[]
+  old_content: string
+  new_content: string
+  actor?: 'user' | 'nex'
+  note?: string | null
+}
+
+export type ChallengeEvidenceKind = 'route' | 'event' | 'string' | 'test' | 'data' | 'history' | 'relation'
+
+export interface BehaviorChallengeHint {
+  level: number
+  text: string
+}
+
+export interface BehaviorChallengeChoice {
+  node_id: string
+  blind_label: string
+  clue: string
+  kind?: string
+}
+
+export interface BehaviorChallenge {
+  id: string
+  evidence_kind: ChallengeEvidenceKind
+  title: string
+  prompt: string
+  tooltip: string
+  aria_label: string
+  evidence_clue: string
+  hints: BehaviorChallengeHint[]
+  choices: BehaviorChallengeChoice[]
+  answer_node_id: string
+  answer_label?: string
+  answer_file?: string
+  answer_line?: number
+  explanation?: string
+  source_revision?: string
+  file_hash?: string
+  has_sufficient_evidence?: boolean
+  grading_suspended?: boolean
+}
+
+export interface GradeChallengeResult {
+  challenge_id?: string | null
+  status: 'graded' | 'grading_suspended' | string
+  graded: boolean
+  correct: boolean | null
+  reason?: string | null
+  answer?: {
+    node_id: string
+    label: string
+    file?: string | null
+    line_start?: number | null
+    line_end?: number | null
+  } | null
+  explanation?: string
+}
+
+export type TrailRebindStatus = 'bound' | 'rebound' | 'ambiguous' | 'missing'
+
+export interface TrailCandidate {
+  node_id: string
+  label: string
+  file: string
+  kind: string
+  line_start?: number | null
+  line_end?: number | null
+  scope?: string
+  content_digest?: string
+}
+
+export interface TrailBranchCondition {
+  control_label: string
+  edge_type?: string
+  line?: number | null
+}
+
+export interface TrailStopBoundary {
+  reason: string
+  ref_name?: string | null
+  ref_type?: string | null
+  line?: number | null
+  detail?: string | null
+}
+
+export interface SavedTrailStep {
+  step_id: string
+  order: number
+  title: string
+  notes?: string
+  file?: string | null
+  kind?: string
+  name?: string
+  node_id?: string | null
+  line_start?: number | null
+  line_end?: number | null
+  rebind_status?: TrailRebindStatus
+  rebind_reason?: string | null
+  candidates?: TrailCandidate[]
+  anchor?: Record<string, unknown>
+  branch_condition?: TrailBranchCondition | null
+  stop_boundary?: TrailStopBoundary | null
+}
+
+export interface SavedTrail {
+  id: string
+  project_id: string
+  title: string
+  steps: SavedTrailStep[]
+  current_step: number
+  path: string[]
+  viewport?: Record<string, unknown>
+  filters?: Record<string, unknown>
+  anchors?: Record<string, unknown>[]
+  notes?: string
+  revision: number
+  updated_at: number
+  user_edited_at: number
+  needs_resolution?: boolean
+  ambiguous_count?: number
+  missing_count?: number
+  graph_revision?: string
+}
+
+export interface SaveTrailPayload {
+  id?: string
+  project_id?: string
+  title: string
+  steps: SavedTrailStep[]
+  current_step: number
+  path: string[]
+  viewport?: Record<string, unknown>
+  filters?: Record<string, unknown>
+  anchors?: Record<string, unknown>[]
+  notes?: string
+  expected_revision?: number
+  base_user_edited_at?: number
+  user_edited_at?: number
+}
+
+export interface StudyLessonReturnState {
+  featureKey: string
+  goal: ReadingOrderGoal
+  stepIndex: number
+  anchorLabel: string
+  file: string
+  lineStart: number
+  lineEnd: number
+  nodeId: string | null
+}
+
+export interface StudyNavigationState {
+  subView: StudySubView
+  selectedStageId: string | null
+  selectedFeatureKey: string | null
+  lessonGoal: ReadingOrderGoal
+  lessonStepIndex: number
+  lessonReturnState: StudyLessonReturnState | null
+}
+
 /** Dữ liệu lộ trình học dự án, quiz, tiến độ và bảng thuật ngữ (M4). */
 export interface StudyPlanData {
   project_id?: string
@@ -194,6 +482,10 @@ export interface StudyPlanData {
   stages_done?: number
   stages: StudyStage[]
   glossary: StudyGlossaryEntry[]
+  feature_lessons?: FeatureLesson[] | null
+  lessons?: FeatureLesson[] | null
+  challenges?: BehaviorChallenge[] | null
+  source_revision?: string | null
   confidence?: ViewConfidence
   evidence?: ViewEvidenceItem[]
 }

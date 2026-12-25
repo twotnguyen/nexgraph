@@ -7,6 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from nexgraph_engine.core.text.sanitize import escape_display_identifier
+
+
+def _esc(value: Any) -> str:
+    return escape_display_identifier(str(value))
+
 
 def _lang_fence(file_path: str | None) -> str:
     if not file_path:
@@ -51,8 +57,15 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
     if result.get("stale_banner"):
         lines.append(f"> {result['stale_banner']}")
         lines.append("")
+    partial_map = result.get("partial_extractions")
+    if isinstance(partial_map, dict) and partial_map:
+        for rel_file, info in sorted(partial_map.items()):
+            if isinstance(info, dict) and info.get("warning"):
+                lines.append(f"> ⚠️ `{_esc(rel_file)}`: {info['warning']}")
+        lines.append("")
 
-    query = result.get("query") or ""
+    raw_query = result.get("query") or ""
+    query = _esc(raw_query) if raw_query else ""
     items = result.get("items") or []
     pointers = result.get("pointers") or []
     deduped = result.get("deduped") or []
@@ -65,6 +78,9 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
         meta_parts.append(f"pointers={len(pointers)}")
     if deduped:
         meta_parts.append(f"deduped={len(deduped)}")
+    dropped = int(result.get("dropped_ui_anchors") or 0)
+    if dropped > 0:
+        meta_parts.append(f"dropped_ui_anchors={dropped}")
     meta_parts.append(f"tokens~{result.get('tokens', 0)}")
     if result.get("truncated"):
         meta_parts.append("truncated=true")
@@ -78,16 +94,20 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
     for idx, item in enumerate(items, start=1):
         node = item.get("node") or {}
         code = item.get("code") or {}
-        label = node.get("qualified_name") or node.get("label") or node.get("id", "?")
-        file_path = code.get("file") or node.get("file") or "?"
+        label = _esc(node.get("qualified_name") or node.get("label") or node.get("id", "?"))
+        raw_file = code.get("file") or node.get("file") or "?"
+        file_path = _esc(raw_file)
         start = code.get("start") or node.get("line_start") or 1
         end = code.get("end") or node.get("line_end") or start
         kind = node.get("kind") or ""
         reasons = ",".join(item.get("reasons") or [])
         tag = f" [{kind}{' · ' + reasons if reasons else ''}]" if (kind or reasons) else ""
-        fence = _lang_fence(file_path)
+        fence = _lang_fence(str(raw_file))
         lines.append("")
         lines.append(f"## {idx}. `{label}` (`{file_path}:{start}-{end}`){tag}")
+        partial = item.get("partial_extraction")
+        if isinstance(partial, dict) and partial.get("warning"):
+            lines.append(f"> ⚠️ {partial['warning']}")
         lines.append(f"```{fence}")
         lines.append(_format_numbered(code))
         lines.append("```")
@@ -97,8 +117,8 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
         lines.append("## Đã gửi trong phiên (dedup)")
         for entry in deduped:
             node = entry.get("node") or {}
-            label = node.get("label") or node.get("id", "?")
-            ref = entry.get("ref") or "?"
+            label = _esc(node.get("label") or node.get("id", "?"))
+            ref = _esc(entry.get("ref") or "?")
             lines.append(f"- `{label}` (`{ref}`) — đã gửi trước đó trong phiên")
 
     if pointers:
@@ -106,9 +126,9 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
         lines.append("## Pointers")
         for ptr in pointers:
             node = ptr.get("node") or {}
-            label = node.get("label") or node.get("id", "?")
-            loc = ptr.get("pointer") or "?"
-            summary = ptr.get("summary") or ""
+            label = _esc(node.get("label") or node.get("id", "?"))
+            loc = _esc(ptr.get("pointer") or "?")
+            summary = _esc(ptr.get("summary") or "")
             tail = f" — `{summary}`" if summary and summary != label else ""
             lines.append(f"- `{label}` `{loc}`{tail}")
 
@@ -116,52 +136,59 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
         lines.append("")
         lines.append("## Flows")
         for flow in flows:
-            name = flow.get("name") or flow.get("label") or f"flow#{flow.get('id', '?')}"
+            name = _esc(flow.get("name") or flow.get("label") or f"flow#{flow.get('id', '?')}")
             entry = flow.get("entry") or {}
-            entry_label = entry.get("label") if isinstance(entry, dict) else str(entry or "")
+            raw_entry = entry.get("label") if isinstance(entry, dict) else str(entry or "")
+            entry_label = _esc(raw_entry) if raw_entry else ""
             steps = flow.get("steps_count") or flow.get("length")
             extra = f" ({steps} bước)" if steps else ""
             lines.append(f"- `{name}`{': ' + entry_label if entry_label else ''}{extra}")
 
     if isinstance(blast, dict):
-        impacted = blast.get("impacted") or []
-        tests = blast.get("tests") or []
-        lines.append("")
-        lines.append(f"## Blast Radius (impacted={len(impacted)}, tests={len(tests)})")
-        for imp in impacted[:15]:
-            node = imp.get("node") or {}
-            loc = f"{node.get('file')}:{node.get('line_start')}" if node.get("file") else ""
-            lines.append(
-                f"- `{node.get('label', node.get('id', '?'))}` ({loc}) "
-                f"hops={imp.get('hops', '?')} score={imp.get('score', 0):.2f}"
-            )
-        if tests:
-            test_names = ", ".join(f"`{t.get('label', t.get('id', '?'))}`" for t in tests[:10])
-            lines.append(f"- Tests: {test_names}")
+        _append_blast_markdown(lines, blast)
 
     return "\n".join(lines)
+
+
+def _append_blast_markdown(lines: list[str], blast: dict[str, Any]) -> None:
+    impacted = blast.get("impacted") or []
+    tests = blast.get("tests") or []
+    lines.append("")
+    lines.append(f"## Blast Radius (impacted={len(impacted)}, tests={len(tests)})")
+    for imp in impacted[:15]:
+        node = imp.get("node") or {}
+        loc = _esc(f"{node.get('file')}:{node.get('line_start')}") if node.get("file") else ""
+        label = _esc(node.get("label", node.get("id", "?")))
+        lines.append(
+            f"- `{label}` ({loc}) "
+            f"hops={imp.get('hops', '?')} score={imp.get('score', 0):.2f}"
+        )
+    if tests:
+        test_names = ", ".join(f"`{_esc(t.get('label', t.get('id', '?')))}`" for t in tests[:10])
+        lines.append(f"- Tests: {test_names}")
 
 
 def format_affected_markdown(result: dict[str, Any]) -> str:
     """Định dạng gọn kết quả `affected()` sang Markdown."""
     seeds = result.get("seeds") or []
     hits = result.get("hits") or []
-    seed_labels = ", ".join(f"`{s.get('label', s.get('id', '?'))}`" for s in seeds) or "(none)"
+    seed_labels = ", ".join(f"`{_esc(s.get('label', s.get('id', '?')))}`" for s in seeds) or "(none)"
     lines = [
         f"# Affected: {seed_labels} (hits={len(hits)}, depth={result.get('depth', 2)})",
     ]
     if result.get("ambiguous"):
-        cands = ", ".join(f"`{n.get('id', '?')}`" for n in result["ambiguous"][:10])
+        cands = ", ".join(f"`{_esc(n.get('id', '?'))}`" for n in result["ambiguous"][:10])
         lines.append(f"- Ambiguous seeds: {cands}")
     if result.get("not_found"):
-        lines.append(f"- Not found: {', '.join(result['not_found'])}")
+        lines.append(f"- Not found: {', '.join(_esc(x) for x in result['not_found'])}")
     for hit in hits:
         node = hit.get("node") or {}
         via_file = hit.get("via_file") or node.get("file") or "-"
         via_line = hit.get("via_line") or node.get("line_start")
-        loc = f"{via_file}:{via_line}" if via_line else via_file
+        loc = _esc(f"{via_file}:{via_line}" if via_line else via_file)
+        label = _esc(node.get("label", node.get("id", "?")))
         lines.append(
-            f"- `{node.get('label', node.get('id', '?'))}` "
+            f"- `{label}` "
             f"[{hit.get('via_relation', '?')} d={hit.get('depth', '?')}] `{loc}`"
         )
     return "\n".join(lines)

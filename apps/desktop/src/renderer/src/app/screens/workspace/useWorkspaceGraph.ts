@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import type { ExportFormat, ExportScope, GraphEdge, GraphNode, NodeImpact } from '@nexgraph/contracts/graph-types'
+import type { Viewport } from '@xyflow/react'
+import type { ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode, NodeImpact } from '@nexgraph/contracts/graph-types'
+import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
 import type { AgentContextItem } from '@nexgraph/contracts/agent-types'
+import type { GraphOverlayPayload, GraphViewportHandle, OverlayPageData } from '../../../features/graph/GraphCanvas'
 import type { HighlightKind } from '../../../features/graph/kindStyle'
+import type { FlowReturnAnchor } from '../../../features/flows/FlowStepPanel'
 import { useChanges } from '../../../features/changes/useChanges'
 import { notify } from '../../../shared/ui/NotificationCenter'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msg, msgId, msgText, type Message } from '../../../shared/lib/messages'
 import { askNotice, pathFound, pathNoLink } from '../../../shared/lib/pathNotice'
 import { tr } from '../../../i18n/strings'
-import { impactAsChanges, type Overlay, type Panel, type Tab } from './types'
+import { impactAsChanges, type Panel, type Tab } from './types'
 
 interface UseWorkspaceGraphOptions {
   projectId: string
@@ -54,14 +58,65 @@ export function useWorkspaceGraph({
   }, [initialLayerId])
   const [flowId, setFlowId] = useState<number | undefined>(initialFlowId)
   const [flowContext, setFlowContext] = useState<number | undefined>(undefined)
+  const [flowStepIndex, setFlowStepIndex] = useState<number>(0)
+  const [flowSiteByStep, setFlowSiteByStep] = useState<Record<number, number>>({})
+  const [flowReturnAnchor, setFlowReturnAnchor] = useState<FlowReturnAnchor | null>(null)
+  const [graphFocusMode, setGraphFocusMode] = useState<boolean>(false)
+  const [graphFocusBackStack, setGraphFocusBackStack] = useState<FocusBackEntry[]>([])
+  const [graphFocusSelection, setGraphFocusSelection] = useState<FocusSelectionState | null>(null)
+  const [studyNav, setStudyNav] = useState<StudyNavigationState>({
+    subView: 'stages',
+    selectedStageId: null,
+    selectedFeatureKey: null,
+    lessonGoal: 'learn',
+    lessonStepIndex: 0,
+    lessonReturnState: null
+  })
+  const prevFlowProjectRef = useRef(projectId)
+  useEffect(() => {
+    if (prevFlowProjectRef.current === projectId) return
+    prevFlowProjectRef.current = projectId
+    setFlowId(initialFlowId)
+    setFlowContext(undefined)
+    setFlowStepIndex(0)
+    setFlowSiteByStep({})
+    setFlowReturnAnchor(null)
+    setGraphFocusMode(false)
+    setGraphFocusBackStack([])
+    setGraphFocusSelection(null)
+    setStudyNav({
+      subView: 'stages',
+      selectedStageId: null,
+      selectedFeatureKey: null,
+      lessonGoal: 'learn',
+      lessonStepIndex: 0,
+      lessonReturnState: null
+    })
+  }, [projectId, initialFlowId])
   const [focus, setFocus] = useState<string | null>(null)
   const [selected, setSelected] = useState<GraphNode | null>(null)
   const [menu, setMenu] = useState<{ node: GraphNode; x: number; y: number } | null>(null)
   const [pathFrom, setPathFrom] = useState<GraphNode | null>(null)
   const [pathMaxHops, setPathMaxHops] = useState<number>(4)
   const [pathDirected, setPathDirected] = useState<boolean>(true)
-  const [overlay, setOverlay] = useState<Overlay | null>(null)
+  const [overlay, setOverlay] = useState<GraphOverlayPayload | null>(null)
   const [notice, setNoticeText] = useState<Message | null>(null)
+  const [restoreViewport, setRestoreViewport] = useState<(Viewport & { seq: number }) | null>(null)
+  const [hasPendingHighlight, setHasPendingHighlight] = useState(false)
+  const viewportApiRef = useRef<GraphViewportHandle | null>(null)
+  const setViewportApi = useCallback((api: GraphViewportHandle | null) => { viewportApiRef.current = api }, [])
+  const restoreSeqRef = useRef(0)
+  const highlightSnapshotRef = useRef<{ viewport: Viewport | null; focusNodeId: string | null; selectedNode: GraphNode | null } | null>(null)
+  const activeChatHighlightTokenRef = useRef<string | null>(null)
+  const cancelledChatHighlightTokensRef = useRef<Set<string>>(new Set())
+  const focusRef = useRef(focus)
+  focusRef.current = focus
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
+  const overlayRef = useRef(overlay)
+  overlayRef.current = overlay
+  const flowIdRef = useRef(flowId)
+  flowIdRef.current = flowId
 
   const [exportScope, setExportScope] = useState<ExportScope | null>(null)
   // Nhãn cộng đồng người dùng vừa chọn (P1-F2): ExportScope chỉ có id `com:<n>`, hộp thoại cần tên để hiện.
@@ -86,18 +141,85 @@ export function useWorkspaceGraph({
   }, [changes])
 
   useEffect(() => {
-    if (!pathFrom || hidden) return
+    const onBegin = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; token?: string }>).detail
+      if (detail?.projectId && detail.projectId !== projectId) return
+      const token = detail?.token ?? null
+      activeChatHighlightTokenRef.current = token
+      if (token) cancelledChatHighlightTokensRef.current.delete(token)
+      setHasPendingHighlight(true)
+      if (!highlightSnapshotRef.current && !overlayRef.current) {
+        let vp: Viewport | null = null
+        try { vp = viewportApiRef.current?.getViewport() ?? null } catch { vp = null }
+        highlightSnapshotRef.current = {
+          viewport: vp,
+          focusNodeId: focusRef.current,
+          selectedNode: selectedRef.current
+        }
+      }
+    }
+    window.addEventListener('nexgraph:begin-highlight', onBegin)
+    return () => window.removeEventListener('nexgraph:begin-highlight', onBegin)
+  }, [projectId])
+
+  const cancelHighlightAndRestore = useCallback(() => {
+    graphRequest.current++
+    const activeToken = activeChatHighlightTokenRef.current
+    if (activeToken) {
+      cancelledChatHighlightTokensRef.current.add(activeToken)
+      if (cancelledChatHighlightTokensRef.current.size > 50) {
+        const oldest = cancelledChatHighlightTokensRef.current.values().next().value
+        if (oldest !== undefined) cancelledChatHighlightTokensRef.current.delete(oldest)
+      }
+      activeChatHighlightTokenRef.current = null
+    }
+    setHasPendingHighlight(false)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('nexgraph:cancel-highlight', { detail: { projectId, token: activeToken } }))
+    }
+    setOverlay(null)
+    setNotice(null)
+    const snap = highlightSnapshotRef.current
+    highlightSnapshotRef.current = null
+    if (snap) {
+      setFocus(snap.focusNodeId)
+      setSelected(snap.selectedNode)
+      if (snap.viewport) {
+        setRestoreViewport({ ...snap.viewport, seq: ++restoreSeqRef.current })
+      }
+    }
+  }, [projectId, setNotice])
+
+  useEffect(() => {
+    if (hidden) return
+    if (!pathFrom && !overlay && !hasPendingHighlight && !highlightSnapshotRef.current) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setPathFrom(null)
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const target = e.target instanceof Element ? e.target : null
+      if (target?.closest('.agent-completions, [role="dialog"], [role="menu"]')) return
+      if (pathFrom) {
+        e.preventDefault()
+        setPathFrom(null)
+        return
+      }
+      if (overlay || hasPendingHighlight || highlightSnapshotRef.current) {
+        e.preventDefault()
+        cancelHighlightAndRestore()
+      }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [pathFrom, hidden])
+  }, [pathFrom, overlay, hasPendingHighlight, hidden, cancelHighlightAndRestore])
 
   const resetGraphState = useCallback(() => {
     graphRequest.current++
     nodeRequest.current++
     impactRequest.current++
+    highlightSnapshotRef.current = null
+    activeChatHighlightTokenRef.current = null
+    cancelledChatHighlightTokensRef.current.clear()
+    setHasPendingHighlight(false)
+    setRestoreViewport(null)
     setSelected(null)
     setOverlay(null)
     setNotice(null)
@@ -109,6 +231,8 @@ export function useWorkspaceGraph({
 
   const clearOverlay = useCallback(() => {
     graphRequest.current++
+    highlightSnapshotRef.current = null
+    setHasPendingHighlight(false)
     setOverlay(null)
     setNotice(null)
   }, [setNotice])
@@ -122,14 +246,44 @@ export function useWorkspaceGraph({
     setOverlay(null)
     setNotice(msg('Đang tìm đường nối…'))
     try {
-      const isDefault = maxHops === 4 && directed === true
-      const r = isDefault
-        ? await window.nexgraph.graph.paths(projectId, [from.id, to.id])
-        : await window.nexgraph.graph.paths(projectId, [from.id, to.id], { maxHops, directed })
+      const r = await window.nexgraph.graph.paths(projectId, [from.id, to.id], {
+        maxHops,
+        directed,
+        alternatives: 5
+      })
       if (request !== graphRequest.current) return
+      // Gộp đủ nút và cạnh từ mọi đường thay thế khi có nhiều đường (G014 B04).
+      const altList = Array.isArray(r.paths) && r.paths.length > 0
+        ? r.paths
+        : Array.isArray(r.alternatives) && r.alternatives.length > 0
+          ? r.alternatives
+          : null
+      const nodeMap = new Map<string, GraphNode>()
+      for (const n of r.nodes ?? []) nodeMap.set(n.id, n)
+      const edgeMap = new Map<string, GraphEdge>()
+      const addEdge = (e: GraphEdge) => {
+        const key = e.id != null ? String(e.id) : `${e.source}->${e.target}:${e.type}`
+        if (!edgeMap.has(key)) edgeMap.set(key, e)
+      }
+      for (const e of r.edges ?? []) addEdge(e)
+      if (altList) {
+        for (const alt of altList) {
+          for (const n of alt.nodes ?? []) {
+            if (!nodeMap.has(n.id)) nodeMap.set(n.id, n)
+          }
+          for (const e of alt.edges ?? []) addEdge(e)
+        }
+      }
+      const allNodes = [...nodeMap.values()]
+      const allEdges = [...edgeMap.values()]
+      const pathCount = altList ? altList.length : (r.unconnected.length === 0 && allEdges.length > 0 ? 1 : 0)
       // Không nối được: chỉ tô hai nút, không vẽ mũi tên (spec gốc §5.8).
-      setOverlay({ nodes: r.nodes, edges: r.unconnected.length ? [] : r.edges })
-      setNotice(r.unconnected.length ? pathNoLink() : pathFound(r.edges.length, r.confidence ?? null))
+      setOverlay({ nodes: allNodes, edges: r.unconnected.length ? [] : allEdges })
+      setNotice(
+        r.unconnected.length
+          ? pathNoLink()
+          : pathFound(allEdges.length, r.confidence ?? null, pathCount > 1 ? pathCount : undefined)
+      )
     } catch (e) {
       if (request === graphRequest.current) {
         setFeedback(errorMsg(e))
@@ -158,19 +312,79 @@ export function useWorkspaceGraph({
     }
   }
 
-  const highlightFromChat = (nodes: GraphNode[], edges: GraphEdge[], note: string | null) => {
+  const highlightFromChat = useCallback((
+    nodes: GraphNode[],
+    edges: GraphEdge[],
+    note: string | null,
+    meta?: { pages?: OverlayPageData[]; pageIndex?: number; totalIds?: number; highlightToken?: string }
+  ) => {
+    if (meta?.highlightToken && cancelledChatHighlightTokensRef.current.has(meta.highlightToken)) {
+      cancelledChatHighlightTokensRef.current.delete(meta.highlightToken)
+      setHasPendingHighlight(false)
+      return
+    }
+    if (meta?.highlightToken && activeChatHighlightTokenRef.current === meta.highlightToken) {
+      activeChatHighlightTokenRef.current = null
+    }
+    setHasPendingHighlight(false)
+    if (!highlightSnapshotRef.current && !overlayRef.current) {
+      let vp: Viewport | null = null
+      try { vp = viewportApiRef.current?.getViewport() ?? null } catch { vp = null }
+      highlightSnapshotRef.current = {
+        viewport: vp,
+        focusNodeId: focusRef.current,
+        selectedNode: selectedRef.current
+      }
+    }
+    setRestoreViewport(null)
     graphRequest.current++
-    setOverlay(nodes.length ? { nodes, edges } : null)
+    setOverlay(nodes.length
+      ? {
+          nodes,
+          edges,
+          ...(meta?.pages ? { pages: meta.pages, pageIndex: meta.pageIndex ?? 0, totalIds: meta.totalIds } : {})
+        }
+      : null)
     setNotice(note)
     setTab('graph')
-  }
+  }, [setNotice, setTab])
+
+  const changeOverlayPage = useCallback((pageIndex: number) => {
+    const cur = overlayRef.current
+    if (!cur?.pages || cur.pages.length === 0) return
+    const clamped = Math.max(0, Math.min(pageIndex, cur.pages.length - 1))
+    const page = cur.pages[clamped]
+    if (!page) return
+    setOverlay({
+      ...cur,
+      nodes: page.nodes,
+      edges: page.edges,
+      pageIndex: clamped
+    })
+    setNotice(page.note)
+  }, [setNotice])
 
   const openFlow = (id: number) => {
     setFlowContext(undefined)
     setFlowId(id)
+    setFlowStepIndex(0)
+    setFlowSiteByStep({})
+    setFlowReturnAnchor(null)
     nextOpenSeq()
     setTab('flows')
   }
+
+  const selectFlowId = useCallback((id: number | null) => {
+    const next = id ?? undefined
+    const changed = flowIdRef.current !== next
+    flowIdRef.current = next
+    setFlowId(next)
+    if (changed) {
+      setFlowStepIndex(0)
+      setFlowSiteByStep({})
+      setFlowReturnAnchor(null)
+    }
+  }, [])
 
   const openArch = (blockId: string) => {
     setArchParent(blockId)
@@ -215,6 +429,7 @@ export function useWorkspaceGraph({
   const openNode = (node: GraphNode) => {
     if (pathFrom) return void findPath(pathFrom, node)
     nodeRequest.current++
+    setRestoreViewport(null)
     clearOverlay()
     setSelected(node)
     setFocus(node.id)
@@ -224,6 +439,7 @@ export function useWorkspaceGraph({
   // Mở theo id (từ khối tệp hoặc bằng chứng của mũi tên): lấy chi tiết nút để thẻ thông tin có nội dung.
   const openNodeId = (id: string) => {
     const request = ++nodeRequest.current
+    setRestoreViewport(null)
     clearOverlay()
     setFocus(id)
     setTab('graph')
@@ -238,12 +454,16 @@ export function useWorkspaceGraph({
     if (pathFrom) void findPath(pathFrom, node)
     else {
       setSelected(node)
-      if (!overlay) setFocus(node.id)
+      if (!overlay) {
+        setRestoreViewport(null)
+        setFocus(node.id)
+      }
     }
   }
 
   const backToRoot = () => {
     nodeRequest.current++
+    setRestoreViewport(null)
     setFocus(null)
     setSelected(null)
   }
@@ -270,7 +490,22 @@ export function useWorkspaceGraph({
     archLayerId,
     setArchLayerId,
     flowId,
+    selectFlowId,
     setFlowContext,
+    flowStepIndex,
+    setFlowStepIndex,
+    flowSiteByStep,
+    setFlowSiteByStep,
+    flowReturnAnchor,
+    setFlowReturnAnchor,
+    graphFocusMode,
+    setGraphFocusMode,
+    graphFocusBackStack,
+    setGraphFocusBackStack,
+    graphFocusSelection,
+    setGraphFocusSelection,
+    studyNav,
+    setStudyNav,
     focus,
     selected,
     setSelected,
@@ -284,6 +519,10 @@ export function useWorkspaceGraph({
     setPathDirected,
     findPath,
     overlay,
+    restoreViewport,
+    setViewportApi,
+    changeOverlayPage,
+    cancelHighlightAndRestore,
     notice,
     exportScope,
     exportScopeLabel,

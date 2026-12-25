@@ -1,14 +1,14 @@
-import { vi } from 'vitest'
-import type { NexGraphApi } from '@nexgraph/contracts/api'
-import type {
-  ArchDelta, ArchPattern, Changes, DeadCodeReport, EngineEvent, GitMergeDriverStatus, HealthScore, Job, JobState,
-  MemoryAddResult, MemoryDeleteResult, MemoryItem, ProjectSummary, VerificationReport
-} from '@nexgraph/contracts/graph-types'
-import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
-import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
-import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
+import type { NexGraphApi } from '@nexgraph/contracts/api'
+import type { AgentFormRequest } from '@nexgraph/contracts/m5-extensions'
+import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
+import type {
+  ArchDelta, ArchPattern, Changes, DeadCodeReport, EngineEvent, ExportScope, GitMergeDriverStatus, HealthScore, Job, JobState,
+  MemoryAddResult, MemoryDeleteResult, MemoryItem, MemoryRecall, ProjectSummary, VerificationReport
+} from '@nexgraph/contracts/graph-types'
 import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
+import { vi } from 'vitest'
 
 export const emptyAgentSnapshot = (): AgentSessionSnapshot => ({
   session: null, messages: [], task: null, mode: 'ask', policy: 'review',
@@ -223,6 +223,7 @@ export const emptyMergeDriverStatus = (over: Partial<GitMergeDriverStatus> = {})
 export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGraphApi[K]> } = {}) {
   const handlers = new Set<(e: EngineEvent) => void>()
   const agentHandlers = new Set<(pid: string, e: AgentEvent) => void>()
+  const formHandlers = new Set<(pid: string, req: AgentFormRequest | null) => void>()
   const watchHandlers = new Set<(failure: { projectId: string; message: string }) => void>()
   const watchRecoveredHandlers = new Set<(projectId: string) => void>()
   const api = {
@@ -258,18 +259,280 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     graph: { stats: vi.fn(async () => ({ files: 0, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 })),
       neighbors: vi.fn(async () => ({ nodes: [], edges: [], truncated: false })),
       explain: vi.fn(async () => ({ node: null, degree: 0, community: null, groups: [] })), section: vi.fn(), node: vi.fn(async (_p: string, id: string) => ({ id, kind: 'file' as const, label: id, qualified_name: id,
-      language: null, file: null, line_start: null, line_end: null, is_test: false, origin: 'ast', signature: null, community: null })), code: vi.fn(), search: vi.fn(async () => []),
-      architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })), archEvidence: vi.fn(async () => []),
+      language: null, file: null, line_start: null, line_end: null, is_test: false, origin: 'ast', signature: null, community: null })),
+      implementations: vi.fn(async () => ({
+        target: { node: null },
+        candidates: [],
+        overloads: [],
+        incompatible_arity: [],
+        lsp_enabled: false,
+        comparison: {
+          graph_count: 0,
+          scip_count: 0,
+          lsp_count: 0,
+          overlap_count: 0,
+          only_graph: [],
+          only_scip: [],
+          only_lsp: []
+        },
+        all_execute_at_runtime: false,
+        note: null,
+        implementations: [],
+        total: 0
+      })),
+      scip: vi.fn(async () => ({ present: false })),
+      code: vi.fn(), search: vi.fn(async () => []),
+      callers: vi.fn(async () => ({ nodes: [], edges: [], total: 0, truncated: false, cross_check: null })),
+      architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })),
+      community: vi.fn(async (_p: string, cid: string) => ({
+        community: { id: cid, label: cid, size: 0, cohesion: 1, file_count: 0 },
+        nodes: [],
+        representatives: [],
+        truncated: false
+      })),
+      archEvidence: vi.fn(async () => []),
       archPattern: vi.fn(async () => emptyArchPattern()),
-      changes: vi.fn(async () => emptyChanges()), report: vi.fn(), paths: vi.fn(), impactOf: vi.fn(), ask: vi.fn(),
+      changes: vi.fn(async () => emptyChanges()), report: vi.fn(), paths: vi.fn(), impactOf: vi.fn(),
+      affected: vi.fn(async (_p: string, opts: { depth?: number }) => ({
+        seeds: [],
+        hits: [],
+        total: 0,
+        depth: opts?.depth ?? 3,
+        relations: ['CALLS'],
+        exclude_hubs: false,
+        truncated: false
+      })),
+      testsFor: vi.fn(async (_p: string, nodeId: string) => ({ node_id: nodeId, tests: [], source: 'none' as const })), ask: vi.fn(),
       recluster: vi.fn(async () => ({ communities: 3 })),
       flows: vi.fn(async () => ({ flows: [], total: 0, truncated: false })), flow: vi.fn(),
+      semanticTwin: vi.fn(async (_p: string, opts: { nodeId?: string; file?: string }) => (
+        opts.file
+          ? {
+              file: opts.file,
+              revision: null,
+              stale: false,
+              provenance: 'deterministic' as const,
+              twins: [],
+              blocks: []
+            }
+          : {
+              file: null,
+              node_id: opts.nodeId,
+              provenance: 'deterministic' as const,
+              deterministic: { summary: '', blocks: [] }
+            }
+      )),
+      symbolProfile: vi.fn(async (_p: string, opts: { nodeId?: string; label?: string }) => ({
+        resolved: false,
+        ambiguous: false,
+        ...(opts.nodeId ? { node: { id: opts.nodeId, kind: 'function' as const, label: opts.label ?? opts.nodeId, qualified_name: opts.nodeId, language: null, file: null, line_start: null, line_end: null, is_test: false, origin: 'ast', signature: null, community: null } } : {})
+      })),
+      fileOutline: vi.fn(async (_p: string, path: string) => ({
+        path,
+        kind: 'outline' as const,
+        source: 'cst',
+        supported: true,
+        revision: '',
+        offset: 0,
+        limit: 200,
+        total: 0,
+        truncated: false,
+        next_offset: null,
+        redacted: false,
+        symbols: []
+      })),
+      fileGrep: vi.fn(async () => ({ matches: [], truncated: false, files_scanned: 0 })),
       tour: vi.fn(async () => ({ steps: [] })), locate: vi.fn(), context: vi.fn(),
+      trace: vi.fn(async () => ({ steps: [], edges: [] })),
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
-      topoOrder: vi.fn(async (_p: string, order: string) => ({ order, items: [], total: 0, truncated: false, scc_count: 0 })),
+      topoOrder: vi.fn(async (_p: string, order: string, _limit?: number, opts?: { goal?: 'learn' | 'debug' | 'modify'; flow_id?: number }) => ({
+        order,
+        ...(opts?.goal ? { goal: opts.goal } : {}),
+        ...(opts?.flow_id !== undefined ? { flow_id: opts.flow_id } : {}),
+        items: [],
+        total: 0,
+        truncated: false,
+        scc_count: 0
+      })),
+      edgeEvidence: vi.fn(async (_p: string, opts: { sourceId: string; targetId: string; line?: number }) => ({
+        source_id: opts.sourceId,
+        target_id: opts.targetId,
+        edge_count: 0,
+        source_file: null,
+        line: opts.line ?? null,
+        col: null,
+        resolution_method: null,
+        confidence: null,
+        confidence_score: null,
+        rationale: null,
+        missing_reason: null,
+        resolution_chain: []
+      })),
+      evidence: vi.fn(async () => ({
+        claim_id: 'claim-1',
+        text: '',
+        anchor_valid: false,
+        line_exists: false,
+        claim_role: 'unknown',
+        claim_supported: false,
+        question_open: true,
+        citations: []
+      })),
       astSearch: vi.fn(async () => ({ matches: [], truncated: false, lang: null, elapsed_s: 0 })),
-      ...over.graph },
+      roleMetrics: vi.fn(async () => ({
+        meta: {
+          graph_direction: 'directed' as const,
+          projection_unit: 'file' as const,
+          scope: 'project',
+          duplicate_edge_policy: 'collapse' as const,
+          approximated: false,
+          sample_count: null,
+          iterations: null,
+          converged: true,
+          budget_exhausted: false,
+          hub_excluded: false,
+          snapshot_label: null,
+          cancelled: false
+        },
+        metric: 'pagerank' as const,
+        total_nodes: 0,
+        total_edges: 0,
+        nodes: [],
+        bridges: [],
+        articulation_points: [],
+        max_k_core: null,
+        max_onion_layer: null
+      })),
+      archMetrics: vi.fn(async () => ({
+        meta: {
+          graph_direction: 'directed' as const,
+          projection_unit: 'file' as const,
+          scope: 'project',
+          duplicate_edge_policy: 'collapse' as const,
+          approximated: false,
+          sample_count: null,
+          iterations: null,
+          converged: true,
+          budget_exhausted: false,
+          hub_excluded: false,
+          snapshot_label: null,
+          cancelled: false
+        },
+        metric: 'pagerank' as const,
+        total_nodes: 0,
+        total_edges: 0,
+        nodes: [],
+        bridges: [],
+        articulation_points: [],
+        max_k_core: null,
+        max_onion_layer: null
+      })),
+      simulateHideNodes: vi.fn(async (_p: string, opts: { hiddenNodeIds: string[] }) => ({
+        hidden_node_ids: opts.hiddenNodeIds,
+        components_before: 0,
+        components_after: 0,
+        broken_edges: 0,
+        disconnected_node_ids: [],
+        meta: {
+          graph_direction: 'undirected' as const,
+          projection_unit: 'file' as const,
+          scope: 'project',
+          duplicate_edge_policy: 'collapse' as const,
+          approximated: false,
+          sample_count: null,
+          iterations: null,
+          converged: true,
+          budget_exhausted: false,
+          hub_excluded: false
+        }
+      })),
+      coupling: vi.fn(async () => ({
+        scope: 'module' as const,
+        delta_convention: 'from_minus_to' as const,
+        modules: [],
+        cells: [],
+        sdp_violations: []
+      })),
+      hyperedges: vi.fn(async () => ({
+        projection: 'file' as const,
+        total_before_filter: 0,
+        total_after_filter: 0,
+        hyperedges: [],
+        hulls: []
+      })),
+      archMetricsCancel: vi.fn(async () => ({ cancelled: false })),
+      archStory: vi.fn(async (pid: string) => ({
+        project_id: pid,
+        revision: null,
+        deterministic: true,
+        scenes: [],
+        ir_ids: []
+      })),
+      ...(over.graph?.flow || over.graph?.trace
+        ? {}
+        : {
+            flowMotifs: vi.fn(async (_p: string, opts: { flowAId: number; flowBId?: number }) => ({
+              flow_a_id: opts.flowAId,
+              flow_b_id: opts.flowBId ?? opts.flowAId,
+              flow_a_name: `flow-${opts.flowAId}`,
+              flow_b_name: `flow-${opts.flowBId ?? opts.flowAId}`,
+              steps_a: [],
+              steps_b: [],
+              shared_subsequences: [],
+              first_divergence: null,
+              divergences: [],
+              truncated: false,
+              limits: { max_steps: 200, max_pairs: 50 }
+            }))
+          }),
+      taintTrace: vi.fn(async () => ({
+        verdict: 'NO_FLOW' as const,
+        scope: 'project',
+        paths: [],
+        gaps: [],
+        budget: { max_depth: 8, max_paths: 50, exhausted: false },
+        simulated: false
+      })),
+      taintSlice: vi.fn(async (_p: string, opts: { file: string; line: number; col?: number | null; direction: 'backward' | 'forward' | 'both'; anchor_binding?: string | null }) => ({
+        anchor: {
+          file: opts.file,
+          line: opts.line,
+          col: opts.col ?? null,
+          binding_name: opts.anchor_binding ?? null,
+          scope_id: null
+        },
+        direction: opts.direction,
+        included_lines: [],
+        excluded_lines: [],
+        definitions: [],
+        usages: [],
+        control_conditions: [],
+        cfg_nodes: [],
+        cfg_edges: [],
+        partial_cfg: false,
+        missing_reason: null
+      })),
+      taintSimulate: vi.fn(async () => ({
+        simulated: true as const,
+        baseline_verdict: 'NO_FLOW' as const,
+        simulated_verdict: 'NO_FLOW' as const,
+        applied_rules: [],
+        baseline_path_ids: [],
+        remaining_paths: [],
+        eliminated_path_ids: [],
+        gaps: [],
+        disclaimer: 'Giả định mô phỏng tạm — không sửa dữ liệu gốc'
+      })),
+      batchQuery: vi.fn(async () => ({
+        steps: [],
+        total_bytes: 0,
+        estimated_tokens: 0,
+        truncated: false,
+        cancelled: false,
+        stopped_at_step_id: null
+      })),
+      ...over.graph } as NexGraphApi['graph'],
     report: {
       health: vi.fn(async () => emptyHealthScore()),
       deadCode: vi.fn(async () => emptyDeadCodeReport()),
@@ -338,6 +601,65 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         understood_pct: input.status === 'da_hieu' ? 100 : 0,
         updated_at: 1_700_000_000_000
       })),
+      listTrails: vi.fn(async () => []),
+      saveTrail: vi.fn(async (pid: string, trail: { id?: string; title: string; steps: unknown[]; current_step: number; path: string[]; notes?: string }) => ({
+        id: trail.id ?? 'trail-1',
+        project_id: pid,
+        title: trail.title,
+        steps: trail.steps as never[],
+        current_step: trail.current_step,
+        path: trail.path,
+        notes: trail.notes ?? '',
+        revision: 1,
+        updated_at: 1_700_000_000_000,
+        user_edited_at: 1_700_000_000_000
+      })),
+      deleteTrail: vi.fn(async () => {}),
+      resolveTrailStep: vi.fn(async (pid: string, trailId: string) => ({
+        id: trailId,
+        project_id: pid,
+        title: trailId,
+        steps: [],
+        current_step: 0,
+        path: [],
+        revision: 2,
+        updated_at: 1_700_000_000_000,
+        user_edited_at: 1_700_000_000_000
+      })),
+      rebindTrail: vi.fn(async (pid: string, trailId: string) => ({
+        id: trailId,
+        project_id: pid,
+        title: trailId,
+        steps: [],
+        current_step: 0,
+        path: [],
+        revision: 2,
+        updated_at: 1_700_000_000_000,
+        user_edited_at: 1_700_000_000_000
+      })),
+      gradeChallenge: vi.fn(async (_pid: string, challengeId: string) => ({
+        challenge_id: challengeId,
+        status: 'graded',
+        graded: true,
+        correct: false,
+        reason: null
+      })),
+      listInvestigations: vi.fn(async () => []),
+      saveInvestigation: vi.fn(async (pid: string, input: { id?: string; title: string; status: 'open' | 'inconclusive' | 'resolved' | 'verified' | 'closed'; hypothesis: string; questions: unknown[]; evidence: unknown[]; old_content: string; new_content: string }) => ({
+        id: input.id ?? 'inv-1',
+        project_id: pid,
+        title: input.title,
+        status: input.status,
+        version: 1,
+        updated_at: 1_700_000_000_000,
+        hypothesis: input.hypothesis,
+        questions: input.questions as never[],
+        evidence: input.evidence as never[],
+        revisions: [],
+        old_content: input.old_content,
+        new_content: input.new_content
+      })),
+      deleteInvestigation: vi.fn(async () => {}),
       ...over.study
     },
     graphPages: {
@@ -354,6 +676,53 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         filename: 'nex-diagram-test.html',
         title: req.title,
         fallbackDirUsed: false
+      })),
+      validateDiagram: vi.fn(async (_pid: string, input: { source: string }) => ({
+        valid: Boolean(input.source.trim()),
+        shortMessage: input.source.trim() ? null : 'Nội dung sơ đồ Mermaid rỗng (1:1)',
+        line: input.source.trim() ? null : 1,
+        column: input.source.trim() ? null : 1,
+        allowedLocation: input.source.trim() ? null : 'line 1:1',
+        edgeCount: 0,
+        nodeIds: []
+      })),
+      localWiki: vi.fn(async () => ({
+        offline: true,
+        pages: [],
+        stale_pages: [],
+        glossary: []
+      })),
+      diagramIr: vi.fn(async (_pid: string, req?: { intent?: string }) => ({
+        id: 'ir-1',
+        kind: 'architecture' as const,
+        intent: req?.intent ?? null,
+        nodes: [],
+        edges: [],
+        node_budget: 9,
+        edge_budget: 12,
+        truncated: false
+      })),
+      diagramPlan: vi.fn(async (_pid: string, req: { intent?: string; question?: string; kind?: 'architecture' }) => ({
+        kind: req.kind ?? ('architecture' as const),
+        title: req.intent ?? req.question ?? 'Kế hoạch sơ đồ',
+        intent: req.intent ?? req.question ?? '',
+        node_ids: [],
+        coverage_pct: 100,
+        warnings: []
+      })),
+      diagramDiff: vi.fn(async (_pid: string, req: { diagramFormat?: 'mermaid' }) => ({
+        format: req.diagramFormat ?? ('mermaid' as const),
+        revision: null,
+        summary: { match: 0, reversed: 0, missing: 0, extra: 0, ambiguous: 0 },
+        items: []
+      })),
+      saveDirectEditDraft: vi.fn(async () => ({ saved: true as const, updatedAt: 1_700_000_000_000 })),
+      loadDirectEditDraft: vi.fn(async () => null),
+      clearDirectEditDraft: vi.fn(async () => ({ cleared: true })),
+      story: vi.fn(async (pid: string) => ({
+        project_id: pid,
+        scenes: [],
+        total_scenes: 0
       })),
       onNodeSelected: vi.fn(() => () => {}),
       ...over.graphPages
@@ -441,6 +810,29 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         content: opts?.format === 'markdown' ? '# API Routes Catalog\n' : 'openapi: "3.0.3"\npaths: {}\n',
         filename: opts?.format === 'markdown' ? 'demo-api-routes.md' : 'demo-openapi.yaml'
       })),
+      crossService: vi.fn(async () => ({
+        view: 'cross_service' as const,
+        channels: [],
+        unlinked_channels: [],
+        protocol_status: [],
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      observedDiff: vi.fn(async () => ({
+        run_id: 'default',
+        revision: null,
+        items: [],
+        counts: { matched: 0, static_unobserved: 0, observed_only: 0 }
+      })),
+      pickObservedTrace: vi.fn(async () => null),
+      importObservedTrace: vi.fn(async (_pid: string, req: { run_id: string }) => ({
+        run_id: req.run_id,
+        revision: null,
+        items: [],
+        counts: { matched: 0, static_unobserved: 0, observed_only: 0 }
+      })),
+      deleteObservedRun: vi.fn(async (_pid: string, runId: string) => ({ run_id: runId, deleted: true })),
+      listObservedRuns: vi.fn(async () => []),
       ...over.apiRoutes
     },
     arch: {
@@ -457,6 +849,18 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         violations: [],
         stats: { adherence_pct: 100, total_flows: 0, violations_count: 0, canonical_layers_count: 0 },
         evidence: []
+      })),
+      coupling: vi.fn(async () => ({
+        scope: 'module' as const,
+        delta_convention: 'from_minus_to' as const,
+        modules: [],
+        cells: [],
+        sdp_violations: []
+      })),
+      story: vi.fn(async (pid: string) => ({
+        project_id: pid,
+        scenes: [],
+        total_scenes: 0
       })),
       ...over.arch
     },
@@ -485,6 +889,15 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         confidence: 'INFERRED' as const,
         evidence: []
       })),
+      releaseManifest: vi.fn(async () => ({
+        revision: null,
+        entries: [],
+        unmapped_count: 0,
+        unreadable_count: 0,
+        cancelled: false,
+        redacted_sources_content: true as const
+      })),
+      inspectArchive: vi.fn(async () => null),
       ...over.stack
     },
     infra: {
@@ -495,6 +908,14 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         stats: { dockerfiles: 0, compose_services: 0, k8s_resources: 0, ci_pipelines: 0, env_keys: 0, missing_example_keys: 0 },
         confidence: 'INFERRED' as const,
         evidence: []
+      })),
+      releaseManifest: vi.fn(async () => ({
+        revision: null,
+        entries: [],
+        unmapped_count: 0,
+        unreadable_count: 0,
+        cancelled: false,
+        redacted_sources_content: true as const
       })),
       ...over.infra
     },
@@ -565,10 +986,28 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         confidence: 'INFERRED' as const,
         evidence: []
       })),
+      designTokens: vi.fn(async () => ({
+        tokens: [],
+        stats: { total_tokens: 0, declared: 0, aliases: 0, cycles: 0, usages: 0 }
+      })),
       ...over.screens
     },
     verify: {
       run: vi.fn(async () => emptyVerificationReport()),
+      docDrift: vi.fn(async () => ({
+        base_sha: null,
+        head_sha: null,
+        comparable: true,
+        reason: null,
+        items: [],
+        summary: {
+          missing_target: 0,
+          renamed: 0,
+          unindexed: 0,
+          conflict: 0,
+          yaml_json_key_drift: 0
+        }
+      })),
       ...over.verify
     },
     database: {
@@ -702,10 +1141,68 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       ...over.advisor
     },
     fs: { read: vi.fn(async () => ({ text: '', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'initial', readOnly: false })),
-      write: vi.fn(async () => ({ mtimeMs: 2, version: 'saved' })), ...over.fs },
-    exporter: { pickDir: vi.fn(async () => '/Đồ án/xuất'), run: vi.fn(async () => ({ files: [], truncated: false })),
-      push: vi.fn(async () => ({ nodes: 0, edges: 0, truncated: false })), png: vi.fn(async () => null),
-      reveal: vi.fn(async () => {}), ...over.exporter },
+      write: vi.fn(async () => ({ mtimeMs: 2, version: 'saved' })),
+      listTabularTables: vi.fn(async () => []),
+      inspectTabular: vi.fn(async (_pid: string, input: { path: string; format?: 'csv' | 'tsv' | 'sqlite'; table?: string }) => ({
+        path: input.path,
+        format: input.format ?? ('sqlite' as const),
+        table: input.table ?? null,
+        tables: [],
+        snapshot_id: 'snap-1',
+        columns: [],
+        readable_columns: [],
+        rows: [],
+        cell_byte_lengths: [],
+        byte_truncated: false,
+        total_rows: 0,
+        match_count: 0,
+        offset: 0,
+        limit: 100,
+        next_page_cursor: null,
+        continuation: null
+      })),
+      inspectArchive: vi.fn(async () => null),
+      ...over.fs },
+    exporter: {
+      pickDir: vi.fn(async () => '/Đồ án/xuất'),
+      run: vi.fn(async () => ({ files: [], truncated: false })),
+      push: vi.fn(async () => ({ nodes: 0, edges: 0, truncated: false })),
+      png: vi.fn(async () => null),
+      reveal: vi.fn(async () => {}),
+      offline: vi.fn(async (_pid: string, req?: { scope?: ExportScope; expectedRevision?: string | null }) => ({
+        manifest: {
+          revision: req?.expectedRevision ?? null,
+          scope: req?.scope?.kind ?? 'all',
+          ...(req?.scope && req.scope.kind !== 'all' ? { scope_value: req.scope.value } : {}),
+          included_node_ids: [],
+          included_edge_count: 0,
+          excluded_node_count: 0,
+          included_annotation_ids: [],
+          private_marker_count: 0,
+          external_network_requests: 0,
+          quality_gate: {
+            revision: req?.expectedRevision ?? null,
+            measured_geometry: true,
+            fail_closed_blocked: false,
+            issues: [],
+            stats: {
+              source_match_pct: 100,
+              simplified_edges: 0,
+              hidden_nodes: 0,
+              overlapping_labels: 0,
+              clipped_labels: 0,
+              private_marker_count: 0
+            },
+            fix_suggestions: []
+          }
+        },
+        results: [],
+        cancelled: false,
+        destination_preserved: false
+      })),
+      cancel: vi.fn(async () => true),
+      ...over.exporter
+    } as NexGraphApi['exporter'],
     hook: {
       status: vi.fn(async () => 'off' as const),
       preview: vi.fn(async () => '# >>> nexgraph >>>'),
@@ -740,15 +1237,275 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       selectModel: vi.fn(async () => {}), ...over.nex
     },
     agent: { prompt: vi.fn(async () => {}), abort: vi.fn(async () => {}), setMode: vi.fn(async () => {}), getMode: vi.fn(async () => 'ask' as const),
-      approve: vi.fn(async () => {}), close: vi.fn(async () => {}),
+      approve: vi.fn(async () => {}),
+      reopenApproval: vi.fn(async () => null),
+      toolPolicy: vi.fn(async () => ({
+        mode: 'ask' as const,
+        workspaceTrust: { trusted: false, level: 'restricted' as const, normalizedPath: '/demo', note: 'Workspace chưa tin cậy' },
+        subagentEnabled: true,
+        tools: [],
+        sources: [],
+        summary: { allow: 0, readOnly: 0, ask: 0, blocked: 0 },
+        metadataOnly: true as const
+      })),
+      getWorkspaceTrust: vi.fn(async () => ({
+        trusted: false,
+        level: 'restricted' as const,
+        normalizedPath: '/demo',
+        source: 'default_restricted' as const
+      })),
+      setWorkspaceTrust: vi.fn(async (_pid: string, trusted: boolean) => ({
+        trusted,
+        level: trusted ? ('trusted' as const) : ('restricted' as const),
+        normalizedPath: '/demo',
+        source: trusted ? ('explicit_workspace' as const) : ('default_restricted' as const)
+      })),
+      close: vi.fn(async () => {}),
       snapshot: vi.fn(async () => emptyAgentSnapshot()), listSessions: vi.fn(async () => []),
-      newSession: vi.fn(async () => emptyAgentSnapshot()), switchSession: vi.fn(async () => emptyAgentSnapshot()),
+      newSession: vi.fn(async () => emptyAgentSnapshot()),
+      forkSession: vi.fn(async () => emptyAgentSnapshot()),
+      previewBranch: vi.fn(async (_pid: string, req: { sessionId: string; beforeMessageId?: string; forkPolicy?: 'initial' | 'asOf' }) => ({
+        sessionId: req.sessionId,
+        beforeMessageId: req.beforeMessageId ?? null,
+        forkPolicy: req.forkPolicy ?? ('asOf' as const),
+        lastKeptMessageId: null,
+        lastKeptPreview: null,
+        firstDroppedMessageId: null,
+        firstDroppedPreview: null,
+        keptCount: 0,
+        droppedCount: 0,
+        missingHistoryReplay: false,
+        workspaceFilesUntouched: true as const
+      })),
+      forkSessionWithOptions: vi.fn(async () => emptyAgentSnapshot()),
+      rewindSession: vi.fn(async (_pid: string, targetMessageId: string, opts?: { sessionId?: string }) => ({
+        sessionId: opts?.sessionId ?? 's1',
+        targetMessageId,
+        workspaceFilesModified: false as const,
+        note: null
+      })),
+      deliveryState: vi.fn(async (_pid: string, sessionId?: string) => ({
+        sessionId: sessionId ?? 's1',
+        steerSupported: false,
+        items: []
+      })),
+      enqueueDelivery: vi.fn(async (_pid: string, input: { id?: string; sessionId?: string; kind: 'send_now' | 'steer' | 'queue_next' | 'side_question'; text: string; status?: 'composing' | 'queued'; turnId?: string | null }) => ({
+        id: input.id ?? 'dlv-1',
+        sessionId: input.sessionId ?? 's1',
+        turnId: input.turnId ?? null,
+        kind: input.kind,
+        status: input.status ?? ('queued' as const),
+        text: input.text,
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        steerSupported: false,
+        autoRetryAllowed: false as const
+      })),
+      withdrawDelivery: vi.fn(async () => null),
+      reorderDelivery: vi.fn(async () => []),
+      reconcileDelivery: vi.fn(async () => ({
+        acknowledged: [],
+        stillUncertain: [],
+        provenAbsent: [],
+        autoReplayCount: 0 as const
+      })),
+      switchSession: vi.fn(async () => emptyAgentSnapshot()),
       renameSession: vi.fn(async () => {}), deleteSession: vi.fn(async () => {}),
       setExecution: vi.fn(async () => {}), getExecution: vi.fn(async () => ({ policy: 'review' as const, allowCommands: false })),
       projectCommands: vi.fn(async () => ({ commands: [], warnings: [] })),
-      checkpoints: vi.fn(async () => []), rollback: vi.fn(async () => ({ restored: [], conflicts: [] })),
+      checkpoints: vi.fn(async () => []),
+      rollback: vi.fn(async () => ({ restored: [], conflicts: [] })),
+      previewHunkRollback: vi.fn(async (_pid: string, taskId: string) => ({
+        sessionId: 's1',
+        taskId,
+        hunks: [],
+        requiredGroups: [],
+        conflicts: [],
+        can_apply: true,
+        preserved_preview: true as const
+      })),
+      rollbackHunks: vi.fn(async (_pid: string, taskId: string) => ({
+        sessionId: 's1',
+        taskId,
+        applied_hunks: [],
+        conflicted_hunks: [],
+        files_not_restored: [],
+        preserved_preview: false,
+        eol_preserved: true as const
+      })),
       editorState: vi.fn(async () => {}),
-      onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }), ...over.agent },
+      previewContext: vi.fn(async (_pid: string, items: AgentContextItem[]) => {
+        const viewWithOver20 = items.find((item) => item.kind === 'view' && (item.entityIds?.length ?? 0) > 20)
+        const totalSelected = viewWithOver20?.kind === 'view' ? (viewWithOver20.entityIds?.length ?? 0) : 0
+        const summaryConfirmed = viewWithOver20?.kind === 'view' ? viewWithOver20.summaryConfirmed === true : false
+        return {
+          items,
+          allowed: items.map((item) => ({
+            kind: item.kind,
+            reference: item.kind === 'view' ? `view:${item.viewId}` : item.kind,
+            label: item.kind === 'view' ? item.title : item.kind,
+            ...(item.kind === 'view' && item.entityIds ? { entityIds: item.entityIds } : {})
+          })),
+          excluded: [],
+          truncated: false,
+          characters: JSON.stringify(items).length,
+          requiresSummaryConfirmation: Boolean(viewWithOver20 && !summaryConfirmed),
+          summaryGate: viewWithOver20
+            ? {
+                totalSelected,
+                includedCount: totalSelected,
+                droppedExcludedCount: 0,
+                requiresSummaryConfirmation: !summaryConfirmed,
+                summaryMode: summaryConfirmed,
+                maxEntityIds: 20
+              }
+            : null
+        }
+      }),
+      verifyCitationClick: vi.fn(async () => ({ ok: true as const })),
+      readArtifact: vi.fn(async (projectId: string, sessionId: string, artifactId: string, offset = 0) => ({
+        artifactId,
+        projectId,
+        sessionId,
+        offset,
+        length: 0,
+        totalBytes: 0,
+        text: '',
+        hasMore: false,
+        nextOffset: null,
+        expiresAt: Date.now() + 60_000
+      })),
+      sessionActivity: vi.fn(async (_projectId: string, sessionId?: string) => ({
+        sessionId: sessionId ?? null,
+        turns: [],
+        stats: { toolCalls: 0, complete: 0, interrupted: 0, failed: 0, running: 0 },
+        seenEventKeys: []
+      })),
+      simulateContextBudget: vi.fn(async () => ({
+        budget: null,
+        totalTokens: 0,
+        measuredTokens: 0,
+        estimatedTokens: 0,
+        dedupedTokens: 0,
+        dedupedCount: 0,
+        truncated: false,
+        excludedFiles: [],
+        layers: [],
+        simulation: true
+      })),
+      runtimeCapabilities: vi.fn(async () => ({
+        runtime: 'nex' as const,
+        runtime_version: '2.6.7',
+        db_backup_path: null,
+        thread_model_isolation: true,
+        provider: null,
+        model: null,
+        capabilities: [],
+        tool_access: { read_only: true, allowed_tools: ['nexgraph_*'], network_allowed: false },
+        checked_at: 1_700_000_000_000,
+        changes_since_last: []
+      })),
+      usageDetails: vi.fn(async (_pid: string, sessionId?: string) => ({
+        sessionId: sessionId ?? 's1',
+        total: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null },
+        turns: [],
+        seenEventIds: [],
+        mostExpensiveTurnId: null
+      })),
+      previewCompaction: vi.fn(async (_pid: string, opts?: { sessionId?: string }) => ({
+        sessionId: opts?.sessionId ?? 's1',
+        status: 'idle' as const,
+        goalSummary: '',
+        remainingTasks: [],
+        retainedMessageCount: 0,
+        droppedMessageCount: 0,
+        sharedAnchors: [],
+        revokedSourcesExcluded: [],
+        recheckAnchors: [],
+        copyBasedSafe: true as const
+      })),
+      executeCompaction: vi.fn(async (_pid: string, opts?: { sessionId?: string }) => ({
+        sessionId: opts?.sessionId ?? 's1',
+        status: 'completed' as const,
+        goalSummary: '',
+        remainingTasks: [],
+        retainedMessageCount: 0,
+        droppedMessageCount: 0,
+        sharedAnchors: [],
+        revokedSourcesExcluded: [],
+        recheckAnchors: [],
+        copyBasedSafe: true as const,
+        compacted: true
+      })),
+      submitForm: vi.fn(async () => ({ ok: true, approval_granting: false as const })),
+      cancelForm: vi.fn(async () => ({ ok: true, approval_granting: false as const })),
+      listBackgroundTasks: vi.fn(async (_pid: string, sessionId?: string) => ({
+        session_id: sessionId ?? 's1',
+        max_depth: 2,
+        max_children: 3,
+        subagent_enabled: true,
+        roots: []
+      })),
+      unfollowTask: vi.fn(async (_pid: string, _taskId: string, sessionId?: string) => ({
+        session_id: sessionId ?? 's1',
+        max_depth: 2,
+        max_children: 3,
+        subagent_enabled: true,
+        roots: []
+      })),
+      cancelTaskTree: vi.fn(async (_pid: string, _taskId: string, sessionId?: string) => ({
+        session_id: sessionId ?? 's1',
+        max_depth: 2,
+        max_children: 3,
+        subagent_enabled: true,
+        roots: []
+      })),
+      voiceStatus: vi.fn(async () => ({
+        available: false,
+        status: 'model_missing' as const,
+        modelId: 'small',
+        local_only: true as const
+      })),
+      voiceTranscribe: vi.fn(async (pid: string, input: { captureId: string; sessionId?: string | null; modelId?: string }) => ({
+        capture_id: input.captureId,
+        project_id: pid,
+        session_id: input.sessionId ?? null,
+        status: 'draft_ready' as const,
+        transcript: '',
+        model_id: input.modelId ?? 'small',
+        local_only: true as const,
+        temp_file_cleaned: true as const,
+        auto_sent: false as const,
+        logged_draft: false as const
+      })),
+      voiceCancelTranscribe: vi.fn(async () => ({ cancelled: true })),
+      voiceCleanupProject: vi.fn(async () => ({ cleaned: 0 })),
+      toolCatalog: vi.fn(async () => ({
+        mention: '@tools.catalog' as const,
+        mode: 'ask' as const,
+        allowCommands: false,
+        subagentEnabled: true,
+        counts: { total: 1, read_only: 1, write_gated: 0, disabled: 0, loaded: 1 },
+        groups: ['graph' as const],
+        tools: [],
+        metadataOnly: true as const
+      })),
+      queryStudioList: vi.fn(async () => []),
+      queryStudioSave: vi.fn(async (_pid: string, input: { id?: string; name: string; description?: string; projectId?: string; steps: import('@nexgraph/contracts/m5-extensions').BatchQueryStep[] }) => ({
+        id: input.id ?? 'qt-1',
+        version: 1,
+        name: input.name,
+        ...(input.description ? { description: input.description } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        steps: input.steps,
+        readOnly: true as const,
+        createdAt: 1,
+        updatedAt: 1
+      })),
+      queryStudioDelete: vi.fn(async () => ({ deleted: true })),
+      onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }),
+      onFormEvent: vi.fn((cb: (pid: string, req: AgentFormRequest | null) => void) => { formHandlers.add(cb); return () => formHandlers.delete(cb) }),
+      ...over.agent },
     mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
       stopHttp: vi.fn(async () => {}), httpStatus: vi.fn(async () => null), ...over.mcp },
     integrations: { detectAgents: vi.fn(async () => []), ...over.integrations },
@@ -759,9 +1516,81 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       cancelIndex: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
       startDownload: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
       cancelDownload: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
+      health: vi.fn(async () => ({ status: 'ok', verified: 0, unverified: 0, orphaned: 0, incompatible_encoder: 0 })),
+      chunks: vi.fn(async () => ({
+        chunks: [],
+        items: [],
+        total: 0,
+        model: null,
+        unfolded_name: null,
+        encoder_version: null,
+        dim: null,
+        schema_version: null,
+        unverified_count: 0,
+        orphaned_count: 0,
+        incompatible_count: 0
+      })),
+      ...(over.graph?.search ? {} : {
+        explore: vi.fn(async () => ({
+          items: [],
+          cursor: null,
+          next_cursor: null,
+          has_more: false,
+          skipped_count: 0,
+          stale_index_required: false
+        }))
+      }),
+      query: vi.fn(async () => ({
+        items: [],
+        cursor: null,
+        next_cursor: null,
+        has_more: false,
+        skipped_count: 0,
+        stale_index_required: false
+      })),
+      listSlices: vi.fn(async () => []),
+      saveSlice: vi.fn(async (pid: string, input: { id?: string; query: string; mode: 'keyword' | 'semantic' | 'hybrid'; scope: string; index_fingerprint: string; compact_tree?: boolean }) => ({
+        id: input.id ?? 'slice-1',
+        project_id: pid,
+        query: input.query,
+        mode: input.mode,
+        scope: input.scope,
+        index_fingerprint: input.index_fingerprint,
+        cursor: null,
+        compact_tree: input.compact_tree ?? false,
+        created_at: 1_700_000_000_000
+      })),
+      deleteSlice: vi.fn(async () => {}),
       onChanged: vi.fn(() => () => {}),
       ...over.semanticSearch
     },
+    lsp: {
+      onDiagnostics: vi.fn(() => () => {}),
+      close: vi.fn(async () => {}),
+      open: vi.fn(async () => {}),
+      unifiedDiagnostics: vi.fn(async () => ({
+        scope: 'project',
+        revision: null,
+        items: [],
+        counts_by_origin: {},
+        counts_by_severity: { error: 0, warning: 0, info: 0, hint: 0 },
+        adapter_limitations: [],
+        truncated: false
+      })),
+      evaluateRules: vi.fn(async () => ({
+        mode: 'rules' as const,
+        rules_evaluated: 0,
+        rules_failed: 0,
+        files_scanned: 0,
+        findings: [],
+        exempted_findings: [],
+        rule_errors: [],
+        test_outcomes: [],
+        truncated: false,
+        elapsed_s: 0
+      })),
+      ...over.lsp
+    } as NexGraphApi['lsp'],
     watch: { start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
       status: vi.fn(async () => ({ watching: true, paused: false })),
       setPaused: vi.fn(async (_pid: string, paused: boolean) => ({ watching: !paused, paused })),
@@ -769,7 +1598,29 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       onRecovered: vi.fn((cb: (projectId: string) => void) => { watchRecoveredHandlers.add(cb); return () => watchRecoveredHandlers.delete(cb) }),
       ...over.watch },
     sources: { clone: vi.fn(async () => ({ jobId: 'c1' })), list: vi.fn(async () => []), add: vi.fn(async () => ({ jobId: 's1' })),
-      remove: vi.fn(async () => {}), ...over.sources },
+      remove: vi.fn(async () => {}),
+      contributions: vi.fn(async () => ({
+        source_name: '',
+        content_hash: null,
+        independent_sources: 0,
+        holder_names: [],
+        contributions: [],
+        untrusted_warnings: []
+      })),
+      previewRemove: vi.fn(async () => ({
+        source_id: '',
+        source_name: '',
+        content_hash: null,
+        identical_copies: [],
+        holder_after_removal: null,
+        exclusive_targets: [],
+        shared_targets: [],
+        removed_links_count: 0,
+        independent_sources_before: 0,
+        independent_sources_after: 0,
+        untrusted_warnings: []
+      })),
+      ...over.sources },
     indexSources: { hasDsn: vi.fn(async () => false), saveDsn: vi.fn(async () => {}), pickFile: vi.fn(async () => null), remembered: vi.fn(async () => null), ...over.indexSources },
     memory: {
       recall: vi.fn(async (): Promise<MemoryRecall> => ({ memories: [] })),
@@ -791,23 +1642,271 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       rate: vi.fn(async () => ({ id: 1, node_ids: [] })),
       lessons: vi.fn(async () => ({ total: 0, min_corroboration: 2, counts: { useful: 0, dead_end: 0, corrected: 0, unmarked: 0 },
         preferred: [], tentative: [], contested: [], dead_ends: [], corrections: [], labels: {} })),
+      recallBiTemporal: vi.fn(async (): Promise<MemoryRecall> => ({ memories: [] })),
+      ...(over.memory?.recall && !over.memory?.annotationsList
+        ? {}
+        : { annotationsList: vi.fn(async () => []) }),
+      annotationsCreate: vi.fn(async (pid: string, input: { rel_path: string; line: number; node_id?: string | null; body: string; shared?: boolean; author?: 'user' | 'nex_pinned' }) => ({
+        id: 'ann-1',
+        project_id: pid,
+        rel_path: input.rel_path,
+        line: input.line,
+        node_id: input.node_id ?? null,
+        content_digest: '0'.repeat(64),
+        body: input.body,
+        shared: input.shared === true,
+        rebind_status: 'bound' as const,
+        author: input.author ?? ('user' as const),
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000
+      })),
+      annotationsUpdate: vi.fn(async (pid: string, annotationId: string, patch: { body?: string; shared?: boolean; line?: number; node_id?: string | null }) => ({
+        id: annotationId,
+        project_id: pid,
+        rel_path: 'src/app.ts',
+        line: patch.line ?? 1,
+        node_id: patch.node_id ?? null,
+        content_digest: '0'.repeat(64),
+        body: patch.body ?? '',
+        shared: patch.shared === true,
+        rebind_status: 'bound' as const,
+        author: 'user' as const,
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000
+      })),
+      annotationsDelete: vi.fn(async (_pid: string, annotationId: string) => ({ deleted: true, id: annotationId })),
+      annotationsRebind: vi.fn(async (pid: string, input: { annotationId: string; targetLine?: number; targetNodeId?: string | null }) => ({
+        id: input.annotationId,
+        project_id: pid,
+        rel_path: 'src/app.ts',
+        line: input.targetLine ?? 1,
+        node_id: input.targetNodeId ?? null,
+        content_digest: '0'.repeat(64),
+        body: '',
+        shared: false,
+        rebind_status: 'bound' as const,
+        author: 'user' as const,
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000
+      })),
+      annotationsRebindAll: vi.fn(async () => ({ annotations: [], updated: 0 })),
       ...over.memory
-    },
+    } as NexGraphApi['memory'],
+    ...(over.debug ? {
+      debug: {
+        adapterStatus: vi.fn(async () => ({ node: false, python: false })),
+        installAdapter: vi.fn(async () => {}),
+        start: vi.fn(async () => {}),
+        configs: vi.fn(async () => []),
+        configFile: vi.fn(async () => '.vscode/launch.json'),
+        startConfig: vi.fn(async () => {}),
+        attach: vi.fn(async () => {}),
+        setBreakpoints: vi.fn(async () => {}),
+        step: vi.fn(async () => {}),
+        pause: vi.fn(async () => {}),
+        restart: vi.fn(async () => {}),
+        evaluate: vi.fn(async () => ({ result: '', variablesReference: 0 })),
+        stackTrace: vi.fn(async () => []),
+        scopes: vi.fn(async () => []),
+        variables: vi.fn(async () => []),
+        modules: vi.fn(async () => []),
+        loadedSources: vi.fn(async () => []),
+        stop: vi.fn(async () => {}),
+        runtimeTracePick: vi.fn(async () => null),
+        runtimeTracePreview: vi.fn(async () => ({
+          format: 'nexgraph_json' as const,
+          signal_type: 'call_count' as const,
+          source_fingerprint: '0'.repeat(64),
+          commit_sha: null,
+          observation_count: 0,
+          matched_nodes: 0,
+          skipped_items: [],
+          sample_observations: []
+        })),
+        runtimeTraceImport: vi.fn(async (_pid: string, req: { run_id: string }) => ({
+          run: {
+            run_id: req.run_id,
+            format: 'nexgraph_json' as const,
+            signal_type: 'call_count' as const,
+            source_fingerprint: '0'.repeat(64),
+            commit_sha: null,
+            imported_at: 1_700_000_000,
+            observation_count: 0
+          },
+          observations_recorded: 0,
+          edges_added: 0,
+          skipped_count: 0,
+          skipped_items: []
+        })),
+        runtimeTraceRuns: vi.fn(async () => []),
+        runtimeTraceDelete: vi.fn(async (_pid: string, runId: string) => ({
+          run_id: runId,
+          deleted: true,
+          observations_removed: 0
+        })),
+        runtimeDiff: vi.fn(async () => ({
+          run_ids: [],
+          graph_revision: null,
+          items: [],
+          counts: { matched: 0, runtime_only: 0, static_unobserved: 0, stale_revision: 0, coverage_only: 0 },
+          adapters: []
+        })),
+        tracebackInvestigate: vi.fn(async () => ({
+          raw_length: 0,
+          truncated: false,
+          truncated_sections: [],
+          frames: [],
+          related_diagnostics: [],
+          summary: ''
+        })),
+        captureSnapshot: vi.fn(async (pid: string) => ({
+          mention: '@debug.snapshot' as const,
+          readOnly: true as const,
+          evaluate_invoked: 0 as const,
+          generation: {
+            project_id: pid,
+            session_id: 'dbg-1',
+            generation: 0,
+            thread_id: 0,
+            frame_id: 0,
+            frame_name: '',
+            source_path: null,
+            line: null
+          },
+          variables: [],
+          shared_names: [],
+          invalidated: true
+        })),
+        onEvent: vi.fn(() => () => {}),
+        ...over.debug
+      }
+    } : {}),
     globalGraph: { list: vi.fn(async () => []), add: vi.fn(async () => ({ jobId: 'g1' })), remove: vi.fn(async () => {}),
       search: vi.fn(async () => []), graph: vi.fn(async () => ({ projects: [], nodes: [], edges: [], truncated: false, skipped: [] })),
-      export: vi.fn(async () => null), ...over.globalGraph },
-    prs: { status: vi.fn(async () => ({ available: false, reason: 'gh_missing' as const, repo: null, default_branch: null })),
-      list: vi.fn(), detail: vi.fn(), ...over.prs },
+      export: vi.fn(async () => null),
+      contracts: vi.fn(async () => ({
+        items: [],
+        next_cursor: null,
+        has_more: false,
+        total: 0
+      })),
+      contractDetail: vi.fn(async () => null),
+      ...over.globalGraph },
+    prs: {
+      status: vi.fn(async () => ({ available: false, reason: 'gh_missing' as const, repo: null, default_branch: null })),
+      list: vi.fn(),
+      detail: vi.fn(),
+      triage: vi.fn(async () => ({
+        repo: 'acme/demo',
+        base: 'main',
+        availability: { available: true, reason: null, repo: 'acme/demo', default_branch: 'main' },
+        local_diff_available: false,
+        items: [],
+        conflict_matrix: []
+      })),
+      ...(over.prs?.detail && !over.prs?.impact
+        ? {}
+        : {
+            impact: over.prs?.impact ?? vi.fn(async (_pid: string, prNumber: number) => ({
+              pr: {
+                number: prNumber,
+                title: `PR #${prNumber}`,
+                branch: 'feat',
+                base: 'main',
+                author: 'dev',
+                draft: false,
+                review: null,
+                ci: 'SUCCESS',
+                updated_at: '2026-12-01T00:00:00Z',
+                days_old: 1,
+                status: 'READY' as const,
+                url: null,
+                files: [],
+                nodes_affected: 0
+              },
+              changed_files: [],
+              changed_nodes: [],
+              impacted: [],
+              tests: [],
+              test_gaps: [],
+              stale_docs: [],
+              unreferenced: [],
+              test_selection: { files: [], commands: [], run_all: false, reasons: [] },
+              cross_repo: null,
+              comment: '',
+              truncated: false,
+              risk_breakdown: [],
+              unmeasured_factors: []
+            }))
+          }),
+      diffTour: vi.fn(async (_pid: string, prNumberOrOpts?: unknown) => ({
+        pr_number: typeof prNumberOrOpts === 'number' ? prNumberOrOpts : null,
+        repo_key: 'acme/demo',
+        base_sha: '0'.repeat(40),
+        head_sha: '1'.repeat(40),
+        hunks: [],
+        read_count: 0,
+        total_count: 0
+      })),
+      markHunkRead: vi.fn(async (pid: string, input: { repo_key: string; base_sha: string; head_sha: string; file_path: string; hunk_digest: string; read: boolean }) => ({
+        project_id: pid,
+        repo_key: input.repo_key,
+        base_sha: input.base_sha,
+        head_sha: input.head_sha,
+        file_path: input.file_path,
+        hunk_digest: input.hunk_digest,
+        read: input.read,
+        read_at: input.read ? 1_700_000_000_000 : null
+      })),
+      ...over.prs
+    },
     semantic: { getSettings: vi.fn(async () => ({ enabled: false, transport: null, model: null })), setSettings: vi.fn(async (_pid: string, s: { enabled: boolean; transport: 'app' | 'direct' | null }) => ({ ...s, model: s.enabled ? 'openai / gpt-test' : null })),
       estimate: vi.fn(async () => ({ files: ['README.md'], chunks: 1, cached_chunks: 0, input_tokens: 1200, output_tokens: 300, model: 'openai / gpt-test' })),
       start: vi.fn(async () => ({ jobId: 'sem1' })), usage: vi.fn(async () => null), cancel: vi.fn(async () => {}),
       narrative: vi.fn(async () => ({ target: 'overview_narrative', lang: 'vi', commit_sha: null, cached: false, text: '', sections: [], labels: {}, citations: [], evidence_ratio: { verified: 0, total: 0 } })),
       getModelRouting: vi.fn(async () => ({ chatModel: null, backgroundModel: null, ollamaWarning: null })),
       setModelRouting: vi.fn(async (c: { chatModel: string | null; backgroundModel: string | null }) => ({ ...c, ollamaWarning: null })),
-      ...over.semantic }
+      ...over.semantic },
+    ...(over.git ? {
+      git: {
+        archDelta: vi.fn(async () => emptyArchDelta()),
+        hotspots: vi.fn(async () => ({
+          has_git: false,
+          head_sha: null,
+          branch: null,
+          commits: [],
+          hotspots: [],
+          bus_factor: [],
+          change_coupling: [],
+          snapshots: [],
+          rewind_timeline: [],
+          stats: {
+            total_commits: 0,
+            total_authors: 0,
+            total_files: 0,
+            hotspot_count: 0,
+            at_risk_areas: 0,
+            coupling_pairs: 0,
+            snapshots_count: 0
+          },
+          confidence: 'EXTRACTED' as const,
+          evidence: []
+        })),
+        cochangePartners: vi.fn(async () => ({
+          status: 'ok',
+          reason: null,
+          pairs: [],
+          missing_partners: [],
+          coupling_max: null,
+          commits: []
+        })),
+        ...over.git
+      } as NexGraphApi['git']
+    } : {})
   }
   ;(window as unknown as { nexgraph: unknown }).nexgraph = api
   return { api, emit: (e: EngineEvent) => handlers.forEach((h) => h(e)), emitAgent: (pid: string, e: AgentEvent) => agentHandlers.forEach((h) => h(pid, e)),
+    emitFormEvent: (pid: string, req: AgentFormRequest | null) => formHandlers.forEach((h) => h(pid, req)),
     emitWatchError: (failure: { projectId: string; message: string }) => watchHandlers.forEach((handler) => handler(failure)),
     emitWatchRecovered: (projectId: string) => watchRecoveredHandlers.forEach((handler) => handler(projectId)) }
 }

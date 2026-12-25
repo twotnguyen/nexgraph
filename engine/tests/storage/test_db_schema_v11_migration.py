@@ -23,9 +23,9 @@ def test_v10_database_upgrades_with_null_analyzer_revision(tmp_path):
 
     upgraded = open_graph_db(path)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 11
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION
         row = upgraded.execute("SELECT ten, phien_ban_schema, phien_ban_phan_tich_db FROM du_an").fetchone()
-        assert tuple(row) == ("demo", 11, None)
+        assert tuple(row) == ("demo", GRAPH_SCHEMA_VERSION, None)
         columns = {r[1] for r in upgraded.execute("PRAGMA table_info(db_cot)")}
         assert {"mo_ta", "ten_enum", "nguon_mac_dinh"} <= columns
         assert upgraded.execute("SELECT count(*) FROM db_enum").fetchone()[0] == 0

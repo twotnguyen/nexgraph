@@ -40,6 +40,17 @@ class Step:
     line: int | None
 
 
+@dataclass(frozen=True)
+class TraceBoundary:
+    """Điểm dừng tất định phát hiện khi duyệt BFS (`cycle` trên đường đi hiện tại hoặc `max_depth`)."""
+
+    reason: str
+    pk: int
+    depth: int
+    target_pk: int | None = None
+    line: int | None = None
+
+
 def load_adjacency(conn: sqlite3.Connection, *, include_http: bool = True) -> dict[int, list[tuple[int, int]]]:
     """Tải danh sách kề các cạnh CALLS (và tuyến HTTP_CALLS -> route <- HANDLES khi `include_http=True`)."""
     sql = """
@@ -87,30 +98,82 @@ def load_adjacency(conn: sqlite3.Connection, *, include_http: bool = True) -> di
     return adj
 
 
-def trace(adj: dict[int, list[tuple[int, int]]], entry_pk: int) -> tuple[list[Step], bool]:
-    """Duyệt BFS từ điểm vào theo các cạnh CALLS."""
+def trace_with_boundaries(
+    adj: dict[int, list[tuple[int, int]]],
+    entry_pk: int,
+    *,
+    max_depth: int = MAX_DEPTH,
+) -> tuple[list[Step], bool, list[TraceBoundary]]:
+    """Duyệt BFS từ điểm vào theo các cạnh CALLS và ghi nhận các điểm dừng `cycle` / `max_depth`."""
+    depth_cap = max(0, int(max_depth))
     steps: list[Step] = [Step(pk=entry_pk, depth=0, caller_pk=None, line=None)]
     visited: set[int] = {entry_pk}
+    parent_of: dict[int, int | None] = {entry_pk: None}
     queue: deque[tuple[int, int]] = deque([(entry_pk, 0)])
+    boundaries: list[TraceBoundary] = []
     cut = False
+
+    def is_on_path(node_pk: int, target_pk: int) -> bool:
+        cur: int | None = node_pk
+        while cur is not None:
+            if cur == target_pk:
+                return True
+            cur = parent_of.get(cur)
+        return False
 
     while queue:
         current_pk, current_depth = queue.popleft()
-        if current_depth >= MAX_DEPTH:
-            continue
         children = adj.get(current_pk, [])
+        if current_depth >= depth_cap:
+            if children:
+                seen_targets: set[int] = set()
+                for child_pk, line in children:
+                    if child_pk not in seen_targets:
+                        seen_targets.add(child_pk)
+                        boundaries.append(
+                            TraceBoundary(
+                                reason="max_depth",
+                                pk=current_pk,
+                                depth=current_depth,
+                                target_pk=child_pk,
+                                line=line,
+                            )
+                        )
+            continue
         for child_pk, line in children:
             if child_pk in visited:
+                if is_on_path(current_pk, child_pk):
+                    boundaries.append(
+                        TraceBoundary(
+                            reason="cycle",
+                            pk=current_pk,
+                            depth=current_depth,
+                            target_pk=child_pk,
+                            line=line,
+                        )
+                    )
                 continue
             if len(steps) >= MAX_STEPS:
                 cut = True
                 break
             visited.add(child_pk)
+            parent_of[child_pk] = current_pk
             steps.append(Step(pk=child_pk, depth=current_depth + 1, caller_pk=current_pk, line=line))
             queue.append((child_pk, current_depth + 1))
         if cut:
             break
 
+    return steps, cut, boundaries
+
+
+def trace(
+    adj: dict[int, list[tuple[int, int]]],
+    entry_pk: int,
+    *,
+    max_depth: int = MAX_DEPTH,
+) -> tuple[list[Step], bool]:
+    """Duyệt BFS từ điểm vào theo các cạnh CALLS."""
+    steps, cut, _ = trace_with_boundaries(adj, entry_pk, max_depth=max_depth)
     return steps, cut
 
 

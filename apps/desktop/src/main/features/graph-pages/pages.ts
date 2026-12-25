@@ -20,6 +20,12 @@ import { extname, join, sep } from 'node:path'
 import { marked } from 'marked'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import { COMMUNITY_PAGE_FILE } from '@nexgraph/contracts/graph-pages'
+import {
+  PINNED_NEX_INLINE_SCRIPT,
+  PINNED_NEX_PAGE_CSP,
+  buildPinnedDiagramCsp,
+  validatePinnedDiagramFile
+} from './diagram-validate'
 
 export { COMMUNITY_PAGE_FILE }
 
@@ -519,7 +525,42 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
   if (!file) return text('not found', 404)
   const ext = extname(file).toLowerCase()
   if (ext === '.html') {
-    const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(await readFile(file, 'utf8'))))
+    const rawHtml = await readFile(file, 'utf8')
+    if (PINNED_NEX_PAGE_RE.test(name)) {
+      const compat = validatePinnedDiagramFile(rawHtml, { currentInlineScript: PINNED_NEX_INLINE_SCRIPT })
+      if (!compat.compatible) {
+        const reason = escapeHtml(compat.reason ?? 'Trang sơ đồ ghim cũ không tương thích với phiên bản hiện tại.')
+        const noticeHtml =
+          '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">' +
+          `<meta http-equiv="Content-Security-Policy" content="${PINNED_NEX_PAGE_CSP.replace(/"/g, '&quot;')}">` +
+          '<title>Sơ đồ không tương thích</title>' +
+          '<style>body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:44rem;padding:0 1rem;color:#e6edf3;background:#0d1117}' +
+          '.box{border:1px solid #334155;border-radius:10px;padding:16px;background:#111827}</style></head>' +
+          `<body><main class="box"><h1>Không thể mở trang sơ đồ đã ghim</h1><p>${reason}</p>` +
+          '<p>Tệp gốc được giữ nguyên trên đĩa (không ghi đè tự động).</p></main></body></html>'
+        return new Response(noticeHtml, {
+          status: 200,
+          headers: {
+            'content-type': MIME['.html'],
+            'cache-control': 'no-store',
+            'content-security-policy': PINNED_NEX_PAGE_CSP,
+            'x-nx-diagram-status': 'incompatible'
+          }
+        })
+      }
+      const csp = compat.scriptHash ? buildPinnedDiagramCsp(compat.scriptHash) : PINNED_NEX_PAGE_CSP
+      const safeHtml = rewriteLocalLibUrls(rawHtml)
+      return new Response(safeHtml, {
+        status: 200,
+        headers: {
+          'content-type': MIME['.html'],
+          'cache-control': 'no-store',
+          'content-security-policy': csp,
+          'x-nx-diagram-status': compat.legacy ? 'legacy-compatible' : 'ok'
+        }
+      })
+    }
+    const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(rawHtml)))
     return new Response(html, { status: 200, headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP } })
   }
   if (ext === '.md') {

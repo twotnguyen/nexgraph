@@ -1,8 +1,22 @@
 import type { WebContents } from 'electron'
 import type { LspCallHierarchyItem, LspDiagnostic, LspRange } from '@nexgraph/contracts/api'
 import type { VerifyLspDiagnostic } from '@nexgraph/contracts/graph-types'
-import { FsError } from '../../platform/project-fs'
+import type {
+  AstRuleDefinition,
+  AstRuleScanResult,
+  DiagnosticOrigin,
+  DiagnosticSeverity,
+  UnifiedDiagnosticsResult
+} from '@nexgraph/contracts/m3-analysis'
+import { FsError, resolveInside } from '../../platform/project-fs'
 import { LspManager } from './manager'
+import {
+  ALL_DIAGNOSTIC_ORIGINS,
+  lspDiagnosticsToEntries,
+  mergeMultiSourceDiagnostics,
+  parseSarifToEntries,
+  type RawDiagnosticEntry
+} from './diagnostics'
 import { type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
 
 type WindowLsp = {
@@ -25,6 +39,44 @@ export const stopLanguageServersOwnedBy = (owner: WebContents): void => {
 }
 
 const MAX_VERIFY_LSP_DIAGNOSTICS = 500
+const VALID_DIAGNOSTIC_ORIGINS = new Set<DiagnosticOrigin>(ALL_DIAGNOSTIC_ORIGINS)
+const VALID_DIAGNOSTIC_SEVERITIES = new Set<DiagnosticSeverity>(['error', 'warning', 'info', 'hint'])
+
+function assertLspProjectId(pid: unknown): string {
+  if (
+    typeof pid !== 'string' ||
+    !pid.trim() ||
+    pid.length > 128 ||
+    pid.includes('/') ||
+    pid.includes('\\') ||
+    pid.includes('..') ||
+    pid.includes('\0')
+  ) {
+    throw new FsError('bad_param', 'Mã dự án không hợp lệ')
+  }
+  return pid
+}
+
+function collectRawProjectLspByFile(
+  projectId: string,
+  owner?: WebContents
+): Array<{ file: string; diagnostics: LspDiagnostic[] }> {
+  const entries = owner
+    ? (() => {
+        const owned = lspByWindow.get(ownerIdOf(owner))
+        return owned ? [owned] : []
+      })()
+    : [...lspByWindow.values()]
+  const out: Array<{ file: string; diagnostics: LspDiagnostic[] }> = []
+  for (const entry of entries) {
+    const root = entry.projects.get(projectId)
+    if (!root) continue
+    for (const { file, diagnostics } of entry.manager.getDiagnostics(root)) {
+      out.push({ file, diagnostics })
+    }
+  }
+  return out
+}
 
 /** Đổi mã mức nghiêm trọng chuẩn LSP (1..4) sang nhãn thống nhất của Verification tầng 2. */
 export function lspSeverityName(severity?: number): VerifyLspDiagnostic['severity'] {
@@ -97,7 +149,7 @@ export const stopLanguageServers = (): void => {
 
 /** Language server cho editor: tệp phải nằm trong dự án (resolveInside), dòng/cột từ Monaco (tính từ 1) đổi sang LSP (từ 0). */
 export function registerLspIpc(ctx: IpcContext): void {
-  const { onFrom, rootOf } = ctx
+  const { onFrom, rootOf, api } = ctx
   stopLanguageServers()
   const entryFor = (owner: WebContents): WindowLsp => {
     const key = ownerIdOf(owner)
@@ -201,4 +253,233 @@ export function registerLspIpc(ctx: IpcContext): void {
   }))
   onFrom('lsp:close', lspRequest((manager, root, file: string) => { manager.close(root, file); return Promise.resolve() }))
   onFrom('lsp:open', lspRequest((manager, root, file: string, text: string) => manager.open(root, file, lspArgs(text, 1, 1)[0])))
+  onFrom('lsp:unified-diagnostics', async (owner, pid: unknown, rawOpts?: unknown): Promise<UnifiedDiagnosticsResult> => {
+    const projectId = assertLspProjectId(pid)
+    const root = await rootOf(projectId)
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new FsError('bad_param', 'Tuỳ chọn chẩn đoán hợp nhất không hợp lệ')
+    }
+    const opts = (rawOpts ?? {}) as Record<string, unknown>
+    let scope: string | undefined
+    if (opts.scope !== undefined && opts.scope !== null) {
+      if (typeof opts.scope !== 'string' || !opts.scope.trim() || opts.scope.includes('\0') || opts.scope.length > 128) {
+        throw new FsError('bad_param', 'Phạm vi chẩn đoán không hợp lệ')
+      }
+      scope = opts.scope.trim()
+    }
+    let sources: DiagnosticOrigin[] | undefined
+    if (opts.sources !== undefined && opts.sources !== null) {
+      if (!Array.isArray(opts.sources) || opts.sources.length > ALL_DIAGNOSTIC_ORIGINS.length) {
+        throw new FsError('bad_param', 'Danh sách nguồn chẩn đoán không hợp lệ')
+      }
+      sources = opts.sources.map((s) => {
+        if (typeof s !== 'string' || !VALID_DIAGNOSTIC_ORIGINS.has(s as DiagnosticOrigin)) {
+          throw new FsError('bad_param', 'Nguồn chẩn đoán không hợp lệ')
+        }
+        return s as DiagnosticOrigin
+      })
+    }
+    let severities: DiagnosticSeverity[] | undefined
+    if (opts.severities !== undefined && opts.severities !== null) {
+      if (!Array.isArray(opts.severities) || opts.severities.length > 4) {
+        throw new FsError('bad_param', 'Danh sách mức nghiêm trọng không hợp lệ')
+      }
+      severities = opts.severities.map((s) => {
+        if (typeof s !== 'string' || !VALID_DIAGNOSTIC_SEVERITIES.has(s as DiagnosticSeverity)) {
+          throw new FsError('bad_param', 'Mức nghiêm trọng chẩn đoán không hợp lệ')
+        }
+        return s as DiagnosticSeverity
+      })
+    }
+    let file: string | undefined
+    if (opts.file !== undefined && opts.file !== null) {
+      if (typeof opts.file !== 'string' || !opts.file.trim() || opts.file.includes('\0') || opts.file.length > 2048) {
+        throw new FsError('bad_param', 'Đường dẫn tệp chẩn đoán không hợp lệ')
+      }
+      resolveInside(root, opts.file)
+      file = opts.file.trim()
+    }
+    let sarifReports: unknown[] | undefined
+    if (opts.sarifReports !== undefined && opts.sarifReports !== null) {
+      if (!Array.isArray(opts.sarifReports) || opts.sarifReports.length > 20) {
+        throw new FsError('bad_param', 'Danh sách báo cáo SARIF không hợp lệ')
+      }
+      sarifReports = opts.sarifReports
+    }
+    let astRules: AstRuleDefinition[] | undefined
+    if (opts.astRules !== undefined && opts.astRules !== null) {
+      if (!Array.isArray(opts.astRules) || opts.astRules.length > 200) {
+        throw new FsError('bad_param', 'Danh sách AST rules không hợp lệ')
+      }
+      astRules = opts.astRules as AstRuleDefinition[]
+    }
+    let workingTreeRevision: string | undefined
+    if (opts.workingTreeRevision !== undefined && opts.workingTreeRevision !== null) {
+      if (typeof opts.workingTreeRevision !== 'string' || opts.workingTreeRevision.includes('\0') || opts.workingTreeRevision.length > 128) {
+        throw new FsError('bad_param', 'workingTreeRevision không hợp lệ')
+      }
+      workingTreeRevision = opts.workingTreeRevision.trim() || undefined
+    }
+    let limit: number | undefined
+    if (opts.limit !== undefined && opts.limit !== null) {
+      if (typeof opts.limit !== 'number' || !Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 5000) {
+        throw new FsError('bad_param', 'limit chẩn đoán không hợp lệ')
+      }
+      limit = opts.limit
+    }
+    const includeAstRules = typeof opts.includeAstRules === 'boolean' ? opts.includeAstRules : undefined
+    const includeParser = typeof opts.includeParser === 'boolean' ? opts.includeParser : undefined
+    const includeScip = typeof opts.includeScip === 'boolean' ? opts.includeScip : undefined
+    const includeStale = typeof opts.includeStale === 'boolean' ? opts.includeStale : undefined
+
+    const lspDiagnostics = collectProjectLspDiagnostics(projectId, owner)
+    const rawLspByFile = collectRawProjectLspByFile(projectId, owner)
+    const localEntries: RawDiagnosticEntry[] = [
+      ...lspDiagnosticsToEntries(root, rawLspByFile, workingTreeRevision ?? null),
+      ...(sarifReports ?? []).flatMap((rep) => parseSarifToEntries(rep, root, { revision: workingTreeRevision ?? null }))
+    ]
+
+    const engineApi = api()
+    let engineResult: UnifiedDiagnosticsResult | null = null
+    if (typeof engineApi.queryDiagnostics === 'function') {
+      try {
+        engineResult = await engineApi.queryDiagnostics(projectId, {
+          ...(scope ? { scope } : {}),
+          ...(sources ? { sources } : {}),
+          ...(severities ? { severities } : {}),
+          ...(file ? { file } : {}),
+          ...(lspDiagnostics.length ? { lspDiagnostics } : {}),
+          ...(sarifReports ? { sarifReports } : {}),
+          ...(astRules ? { astRules } : {}),
+          ...(includeAstRules !== undefined ? { includeAstRules } : {}),
+          ...(includeParser !== undefined ? { includeParser } : {}),
+          ...(includeScip !== undefined ? { includeScip } : {}),
+          ...(workingTreeRevision ? { workingTreeRevision } : {}),
+          ...(includeStale !== undefined ? { includeStale } : {}),
+          ...(limit !== undefined ? { limit } : {})
+        })
+      } catch (err) {
+        const status = (err as { status?: number } | null)?.status
+        if (status && status >= 400 && status < 500) throw err
+      }
+    }
+
+    const combinedEntries: RawDiagnosticEntry[] = [...localEntries]
+    if (engineResult?.items) {
+      for (const item of engineResult.items) {
+        for (const ev of item.source_evidences ?? []) {
+          combinedEntries.push({
+            origin: ev.origin,
+            file: item.file,
+            range: item.range,
+            severity: ev.severity ?? item.severity,
+            rule_id: ev.rule_id ?? item.rule_id,
+            code: ev.code,
+            message: ev.message || item.message,
+            revision: ev.revision ?? null,
+            stale: ev.stale ?? item.stale,
+            enclosing_symbol: item.enclosing_symbol,
+            raw_uri: ev.raw_uri
+          })
+        }
+      }
+    }
+    const filteredEntries = combinedEntries.filter((entry) => {
+      if (file && entry.file !== file) return false
+      if (severities) {
+        const sev: DiagnosticSeverity =
+          entry.severity === 'error' || entry.severity === 'warning' || entry.severity === 'info' || entry.severity === 'hint'
+            ? entry.severity
+            : entry.severity === 1
+              ? 'error'
+              : entry.severity === 3
+                ? 'info'
+                : entry.severity === 4
+                  ? 'hint'
+                  : 'warning'
+        if (!severities.includes(sev)) return false
+      }
+      return true
+    })
+    return mergeMultiSourceDiagnostics(filteredEntries, {
+      projectRoot: root,
+      scope: engineResult?.scope ?? scope ?? 'project',
+      currentRevision: engineResult?.revision ?? workingTreeRevision ?? null,
+      sources,
+      includeStale,
+      maxItems: limit,
+      adapterLimitations: engineResult?.adapter_limitations ?? []
+    })
+  })
+  onFrom('lsp:evaluate-rules', async (_owner, pid: unknown, rawOpts: unknown): Promise<AstRuleScanResult> => {
+    const projectId = assertLspProjectId(pid)
+    const root = await rootOf(projectId)
+    if (!rawOpts || typeof rawOpts !== 'object' || Array.isArray(rawOpts)) {
+      throw new FsError('bad_param', 'Thiếu cấu hình đánh giá AST rules')
+    }
+    const opts = rawOpts as Record<string, unknown>
+    if (!Array.isArray(opts.rules) || opts.rules.length === 0 || opts.rules.length > 200) {
+      throw new FsError('bad_param', 'Danh sách AST rules không hợp lệ')
+    }
+    let files: string[] | undefined
+    if (opts.files !== undefined && opts.files !== null) {
+      if (!Array.isArray(opts.files) || opts.files.length > 500) {
+        throw new FsError('bad_param', 'Danh sách tệp đánh giá rules không hợp lệ')
+      }
+      files = opts.files.map((f) => {
+        if (typeof f !== 'string' || !f.trim() || f.includes('\0') || f.length > 2048) {
+          throw new FsError('bad_param', 'Đường dẫn tệp đánh giá rules không hợp lệ')
+        }
+        resolveInside(root, f)
+        return f.trim()
+      })
+    }
+    let textOverrides: Record<string, string> | undefined
+    if (opts.textOverrides !== undefined && opts.textOverrides !== null) {
+      if (typeof opts.textOverrides !== 'object' || Array.isArray(opts.textOverrides)) {
+        throw new FsError('bad_param', 'textOverrides không hợp lệ')
+      }
+      const entries = Object.entries(opts.textOverrides as Record<string, unknown>)
+      if (entries.length > 100) throw new FsError('bad_param', 'Quá nhiều textOverrides')
+      textOverrides = {}
+      for (const [relPath, text] of entries) {
+        if (!relPath.trim() || relPath.includes('\0') || typeof text !== 'string' || text.includes('\0') || text.length > 512_000) {
+          throw new FsError('bad_param', 'textOverride không hợp lệ')
+        }
+        resolveInside(root, relPath)
+        textOverrides[relPath.trim()] = text
+      }
+    }
+    let lang: string | undefined
+    if (opts.lang !== undefined && opts.lang !== null) {
+      if (typeof opts.lang !== 'string' || opts.lang.includes('\0') || opts.lang.length > 64) {
+        throw new FsError('bad_param', 'Ngôn ngữ đánh giá rules không hợp lệ')
+      }
+      lang = opts.lang.trim() || undefined
+    }
+    let category: string | undefined
+    if (opts.category !== undefined && opts.category !== null) {
+      if (typeof opts.category !== 'string' || opts.category.includes('\0') || opts.category.length > 64) {
+        throw new FsError('bad_param', 'Nhóm rules không hợp lệ')
+      }
+      category = opts.category.trim() || undefined
+    }
+    let limit: number | undefined
+    if (opts.limit !== undefined && opts.limit !== null) {
+      if (typeof opts.limit !== 'number' || !Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 2000) {
+        throw new FsError('bad_param', 'limit đánh giá rules không hợp lệ')
+      }
+      limit = opts.limit
+    }
+    const runTests = typeof opts.runTests === 'boolean' ? opts.runTests : undefined
+    return api().evaluateDiagnosticRules(projectId, {
+      rules: opts.rules,
+      ...(files ? { files } : {}),
+      ...(lang ? { lang } : {}),
+      ...(category ? { category } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(runTests !== undefined ? { runTests } : {}),
+      ...(textOverrides ? { textOverrides } : {})
+    })
+  })
 }

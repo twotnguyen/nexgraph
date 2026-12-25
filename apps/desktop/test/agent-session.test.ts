@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,7 +81,14 @@ class FakeSession {
   async setModel(m: { provider: string; id: string }) { this.model = m }
 }
 
-function setup(over: { consent?: boolean; selected?: null; accounts?: () => Promise<AgentAccounts>; rootOf?: (pid: string) => Promise<string> } = {}) {
+function setup(over: {
+  consent?: boolean
+  selected?: null
+  accounts?: () => Promise<AgentAccounts>
+  rootOf?: (pid: string) => Promise<string>
+  getDiagramReviewText?: (pid: string) => Promise<string> | string
+  getExportPreviewText?: (pid: string) => Promise<string> | string
+} = {}) {
   const base = mkdtempSync(join(tmpdir(), 'ng-sess-'))
   const roots: Record<string, string> = { p1: join(base, 'p1'), p2: join(base, 'p2') }
   for (const r of Object.values(roots)) { mkdirSync(r); writeFileSync(join(r, 'a.py'), 'x\n') }
@@ -90,9 +98,20 @@ function setup(over: { consent?: boolean; selected?: null; accounts?: () => Prom
     if (file !== 'a.py') throw Object.assign(new Error('no'), { code: 'file_not_found' })
     return { file, start, end, text: 'x' }
   })
+  const stats = vi.fn(async () => ({
+    files: 1,
+    nodes_by_kind: {},
+    edges_by_type: {},
+    languages: {},
+    unresolved: 0,
+    indexed_at: null,
+    index_commit: null
+  }))
+  const aiSourceExcludes = vi.fn(async () => [])
   const fakeModel = { ...TARGET, id: 'm1' }
+  const { getDiagramReviewText, getExportPreviewText } = over
   const svc = new AgentService({
-    api: { code } as unknown as EngineApi,
+    api: { code, stats, aiSourceExcludes } as unknown as EngineApi,
     dataDir: join(base, 'data'),
     accounts: over.accounts ?? (async () => ({
       modelRuntime: { getModel: () => fakeModel } as never,
@@ -100,6 +119,8 @@ function setup(over: { consent?: boolean; selected?: null; accounts?: () => Prom
       hasConsent: async () => over.consent ?? true,
     })),
     rootOf: over.rootOf ?? (async (pid) => { if (!roots[pid]) throw new Error('unknown'); return roots[pid] }),
+    ...(getDiagramReviewText ? { getDiagramReviewText: (pid) => getDiagramReviewText(pid) } : {}),
+    ...(getExportPreviewText ? { getExportPreviewText: (pid) => getExportPreviewText(pid) } : {}),
     emit: (pid, e) => events.push({ pid, e }),
     createSession: async (spec) => { const s = new FakeSession(spec); sessions.push(s); return s as unknown as PiSession }
   })
@@ -946,6 +967,352 @@ describe('AgentService + NexSession (checkpoint, rollback, retry)', () => {
         code: 'ai_unreachable',
         message: 'Không kết nối được tới nhà cung cấp AI.'
       })
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('G020 J06: NexGraphSessionLog public activity timeline', () => {
+  it('khử trùng lặp sự kiện phát lại, lọc suy luận riêng tư và giữ trạng thái interrupted khi mất kết thúc', async () => {
+    const { NexGraphSessionLog } = await import('../src/main/features/agent/session-log')
+    const base = mkdtempSync(join(tmpdir(), 'ng-activity-log-'))
+    try {
+      const log = NexGraphSessionLog.create(base, base, { id: '11111111-1111-4111-8111-111111111111' })
+      const sid = log.getSessionId()
+
+      // Suy luận riêng tư phải bị bỏ hoàn toàn, không ghi đĩa cũng không vào timeline công khai.
+      expect(log.appendActivityEvent({ sessionId: sid, turnId: 't1', kind: 'thinking', text: 'PRIVATE_THOUGHT_1' })).toBeNull()
+      expect(log.appendActivityEvent({ sessionId: sid, turnId: 't1', kind: 'text', text: 'PRIVATE_FLAG', private: true })).toBeNull()
+
+      // Lượt 1: tool c1 phát started hai lần (phát lại), sau đó completed.
+      log.appendActivityEvent({ eventId: 'e1', sessionId: sid, turnId: 't1', callId: 'c1', kind: 'tool_start', toolName: 'search', timestamp: 100 })
+      log.appendActivityEvent({ eventId: 'e1', sessionId: sid, turnId: 't1', callId: 'c1', kind: 'tool_start', toolName: 'search', timestamp: 105 })
+      log.appendActivityEvent({ eventId: 'e2', sessionId: sid, turnId: 't1', callId: 'c1', kind: 'tool_end', toolName: 'search', isError: false, timestamp: 150 })
+      log.appendActivityEvent({ eventId: 'e3', sessionId: sid, turnId: 't1', kind: 'turn_end', text: 'Tóm tắt công khai t1', timestamp: 160 })
+
+      // Lượt 2: tool c2 thiếu sự kiện kết thúc -> phải là interrupted (tuyệt đối không completed).
+      log.appendActivityEvent({ eventId: 'e4', sessionId: sid, turnId: 't2', callId: 'c2', kind: 'tool_start', toolName: 'read_code', timestamp: 200 })
+
+      const timeline = log.getPublicActivityTimeline({ finalizeUnclosed: true, now: 300 })
+      expect(timeline.stats).toEqual({ toolCalls: 2, complete: 1, interrupted: 1, failed: 0, running: 0 })
+      expect(timeline.turns[0]?.status).toBe('completed')
+      expect(timeline.turns[0]?.publicSummary).toBe('Tóm tắt công khai t1')
+      expect(timeline.turns[1]?.status).toBe('interrupted')
+      expect(timeline.turns[1]?.calls[0]?.status).toBe('interrupted')
+
+      const rawDisk = readFileSync(log.getSessionFile(), 'utf8')
+      expect(rawDisk).not.toContain('PRIVATE_THOUGHT_1')
+      expect(rawDisk).not.toContain('PRIVATE_FLAG')
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('M2.2-int: hydrateTranscriptArtifacts và sessionActivity nạp đầu ra dài (> 20_480 ký tự) qua defaultArtifactStore và đọc lại bằng readSessionArtifact', async () => {
+    const { readSessionArtifact } = await import('../src/main/features/agent/artifacts')
+    const { svc, sessions, base } = setup()
+    try {
+      await svc.prompt('p1', 'initialize', TARGET)
+      const huge = `HEAD_MARKER ${'a'.repeat(4000)}\n{"api_key":"opaque_secret_artifact"}\nTypeError: boom in middle\n${'z'.repeat(20_000)} TAIL_MARKER`
+      sessions[0].script = async (session) => {
+        session.emit({ type: 'tool_execution_start', toolName: 'read_code', toolCallId: 'tool-big', args: { file: 'a.py' } })
+        session.emit({
+          type: 'tool_execution_end',
+          toolName: 'read_code',
+          toolCallId: 'tool-big',
+          isError: false,
+          result: { content: [{ type: 'text', text: huge }] }
+        })
+        session.delta('Đã đọc xong')
+        session.finish()
+      }
+      await svc.prompt('p1', 'read big file', TARGET)
+
+      const snap = await svc.snapshot('p1')
+      const sid = snap.session!.id
+      const snapTool = snap.messages.at(-1)?.tools[0]
+      expect(snapTool?.output).toContain('@artifact.read(id="art_')
+      expect(snapTool?.output).not.toContain('opaque_secret_artifact')
+
+      const activity = await svc.sessionActivity('p1', sid)
+      const actCall = activity.turns.flatMap((t) => t.calls).find((c) => c.callId === 'tool-big')
+      expect(actCall?.artifactId).toMatch(/^art_/)
+      expect(actCall?.output).toContain('@artifact.read(id="')
+
+      const m = /@artifact\.read\(id="([^"]+)",\s*offset=(\d+)\)/.exec(actCall!.output!)
+      expect(m).not.toBeNull()
+      const page = readSessionArtifact('p1', sid, m![1], Number(m![2]), 4096)
+      expect(page.text.length).toBeGreaterThan(0)
+      expect(page.text).not.toContain('opaque_secret_artifact')
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('fail-closed khi aiSourceExcludes lỗi: không chạy storeFilteredOutput với excludePatterns undefined và không làm lọt đầu ra tool', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'ng-sess-excl-fail-'))
+    const root = join(base, 'p1')
+    mkdirSync(root)
+    writeFileSync(join(root, 'a.py'), 'x\n')
+    const sessions: FakeSession[] = []
+    const fakeModel = { ...TARGET, id: 'm1' }
+    const svc = new AgentService({
+      api: {
+        code: vi.fn(async (_pid: string, file: string, start: number, end: number) => ({ file, start, end, text: 'x' })),
+        aiSourceExcludes: vi.fn(async () => {
+          throw new Error('source scope unavailable')
+        })
+      } as unknown as EngineApi,
+      dataDir: join(base, 'data'),
+      accounts: async () => ({
+        modelRuntime: { getModel: () => fakeModel } as never,
+        getSelectedModel: () => fakeModel,
+        hasConsent: async () => true
+      }),
+      rootOf: async () => root,
+      emit: () => {},
+      createSession: async (spec) => {
+        const s = new FakeSession(spec)
+        sessions.push(s)
+        return s as unknown as PiSession
+      }
+    })
+    try {
+      await svc.prompt('p1', 'init', TARGET)
+      const huge = `EXCLUDED_SECRET_PAYLOAD ${'x'.repeat(25_000)}`
+      sessions[0].script = async (session) => {
+        session.emit({ type: 'tool_execution_start', toolName: 'read_code', toolCallId: 'tool-fail', args: { file: 'secret.ts' } })
+        session.emit({
+          type: 'tool_execution_end',
+          toolName: 'read_code',
+          toolCallId: 'tool-fail',
+          isError: false,
+          result: { content: [{ type: 'text', text: huge }] }
+        })
+        session.delta('ok')
+        session.finish()
+      }
+      await svc.prompt('p1', 'read', TARGET)
+
+      const snap = await svc.snapshot('p1')
+      const snapOut = snap.messages.at(-1)?.tools[0]?.output ?? ''
+      expect(snapOut).not.toContain('EXCLUDED_SECRET_PAYLOAD')
+      expect(snapOut).not.toContain('@artifact.read(')
+      expect(snapOut).toContain('không xác minh được phạm vi loại trừ nguồn AI')
+
+      const act = await svc.sessionActivity('p1', snap.session!.id)
+      const actCall = act.turns.flatMap((t) => t.calls).find((c) => c.callId === 'tool-fail')
+      expect(actCall?.output).not.toContain('EXCLUDED_SECRET_PAYLOAD')
+      expect(actCall?.artifactId).toBeUndefined()
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('G034 K01 & K02: Branching, Rewind Workspace Isolation, Delivery Queue & Lost-ACK Safety', () => {
+  const hashFile = (filePath: string) => createHash('sha256').update(readFileSync(filePath)).digest('hex')
+
+  it('K01 test_fork_preserves_parent: previewBranch, forkSession(beforeMessageId, initial|asOf) và missingHistoryReplay', async () => {
+    const { svc, sessions, base } = setup()
+    try {
+      await svc.prompt('p1', 'M1', TARGET)
+      sessions[0].script = async (s) => { s.delta('M2'); s.finish() }
+      await svc.prompt('p1', 'M2-ask', TARGET)
+      await svc.prompt('p1', 'M3', TARGET)
+
+      const parentSnap = await svc.snapshot('p1')
+      const parentId = parentSnap.session!.id
+      const userM3 = parentSnap.messages.filter((m) => m.role === 'user').at(-1)!
+      // Phiên sống không hỗ trợ forkOcSession nhưng có ocId -> phải báo missingHistoryReplay rõ ràng
+      const liveOcMock = sessions[0] as unknown as { forkOcSession?: (before?: string) => Promise<string | null> }
+      expect(liveOcMock.forkOcSession).toBeUndefined()
+
+      const preview = await svc.previewBranch('p1', {
+        sessionId: parentId,
+        beforeMessageId: userM3.id,
+        forkPolicy: 'asOf'
+      })
+      expect(preview).toMatchObject({
+        sessionId: parentId,
+        beforeMessageId: userM3.id,
+        forkPolicy: 'asOf',
+        firstDroppedMessageId: userM3.id,
+        keptCount: 4, // M1 (user+assistant) + M2-ask (user+assistant) trước M3 (user)
+        droppedCount: 2, // M3 (user+assistant)
+        workspaceFilesUntouched: true
+      })
+
+      const forked = await svc.forkSession('p1', {
+        sessionId: parentId,
+        beforeMessageId: userM3.id,
+        forkPolicy: 'initial'
+      })
+      expect(forked.session!.id).not.toBe(parentId)
+      expect(forked.messages.filter((m) => m.role === 'user').map((m) => m.text)).toEqual(['M1', 'M2-ask'])
+      expect(forked.messages.map((m) => m.text)).toContain('M2')
+      expect(forked.messages.map((m) => m.text)).not.toContain('M3')
+
+      // Mở lại nhánh gốc: còn đủ M3 và không nhân bản tin nhắn
+      const switchedParent = await svc.switchSession('p1', parentId)
+      expect(switchedParent.messages.filter((m) => m.role === 'user').map((m) => m.text)).toEqual(['M1', 'M2-ask', 'M3'])
+      expect(switchedParent.messages.map((m) => m.text)).toContain('M2')
+
+      // Kiểm tra search & export đã lọc trên nhánh vừa tạo
+      const hits = await svc.searchSessionMessages('p1', forked.session!.id, 'M2')
+      expect(hits.length).toBeGreaterThanOrEqual(1)
+      const exported = await svc.exportFilteredSession('p1', forked.session!.id)
+      expect(exported.lineage?.parentSessionId).toBe(parentId)
+      expect(exported.lineage?.forkPolicy).toBe('initial')
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('K01 ràng buộc bảo mật cứng: session/rewind ở Hỏi và Kế hoạch KHÔNG làm đổi hash tệp workspace trên đĩa, tách biệt rollback có cổng duyệt', async () => {
+    const { svc, sessions, roots, base } = setup()
+    try {
+      const targetFile = join(roots.p1, 'a.py')
+      writeFileSync(targetFile, 'original = 1\n')
+      const beforeHash = hashFile(targetFile)
+
+      await svc.prompt('p1', 'M1', TARGET)
+      sessions[0].script = async (s) => { s.delta('M2'); s.finish() }
+      await svc.prompt('p1', 'M2-q', TARGET)
+      await svc.prompt('p1', 'M3', TARGET)
+
+      const snap = await svc.snapshot('p1')
+      const m2Id = snap.messages[2].id // M2 assistant
+
+      // Chế độ Hỏi (ask)
+      svc.setMode('p1', 'ask')
+      const rewindAsk = await svc.rewindSession('p1', m2Id)
+      expect(rewindAsk.workspaceFilesModified).toBe(false)
+      expect(hashFile(targetFile)).toBe(beforeHash)
+      expect((await svc.snapshot('p1')).messages.filter((m) => m.role === 'user').map((m) => m.text)).toEqual(['M1', 'M2-q'])
+      expect((await svc.snapshot('p1')).messages.map((m) => m.text)).toContain('M2')
+
+      // Chế độ Kế hoạch (plan)
+      svc.setMode('p1', 'plan')
+      const m1Id = snap.messages[0].id
+      const rewindPlan = await svc.rewindSession('p1', m1Id)
+      expect(rewindPlan.workspaceFilesModified).toBe(false)
+      expect(hashFile(targetFile)).toBe(beforeHash)
+      expect((await svc.snapshot('p1')).messages.map((m) => m.text)).toEqual(['M1'])
+
+      // Khôi phục tệp qua CheckpointStore bị chặn cứng ở ask/plan hoặc khi chưa duyệt
+      const { CheckpointStore } = await import('../src/main/features/agent/checkpoints')
+      const cp = new CheckpointStore(roots.p1, join(base, 'cp'), '00000000-0000-4000-8000-000000000001')
+      await expect(cp.rollbackWithApproval({ mode: 'ask', approved: true })).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(cp.rollbackWithApproval({ mode: 'plan', approved: true })).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(cp.rollbackWithApproval({ mode: 'edit', approved: false })).rejects.toMatchObject({ code: 'forbidden' })
+      expect(hashFile(targetFile)).toBe(beforeHash)
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('K02: hàng đợi Q1/Q2/Q3, steer degrade khi không hỗ trợ, steer giữa lượt không kết thúc sớm Q1, rút Q2, và an toàn mất ACK (autoReplayAllowed: false)', async () => {
+    const { svc, sessions, base } = setup()
+    try {
+      await svc.prompt('p1', 'init', TARGET)
+      const s1Id = (await svc.snapshot('p1')).session!.id
+
+      // 1. Khi không hỗ trợ steer: gửi 'steer' phải tự hạ về 'queue_next'
+      svc.setSteerSupported(s1Id, false)
+      const q1 = await svc.enqueueDelivery(s1Id === '' ? 'p1' : 'p1', { sessionId: s1Id, kind: 'send_now', text: 'Q1' })
+      const q2 = await svc.enqueueDelivery('p1', { sessionId: s1Id, kind: 'steer', text: 'Q2' })
+      const q3 = await svc.enqueueDelivery('p1', { sessionId: s1Id, kind: 'side_question', text: 'Q3 bên lề' })
+      expect(q2.kind).toBe('queue_next')
+      expect(q2.autoRetryAllowed).toBe(false)
+      expect(q3.kind).toBe('side_question')
+
+      // Rút Q2 để sửa và giữ đúng thứ tự các mục còn lại
+      const q2b = await svc.enqueueDelivery('p1', { sessionId: s1Id, kind: 'queue_next', text: 'Q2b' })
+      const withdrawn = svc.withdrawDelivery('p1', s1Id, q2.id)
+      expect(withdrawn?.item.id).toBe(q2.id)
+      expect(svc.takeNextDelivery('p1', s1Id)?.id).toBe(q1.id)
+
+      // 2. Q1 gửi đi rồi mất ACK -> đánh dấu unknown_ack (autoRetryAllowed: false), TUYỆT ĐỐI không tự gửi lại
+      svc.beginDeliverySend('p1', s1Id, q1.id, 'turn-q1')
+      const lost = svc.markDeliveryAckLost('p1', s1Id, q1.id, 'Mất kết nối sau khi gửi')
+      expect(lost.status).toBe('unknown_ack')
+      expect(lost.autoRetryAllowed).toBe(false)
+      // takeNextDelivery bỏ qua q1 đang unknown_ack, không gửi đúp!
+      expect(svc.takeNextDelivery('p1', s1Id)?.id).toBe(q2b.id)
+
+      // Đối chiếu khi server chưa trả đủ danh sách -> giữ unknown_ack, autoReplayCount === 0
+      const partialReconcile = svc.reconcileDelivery('p1', s1Id, [], { completeAuthoritativeList: false })
+      expect(partialReconcile.stillUncertain.map((i) => i.id)).toEqual([q1.id])
+      expect(partialReconcile.autoReplayCount).toBe(0)
+
+      // Đối chiếu thấy turn-q1 đã trên server -> chuyển acknowledged, autoReplayCount === 0
+      const okReconcile = svc.reconcileDelivery('p1', s1Id, ['turn-q1'])
+      expect(okReconcile.acknowledged.map((i) => i.id)).toEqual([q1.id])
+      expect(okReconcile.autoReplayCount).toBe(0)
+
+      // 3. Chuyển nhánh giữa lúc chờ: hàng đợi của s1Id KHÔNG đi nhầm sang s2Id
+      const s2 = await svc.newSession('p1')
+      const s2Id = s2.session!.id
+      expect(svc.takeNextDelivery('p1', s2Id)).toBeNull()
+      expect((await svc.getDeliveryState('p1', s2Id)).items).toEqual([])
+      expect((await svc.getDeliveryState('p1', s1Id)).items.some((i) => i.id === q2b.id)).toBe(true)
+
+      // 4. Hồi quy wu@0df3a5c9: steer giữa lượt không làm trạng thái Q1 tưởng kết thúc sớm
+      svc.setSteerSupported(s2Id, true)
+      const { MidTurnSteerTracker } = await import('../src/main/features/agent/delivery-queue')
+      const tracker = new MidTurnSteerTracker()
+      tracker.beginMainTurn(s2Id, 'turn-main')
+      tracker.recordMidTurnSteer(s2Id, 'steer-1')
+      expect(tracker.shouldKeepTurnRunning(s2Id, { kind: 'step_end' })).toBe(true)
+      expect(tracker.shouldKeepTurnRunning(s2Id, { kind: 'steer_ack' })).toBe(true)
+      expect(tracker.shouldKeepTurnRunning(s2Id, { kind: 'execution_terminal' })).toBe(false)
+
+      // 5. @session.delivery định dạng trạng thái trung thực cho Nex
+      const deliveryText = await svc.formatDeliveryMention('p1', s1Id)
+      expect(deliveryText).toContain('@session.delivery')
+      expect(deliveryText).toContain('acknowledged')
+
+      // 6. Khi prompt lỗi ai_unreachable trên phiên live đang có sending item -> tự đánh dấu unknown_ack
+      await svc.switchSession('p1', s2Id)
+      await svc.prompt('p1', 'init s2', TARGET)
+      const qLive = await svc.enqueueDelivery('p1', { sessionId: s2Id, kind: 'send_now', text: 'Ghi chú quan trọng' })
+      svc.beginDeliverySend('p1', s2Id, qLive.id, 'turn-live')
+      sessions.at(-1)!.script = async () => { throw new Error('fetch failed') }
+      await svc.prompt('p1', 'Ghi chú quan trọng', TARGET)
+      const afterDrop = (await svc.getDeliveryState('p1', s2Id)).items.find((i) => i.id === qLive.id)
+      expect(afterDrop?.status).toBe('unknown_ack')
+      expect(afterDrop?.autoRetryAllowed).toBe(false)
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('M3.3-int: AgentService.prompt nối getDiagramReviewText & getExportPreviewText vào prepareAgentContext cho Nex thật', async () => {
+    const getDiagramReviewText = vi.fn(async () => '## @diagram.review\n- Khớp nguồn: 100% · Cổng fail-closed: ĐẠT')
+    const getExportPreviewText = vi.fn(async () => '## @export.preview\n- privateMarkerCount: 0 · Yêu cầu mạng ngoài: 0')
+    const { svc, sessions, base } = setup({ getDiagramReviewText, getExportPreviewText })
+    let capturedPrompt = ''
+    try {
+      await svc.prompt('p1', 'khởi tạo', TARGET)
+      sessions[0].script = async (s, promptText) => {
+        capturedPrompt = promptText
+        s.finish()
+      }
+      await svc.prompt('p1', 'Đánh giá trước khi xuất', TARGET, {
+        context: [{ kind: 'diagram_review' }, { kind: 'export_preview' }]
+      })
+      expect(getDiagramReviewText).toHaveBeenCalledWith('p1')
+      expect(getExportPreviewText).toHaveBeenCalledWith('p1')
+      expect(capturedPrompt).toContain('Khớp nguồn: 100%')
+      expect(capturedPrompt).toContain('privateMarkerCount: 0')
     } finally {
       svc.closeAll()
       rmSync(base, { recursive: true, force: true })

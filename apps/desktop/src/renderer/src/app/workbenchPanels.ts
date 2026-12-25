@@ -1,4 +1,5 @@
 import { createElement as h, Fragment, type ComponentProps, type ReactNode } from 'react'
+import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { NodeImpact } from '@nexgraph/contracts/graph-types'
 import { ChangesPanel } from '../features/changes/ChangesPanel'
 import { DebugPanel } from '../features/debug/DebugPanel'
@@ -31,12 +32,17 @@ export interface WorkbenchPanelContext {
   editor: OutlineProps['editor']
   symbols: OutlineProps['symbols']
   symbolError: OutlineProps['error']
+  symbolSource?: OutlineProps['source']
+  symbolSupported?: OutlineProps['supported']
+  symbolPartial?: OutlineProps['partial']
+  symbolUnsupportedLanguage?: OutlineProps['unsupportedLanguage']
   debugTarget?: string
   worktreeAvailable: boolean
   chatDock: 'left' | 'right'
   hosted: boolean
   openFlow: NonNullable<SearchProps['onOpenFlow']>
   openArch: (blockId: string) => void
+  openImpact?: (nodeId: string, context?: { file: string; line: number }) => void
   openNode: SearchProps['onOpen']
   openNodeId: TreeProps['onOpenNode']
   openCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
@@ -50,6 +56,7 @@ export interface WorkbenchPanelContext {
   showSubgraph: NonNullable<SearchProps['onShowSubgraph']>
   openDiff: (file: string, staged: boolean, rev?: string, from?: string) => void
   openWorktrees?: () => void
+  askNex?: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
   nodeImpact: NodeImpact | null
   impactPending: boolean
   changes: ChangesProps['changes']
@@ -110,7 +117,19 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
   },
   {
     id: 'outline', title: () => tr('Ký hiệu tệp'), icon: h(Icon, { name: 'tree', size: 20 }), command: 'editor.document_symbols', group: 'inspect',
-    render: (ctx) => h('div', { className: 'ws-tools-body' }, h(OutlinePanel, { editor: ctx.editor, symbols: ctx.symbols, error: ctx.symbolError }))
+    render: (ctx) => h('div', { className: 'ws-tools-body' }, h(OutlinePanel, {
+      editor: ctx.editor,
+      symbols: ctx.symbols,
+      error: ctx.symbolError,
+      source: ctx.symbolSource,
+      supported: ctx.symbolSupported,
+      partial: ctx.symbolPartial,
+      unsupportedLanguage: ctx.symbolUnsupportedLanguage,
+      projectId: ctx.projectId,
+      onOpenImpact: ctx.openImpact,
+      onOpenDiff: (file) => ctx.openDiff(file, false),
+      onOpenCode: (file, line, column) => ctx.openCode(file, line, undefined, column)
+    }))
   },
   {
     id: 'git', title: () => 'Git', icon: h(Icon, { name: 'branch', size: 20 }), command: 'git_panel.toggle', group: 'inspect',
@@ -122,7 +141,36 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
   {
     id: 'debug', title: () => tr('Gỡ lỗi'), icon: h(Icon, { name: 'bug', size: 20 }), command: 'debug.toggle', group: 'run',
     render: (ctx) => h('div', { className: 'ws-tools-body' }, h(DebugPanel, {
-      projectId: ctx.projectId, target: ctx.debugTarget, onOpenFile: (file, line) => ctx.openCode(file, line)
+      projectId: ctx.projectId,
+      target: ctx.debugTarget,
+      onOpenFile: (file, line) => ctx.openCode(file, line),
+      onOpenFlow: ctx.openFlow,
+      onSendDebugSnapshot: async (payload) => {
+        const captureFn = window.nexgraph.debug?.captureSnapshot
+        if (typeof captureFn === 'function') {
+          await captureFn(ctx.projectId, {
+            sessionId: payload.generation.session_id,
+            threadId: payload.generation.thread_id,
+            frameId: payload.generation.frame_id,
+            sharedNames: payload.shared_names
+          }).catch(() => null)
+        }
+      },
+      onAskNex: (prompt, opts) => {
+        const context: AgentContextItem = {
+          kind: 'view',
+          viewId: 'debug-snapshot',
+          title: '@debug.snapshot',
+          summary: prompt,
+          ...(opts?.snapshot?.generation.source_path ? { entityIds: [opts.snapshot.generation.source_path] } : {})
+        }
+        const mode: AgentMode = opts?.mode ?? 'ask'
+        if (ctx.askNex) {
+          ctx.askNex(prompt, { mode, context })
+        } else if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('nexgraph:ask-nex', { detail: { text: prompt, mode, context } }))
+        }
+      }
     }))
   },
   {
@@ -149,15 +197,31 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
         unresolvedRefCount: ctx.unresolvedRefCount,
         onReload: ctx.nodeImpact ? ctx.reloadImpact : ctx.reloadChanges,
         onOpenNode: ctx.openNodeId, onOpenCode: ctx.openCode,
+        onOpenHunk: (hunk) => ctx.openDiff(hunk.file, false, hunk.head_sha ?? undefined, hunk.base_sha ?? undefined),
+        onOpenDocDrift: () => window.dispatchEvent(new CustomEvent('nexgraph:open-doc-drift')),
         onRunTargetedTests: ctx.runTargetedTests
       }))
   },
   {
     id: 'tour', title: () => vi.activity.tour, icon: TourIcon, command: 'tour.toggle', group: 'inspect',
-    render: (ctx) => h('div', { className: 'ws-tools-body' }, h(TourPanel, {
-      projectId: ctx.projectId, revision: ctx.revision, projectName: ctx.projectName,
-      onOpenFlow: ctx.openFlow, onOpenNode: ctx.openNodeId, onOpenArch: ctx.openArch
-    }))
+    render: (ctx) => {
+      const study = window.nexgraph.study
+      const listTrails = study?.listTrails
+      const saveTrail = study?.saveTrail
+      const deleteTrail = study?.deleteTrail
+      const resolveTrailStep = study?.resolveTrailStep
+      const rebindTrail = study?.rebindTrail
+      return h('div', { className: 'ws-tools-body' }, h(TourPanel, {
+        projectId: ctx.projectId, revision: ctx.revision, projectName: ctx.projectName,
+        onOpenFlow: ctx.openFlow, onOpenNode: ctx.openNodeId, onOpenArch: ctx.openArch,
+        onOpenCode: (file, line, endLine) => ctx.openCode(file, line, endLine),
+        ...(listTrails ? { onLoadTrails: (pid: string, opts?: { rebind?: boolean }) => listTrails(pid, opts) } : {}),
+        ...(saveTrail ? { onSaveTrail: (pid: string, trail: Parameters<typeof saveTrail>[1]) => saveTrail(pid, trail) } : {}),
+        ...(deleteTrail ? { onDeleteTrail: (pid: string, trailId: string) => deleteTrail(pid, trailId) } : {}),
+        ...(resolveTrailStep ? { onResolveTrailStep: (pid: string, trailId: string, stepIndex: number, nodeId: string) => resolveTrailStep(pid, trailId, stepIndex, nodeId) } : {}),
+        ...(rebindTrail ? { onRebindTrail: (pid: string, trailId: string) => rebindTrail(pid, trailId) } : {})
+      }))
+    }
   },
   {
     id: 'diagnostics', title: () => tr('Lỗi trong dự án'), icon: h(Icon, { name: 'report', size: 20 }), command: 'editor.diagnostics', group: 'run',

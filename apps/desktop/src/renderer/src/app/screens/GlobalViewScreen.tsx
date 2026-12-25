@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GlobalGraph, GlobalSearchHit, MapEdge, MapNode } from '@nexgraph/contracts/graph-types'
 import { GraphCanvas } from '../../features/graph/GraphCanvas'
+import { GlobalContractsPanel } from '../../features/graph/GlobalContractsPanel'
 import { kindLabel } from '../../features/graph/kindStyle'
 import { SigmaView } from '../../features/map/SigmaView'
 import { Icon } from '../../shared/ui/icons'
@@ -29,6 +30,7 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
   const [crossOnly, setCrossOnly] = useState(false)
   const [httpOnly, setHttpOnly] = useState(false)
   const [webglUnsupported, setWebglUnsupported] = useState(false)
+  const [globalTab, setGlobalTab] = useState<'graph' | 'contracts'>('graph')
   const [notice, setNotice] = useState<Message | null>(null)
   const [exporting, setExporting] = useState(false)
   const key = projectIds.join(',')
@@ -132,7 +134,10 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
     return { nodes: kept, edges }
   }, [graph, crossOnly, httpOnly])
 
-  const focusedNode = useMemo(() => (focus && graph ? graph.nodes.find((n) => n.id === focus) ?? null : null), [focus, graph])
+  const focusedNode = useMemo(
+    () => (focus && graph ? graph.nodes.find((n) => n.id === focus || `${n.project_id}::${n.id}` === focus) ?? null : null),
+    [focus, graph]
+  )
   const focusedEdgeDetails = useMemo(() => {
     if (!selectedEdge || !graph) return []
     return graph.edges.filter((e) => e.source === selectedEdge.source && e.target === selectedEdge.target)
@@ -143,27 +148,95 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
   const httpCount = graph?.edges.filter((e) => isHttpType(e.type)).length ?? 0
   return (
     <main className="screen global-wu">
-      <header className="global-head">
-        <button type="button" className="global-back" onClick={onBack}>{vi.globalGraph.back}</button>
+      <header
+        className="global-head"
+        style={{ flexWrap: 'wrap', gap: '6px 8px', padding: '4px 8px' }}
+      >
+        <button type="button" className="global-back" style={{ whiteSpace: 'nowrap' }} onClick={onBack}>{vi.globalGraph.back}</button>
         <Icon name="graph" size={14} />
-        <h1>{vi.globalGraph.view}</h1>
-        <span className="global-names" title={names}>{names ? `${names} · ${vi.globalGraph.readOnly}` : vi.globalGraph.readOnly}</span>
+        <h1 style={{ whiteSpace: 'nowrap' }}>{vi.globalGraph.view}</h1>
+        <span className="global-names" style={{ flex: '1 1 140px', minWidth: 0 }} title={names}>{names ? `${names} · ${vi.globalGraph.readOnly}` : vi.globalGraph.readOnly}</span>
         {graph && (
-          <span className="global-count">
+          <span className="global-count" style={{ whiteSpace: 'nowrap' }}>
             {tr('{n} nút', { n: formatNumber(graph.nodes.length) })} · {vi.globalGraph.crossEdges(cross)}
           </span>
         )}
-        {!graph && <span className="global-count">{vi.globalGraph.loading}</span>}
+        {!graph && <span className="global-count" style={{ whiteSpace: 'nowrap' }}>{vi.globalGraph.loading}</span>}
         {httpCount > 0 && (
-          <span className="global-http-badge">{tr('{n} cạnh HTTP', { n: formatNumber(httpCount) })}</span>
+          <span className="global-http-badge" style={{ whiteSpace: 'nowrap' }}>{tr('{n} cạnh HTTP', { n: formatNumber(httpCount) })}</span>
         )}
-        <button type="button" className="global-export" onClick={() => void copyGlobalMcp()}>
+        <div
+          className="global-tabs"
+          role="tablist"
+          aria-label={tr('Chế độ Xem chung')}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}
+        >
+          <button
+            type="button"
+            role="tab"
+            className="global-export"
+            aria-selected={globalTab === 'graph'}
+            aria-pressed={globalTab === 'graph'}
+            style={{
+              whiteSpace: 'nowrap',
+              ...(globalTab === 'graph'
+                ? { background: 'var(--accent-soft)', color: 'var(--blue)', fontWeight: 600 }
+                : {})
+            }}
+            onClick={() => setGlobalTab('graph')}
+          >
+            {tr('Đồ thị liên repo')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="global-export"
+            aria-selected={globalTab === 'contracts'}
+            aria-pressed={globalTab === 'contracts'}
+            style={{
+              whiteSpace: 'nowrap',
+              ...(globalTab === 'contracts'
+                ? { background: 'var(--accent-soft)', color: 'var(--blue)', fontWeight: 600 }
+                : {})
+            }}
+            onClick={() => setGlobalTab('contracts')}
+          >
+            {tr('Hợp đồng liên repo')}
+          </button>
+        </div>
+        <button type="button" className="global-export" style={{ whiteSpace: 'nowrap' }} onClick={() => void copyGlobalMcp()}>
           <Icon name="plug" size={14} /> {tr('Sao chép cấu hình MCP toàn cục (--global --data-dir)')}
         </button>
-        <button type="button" className="global-export" disabled={exporting || !graph} onClick={() => void exportMerged()}>
+        <button type="button" className="global-export" style={{ whiteSpace: 'nowrap' }} disabled={exporting || !graph} onClick={() => void exportMerged()}>
           <Icon name="export" size={14} /> {vi.globalGraph.export}
         </button>
       </header>
+      {globalTab === 'contracts' ? (
+        <div className="global-body" style={{ overflow: 'auto', padding: 12, minWidth: 0 }}>
+          <GlobalContractsPanel
+            projectIds={projectIds}
+            projectNames={projectNames}
+            onSelectContract={(item) => {
+              const pid = item.provider_project_id
+              if (pid && graph) {
+                const candidate =
+                  graph.nodes.find((n) => n.project_id === pid && (n.label === item.path || n.label.includes(item.path))) ??
+                  graph.nodes.find((n) => n.project_id === pid)
+                if (candidate) {
+                  setFocus(`${pid}::${candidate.id}`)
+                  setGlobalTab('graph')
+                }
+              }
+            }}
+            onAskContract={(item) => {
+              setNotice(msg('Hợp đồng {label} ({protocol})', {
+                label: item.path || item.id,
+                protocol: item.protocol
+              }))
+            }}
+          />
+        </div>
+      ) : (
       <div className="global-body">
         <aside className="global-side">
           <form role="search" onSubmit={(e) => { e.preventDefault(); void search() }}>
@@ -251,6 +324,7 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
           )}
         </div>
       </div>
+      )}
     </main>
   )
 }

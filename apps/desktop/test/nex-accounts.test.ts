@@ -232,19 +232,66 @@ describe('đăng nhập qua sidecar', () => {
     expect(view.userCode).toBeUndefined()
   })
 
-  it('API key không đi qua sidecar; Claude cần CLI trả hướng dẫn', async () => {
+  it('API key không đi qua sidecar; phương thức external hợp lệ gọi connect/external và trả hướng dẫn', async () => {
     const keyed = await managerFor({ integrations: [integration('anthropic', 'Anthropic', { methods: [{ type: 'key' }, { type: 'env', names: ['ANTHROPIC_API_KEY'] }] })] })
     const key = await keyed.manager.startAuth('anthropic', 'key')
     expect(key).toEqual({ kind: 'key', integrationId: 'anthropic' })
     expect(keyed.requests.filter((line) => line.startsWith('POST'))).toEqual([])
 
-    const claude = await managerFor({
-      integrations: [integration('claude-agent', 'Claude Agent', { methods: [{ id: 'claude-login', type: 'external', label: 'Claude Code login (claude auth login)' }] })],
-      routes: { 'POST /api/integration/claude-agent/connect/external': (_req, res) => { res.statusCode = 204; res.end() } }
+    const ext = await managerFor({
+      integrations: [integration('github-copilot', 'GitHub Copilot', { methods: [{ id: 'cli-login', type: 'external', label: 'Đăng nhập qua GitHub CLI (gh auth login)' }] })],
+      routes: { 'POST /api/integration/github-copilot/connect/external': (_req, res) => { res.statusCode = 204; res.end() } }
     })
-    const external = await claude.manager.startAuth('claude-agent', 'claude-login')
+    const external = await ext.manager.startAuth('github-copilot', 'cli-login')
     expect(external.kind).toBe('external')
-    expect(external.instructions).toContain('claude auth login')
+    expect(external.instructions).toContain('gh auth login')
+  })
+
+  it('[P0-13] ẩn và chặn hoàn toàn claude-agent + host claude.ai dù sidecar có trả về', async () => {
+    const mutatingRequests: string[] = []
+    const { manager, prefsFile, requests } = await managerFor({
+      integrations: [
+        integration('openai', 'OpenAI'),
+        integration('claude-agent', 'Claude Agent', {
+          methods: [{ id: 'claude-login', type: 'external', label: 'Claude Code login (claude auth login)' }],
+          connections: [{ type: 'credential', id: 'cred_claude', label: 'claude-oauth', method: 'oauth' }]
+        })
+      ],
+      models: [
+        { providerID: 'openai', id: 'gpt-x', name: 'GPT X' },
+        { providerID: 'claude-agent', id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }
+      ],
+      routes: {
+        'POST /api/integration/claude-agent/connect/external': (req, res) => {
+          mutatingRequests.push(`${req.method} ${req.url}`)
+          res.statusCode = 204
+          res.end()
+        }
+      }
+    })
+    writeFileSync(prefsFile, JSON.stringify({
+      nexSelectedModel: { provider: 'claude-agent', id: 'claude-sonnet-4-5' },
+      aiSelectedModel: { provider: 'claude-agent', id: 'claude-sonnet-4-5' }
+    }))
+    expect(manager.selected()).toBeNull()
+
+    const view = await manager.list()
+    expect(view.providers.map((p) => p.id)).toEqual(['openai'])
+    expect(view.selected).toBeNull()
+    const countBeforeBlock = requests.length
+
+    await expect(manager.startAuth('claude-agent', 'claude-login')).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(manager.selectModel('claude-agent', 'claude-sonnet-4-5')).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(manager.completeOAuth('claude-agent', 'att_1', 'code')).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(manager.authStatus('oauth', 'claude-agent', 'att_1')).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(manager.cancelAuth('oauth', 'claude-agent', 'att_1')).rejects.toMatchObject({ code: 'bad_param' })
+    expect(mutatingRequests).toEqual([])
+    expect(requests.length).toBe(countBeforeBlock)
+    expect(checkNexAuthUrl('https://claude.ai/code')).toEqual({ ok: false, reason: 'host_not_allowed' })
+
+    // Custom provider trong prefs vẫn giữ nguyên hoạt động của selected().
+    writeFileSync(prefsFile, JSON.stringify({ nexSelectedModel: { provider: 'custom-proxy', id: 'm1' } }))
+    expect(manager.selected()).toEqual({ provider: 'custom-proxy', id: 'm1' })
   })
 
   it('đăng xuất xoá mọi credential của integration và bỏ model đang chọn', async () => {

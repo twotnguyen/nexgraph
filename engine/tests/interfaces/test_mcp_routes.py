@@ -194,3 +194,67 @@ def test_create_app_mounts_overview_and_api_catalog_routes(tmp_path: Path):
         resp = client.get(url, headers=headers, params=params)
         assert resp.status_code == 404
         assert resp.json()["error"]["code"] == "unknown_project"
+
+
+def test_list_routes_disambiguates_duplicate_handlers_and_exposes_revision(api, tmp_path: Path):
+    import subprocess
+
+    root = tmp_path / "dup_handlers"
+    _write(
+        root,
+        "src/v1/orders.controller.ts",
+        (
+            "import { Controller, Post } from '@nestjs/common';\n\n"
+            "@Controller('orders')\n"
+            "export class OrdersController {\n"
+            "  @Post(':id/confirm-payment')\n"
+            "  confirmPayment() {\n"
+            "    return { v: 1 };\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+    _write(
+        root,
+        "src/v2/orders.controller.ts",
+        (
+            "import { Controller, Post } from '@nestjs/common';\n\n"
+            "@Controller('orders')\n"
+            "export class OrdersController {\n"
+            "  @Post(':id/confirm-payment')\n"
+            "  confirmPayment() {\n"
+            "    return { v: 2 };\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+
+    # 1. Without git -> revision is None, and both handlers are retained distinctly by file.
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    server = build_server(root, tmp_path / "appdata")
+    catalog = payload(call(server, "list_routes", {}))
+    assert catalog["revision"] is None
+    matches = [r for r in catalog["routes"] if r["handler"] and r["handler"]["label"].startswith("confirmPayment")]
+    assert len(matches) == 2
+    assert {r["file"] for r in matches} == {"src/v1/orders.controller.ts", "src/v2/orders.controller.ts"}
+    assert len({(r["id"], r["handler_id"], r["file"], r["line"]) for r in matches}) == 2
+    assert all(r["revision"] is None for r in matches)
+
+    # 2. With git commit -> revision equals HEAD commit SHA.
+    try:
+        subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+        head_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return
+
+    catalog_git = payload(call(server, "list_routes", {}))
+    assert catalog_git["revision"] == head_sha
+    assert all(r["revision"] == head_sha for r in catalog_git["routes"])

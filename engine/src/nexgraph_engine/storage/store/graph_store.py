@@ -72,13 +72,17 @@ class GraphStore:
     def begin_run(self, files_total: int = 0, commit_sha: str | None = None, *,
                   kind: Literal["day_du", "tang_dan"] = "day_du", subdir: str | None = None,
                   exclude: list[str] | None = None, include_docs: bool = False, include_media: bool = False,
-                  include_config: bool = False, include_images: bool = False) -> int:
+                  include_config: bool = False, include_images: bool = False,
+                  resolution_inputs_digest: str | None = None) -> int:
+        if resolution_inputs_digest is not None and not is_valid_sha256(resolution_inputs_digest):
+            raise ValueError(f"resolution_inputs_digest không hợp lệ: {resolution_inputs_digest!r}")
         pid = self.project_id()
         cur = self.conn.execute(
             "INSERT INTO lan_lap_chi_muc (ma_du_an, loai, trang_thai, bat_dau_luc, so_tep_tong, commit_sha, thu_muc_con,"
-            " mau_bo_qua, gom_tai_lieu, gom_media, gom_cau_hinh, gom_anh) VALUES (?, ?, 'cho', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " mau_bo_qua, gom_tai_lieu, gom_media, gom_cau_hinh, gom_anh, resolution_inputs_digest)"
+            " VALUES (?, ?, 'cho', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (pid, kind, int(time.time()), files_total, commit_sha, subdir, json.dumps(exclude) if exclude else None,
-             int(include_docs), int(include_media), int(include_config), int(include_images)),
+             int(include_docs), int(include_media), int(include_config), int(include_images), resolution_inputs_digest),
         )
         self._commit()
         return self._rowid(cur)
@@ -152,7 +156,8 @@ class GraphStore:
         }
 
     def set_run_state(self, run_id: int, state: RunState, *, files_done: int | None = None,
-                      files_total: int | None = None, error: str | None = None) -> None:
+                      files_total: int | None = None, error: str | None = None,
+                      resolution_inputs_digest: str | None = None) -> None:
         sets = ["trang_thai = ?"]
         args: list[object] = [state]
         if files_total is not None:
@@ -161,6 +166,11 @@ class GraphStore:
         if files_done is not None:
             sets.append("so_tep_xu_ly = ?")
             args.append(files_done)
+        if resolution_inputs_digest is not None:
+            if not is_valid_sha256(resolution_inputs_digest):
+                raise ValueError(f"resolution_inputs_digest không hợp lệ: {resolution_inputs_digest!r}")
+            sets.append("resolution_inputs_digest = ?")
+            args.append(resolution_inputs_digest)
         if state in _END_STATES:
             sets.append("ket_thuc_luc = ?")
             args.append(int(time.time()))
@@ -185,6 +195,17 @@ class GraphStore:
             " ORDER BY ma_lan DESC LIMIT 1").fetchone()
         return (row["ket_thuc_luc"], row["commit_sha"]) if row else None
 
+    def last_resolution_inputs_digest(self) -> str | None:
+        """Dấu vân tay SHA-256 cấu hình phân giải của lần hoàn tất gần nhất (None nếu chưa ghi)."""
+        row = self.conn.execute(
+            "SELECT resolution_inputs_digest FROM lan_lap_chi_muc WHERE trang_thai = 'hoan_tat'"
+            " ORDER BY ma_lan DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        val = row["resolution_inputs_digest"]
+        return val if isinstance(val, str) and is_valid_sha256(val) else None
+
     def has_published_graph(self) -> bool:
         """Lần full gần nhất trong graph.db phải hoàn tất mới dùng được đồ thị."""
         # Một bản cũ từng index lại tại chỗ có thể còn lịch sử thành công
@@ -194,12 +215,24 @@ class GraphStore:
         ).fetchone()
         return last_full is not None and last_full[0] == "hoan_tat"
 
-    def set_last_run_commit(self, sha: str | None) -> None:
-        """Ghi lại commit mà đồ thị hiện khớp (lần refresh không có gì đổi nhưng HEAD đã dịch)."""
+    def set_last_run_commit(self, sha: str | None, *, resolution_inputs_digest: str | None = None) -> None:
+        """Ghi lại commit (và tuỳ chọn digest cấu hình phân giải) của lần hoàn tất gần nhất."""
         if sha:
             self.conn.execute(
                 "UPDATE lan_lap_chi_muc SET commit_sha = ? WHERE ma_lan = (SELECT max(ma_lan) FROM lan_lap_chi_muc"
                 " WHERE trang_thai = 'hoan_tat')", (sha,))
+        if resolution_inputs_digest is not None:
+            self.set_last_run_resolution_digest(resolution_inputs_digest)
+
+    def set_last_run_resolution_digest(self, digest: str | None) -> None:
+        """Cập nhật `resolution_inputs_digest` của lần hoàn tất gần nhất."""
+        if digest is not None and not is_valid_sha256(digest):
+            raise ValueError(f"resolution_inputs_digest không hợp lệ: {digest!r}")
+        self.conn.execute(
+            "UPDATE lan_lap_chi_muc SET resolution_inputs_digest = ? WHERE ma_lan = (SELECT max(ma_lan)"
+            " FROM lan_lap_chi_muc WHERE trang_thai = 'hoan_tat')",
+            (digest,),
+        )
 
     def commit(self) -> None:
         """Commit ngay; trong `atomic()` chỉ ghi nhận mốc (giao dịch đóng ở cuối khối)."""

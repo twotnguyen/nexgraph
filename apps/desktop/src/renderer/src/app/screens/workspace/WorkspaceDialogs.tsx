@@ -31,6 +31,7 @@ interface WorkspaceDialogsProps {
   openWorktree?: (path: string) => void
   joining: boolean
   onOpenCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
+  onOpenNodeId?: (nodeId: string) => void
   onOpenDiagnostics: () => void
   onError: (message: Message | null) => void
   onCloseExport: () => void
@@ -67,6 +68,7 @@ export function WorkspaceDialogs({
   openWorktree,
   joining,
   onOpenCode,
+  onOpenNodeId,
   onOpenDiagnostics,
   onError,
   onCloseExport,
@@ -84,8 +86,22 @@ export function WorkspaceDialogs({
   return (
     <>
       {exportScope && (
-        <ExportDialog projectId={project.project_id} projectName={project.name} scope={exportScope} scopeLabel={exportScopeLabel ?? undefined}
-          initialFormat={exportFormat} onClose={onCloseExport} />
+        <ExportDialog
+          projectId={project.project_id}
+          projectName={project.name}
+          scope={exportScope}
+          scopeLabel={exportScopeLabel ?? undefined}
+          initialFormat={exportFormat}
+          onJumpToIssue={(issue) => {
+            onCloseExport()
+            if (issue.file) {
+              onOpenCode(issue.file, issue.line ?? 1)
+            } else if (issue.node_id) {
+              onOpenNodeId?.(issue.node_id)
+            }
+          }}
+          onClose={onCloseExport}
+        />
       )}
       {!hidden && (
         <EditorTools projectId={project.project_id} editor={activeEditor} symbols={symbols} symbolsError={symbolsError}

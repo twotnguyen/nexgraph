@@ -1,6 +1,27 @@
 /** Quy tắc quyền cho phiên OpenCode (`permissions`). */
 export type NexPermissionRule = { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }
 
+/** Trường câu hỏi từ `Form.Service` của OpenCode 2.6.7 (`question.ts` / `G049`). */
+export type NexFormField = {
+  key: string
+  title?: string
+  description?: string
+  type: string
+  options?: Array<{ value: string; label: string; description?: string }>
+  custom?: boolean
+  required?: boolean
+}
+
+/** Yêu cầu phiếu hỏi cấu trúc do OpenCode 2.6.7 phát qua SSE `form.created` (`G049`). */
+export type NexFormRequest = {
+  id: string
+  sessionID: string
+  title?: string
+  description?: string
+  metadata?: Record<string, unknown>
+  fields: NexFormField[]
+}
+
 /** Tệp đính kèm (ảnh data URL hoặc file://) gửi qua `POST /api/session/:id/prompt`. */
 export type NexPromptFile = { uri: string; name: string }
 
@@ -13,6 +34,31 @@ export type NexSessionInfo = {
   title?: string
   fork?: { sessionID: string; boundary?: unknown }
   tokens?: Record<string, unknown>
+}
+
+/** Thông báo huỷ yêu cầu MCP theo chuẩn JSON-RPC 2.0 (`notifications/cancelled`, K11 / `zed@344bcda06a`). */
+export type McpCancelledNotification = {
+  jsonrpc: '2.0'
+  method: 'notifications/cancelled'
+  params: {
+    requestId: string
+    reason: string
+  }
+}
+
+export function buildMcpCancelledNotification(requestId: string, reason = 'cancelled'): McpCancelledNotification {
+  return {
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId, reason }
+  }
+}
+
+export type NexSubscribeOptions = {
+  /** Gọi khi luồng SSE bị ngắt; luôn khẳng định không tự phát lại lệnh ghi (`replayWritesAllowed: false`). */
+  onDisconnect?: (info: { reason: string; replayWritesAllowed: false }) => void
+  /** Gọi khi SSE nối lại thành công sau khi từng bị ngắt để caller lấy lại trạng thái server. */
+  onReconnect?: () => void
 }
 
 /** Sự kiện SSE của Nex; `type` là tên sự kiện, `data` là payload (đã bóc envelope). */
@@ -198,6 +244,38 @@ export class NexClient {
   async replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject', message?: string): Promise<void> {
     await this.request(`/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}/reply`, {
       method: 'POST', body: JSON.stringify(decision === 'reject' && message ? { decision, message } : { decision })
+    })
+  }
+
+  /** Danh sách phiếu hỏi đang mở của phiên (`GET /api/session/:id/form`, OpenCode 2.6.7 / `G049`). */
+  async listForms(sessionId: string): Promise<NexFormRequest[]> {
+    const raw = await this.request<unknown>(`/api/session/${encodeURIComponent(sessionId)}/form`)
+    return Array.isArray(raw) ? (raw as NexFormRequest[]) : []
+  }
+
+  /** Đọc chi tiết một phiếu hỏi đang mở (`GET /api/session/:id/form/:formID`). */
+  async getForm(sessionId: string, formId: string): Promise<NexFormRequest> {
+    return this.request(`/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}`)
+  }
+
+  /** Gửi câu trả lời phiếu hỏi (`POST /api/session/:id/form/:formID/reply`, tuyệt đối không cấp quyền ghi). */
+  async replyForm(sessionId: string, formId: string, answer: Record<string, string | string[]>): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ answer })
+    })
+  }
+
+  /**
+   * Huỷ phiếu hỏi (`DELETE /api/session/:id/form/:formID`):
+   * - Kèm `message` khác rỗng (`?message=...`): OpenCode trả `ToolFailure` để model tự điều chỉnh.
+   * - Không kèm `message`: OpenCode huỷ im lặng bằng `CancelledError` (kết thúc bước sạch không nhét lỗi giả).
+   */
+  async cancelForm(sessionId: string, formId: string, message?: string): Promise<void> {
+    const clean = typeof message === 'string' ? message.trim() : ''
+    const suffix = clean ? `?${new URLSearchParams({ message: clean }).toString()}` : ''
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}${suffix}`, {
+      method: 'DELETE'
     })
   }
 
@@ -425,20 +503,29 @@ export class NexClient {
   /**
    * Đọc SSE tới khi hàm huỷ được gọi. OpenCode phát frame `data: {...}` và `: heartbeat`
    * (không có dòng `event:`), nhưng vẫn chấp nhận dòng `event:` nếu có.
+   * Khi mất kết nối SSE, chỉ nối lại luồng đọc `/api/event` — KHÔNG tự phát lại lệnh ghi hay tái dùng duyệt cũ.
    */
-  subscribe(listener: (event: NexEvent) => void): () => void {
+  subscribe(listener: (event: NexEvent) => void, options?: NexSubscribeOptions): () => void {
     const controller = new AbortController()
-    void this.pump(listener, controller.signal)
+    void this.pump(listener, controller.signal, options)
     return () => controller.abort()
   }
 
-  private async pump(listener: (event: NexEvent) => void, signal: AbortSignal): Promise<void> {
+  private async pump(listener: (event: NexEvent) => void, signal: AbortSignal, options?: NexSubscribeOptions): Promise<void> {
+    let hadConnected = false
+    let needsReconnectNotify = false
     while (!signal.aborted) {
+      let disconnectReason = 'stream_closed'
       try {
         const response = await this.fetchImpl(`${this.baseUrl}/api/event`, {
           headers: { Authorization: basic(this.password), Accept: 'text/event-stream' }, signal
         })
         if (!response.ok || !response.body) throw new NexHttpError(response.status, 'Không mở được luồng sự kiện Nex')
+        hadConnected = true
+        if (needsReconnectNotify) {
+          needsReconnectNotify = false
+          try { options?.onReconnect?.() } catch { /* callback lỗi không làm rơi luồng */ }
+        }
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
@@ -465,11 +552,21 @@ export class NexClient {
             }
           }
         }
+        // Xoá sạch frame dở dang khi luồng đóng giữa chừng để không ghép lẫn sau reconnect.
+        buffer = ''
+        data = []
         reader.cancel().catch(() => {})
-      } catch {
+      } catch (err) {
         if (signal.aborted) return
+        disconnectReason = err instanceof Error ? err.message : 'stream_error'
       }
       if (signal.aborted) return
+      if (hadConnected) {
+        needsReconnectNotify = true
+        try {
+          options?.onDisconnect?.({ reason: disconnectReason, replayWritesAllowed: false })
+        } catch { /* callback lỗi không làm rơi luồng */ }
+      }
       await new Promise((resolve) => setTimeout(resolve, this.reconnectDelayMs))
     }
   }

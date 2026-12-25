@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
+
+import type { AgentEvent, ApprovalRequest } from '@nexgraph/contracts/agent-types'
+import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { SaveStudyInvestigationInput } from '@nexgraph/contracts/m4-views'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentEvent, ApprovalRequest } from '@nexgraph/contracts/agent-types'
-import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
-import { installNexgraph } from '../../test-utils'
 import { setLocale } from '../../shared/lib/locale'
+import { installNexgraph } from '../../test-utils'
 
 // jsdom không chạy Monaco: diff editor thay bằng <textarea> chỉ đọc.
 vi.mock('../editor/monaco', () => ({
@@ -84,8 +86,41 @@ describe('AgentPanel', () => {
     const chip = await screen.findByRole('button', { name: 'app.py:8–9' })
     expect(screen.getAllByText(/Bước 1/)).toHaveLength(1)
     await userEvent.click(chip)
-    expect(p.onOpenCode).toHaveBeenCalledWith('app.py', 8, 9)
+    await waitFor(() => expect(p.onOpenCode).toHaveBeenCalledWith('app.py', 8, 9))
     expect(screen.getByRole('button', { name: /ma\.py:1–2/ })).toBeDisabled()
+  })
+
+  it('G003: chặn chuyển tab khi bấm chip nếu verifyCitationClick báo revoked hoặc stale', async () => {
+    let emit: (pid: string, e: AgentEvent) => void = () => {}
+    const verifyCitationClick = vi.fn()
+      .mockResolvedValueOnce({ ok: false, reason: 'revoked', message: 'Tệp đã bị thu hồi khỏi phạm vi truy cập AI.' })
+      .mockResolvedValueOnce({ ok: false, reason: 'stale', message: 'Tệp đã thay đổi sau khi Nex trả lời — trích dẫn cũ có thể lệch dòng.' })
+    const hash = 'a'.repeat(64)
+    const doneWithHash: AgentEvent = {
+      type: 'done',
+      text: 'Xem [[app.py:8-9]]',
+      citations: [{ raw: '[[app.py:8-9]]', file: 'app.py', start: 8, end: 9, valid: true, reason: null, snippet_hash: hash }]
+    }
+    emit = installNexgraph({
+      ...consented(),
+      agent: {
+        prompt: replying(() => emit, doneWithHash),
+        verifyCitationClick
+      }
+    }).emitAgent
+    const p = props()
+    render(<AgentPanel {...p} />)
+    await ask('hỏi')
+    const chip = await screen.findByRole('button', { name: 'app.py:8–9' })
+
+    await userEvent.click(chip)
+    expect(verifyCitationClick).toHaveBeenCalledWith('p1', { file: 'app.py', start: 8, end: 9, snippet_hash: hash })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tệp đã bị thu hồi khỏi phạm vi truy cập AI.')
+    expect(p.onOpenCode).not.toHaveBeenCalled()
+
+    await userEvent.click(chip)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tệp đã thay đổi sau khi Nex trả lời')
+    expect(p.onOpenCode).not.toHaveBeenCalled()
   })
 
   it('câu trả lời có ba nút đánh giá, gửi kèm câu hỏi của lượt đó (W10)', async () => {
@@ -612,5 +647,399 @@ describe('AgentPanel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Không ghi được tệp sơ đồ')
     expect(screen.getByRole('button', { name: 'Ghim vào Sơ đồ' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Đã ghim vào Sơ đồ' })).toBeNull()
+  })
+
+  it('ContextRing tự gọi simulateContextBudget hiển thị 8 lớp khi thiếu breakdown, hiện lỗi nếu simulate fail, và nút Xem trước gọi onPreview', async () => {
+    const simulateContextBudget = vi.fn()
+      .mockResolvedValueOnce({
+        budget: 200_000,
+        totalTokens: 500,
+        measuredTokens: 100,
+        estimatedTokens: 400,
+        dedupedTokens: 0,
+        dedupedCount: 0,
+        truncated: false,
+        excludedFiles: [],
+        hiddenInstructionsRedacted: true,
+        simulation: true,
+        layers: [
+          { layer: 'instructions', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, hiddenInstructionRedacted: true, sources: [] },
+          { layer: 'history', tokens: 100, measuredTokens: 100, estimatedTokens: 0, measurement: 'measured', itemCount: 1, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'selection', tokens: 400, measuredTokens: 0, estimatedTokens: 400, measurement: 'estimated', itemCount: 1, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [{ id: 'file:src/a.ts', file: 'src/a.ts', label: 'src/a.ts', tokens: 400, measurement: 'estimated' }] },
+          { layer: 'symbols', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'neighbors', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'docs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'changes', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'tool_outputs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] }
+        ]
+      })
+      .mockRejectedValueOnce(new Error('simulate budget failed'))
+
+    const onPreview = vi.fn()
+    const { emitAgent } = installNexgraph({
+      ...consented(),
+      auth: { models: vi.fn(async () => [{ provider: target.provider, id: 'm1', label: 'm1', contextWindow: 200_000 }]) },
+      agent: {
+        prompt: pending(),
+        simulateContextBudget
+      }
+    })
+    render(<AgentPanel {...props()} activeFile={{ file: 'src/auth.ts', line: 4, lineEnd: 8 }} onPreview={onPreview} />)
+
+    const ctxBtn = await screen.findByRole('button', { name: 'Phân rã ngân sách ngữ cảnh' })
+    await userEvent.click(ctxBtn)
+    const region = await screen.findByRole('region', { name: 'Ngân sách ngữ cảnh' })
+    expect(within(region).getByText('Đầu ra công cụ')).toBeInTheDocument()
+    expect(within(region).getByText('Chỉ dẫn ẩn (không hiển thị)')).toBeInTheDocument()
+
+    // Đính kèm tệp và bấm nút Xem trước -> mở preview overlay qua onPreview và kích hoạt simulate lỗi ở lần 2
+    await userEvent.click(screen.getByRole('button', { name: 'Thêm tệp đang mở' }))
+    await userEvent.click(screen.getByRole('button', { name: /Xem trước src\/auth\.ts:4-8/ }))
+    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'document',
+      file: 'src/auth.ts',
+      line: 4,
+      lineEnd: 8
+    }))
+    expect(await screen.findAllByRole('alert')).toSatisfy((alerts: HTMLElement[]) =>
+      alerts.some((el) => /simulate budget failed/.test(el.textContent ?? ''))
+    )
+
+    // Tool output có nút Xem trước -> gọi onPreview
+    act(() => emitAgent('p1', {
+      type: 'tool_detail',
+      tool: { id: 't1', name: 'search', input: '{"q":"auth"}', output: 'ok', status: 'completed', startedAt: 1, durationMs: 10 }
+    }))
+    const toolsSummary = await screen.findByText(/Công cụ \(1\)/)
+    await userEvent.click(toolsSummary)
+    await userEvent.click(screen.getByRole('button', { name: 'Xem trước' }))
+    expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'document',
+      file: 'search',
+      title: 'search'
+    }))
+  })
+
+  it('K05: mở lại đề xuất bị từ chối sau khi lượt đã xong cho phép duyệt thẻ mới và báo lỗi nếu reopenApproval trả null/lỗi', async () => {
+    let emit: (pid: string, e: AgentEvent) => void = () => {}
+    const approve = vi.fn(async (pid: string, id: string) => {
+      act(() => emit(pid, { type: 'approval_closed', id }))
+    })
+    const reopenedReq: ApprovalRequest = { ...editReq, id: 'r1-reopened' }
+    const reopenApproval = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(reopenedReq)
+
+    let resolvePrompt!: () => void
+    const prompt = vi.fn(() => new Promise<void>((resolve) => { resolvePrompt = resolve }))
+    emit = installNexgraph({
+      ...consented(),
+      agent: {
+        getMode: vi.fn(async () => 'edit' as const),
+        prompt,
+        approve,
+        reopenApproval
+      }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} />)
+    await ask('sửa auth.dart')
+    act(() => emit('p1', { type: 'approval', request: editReq }))
+    expect(await screen.findByText(/Sửa tệp lib\/auth\.dart/)).toBeInTheDocument()
+
+    // Từ chối lượt gốc rồi kết thúc lượt
+    await userEvent.click(screen.getByRole('button', { name: 'Từ chối' }))
+    expect(approve).toHaveBeenCalledWith('p1', 'r1', false)
+    act(() => {
+      emit('p1', { type: 'done', text: 'Đã hủy theo yêu cầu', citations: [] })
+      resolvePrompt()
+    })
+
+    // Lần 1: reopenApproval trả null -> phải hiện lỗi role="alert", không thoát âm thầm
+    const reopenBtn = await screen.findByRole('button', { name: 'Mở lại để xét' })
+    await userEvent.click(reopenBtn)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Không thể mở lại đề xuất này')
+
+    // Lần 2: reopenApproval trả thẻ mới -> mở thẻ mới và bấm Duyệt thay đổi gọi agent.approve với ID mới
+    await userEvent.click(screen.getByRole('button', { name: 'Mở lại để xét' }))
+    const approveReopenedBtn = await screen.findByRole('button', { name: 'Duyệt thay đổi' })
+    await userEvent.click(approveReopenedBtn)
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('p1', 'r1-reopened', true))
+  })
+
+  it('G017: autocomplete @ hiển thị @study.trail, @tools.policy, @diagram.validate đúng tiền tố và chuyển thành AgentContextItem', async () => {
+    const prompt = pending()
+    installNexgraph({
+      ...consented(),
+      fs: { files: vi.fn(async () => ({ files: ['src/app.ts'], truncated: false })) },
+      agent: { prompt }
+    })
+    render(<AgentPanel {...props()} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    // Gõ @ -> hiện cả 3 gợi ý đặc biệt cùng tệp
+    await userEvent.type(input, '@')
+    expect(await screen.findByRole('option', { name: /@study\.trail/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /@tools\.policy/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /@diagram\.validate/ })).toBeInTheDocument()
+
+    // Gõ @src -> không hiện @study.trail / @tools.policy / @diagram.validate
+    await userEvent.type(input, 'src')
+    expect(screen.queryByRole('option', { name: /@study\.trail/ })).toBeNull()
+    expect(screen.queryByRole('option', { name: /@tools\.policy/ })).toBeNull()
+    expect(screen.queryByRole('option', { name: /@diagram\.validate/ })).toBeNull()
+
+    // Gõ @study -> chọn @study.trail
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Xem @study')
+    await userEvent.click(await screen.findByRole('option', { name: /@study\.trail/ }))
+    expect(screen.getByText('@study.trail')).toBeInTheDocument()
+
+    // Gõ @tools -> chọn @tools.policy
+    await userEvent.type(input, ' và @tools')
+    await userEvent.click(await screen.findByRole('option', { name: /@tools\.policy/ }))
+    expect(screen.getByText('@tools.policy')).toBeInTheDocument()
+
+    // Gõ @diagram -> chọn @diagram.validate
+    await userEvent.type(input, ' cùng @diagram')
+    await userEvent.click(await screen.findByRole('option', { name: /@diagram\.validate/ }))
+    expect(screen.getByText('@diagram.validate')).toBeInTheDocument()
+
+    await userEvent.type(input, '{Enter}')
+    await waitFor(() =>
+      expect(prompt).toHaveBeenCalledWith(
+        'p1',
+        expect.any(String),
+        target,
+        {
+          context: [
+            { kind: 'study_trail', label: '@study.trail' },
+            { kind: 'tools_policy' },
+            { kind: 'diagram_validate', source: '', title: '@diagram.validate' }
+          ]
+        }
+      )
+    )
+  })
+
+  it('M2.4: autocomplete @investigation/@playbook.preview, hiện claims và nút Tạo câu hỏi điều tra lưu vào app.db', async () => {
+    const prompt = pending()
+    const saveInvestigation = vi.fn(async (pid: string, input: SaveStudyInvestigationInput) => ({
+      id: 'inv-created',
+      project_id: pid,
+      title: input.title,
+      status: 'open' as const,
+      version: 1,
+      updated_at: 1_700_000_000_000,
+      hypothesis: input.hypothesis,
+      questions: input.questions,
+      evidence: input.evidence,
+      revisions: []
+    }))
+    const onOpenStudyInvestigation = vi.fn()
+    const emit = installNexgraph({
+      ...consented(),
+      study: { saveInvestigation },
+      agent: { prompt }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} onOpenStudyInvestigation={onOpenStudyInvestigation} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    await userEvent.type(input, '@investigation')
+    await userEvent.click(await screen.findByRole('option', { name: /@investigation/ }))
+    await userEvent.type(input, ' @playbook')
+    await userEvent.click(await screen.findByRole('option', { name: /@playbook\.preview/ }))
+
+    await userEvent.type(input, '{Enter}')
+    await waitFor(() =>
+      expect(prompt).toHaveBeenCalledWith(
+        'p1',
+        expect.any(String),
+        target,
+        {
+          context: [
+            { kind: 'investigation', label: '@investigation' },
+            { kind: 'playbook_preview', playbookKind: 'architecture', label: '@playbook.preview:architecture' }
+          ]
+        }
+      )
+    )
+
+    act(() => {
+      emit('p1', {
+        type: 'done',
+        text: 'Hàm save() chỉ ghi nháp.',
+        citations: [],
+        claims: [
+          {
+            claimId: 'claim-1',
+            text: 'Hàm save() chỉ ghi nháp.',
+            anchorValid: true,
+            lineExists: true,
+            claimRole: 'unknown',
+            claimSupported: false,
+            questionOpen: true,
+            citations: [
+              {
+                raw: '[[src/a.ts:1]]',
+                file: 'src/a.ts',
+                start: 1,
+                end: 1,
+                anchorValid: true,
+                lineExists: true,
+                symbolMatched: true,
+                role: 'unknown',
+                reason: 'Chưa chứng minh ghi danh'
+              }
+            ],
+            reason: 'Chưa chứng minh ghi danh'
+          }
+        ]
+      })
+    })
+
+    const createBtn = await screen.findByRole('button', { name: /Tạo câu hỏi điều tra/ })
+    await userEvent.click(createBtn)
+    await waitFor(() => {
+      expect(saveInvestigation).toHaveBeenCalledWith(
+        'p1',
+        expect.objectContaining({
+          status: 'open',
+          hypothesis: 'Hàm save() chỉ ghi nháp.'
+        })
+      )
+      expect(onOpenStudyInvestigation).toHaveBeenCalled()
+    })
+  })
+
+  it('M2.4 review: không đánh dấu Đã tạo câu hỏi điều tra khi saveInvestigation lỗi và giữ giới hạn 12 mục cho @playbook.preview', async () => {
+    const prompt = pending()
+    const saveInvestigation = vi.fn(async () => {
+      throw new Error('Lỗi lưu app.db')
+    })
+    const onOpenStudyInvestigation = vi.fn()
+    const emit = installNexgraph({
+      ...consented(),
+      fs: { files: vi.fn(async () => ({ files: Array.from({ length: 13 }, (_, i) => `src/f${i}.ts`), truncated: false })) },
+      study: { saveInvestigation },
+      agent: { prompt }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} onOpenStudyInvestigation={onOpenStudyInvestigation} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    // Gửi lượt hỏi để turn.current đang hoạt động, rồi phát done có claims
+    await userEvent.type(input, 'Kiểm tra save{Enter}')
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
+
+    // Khi saveInvestigation reject -> không đổi nhãn thành "Đã tạo câu hỏi điều tra" và hiện lỗi
+    act(() => {
+      emit('p1', {
+        type: 'done',
+        text: 'Hàm save() chỉ ghi nháp.',
+        citations: [],
+        claims: [
+          {
+            claimId: 'claim-err',
+            text: 'Hàm save() chỉ ghi nháp.',
+            anchorValid: true,
+            lineExists: true,
+            claimRole: 'unknown',
+            claimSupported: false,
+            questionOpen: true,
+            citations: [],
+            reason: 'Thiếu chứng cứ'
+          }
+        ]
+      })
+    })
+    const createBtn = await screen.findByRole('button', { name: 'Tạo câu hỏi điều tra' })
+    await userEvent.click(createBtn)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Lỗi lưu app.db')
+    expect(screen.queryByRole('button', { name: 'Đã tạo câu hỏi điều tra' })).toBeNull()
+    expect(onOpenStudyInvestigation).not.toHaveBeenCalled()
+
+    // Nếu prompt bị chặn an toàn (ký tự ẩn/Bidi), bấm Xem trước playbook KHÔNG đính kèm @playbook.preview
+    await userEvent.type(input, 'dong 1\u200Bdong 2')
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.click(screen.getByRole('tab', { name: /Playbook chỉ đọc/ }))
+    await userEvent.click(screen.getAllByRole('button', { name: 'Xem trước' })[0])
+    expect(screen.queryByText('@playbook.preview:architecture')).toBeNull()
+
+    // Xoá prompt lỗi, đính kèm đủ 12 tệp, rồi bấm Xem trước playbook -> vượt trần 12 mục phải gọi onError
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.clear(input)
+    for (let i = 0; i < 12; i++) {
+      await userEvent.type(input, `@src/f${i}`)
+      await userEvent.click(await screen.findByRole('option', { name: new RegExp(`f${i}\\.ts`) }))
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Tin nhắn đã lưu' }))
+    await userEvent.click(screen.getByRole('tab', { name: /Playbook chỉ đọc/ }))
+    await userEvent.click(screen.getAllByRole('button', { name: 'Xem trước' })[0])
+    expect(await screen.findByText('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')).toBeInTheDocument()
+  }, 15_000)
+
+  it('G033: gõ thẳng @runtime.capabilities và @session.usage trong ô chat tự đính kèm khi gửi, và mở tab Chi phí dù đã có breakdown', async () => {
+    const prompt = vi.fn(async () => {})
+    const usageDetails = vi.fn(async () => ({
+      sessionId: 'ses_ui',
+      total: { inputTokens: 140, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null },
+      turns: [{ turnId: 'U1', inputTokens: 140, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }],
+      seenEventIds: ['e1'],
+      mostExpensiveTurnId: 'U1'
+    }))
+    const simulateContextBudget = vi.fn(async () => ({
+      budget: 4000,
+      totalTokens: 170,
+      measuredTokens: 170,
+      estimatedTokens: 0,
+      dedupedTokens: 0,
+      truncated: false,
+      excludedFiles: [],
+      layers: [
+        { layer: 'instructions' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'history' as const, tokens: 170, measuredTokens: 170, estimatedTokens: 0, measurement: 'measured' as const, itemCount: 1, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'selection' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'symbols' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'neighbors' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'docs' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'changes' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'tool_outputs' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] }
+      ]
+    }))
+
+    const { emitAgent } = installNexgraph({
+      ...consented(),
+      agent: { prompt, usageDetails, simulateContextBudget }
+    })
+
+    render(<AgentPanel {...props()} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    await userEvent.click(input)
+    await userEvent.paste('@runtime.capabilities kiểm tra runtime giúp')
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(prompt).toHaveBeenCalledWith(
+      'p1',
+      'kiểm tra runtime giúp',
+      target,
+      { context: [{ kind: 'runtime_capabilities', label: '@runtime.capabilities' }] }
+    ))
+
+    act(() => {
+      emitAgent('p1', { type: 'context', context: { tokens: 170, window: 4000 } })
+    })
+    const btn = await screen.findByRole('button', { name: 'Phân rã ngân sách ngữ cảnh' })
+    await waitFor(() => expect(simulateContextBudget).toHaveBeenCalled())
+    await userEvent.click(btn)
+    await waitFor(() => expect(usageDetails).toHaveBeenCalledWith('p1'))
+    const costTab = await screen.findByRole('tab', { name: 'Chi phí' })
+    await userEvent.click(costTab)
+    expect(await screen.findByText('Chi phí: Chưa rõ bảng giá')).toBeInTheDocument()
   })
 })

@@ -1,15 +1,16 @@
-import {
-  app,
-  BrowserWindow,
-  dialog,
-  type BrowserWindowConstructorOptions,
-  type SaveDialogOptions,
-  type SaveDialogReturnValue
-} from 'electron'
 import { randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { lstat, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import type { DiagramReviewResult } from '@nexgraph/contracts/m3-analysis'
+import {
+  app,
+  BrowserWindow,
+  type BrowserWindowConstructorOptions,
+  dialog,
+  type SaveDialogOptions,
+  type SaveDialogReturnValue
+} from 'electron'
 import { FsError, isWithin } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
 
@@ -51,8 +52,16 @@ export interface ExportReportPdfOptions {
   defaultFilename?: string
   parentWindow?: BrowserWindow | null
   savedExportDir?: string | null
-  /** Chỉ hợp lệ khi nằm trong `savedExportDir` (kiểm bằng `isWithin`); đường dẫn ngoài sẽ bị từ chối. */
+  /** Chỉ hợp lệ khi nằm trong `savedExportDir` (hoặc `exportRoot` / `NEXGRAPH_EXPORT_ROOT`); ngoài sẽ bị từ chối. */
   destinationPath?: string
+  /** Thư mục gốc xuất được phép (ưu tiên trên `savedExportDir` khi kiểm containment). */
+  exportRoot?: string | null
+  /** Huỷ giữa chừng trước khi rename atomic — dọn tệp tạm và giữ nguyên tệp đích cũ. */
+  signal?: AbortSignal
+  /** Cổng chất lượng I04: nếu `fail_closed_blocked` hoặc `private_marker_count > 0` thì chặn xuất. */
+  qualityGate?: DiagramReviewResult | null
+  /** Chuỗi marker riêng tư tuyệt đối không được xuất hiện trong nội dung PDF. */
+  privateMarkers?: readonly string[]
   createWindow?: (options: BrowserWindowConstructorOptions) => PdfBrowserWindowLike
   showSaveDialog?: (options: SaveDialogOptions) => Promise<SaveDialogReturnValue>
 }
@@ -85,7 +94,8 @@ export function sanitizePdfFilename(rawFilename?: string): string {
 
 /**
  * Làm sạch HTML báo cáo trước khi nạp vào BrowserWindow xuất PDF offline:
- * chặn `<script>`, `<iframe>`, `on*=`, `javascript:`, URL `http(s)://` ngoài và ép CSP chặt.
+ * chặn `<script>`, `<iframe>`, `<template shadowrootmode>`, `@import`, `on*=`, `javascript:`,
+ * URL `http(s)://` ngoài và ép CSP chặt.
  */
 export function sanitizeReportHtml(rawHtml: string): string {
   if (typeof rawHtml !== 'string' || !rawHtml.trim()) {
@@ -104,12 +114,15 @@ export function sanitizeReportHtml(rawHtml: string): string {
       .replace(/<iframe\b[\s\S]*?(?:<\/iframe\s*>|$)/gi, '')
       .replace(/<object\b[\s\S]*?(?:<\/object\s*>|$)/gi, '')
       .replace(/<embed\b[^>]*>?/gi, '')
+      .replace(/<template\b[^>]*\bshadowroot(?:mode)?\b[\s\S]*?(?:<\/template\s*>|$)/gi, '')
       .replace(/<\/?(?:script|iframe|object|embed|frame|frameset|base)\b[^>]*>?/gi, '')
       .replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"(?:refresh|content-security-policy)"|'(?:refresh|content-security-policy)'|(?:refresh|content-security-policy))[^>]*>/gi, '')
       .replace(/\bon[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
       .replace(/\bon[a-z0-9_-]*\s*=/gi, '')
       .replace(/(?:javascript|vbscript)\s*:/gi, '')
       .replace(/data\s*:\s*text\/html/gi, '')
+      .replace(/@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*'|[^\s;]+)(?:[^;\n]*);?/gi, '')
+      .replace(/@import\b/gi, '')
       .replace(/https?:\/\/[^\s"'<>`)]*/gi, '')
       .replace(/https?:\/\//gi, '')
   }
@@ -124,6 +137,47 @@ export function sanitizeReportHtml(rawHtml: string): string {
   return `<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">${cspTag}</head><body>${cleaned}</body></html>`
 }
 
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+/**
+ * Dựng HTML vector sạch cho xuất `PDF vector` (G032 I05):
+ * giữ nguyên SVG/vector tiếng Việt UTF-8 không cắt dấu, 0 CDN, 0 `@import`.
+ */
+export function buildVectorReportHtml(opts: {
+  title: string
+  bodyHtml: string
+  lang?: 'vi' | 'en'
+  revision?: string | null
+}): string {
+  const lang = opts.lang === 'en' ? 'en' : 'vi'
+  const safeTitle = escapeHtmlText(opts.title.trim() || 'NexGraph Report')
+  const revBadge = opts.revision
+    ? `<span class="meta-rev">Revision: ${escapeHtmlText(opts.revision)}</span>`
+    : ''
+  const raw =
+    `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8">` +
+    `<title>${safeTitle}</title>` +
+    '<style>' +
+    '@page{size:A4 landscape;margin:12mm}' +
+    'body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Liberation Sans",sans-serif;margin:0;padding:16px;color:#0f172a;background:#fff;line-height:1.45}' +
+    'header.pdf-head{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid #cbd5e1;padding-bottom:8px;margin-bottom:14px}' +
+    'h1{font-size:18px;margin:0;line-height:1.35}' +
+    '.meta-rev{font-size:12px;color:#475569;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}' +
+    '.pdf-body svg{max-width:100%;height:auto;overflow:visible}' +
+    '</style></head><body>' +
+    `<header class="pdf-head"><h1>${safeTitle}</h1>${revBadge}</header>` +
+    `<main class="pdf-body">${opts.bodyHtml}</main>` +
+    '</body></html>'
+  return sanitizeReportHtml(raw)
+}
+
 async function assertSafeOutputFile(targetPath: string): Promise<void> {
   const existing = await lstatOrNull(targetPath)
   if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
@@ -133,15 +187,25 @@ async function assertSafeOutputFile(targetPath: string): Promise<void> {
 
 async function resolvePdfDestination(options: ExportReportPdfOptions): Promise<string | null> {
   const safeFilename = sanitizePdfFilename(options.defaultFilename)
+  const envRoot = typeof process.env.NEXGRAPH_EXPORT_ROOT === 'string' && process.env.NEXGRAPH_EXPORT_ROOT.trim()
+    ? process.env.NEXGRAPH_EXPORT_ROOT.trim()
+    : null
+  const explicitRoot = typeof options.exportRoot === 'string' && options.exportRoot.trim()
+    ? options.exportRoot.trim()
+    : null
   const exportDir = typeof options.savedExportDir === 'string' && options.savedExportDir.trim()
     ? options.savedExportDir.trim()
     : null
+  const containmentRoot = explicitRoot ?? envRoot ?? exportDir
 
   if (options.destinationPath !== undefined) {
     if (typeof options.destinationPath !== 'string' || !options.destinationPath.trim()) {
       throw new FsError('outside_project', 'Đường dẫn lưu PDF không hợp lệ.')
     }
-    if (!exportDir || !isWithin(exportDir, options.destinationPath)) {
+    if (!containmentRoot || !isWithin(containmentRoot, options.destinationPath)) {
+      throw new FsError('outside_project', `Đường dẫn lưu PDF nằm ngoài thư mục xuất cho phép: ${options.destinationPath}`)
+    }
+    if (exportDir && !isWithin(exportDir, options.destinationPath) && !explicitRoot && !envRoot) {
       throw new FsError('outside_project', `Đường dẫn lưu PDF nằm ngoài thư mục xuất cho phép: ${options.destinationPath}`)
     }
     if (!options.destinationPath.toLowerCase().endsWith('.pdf')) {
@@ -151,7 +215,7 @@ async function resolvePdfDestination(options: ExportReportPdfOptions): Promise<s
     return options.destinationPath
   }
 
-  let defaultBase = exportDir
+  let defaultBase = containmentRoot
   if (!defaultBase) {
     try {
       defaultBase = app.getPath('downloads')
@@ -173,33 +237,46 @@ async function resolvePdfDestination(options: ExportReportPdfOptions): Promise<s
       : await dialog.showSaveDialog(dialogOptions)
 
   if (result.canceled || !result.filePath) return null
+  if (containmentRoot && (explicitRoot || envRoot) && !isWithin(containmentRoot, result.filePath)) {
+    throw new FsError('outside_project', `Đường dẫn lưu PDF nằm ngoài NEXGRAPH_EXPORT_ROOT: ${result.filePath}`)
+  }
   await assertSafeOutputFile(result.filePath)
   return result.filePath
 }
 
-async function writeFileAtomic(targetPath: string, content: Buffer): Promise<void> {
+async function writeFileAtomic(targetPath: string, content: Buffer, signal?: AbortSignal): Promise<boolean> {
   const dir = dirname(targetPath)
   await mkdir(dir, { recursive: true })
   await assertSafeOutputFile(targetPath)
+  if (signal?.aborted) return false
   const tmpFile = join(dir, `.${basename(targetPath)}.${randomBytes(6).toString('hex')}.tmp`)
   try {
     await writeFile(tmpFile, content)
+    if (signal?.aborted) return false
     await assertSafeOutputFile(targetPath)
     await rename(tmpFile, targetPath)
-  } catch (error) {
+    return true
+  } finally {
     await unlink(tmpFile).catch(() => {})
-    throw error
   }
 }
 
 /**
  * Kết xuất HTML báo cáo offline sang PDF bằng `BrowserWindow` ẩn, sandbox chặt, tắt JS/mạng ngoài,
- * chỉ ghi vào đường dẫn đã qua `dialog.showSaveDialog` hoặc nằm trong `savedExportDir` (`isWithin`).
+ * tuân thủ cổng fail-closed I04, ghi tạm rồi rename atomic (huỷ giữa chừng giữ nguyên tệp đích cũ).
  */
 export async function exportReportPdf(options: ExportReportPdfOptions): Promise<ExportReportPdfResult | null> {
+  if (options.qualityGate && (options.qualityGate.fail_closed_blocked || options.qualityGate.stats.private_marker_count > 0)) {
+    throw new UserError('bad_param', 'Cổng chất lượng I04 chặn xuất PDF: còn lỗi nghiêm trọng hoặc dữ liệu riêng tư.')
+  }
+  if (options.privateMarkers?.some((marker) => typeof marker === 'string' && marker.length > 0 && options.html.includes(marker))) {
+    throw new UserError('bad_param', 'Phát hiện dữ liệu riêng tư trong nội dung PDF — đã chặn xuất.')
+  }
+  if (options.signal?.aborted) return null
+
   const safeHtml = sanitizeReportHtml(options.html)
   const destPath = await resolvePdfDestination(options)
-  if (!destPath) return null
+  if (!destPath || options.signal?.aborted) return null
 
   const createWin =
     options.createWindow ??
@@ -235,9 +312,13 @@ export async function exportReportPdf(options: ExportReportPdfOptions): Promise<
       callback({ cancel: !details.url.startsWith('data:') })
     })
 
+    if (options.signal?.aborted) return null
     await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(safeHtml)}`)
+    if (options.signal?.aborted) return null
     const pdfBuffer = await win.webContents.printToPDF({ printBackground: true })
-    await writeFileAtomic(destPath, pdfBuffer)
+    if (options.signal?.aborted) return null
+    const published = await writeFileAtomic(destPath, pdfBuffer, options.signal)
+    if (!published) return null
     return { filePath: destPath, bytes: pdfBuffer.length }
   } finally {
     if (!win.isDestroyed()) {

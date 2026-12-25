@@ -15,7 +15,7 @@ import { getActiveEditor } from '../../../features/editor/activeEditor'
 import { listBookmarks } from '../../../features/editor/bookmarks'
 import { navigationBack, navigationForward, type NavigationEntry } from '../../../features/editor/navigationHistory'
 import { errorText } from '../../../shared/lib/errorText'
-import { buildExcerpts, requestMultiBuffer, type MultiBufferRequest } from '../../../features/editor/multiBuffer'
+import { mergeExcerpts, requestMultiBuffer, type MultiBufferRequest } from '../../../features/editor/multiBuffer'
 import { confirmAction } from '../../../shared/ui/ConfirmDialog'
 import { msg, type Message } from '../../../shared/lib/messages'
 import { tr } from '../../../i18n/strings'
@@ -219,7 +219,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('editor.view_bookmarks', () => {
     const marks = listBookmarks(o.projectId)
     if (!marks.length) return o.setFeedback(msg('Không có dấu trang nào trong dự án này.'))
-    requestMultiBuffer({ id: `bookmarks-${Date.now()}`, title: msg('Dấu trang'), excerpts: buildExcerpts(marks) })
+    requestMultiBuffer({ id: `bookmarks-${Date.now()}`, title: msg('Dấu trang'), excerpts: mergeExcerpts(marks, 2) })
   })
   // Tệp đang hiện đứng đầu (dòng con trỏ nếu biết) để không bị cắt khi mở quá 8 tệp.
   useCommand('editor.open_multibuffer', () => {
@@ -230,7 +230,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
     requestMultiBuffer({
       id: `open-files-${Date.now()}`,
       title: msg('Nhiều đoạn mã'),
-      excerpts: buildExcerpts(shown.map((item) => ({ file: item.file, line: item.file === o.activeFile ? cursor ?? item.line : item.line })))
+      excerpts: mergeExcerpts(shown.map((item) => ({ file: item.file, line: item.file === o.activeFile ? cursor ?? item.line : item.line })), 2)
     })
   })
 

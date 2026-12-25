@@ -1,10 +1,38 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CodeSemanticMode, Job, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticResult, SemanticTarget } from '@nexgraph/contracts/graph-types'
-import { waitJob } from '../../shared/lib/waitJob'
-import { formatNumber } from '../../shared/lib/locale'
+import type {
+  SemanticChunkProvenance,
+  SemanticSearchStatus,
+  VectorProvenanceStatus
+} from '@nexgraph/contracts/semantic-search-types'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
+import { formatNumber } from '../../shared/lib/locale'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { waitJob } from '../../shared/lib/waitJob'
+
+interface SemanticChunksPayload {
+  chunks?: SemanticChunkProvenance[]
+  items?: SemanticChunkProvenance[]
+  total?: number
+  model?: string | null
+  unfolded_name?: string | null
+  encoder_version?: string | null
+  dim?: number | null
+  schema_version?: number | null
+  unverified_count?: number
+  orphaned_count?: number
+  incompatible_count?: number
+}
+
+type SemanticSearchInspectorApi = {
+  status?: (projectId: string) => Promise<SemanticSearchStatus>
+  onChanged?: (cb: (projectId: string) => void) => () => void
+  chunks?: (
+    projectId: string,
+    opts?: { limit?: number; offset?: number; status?: VectorProvenanceStatus }
+  ) => Promise<SemanticChunksPayload>
+}
 
 const DIRECT_PROVIDERS: readonly { id: SemanticProvider; label: () => string }[] = [
   { id: 'openai_compat', label: () => tr('OpenAI-compatible (/v1/chat/completions)') },
@@ -14,10 +42,44 @@ const DIRECT_PROVIDERS: readonly { id: SemanticProvider; label: () => string }[]
 
 const num = (n: number) => formatNumber(n)
 const SHOWN_FILES = 50
+const SHOWN_CHUNKS = 50
 const TITLE_OF = (target: SemanticTarget | undefined): string | undefined =>
   target === 'labels' ? vi.semantic.labelsTitle : target === 'pr_triage' ? vi.semantic.triageTitle : undefined
 const CONSENT_OF = (target: SemanticTarget | undefined): string | undefined =>
   target === 'labels' ? vi.semantic.consentLabels : target === 'pr_triage' ? vi.semantic.consentTriage : undefined
+
+function formatLineRange(start: number | null, end: number | null): string {
+  if (start !== null && end !== null) return tr('Dòng {start}..{end}', { start, end })
+  if (start !== null) return tr('Dòng {start}..—', { start })
+  if (end !== null) return tr('Dòng —..{end}', { end })
+  return tr('Thiếu offset dòng')
+}
+
+function provenanceLabel(status: VectorProvenanceStatus): string {
+  switch (status) {
+    case 'verified':
+      return tr('verified · Đã xác minh')
+    case 'unverified':
+      return tr('unverified · Chưa xác minh (kho cũ)')
+    case 'orphaned':
+      return tr('orphaned · Mồ côi (mất nguồn)')
+    case 'incompatible_encoder':
+      return tr('incompatible_encoder · Khác encoder')
+  }
+}
+
+function provenanceDetailNote(status: VectorProvenanceStatus): string {
+  switch (status) {
+    case 'verified':
+      return tr('Đầy đủ metadata provenance (hash tệp, biên dòng, phiên bản encoder) và nguồn đang có quyền.')
+    case 'unverified':
+      return tr('Bản ghi từ kho v1 cũ thiếu metadata provenance — vẫn mở và tra cứu được theo quy tắc absent evidence never refuses.')
+    case 'orphaned':
+      return tr('Nguồn gốc của đoạn này đã bị xoá hoặc thu hồi quyền — bị đánh dấu mồ côi và loại khỏi điểm gộp.')
+    case 'incompatible_encoder':
+      return tr('Vector nhúng bằng encoder/không gian khác model hiện tại — không trộn hạng thô.')
+  }
+}
 
 interface Props {
   projectId: string
@@ -45,6 +107,11 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const [codeMode, setCodeMode] = useState<CodeSemanticMode>('off')
   const [codeConsent, setCodeConsent] = useState(false)
   const [codeSaved, setCodeSaved] = useState(false)
+  const [vectorStatus, setVectorStatus] = useState<SemanticSearchStatus | null>(null)
+  const [chunksPayload, setChunksPayload] = useState<SemanticChunksPayload | null>(null)
+  const [chunkFilter, setChunkFilter] = useState<'all' | VectorProvenanceStatus>('all')
+  const [chunkOffset, setChunkOffset] = useState(0)
+  const [selectedChunkKey, setSelectedChunkKey] = useState<string | null>(null)
 
   const onSettingsRef = useRef(onSettings)
   onSettingsRef.current = onSettings
@@ -58,6 +125,49 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   useEffect(() => {
     window.nexgraph.semantic.getSettings(projectId).then(apply, (e) => setError(errorMsg(e)))
   }, [projectId, apply])
+  useEffect(() => {
+    void projectId
+    setChunkOffset(0)
+    setChunkFilter('all')
+    setSelectedChunkKey(null)
+  }, [projectId])
+  useEffect(() => {
+    let live = true
+    const semanticSearchApi = window.nexgraph?.semanticSearch as SemanticSearchInspectorApi | undefined
+    const loadVectorInspector = (): void => {
+      semanticSearchApi?.status?.(projectId)
+        ?.then((st) => {
+          if (live) setVectorStatus(st)
+        })
+        .catch(() => {
+          /* Không chặn mở hộp thoại khi kho vector chưa sẵn sàng */
+        })
+      semanticSearchApi?.chunks?.(projectId, {
+        limit: SHOWN_CHUNKS,
+        offset: chunkOffset,
+        ...(chunkFilter !== 'all' ? { status: chunkFilter } : {})
+      })
+        ?.then((payload) => {
+          if (live && payload) {
+            const normalizedChunks = Array.isArray(payload.chunks)
+              ? payload.chunks
+              : (Array.isArray(payload.items) ? payload.items : [])
+            setChunksPayload({ ...payload, chunks: normalizedChunks })
+          }
+        })
+        .catch(() => {
+          /* Nguyên tắc absent evidence never refuses: thiếu endpoint chunk không gây lỗi giả */
+        })
+    }
+    loadVectorInspector()
+    const off = semanticSearchApi?.onChanged?.((pid) => {
+      if (pid === projectId) loadVectorInspector()
+    })
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [projectId, chunkFilter, chunkOffset])
   // Chỉ truyền opts ngữ nghĩa mã nguồn khi đã lưu chế độ khác `off`; luồng cũ giữ nguyên chữ ký gọi.
   const codeSemanticOpts = settings?.codeSemanticMode && settings.codeSemanticMode !== 'off'
     ? { codeSemanticMode: settings.codeSemanticMode, codeSemanticConsent: settings.codeSemanticConsent ?? false }
@@ -142,6 +252,50 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const changed = !local && estimate !== null && model !== null && settings?.model !== model
   // Engine cộng usage cho đường B; đường A lấy số main đếm (nếu có) để vẫn hiện token sau khi chạy.
   const usage = result ? (result.usage.input_tokens > 0 || result.usage.output_tokens > 0 ? result.usage : appUsage) : null
+  const chunksList = Array.isArray(chunksPayload?.chunks)
+    ? chunksPayload.chunks
+    : (Array.isArray(chunksPayload?.items) ? chunksPayload.items : [])
+  const totalChunks = typeof chunksPayload?.total === 'number' ? chunksPayload.total : chunksList.length
+  const unfoldedModel = vectorStatus?.model.unfolded_name
+    ?? chunksPayload?.unfolded_name
+    ?? vectorStatus?.model.ten
+    ?? vectorStatus?.index.model
+    ?? chunksPayload?.model
+    ?? vectorStatus?.model.id
+    ?? null
+  const modelDim = chunksPayload?.dim ?? vectorStatus?.model.dim ?? null
+  const vectorSchemaVersion = chunksPayload?.schema_version ?? vectorStatus?.index.schema_version ?? null
+  const encoderVersion = vectorStatus?.model.encoder_version ?? chunksPayload?.encoder_version ?? null
+  const unverifiedCount = chunksPayload?.unverified_count
+    ?? vectorStatus?.index.unverified_count
+    ?? chunksList.filter((c) => c.provenance_status === 'unverified').length
+  const orphanedCount = chunksPayload?.orphaned_count
+    ?? vectorStatus?.index.orphaned_count
+    ?? chunksList.filter((c) => c.provenance_status === 'orphaned').length
+  const incompatibleCount = chunksPayload?.incompatible_count
+    ?? vectorStatus?.index.incompatible_count
+    ?? chunksList.filter((c) => c.provenance_status === 'incompatible_encoder').length
+  const verifiedCount = chunksList.filter((c) => c.provenance_status === 'verified').length
+  const hasVectorInspector = Boolean(
+    vectorStatus && (
+      vectorStatus.enabled ||
+      vectorStatus.index.embedded > 0 ||
+      chunksList.length > 0 ||
+      vectorStatus.model.unfolded_name ||
+      vectorSchemaVersion !== null ||
+      unverifiedCount > 0 ||
+      orphanedCount > 0 ||
+      incompatibleCount > 0
+    )
+  )
+  const filteredChunks = chunkFilter === 'all'
+    ? chunksList
+    : chunksList.filter((c) => c.provenance_status === chunkFilter)
+  const chunkKeyOf = (c: SemanticChunkProvenance): string =>
+    `${c.node_id}::${c.line_start ?? 'na'}::${c.line_end ?? 'na'}::${c.provenance_status}`
+  const selectedChunk = filteredChunks.find((c) => chunkKeyOf(c) === selectedChunkKey)
+    ?? chunksList.find((c) => chunkKeyOf(c) === selectedChunkKey)
+    ?? null
   return (
     <div className="modal-backdrop">
       <div role="dialog" aria-modal="true" aria-label={(fixed && TITLE_OF(fixed)) || vi.semantic.title} className="modal">
@@ -149,9 +303,13 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
         {settings && !fixed && (
           <fieldset>
             <legend>{vi.semantic.targetLabel}</legend>
-            {(['docs', 'deep', 'images', 'dedup'] as const).map((t) => (
-              <label key={t}><input type="radio" name="target" checked={target === t} disabled={busy} onChange={() => setTarget(t)} /> {vi.semantic.targets[t]}</label>
-            ))}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 14px' }}>
+              {(['docs', 'deep', 'images', 'dedup'] as const).map((t) => (
+                <label key={t} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <input type="radio" name="target" checked={target === t} disabled={busy} onChange={() => setTarget(t)} /> {vi.semantic.targets[t]}
+                </label>
+              ))}
+            </div>
           </fieldset>
         )}
         {/* `dedup` chạy trên máy, không gửi gì: không đòi bật AI, chọn model hay đồng ý. */}
@@ -231,6 +389,139 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
               </button>
             </div>
           </fieldset>
+        )}
+        {hasVectorInspector && vectorStatus && (
+          <section className="semantic-vector-inspector" aria-label={tr('Thanh tra chỉ mục vector (D07)')} data-testid="semantic-vector-inspector">
+            <h3>{tr('Chỉ mục vector cục bộ & Provenance')}</h3>
+            <div className="muted small">
+              {unfoldedModel && (
+                <p>
+                  {tr('Model gốc (unfolded): {name}', { name: unfoldedModel })}
+                  {modelDim !== null ? ` · ${tr('chiều: {dim}', { dim: modelDim })}` : ''}
+                  {encoderVersion ? ` · ${tr('encoder: {ver}', { ver: encoderVersion })}` : ''}
+                </p>
+              )}
+              <p>
+                {vectorSchemaVersion !== null && <span>{tr('Schema kho vector: v{ver}', { ver: vectorSchemaVersion })} · </span>}
+                <span>{tr('Đã nhúng: {done}/{total}', { done: vectorStatus.index.embedded, total: vectorStatus.index.total })}</span>
+                {vectorStatus.index.index_fingerprint && (
+                  <span className="mono" title={vectorStatus.index.index_fingerprint}>
+                    {' · '}fingerprint {vectorStatus.index.index_fingerprint.slice(0, 12)}
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="search-explain-pills" role="status" aria-label={tr('Thống kê provenance vector')}>
+              <span className="search-explain-pill">{tr('verified: {n}', { n: verifiedCount })}</span>
+              <span className="search-explain-pill">{tr('unverified: {n}', { n: unverifiedCount })}</span>
+              <span className="search-explain-pill">{tr('orphaned: {n}', { n: orphanedCount })}</span>
+              <span className="search-explain-pill">{tr('incompatible: {n}', { n: incompatibleCount })}</span>
+            </div>
+
+            {(vectorSchemaVersion === 1 || unverifiedCount > 0) && (
+              <p role="status" className="inline-message warning" data-testid="semantic-unverified-notice">
+                {tr('Kho v1 cũ thiếu metadata provenance ({n} bản ghi unverified): vẫn mở và tra cứu bình thường (absent evidence never refuses), không từ chối mở.', { n: unverifiedCount })}
+              </p>
+            )}
+            {orphanedCount > 0 && (
+              <p role="status" className="inline-message">
+                {tr('{n} bản ghi mồ côi (orphaned — nguồn đã mất hoặc không còn quyền, loại khỏi điểm gộp).', { n: orphanedCount })}
+              </p>
+            )}
+            {incompatibleCount > 0 && (
+              <p role="status" className="inline-message">
+                {tr('{n} bản ghi khác encoder (incompatible_encoder — không trộn hạng thô).', { n: incompatibleCount })}
+              </p>
+            )}
+
+            {chunksList.length > 0 && (
+              <>
+                <div className="search-kind-chips" role="group" aria-label={tr('Lọc chunk theo trạng thái provenance')}>
+                  {(['all', 'verified', 'unverified', 'orphaned', 'incompatible_encoder'] as const).map((statusKey) => (
+                    <button
+                      key={statusKey}
+                      type="button"
+                      className={`search-chip${chunkFilter === statusKey ? ' active' : ''}`}
+                      aria-pressed={chunkFilter === statusKey}
+                      onClick={() => {
+                        setChunkFilter(statusKey)
+                        setChunkOffset(0)
+                      }}
+                    >
+                      {statusKey === 'all' ? tr('Tất cả chunk') : statusKey}
+                    </button>
+                  ))}
+                </div>
+                <ul className="search-results" aria-label={tr('Danh sách chunk đã nhúng')}>
+                  {filteredChunks.slice(0, SHOWN_CHUNKS).map((chunk) => {
+                    const key = chunkKeyOf(chunk)
+                    const active = selectedChunk && chunkKeyOf(selectedChunk) === key
+                    return (
+                      <li key={key}>
+                        <button
+                          type="button"
+                          className={`entry${active ? ' active' : ''}`}
+                          onClick={() => setSelectedChunkKey(active ? null : key)}
+                        >
+                          <b className="mono">{chunk.node_id}</b>
+                          <span className="muted small">
+                            {' · '}{formatLineRange(chunk.line_start, chunk.line_end)}
+                            {' · '}{tr('chiều: {dim}', { dim: chunk.dim })}
+                            {typeof chunk.token_count === 'number' ? ` · ${chunk.token_count} token` : ''}
+                            {chunk.overlap_range ? ` · ${tr('giao nhau {a}..{b}', { a: chunk.overlap_range[0], b: chunk.overlap_range[1] })}` : ''}
+                          </span>
+                          <span className="search-explain-pill">{provenanceLabel(chunk.provenance_status)}</span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+                {(chunkOffset > 0 || chunkOffset + chunksList.length < totalChunks) && (
+                  <div className="row" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginTop: '6px' }}>
+                    <button
+                      type="button"
+                      className="search-chip"
+                      disabled={chunkOffset <= 0}
+                      onClick={() => setChunkOffset((prev) => Math.max(0, prev - SHOWN_CHUNKS))}
+                    >
+                      {tr('Chunk trước')}
+                    </button>
+                    <span className="muted small">
+                      {tr('{from}–{to} / {total}', {
+                        from: chunksList.length > 0 ? chunkOffset + 1 : 0,
+                        to: chunkOffset + chunksList.length,
+                        total: totalChunks
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      className="search-chip"
+                      disabled={chunkOffset + chunksList.length >= totalChunks}
+                      onClick={() => setChunkOffset((prev) => prev + SHOWN_CHUNKS)}
+                    >
+                      {tr('Chunk sau')}
+                    </button>
+                  </div>
+                )}
+                {selectedChunk && (
+                  <div className="search-explain-box" data-testid="semantic-chunk-detail">
+                    <strong>{selectedChunk.node_id}</strong>
+                    <p className="muted small">{provenanceDetailNote(selectedChunk.provenance_status)}</p>
+                    <p className="mono small">
+                      {formatLineRange(selectedChunk.line_start, selectedChunk.line_end)}
+                      {' · '}{tr('model: {m}', { m: selectedChunk.model ?? unfoldedModel ?? '—' })}
+                      {' · '}{tr('chiều: {dim}', { dim: selectedChunk.dim })}
+                    </p>
+                    <p className="mono small">
+                      {tr('file_hash: {hash}', { hash: selectedChunk.file_hash ?? tr('Thiếu') })}
+                      {' · '}{tr('encoder: {ver}', { ver: selectedChunk.encoder_version ?? tr('Thiếu') })}
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
         )}
         {job && <p role="status">{job.state === 'waiting_llm' ? vi.semantic.waiting : vi.semantic.running(job.files_done, job.files_total)}</p>}
         {result && (

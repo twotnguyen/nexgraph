@@ -35,7 +35,7 @@ export type NexDestination = NexConsentTarget & { model: string; account: boolea
 
 export function nexDestination(a: NexDestinationSource): NexDestination | null {
   const selected = a.nexSelectedModel()
-  if (!selected) return null
+  if (!selected || selected.provider === 'claude-agent') return null
   const provider = a.nexProviderFor(selected)
   const accountId = a.accountIdentityFor?.(selected.provider)
   if (provider) {

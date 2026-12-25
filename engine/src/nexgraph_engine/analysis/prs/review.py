@@ -2,23 +2,57 @@
 còn ai gọi (heuristic) và test nên chạy. Chỉ đọc; nhận xét chỉ để người dùng tự sao chép, không đăng lên GitHub."""
 from __future__ import annotations
 
+import json
 import shlex
+import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 
+from nexgraph_engine.analysis.arch.arch_rules import check_arch_rules
 from nexgraph_engine.analysis.impact.analyze import ImpactReport, analyze
 from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.prs import gh
 from nexgraph_engine.analysis.prs.diff import DiffFile, parse_unified_diff, to_changeset
-from nexgraph_engine.analysis.prs.listing import FIELDS, _json, parse_pr, pr_json, repo_info
-from nexgraph_engine.analysis.query.ast_search import find_in_text, lang_for_path, model_ast_text
+from nexgraph_engine.analysis.prs.hunk_triage import (
+    analyze_pr_contracts,
+    build_diff_tour,
+    clear_pr_read_hunks,
+    mark_pr_hunk_read_state,
+)
+from nexgraph_engine.analysis.prs.listing import (
+    FIELDS,
+    _json,
+    _load_app_arch_rules,
+    compute_pr_risk_breakdown,
+    parse_pr,
+    pr_json,
+    repo_info,
+    resolve_git_remote_repo_key,
+    resolve_git_sha,
+    triage_prs,
+)
+from nexgraph_engine.analysis.query.ast_search import (
+    MAX_RULE_BYTES,
+    _SgRoot,
+    _find_forbidden_rule_key,
+    _matching_exemption,
+    _run_rule_on_text,
+    _validate_rule_clauses,
+    find_in_text,
+    lang_for_path,
+    model_ast_text,
+    normalize_lang,
+)
 from nexgraph_engine.analysis.query.contracts import node_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.core.paths import UnsafeProjectPathError, read_contained_text, resolve_contained_path
+from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, is_test_path, language_of
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Node
@@ -53,62 +87,151 @@ _REACHABLE_EDGE_TYPES = ("CALLS", "IMPORTS", "INHERITS", "IMPLEMENTS", "DEPENDS_
 _REACHABLE_CAP = 20_000
 
 
-def _load_pr_rules(root: Path, source: SourcePolicy | None = None) -> list[dict]:
-    """Đọc luật ast-grep tối thiểu từ `.nexgraph/rules/*.yml|*.yaml` dưới gốc dự án.
+def _parse_pr_rule_item(
+    item: Any,
+    *,
+    fallback_id: str,
+    rules_root: Path,
+) -> tuple[dict[str, Any] | None, str | None]:
+    if not isinstance(item, dict):
+        return None, "Cấu hình luật PR phải là mapping YAML/JSON"
+    forbidden = _find_forbidden_rule_key(item)
+    if forbidden is not None:
+        return None, f"Không cho phép mã thực thi hoặc trường '{forbidden}' trong luật"
+    raw_rule = item.get("rule")
+    rule_map: dict[str, Any] = raw_rule if isinstance(raw_rule, dict) else item
+    rule_id = str(item.get("id") or rule_map.get("id") or "").strip()
+    if not rule_id:
+        return None, f"Luật '{fallback_id}' thiếu `id`"
 
-    Mỗi tệp YAML là một mapping `{rule: {id, pattern, message?, severity?}}` (shape ast-grep)
-    hoặc mapping phẳng `{id, pattern, message?, severity?}`; tệp dạng danh sách các mapping
-    cũng được chấp nhận. Thiếu `id`/`pattern` hoặc YAML hỏng thì bỏ qua luật đó. `severity`
-    không thuộc info/warning/error thì chuẩn hoá thành `warning`; mặc định `warning`.
-    """
-    base = source.root if source is not None else Path(root)
+    rule_body = {
+        k: v for k, v in rule_map.items()
+        if k not in ("id", "language", "severity", "message", "version", "category")
+    }
+    if not rule_body and isinstance(item.get("pattern"), str) and item["pattern"].strip():
+        rule_body = {"pattern": item["pattern"].strip()}
+    if not rule_body:
+        return None, f"Luật '{rule_id}' thiếu `pattern` hoặc khối `rule`"
+
+    clause_err = _validate_rule_clauses(rule_body)
+    if clause_err is not None:
+        return None, f"Luật '{rule_id}': {clause_err}"
+
+    raw_lang = item.get("language") or rule_map.get("language")
+    norm_lang: str | None = None
+    if raw_lang is not None:
+        try:
+            norm_lang = normalize_lang(str(raw_lang))
+        except ValueError as exc:
+            return None, f"Luật '{rule_id}': {exc}"
+        if _SgRoot is not None:
+            try:
+                list(_SgRoot("", norm_lang).root().find_all({"rule": rule_body}))
+            except (RuntimeError, ValueError, TypeError) as exc:
+                return None, f"Luật '{rule_id}' không hợp lệ ({norm_lang}): {exc}"
+
+    fixtures_dir = item.get("fixtures_dir")
+    if fixtures_dir is not None:
+        try:
+            fdir = resolve_contained_path(rules_root, str(fixtures_dir), must_be_file=False)
+            if not fdir.is_dir():
+                return None, f"Luật '{rule_id}': thư mục fixture không tồn tại"
+        except (FileNotFoundError, UnsafeProjectPathError) as exc:
+            return None, f"Luật '{rule_id}' vi phạm containment fixture: {exc}"
+
+    exemptions: list[dict[str, Any]] = []
+    for idx, ex in enumerate(item.get("exemptions") or []):
+        if not isinstance(ex, dict):
+            return None, f"Luật '{rule_id}': exemption #{idx + 1} không hợp lệ"
+        reason = str(ex.get("reason") or "").strip()
+        if not reason:
+            return None, f"Luật '{rule_id}': exemption #{idx + 1} thiếu `reason`"
+        ex_file = ex.get("file")
+        if ex_file is not None:
+            ex_file_str = str(ex_file).strip().replace("\\", "/")
+            if not ex_file_str or ex_file_str.startswith("/") or ".." in PurePosixPath(ex_file_str).parts:
+                return None, f"Luật '{rule_id}': đường dẫn exemption không hợp lệ ({ex_file!r})"
+            ex_file = ex_file_str
+        exemptions.append({
+            "id": str(ex.get("id") or f"{rule_id}:ex:{idx + 1}"),
+            "rule_id": rule_id,
+            "file": ex_file,
+            "line": ex.get("line"),
+            "reason": reason,
+            "expires_at": ex.get("expires_at"),
+        })
+
+    severity = str(item.get("severity") or rule_map.get("severity") or "warning").strip().lower()
+    return {
+        "id": rule_id,
+        "pattern": rule_body.get("pattern") if isinstance(rule_body.get("pattern"), str) else None,
+        "rule": rule_body,
+        "language": norm_lang,
+        "severity": severity if severity in _RULE_SEVERITIES else "warning",
+        "message": item.get("message") or rule_map.get("message"),
+        "version": str(item.get("version") or "1.0.0"),
+        "category": str(item.get("category") or "custom").strip().lower(),
+        "exemptions": exemptions,
+    }, None
+
+
+def _load_pr_rules_with_errors(
+    root: Path,
+    source: SourcePolicy | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Đọc luật ast-grep từ `.nexgraph/rules/*.yml|*.yaml|*.json`, kiểm containment & tách `rule_errors`."""
+    base = source.root if source is not None else Path(root).resolve()
     nexgraph_dir = base / ".nexgraph"
     rules_dir = nexgraph_dir / "rules"
     rules_policy: SourcePolicy | None = None
+    try:
+        if not stat.S_ISDIR(nexgraph_dir.lstat().st_mode) or not stat.S_ISDIR(rules_dir.lstat().st_mode):
+            return [], []
+        resolved_rules = rules_dir.resolve(strict=True)
+        if (
+            not resolved_rules.is_relative_to(base)
+            or tuple(p.lower() for p in resolved_rules.relative_to(base).parts) != (".nexgraph", "rules")
+        ):
+            return [], [{"rule_id": "<rules_dir>", "error": "Thư mục .nexgraph/rules nằm ngoài phạm vi dự án"}]
+    except OSError:
+        return [], []
     if source is not None:
-        try:
-            if (not stat.S_ISDIR(nexgraph_dir.lstat().st_mode)
-                    or not stat.S_ISDIR(rules_dir.lstat().st_mode)):
-                return []
-            resolved_rules = rules_dir.resolve()
-            if (not resolved_rules.is_relative_to(source.root)
-                    or tuple(p.lower() for p in resolved_rules.relative_to(source.root).parts) != (".nexgraph", "rules")):
-                return []
-        except OSError:
-            return []
         rules_policy = SourcePolicy(resolved_rules)
-    elif not rules_dir.is_dir():
-        return []
-    paths = sorted({*rules_dir.glob("*.yml"), *rules_dir.glob("*.yaml")})
-    out: list[dict] = []
+
+    paths = sorted({*rules_dir.glob("*.yml"), *rules_dir.glob("*.yaml"), *rules_dir.glob("*.json")})
+    out: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
     for path in paths:
         try:
+            if stat.S_ISLNK(path.lstat().st_mode):
+                errors.append({"rule_id": path.stem, "error": f"Từ chối tệp luật symlink: {path.name}"})
+                continue
             if rules_policy is not None:
-                if stat.S_ISLNK(path.lstat().st_mode):
-                    continue
                 raw = rules_policy.read(path.name, rules_policy.root / path.name).decode("utf-8", "replace")
             else:
-                raw = path.read_text("utf-8", "replace")
-            data = yaml.safe_load(raw)
-        except (ApiError, OSError, yaml.YAMLError):
+                _, raw = read_contained_text(resolved_rules, path.name, max_bytes=MAX_RULE_BYTES)
+            data = json.loads(raw) if path.suffix.lower() == ".json" else yaml.safe_load(raw)
+        except (ApiError, OSError, UnsafeProjectPathError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
+            errors.append({"rule_id": path.stem, "error": str(exc)})
+            continue
+        if data is None:
             continue
         items = data if isinstance(data, list) else [data]
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            raw_rule = item.get("rule")
-            rule: dict = raw_rule if isinstance(raw_rule, dict) else item
-            rule_id, pattern = rule.get("id"), rule.get("pattern")
-            if not rule_id or not pattern:
-                continue
-            severity = str(rule.get("severity") or "warning").strip().lower()
-            out.append({
-                "id": str(rule_id),
-                "pattern": str(pattern),
-                "severity": severity if severity in _RULE_SEVERITIES else "warning",
-                "message": rule.get("message"),
-            })
-    return out
+        for idx, item in enumerate(items):
+            fallback = f"{path.stem}_{idx + 1}" if len(items) > 1 else path.stem
+            parsed, err = _parse_pr_rule_item(item, fallback_id=fallback, rules_root=resolved_rules)
+            if err is not None or parsed is None:
+                rid = str(item.get("id") or fallback) if isinstance(item, dict) else fallback
+                errors.append({"rule_id": rid, "error": err or "Luật không hợp lệ"})
+            else:
+                out.append(parsed)
+    return out, errors
+
+
+def _load_pr_rules(root: Path, source: SourcePolicy | None = None) -> list[dict]:
+    """Đọc luật ast-grep từ `.nexgraph/rules/*.yml|*.yaml|*.json` dưới gốc dự án."""
+    rules, _errors = _load_pr_rules_with_errors(root, source)
+    return rules
 
 
 def _reachable_pks(store: GraphStore, root: Path) -> set[int]:
@@ -146,20 +269,37 @@ def _containing_pks(store: GraphStore, file: str, line: int) -> list[int]:
     return [row[0] for row in rows]
 
 
-def rule_findings(store: GraphStore, root: Path, files: list[DiffFile],
-                  source: SourcePolicy | None = None) -> list[dict]:
-    """Finding luật `.nexgraph/rules` trên các tệp đã đổi của PR: `{rule_id, file, line, column, severity, reachable}`.
+def _scan_pr_file_for_rule(
+    code: str,
+    rule: dict[str, Any],
+    lang: str,
+) -> list[dict[str, Any]]:
+    if rule.get("pattern") and set(rule.get("rule") or {}) <= {"pattern"}:
+        return find_in_text(code, str(rule["pattern"]), lang)
+    return _run_rule_on_text(code, rule, lang)
 
-    `reachable` đúng khi nút chứa vị trí finding thuộc tập tới được từ điểm vào của đồ thị
-    (xem `_reachable_pks`). Điều chỉnh độ nghiêm trọng: giữ nguyên severity của luật, trừ
-    tới được + `info` -> `warning` và không tới được + `error` -> `warning`. Sắp theo
-    (file, line, column, rule_id) và cắt ở `MAX_LISTED`. Thiếu ast-grep thì trả [] (luật bỏ qua).
-    """
-    rules = _load_pr_rules(root, source)
-    if not rules:
-        return []
-    reachable = _reachable_pks(store, root)
-    out: list[dict] = []
+
+def rule_findings_report(
+    store: GraphStore,
+    root: Path,
+    files: list[DiffFile],
+    source: SourcePolicy | None = None,
+) -> dict[str, Any]:
+    """Quét luật `.nexgraph/rules` trên các tệp PR, tách riêng `findings`, `exempted_findings`, `rule_errors`."""
+    rules, rule_errors = _load_pr_rules_with_errors(root, source)
+    if not rules and not rule_errors:
+        return {
+            "findings": [],
+            "exempted_findings": [],
+            "rule_errors": [],
+            "rules_evaluated": 0,
+            "rules_failed": 0,
+            "files_scanned": 0,
+        }
+    reachable = _reachable_pks(store, root) if rules else set()
+    findings: list[dict[str, Any]] = []
+    exempted_findings: list[dict[str, Any]] = []
+    files_scanned = 0
     for f in files:
         if f.status == "D":
             continue
@@ -178,24 +318,69 @@ def rule_findings(store: GraphStore, root: Path, files: list[DiffFile],
                 code = path.read_text("utf-8", "replace")
             except OSError:
                 continue
+        files_scanned += 1
         for rule in rules:
+            if rule.get("language") and rule["language"] != lang:
+                continue
             try:
-                hits = find_in_text(code, rule["pattern"], lang)
-            except RuntimeError:
-                return []  # thiếu ast-grep: bỏ qua toàn bộ luật thay vì làm hỏng review
-            except ValueError:
-                continue  # pattern không khớp ngữ pháp của tệp này: bỏ qua luật cho tệp này
+                hits = _scan_pr_file_for_rule(code, rule, lang)
+            except RuntimeError as exc:
+                err_entry = {"rule_id": rule["id"], "error": str(exc) or "Lỗi thực thi ast-grep"}
+                if err_entry not in rule_errors:
+                    rule_errors.append(err_entry)
+                continue
+            except ValueError as exc:
+                if rule.get("language") == lang:
+                    rule_errors.append({"rule_id": rule["id"], "error": str(exc)})
+                continue
             for hit in hits:
-                is_reachable = any(pk in reachable
-                                   for pk in _containing_pks(store, f.path, hit["line"]))
+                is_reachable = any(pk in reachable for pk in _containing_pks(store, f.path, hit["line"]))
                 severity = rule["severity"]
                 if (is_reachable and severity == "info") or (not is_reachable and severity == "error"):
                     severity = "warning"
-                out.append({"rule_id": rule["id"], "file": f.path, "line": hit["line"],
-                            "column": hit["column"], "severity": severity,
-                            "reachable": is_reachable})
-    out.sort(key=lambda r: (r["file"], r["line"], r["column"], r["rule_id"]))
-    return out[:MAX_LISTED]
+                ex = _matching_exemption(rule, f.path, hit["line"])
+                if ex is not None:
+                    exempted_findings.append({
+                        "rule_id": rule["id"],
+                        "file": f.path,
+                        "line": hit["line"],
+                        "column": hit["column"],
+                        "severity": severity,
+                        "reachable": is_reachable,
+                        "exempted": True,
+                        "exemption_reason": ex["reason"],
+                    })
+                else:
+                    findings.append({
+                        "rule_id": rule["id"],
+                        "file": f.path,
+                        "line": hit["line"],
+                        "column": hit["column"],
+                        "severity": severity,
+                        "reachable": is_reachable,
+                    })
+    findings.sort(key=lambda r: (r["file"], r["line"], r["column"], r["rule_id"]))
+    exempted_findings.sort(key=lambda r: (r["file"], r["line"], r["column"], r["rule_id"]))
+    return {
+        "findings": findings[:MAX_LISTED],
+        "exempted_findings": exempted_findings[:MAX_LISTED],
+        "rule_errors": rule_errors,
+        "rules_evaluated": len({r["id"] for r in rules} | {e["rule_id"] for e in rule_errors}),
+        "rules_failed": len({e["rule_id"] for e in rule_errors}),
+        "files_scanned": files_scanned,
+    }
+
+
+def rule_findings(store: GraphStore, root: Path, files: list[DiffFile],
+                  source: SourcePolicy | None = None) -> list[dict]:
+    """Finding luật `.nexgraph/rules` trên các tệp đã đổi của PR: `{rule_id, file, line, column, severity, reachable}`.
+
+    `reachable` đúng khi nút chứa vị trí finding thuộc tập tới được từ điểm vào của đồ thị
+    (xem `_reachable_pks`). Điều chỉnh độ nghiêm trọng: giữ nguyên severity của luật, trừ
+    tới được + `info` -> `warning` và không tới được + `error` -> `warning`. Sắp theo
+    (file, line, column, rule_id) và cắt ở `MAX_LISTED`. Thiếu ast-grep thì trả [] (luật bỏ qua).
+    """
+    return rule_findings_report(store, root, files, source)["findings"]
 
 
 def stale_docs(store: GraphStore, changed: list[Node], diff_paths: set[str],
@@ -501,20 +686,106 @@ def comment_markdown(d: dict) -> str:
     return "\n".join(out)
 
 
-def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str | None = None,
-                   model: ModelGraph | None = None, data_dir: Path | None = None) -> dict:
+_VALID_PR_SECTIONS = frozenset({"risk", "tour", "hunks", "all"})
+_VALID_PR_VIEWS = frozenset({"default", "review_first"})
+
+
+def _parse_pr_sections(sections: Iterable[str] | str | None) -> set[str]:
+    if sections is None:
+        return set()
+    if isinstance(sections, str):
+        raw = [part.strip().lower() for part in sections.split(",") if part.strip()]
+    else:
+        raw = [str(part).strip().lower() for part in sections if str(part).strip()]
+    if not raw:
+        raise ValueError("sections không được rỗng; chọn trong: risk, tour, hunks, all")
+    invalid = [s for s in raw if s not in _VALID_PR_SECTIONS]
+    if invalid:
+        raise ValueError(f"Mục chi tiết PR không hợp lệ: {', '.join(invalid)}")
+    parsed = set(raw)
+    if "all" in parsed:
+        parsed.update({"risk", "tour", "hunks"})
+    return parsed
+
+
+def _validate_pr_view(view: str | None) -> str | None:
+    if view is None:
+        return None
+    cleaned = str(view).strip().lower()
+    if cleaned not in _VALID_PR_VIEWS:
+        raise ValueError(f"Chế độ xem PR không hợp lệ: {view!r}; chọn trong: default, review_first")
+    return cleaned
+
+
+def _resolve_sha_pair(
+    root: Path,
+    view_data: dict[str, Any],
+    base_branch: str,
+    *,
+    base_sha: str | None,
+    head_sha: str | None,
+) -> tuple[str, str]:
+    raw_base = (base_sha or view_data.get("baseRefOid") or "").strip().lower()
+    raw_head = (head_sha or view_data.get("headRefOid") or "").strip().lower()
+    if not raw_base:
+        raw_base = resolve_git_sha(root, f"origin/{base_branch}") or resolve_git_sha(root, base_branch) or ("0" * 40)
+    if not raw_head:
+        raw_head = resolve_git_sha(root, "HEAD") or ("0" * 40)
+    return raw_base, raw_head
+
+
+def pr_detail_json(
+    store: GraphStore,
+    root: Path,
+    number: object,
+    *,
+    repo: str | None = None,
+    model: ModelGraph | None = None,
+    data_dir: Path | None = None,
+    sections: Iterable[str] | str | None = None,
+    view: str | None = None,
+    goal: str | None = None,
+    include_hidden: bool = False,
+    app_conn: sqlite3.Connection | None = None,
+    base_sha: str | None = None,
+    head_sha: str | None = None,
+    repo_key: str | None = None,
+    diff_text: str | None = None,
+    pr_meta: dict[str, Any] | None = None,
+    rule_set: dict[str, Any] | list[dict[str, Any]] | None = None,
+    overlap_hunks: int = 0,
+    same_cluster: bool = False,
+) -> dict:
     """`model` (đường MCP / header model): lọc mọi thứ theo SourcePolicy trước khi dựng nhận xét từ bản đã lọc.
 
     H-03: kiểm cú pháp và đối chiếu `repo` với remote dự án (`cwd=root`), chèn `--` trước tham số PR.
+    Hỗ trợ mở rộng `sections='risk'`, `view='review_first'` (`G038`); khi không truyền tham số mới giữ nguyên
+    tập khóa JSON mặc định cũ.
     """
+    requested_sections = _parse_pr_sections(sections)
+    norm_view = _validate_pr_view(view)
+    want_tour = norm_view == "review_first" or bool(requested_sections & {"tour", "hunks"})
+    want_risk = "risk" in requested_sections
+
     n = gh.pr_number(number)
     gh.check_repo_syntax(repo)
-    info = repo_info(root)
-    gh.verify_repo(repo, info.get("repo"))
-    base = info["default_branch"]
-    view = _json(root, ["pr", "view", "--json", FIELDS, "--", str(n)])
-    pr = parse_pr(view, base)
-    files = parse_unified_diff(gh.run_gh(root, ["pr", "diff", "--", str(n)]))
+    if pr_meta is not None and diff_text is not None:
+        info = {
+            "repo": repo_key or pr_meta.get("repo") or resolve_git_remote_repo_key(root),
+            "default_branch": str(pr_meta.get("baseRefName") or "main"),
+        }
+        gh.verify_repo(repo, info.get("repo"))
+        view_data = dict(pr_meta)
+    else:
+        info = repo_info(root)
+        gh.verify_repo(repo, info.get("repo"))
+        fields_arg = FIELDS + (",baseRefOid,headRefOid" if (want_tour or want_risk) else "")
+        view_data = pr_meta if pr_meta is not None else _json(root, ["pr", "view", "--json", fields_arg, "--", str(n)])
+
+    base = str(info.get("default_branch") or "main")
+    pr = parse_pr(view_data, base)
+    raw_diff = diff_text if diff_text is not None else gh.run_gh(root, ["pr", "diff", "--", str(n)])
+    files = parse_unified_diff(raw_diff)
     allows = model.source.allows if model is not None else (lambda _: True)
     if model is not None:
         # Lọc cả hai tên trước khi tính ảnh hưởng và đếm test thiếu trong chuỗi giải thích.
@@ -525,8 +796,12 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
     diff_paths = {f.path for f in files} | {f.old_path for f in files if f.old_path}
     deleted = {f.path for f in files if f.status == "D"}
     allows_node = model.allows_node if model is not None else (lambda _: True)
+    pr_obj = pr_json(pr, view_data.get("url"), view_data.get("state"))
+    test_sel = select_tests(root, report, files, truncated, allows, model.source if model is not None else None)
+    rf_list = rule_findings(store, root, files, model.source if model is not None else None)
+
     detail: dict[str, Any] = {
-        "pr": pr_json(pr, view.get("url"), view.get("state")),
+        "pr": pr_obj,
         "changed_files": [{"path": f.path, "status": f.status, "old_path": f.old_path} for f in files],
         "changed_nodes": [node_json(x) for x in report.changed_nodes],
         "impacted": [{"node": node_json(i.node), "score": i.score, "hops": i.hops} for i in report.impacted],
@@ -534,16 +809,151 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
         "test_gaps": [node_json(x) for x in report.test_gaps if x.file not in deleted],  # symbol bị xoá không cần test
         "stale_docs": stale_docs(store, report.changed_nodes, diff_paths, allows_node),
         "unreferenced": unreferenced(store, files),
-        "test_selection": select_tests(root, report, files, truncated, allows,
-                                       model.source if model is not None else None),
-        "rule_findings": rule_findings(store, root, files, model.source if model is not None else None),
+        "test_selection": test_sel,
+        "rule_findings": rf_list,
         "cross_repo": cross_repo_impact(store, report.changed_nodes, data_dir),
         "truncated": truncated,
     }
+
+    if want_risk or want_tour:
+        contracts = analyze_pr_contracts(store, files, source=model.source if model is not None else None)
+    else:
+        contracts = None
+
+    if want_risk:
+        arch_rules_err: str | None = None
+        if rule_set is not None:
+            effective_rules: dict[str, Any] | list[dict[str, Any]] | None = rule_set
+        else:
+            effective_rules, arch_rules_err = _load_app_arch_rules(store, data_dir)
+        pr_arch_viols: list[dict[str, Any]] = []
+        if effective_rules is not None:
+            arch_res = check_arch_rules(
+                store.conn,
+                effective_rules,
+                source=model.source if model is not None else None,
+            )
+            pr_arch_viols = [
+                v for v in (arch_res.get("violations") or [])
+                if ((v.get("from_file") in diff_paths) or (v.get("to_file") in diff_paths))
+                and (not v.get("from_file") or allows(str(v["from_file"])))
+                and (not v.get("to_file") or allows(str(v["to_file"])))
+            ]
+        risk_item = {
+            **pr_obj,
+            "files": sorted({f.path for f in files}),
+            "nodes_affected": len(report.changed_nodes) + len(report.impacted),
+        }
+        risk_info = compute_pr_risk_breakdown(
+            store,
+            root,
+            risk_item,
+            diff_files=files,
+            overlap_hunks=overlap_hunks,
+            same_cluster=same_cluster,
+            arch_violations=pr_arch_viols,
+            model=model,
+        )
+        risk_warnings: list[str] = []
+        if arch_rules_err is not None:
+            risk_warnings.append(arch_rules_err)
+            detail.setdefault("warnings", []).append(arch_rules_err)
+        risk_payload: dict[str, Any] = {
+            "priority_score": risk_info["priority_score"],
+            "risk_level": risk_info["risk_level"],
+            "risk_breakdown": risk_info["risk_breakdown"],
+            "unmeasured_factors": risk_info["unmeasured_factors"],
+            "signature_diff": contracts["signature_diff"] if contracts is not None else [],
+            "uncertain_contracts": contracts["uncertain_contracts"] if contracts is not None else [],
+            "arch_rule_violations": pr_arch_viols,
+            "rule_findings": rf_list,
+            "test_gaps": detail["test_gaps"],
+            "stale_docs": detail["stale_docs"],
+        }
+        if arch_rules_err is not None:
+            risk_payload["arch_rules_error"] = arch_rules_err
+            risk_payload["warnings"] = risk_warnings
+        detail["risk"] = risk_payload
+
+    if want_tour:
+        eff_base_sha, eff_head_sha = _resolve_sha_pair(
+            root,
+            view_data,
+            base,
+            base_sha=base_sha,
+            head_sha=head_sha,
+        )
+        eff_repo_key = repo_key or str(info.get("repo") or "") or resolve_git_remote_repo_key(root) or root.name
+        pid = store.project_id()
+
+        def _run_tour(conn_arg: sqlite3.Connection | None) -> dict[str, Any]:
+            return build_diff_tour(
+                store,
+                root,
+                files,
+                repo_key=eff_repo_key,
+                base_sha=eff_base_sha,
+                head_sha=eff_head_sha,
+                pr_number=n,
+                goal=goal,
+                include_hidden=include_hidden,
+                source=model.source if model is not None else None,
+                app_conn=conn_arg,
+                project_id=pid,
+                rule_findings=rf_list,
+                contract_report=contracts,
+                test_paths=list(test_sel.get("files") or []),
+            )
+
+        if app_conn is not None:
+            tour_payload = _run_tour(app_conn)
+            tour_payload.setdefault("read_state_available", True)
+            detail["diff_tour"] = tour_payload
+        elif data_dir is not None and (Path(data_dir) / "app.db").is_file():
+            try:
+                with closing(open_app_db(Path(data_dir) / "app.db", read_only=True)) as ro_app:
+                    tour_payload = _run_tour(ro_app)
+                    tour_payload.setdefault("read_state_available", True)
+                    detail["diff_tour"] = tour_payload
+            except (sqlite3.Error, ValueError, OSError) as exc:
+                err_msg = f"Không đọc được trạng thái hunk đã đọc từ app.db ({type(exc).__name__})"
+                tour_payload = _run_tour(None)
+                tour_payload["read_state_available"] = False
+                tour_payload["app_db_error"] = err_msg
+                tour_payload.setdefault("warnings", []).append(err_msg)
+                detail.setdefault("warnings", []).append(err_msg)
+                detail["diff_tour"] = tour_payload
+        else:
+            tour_payload = _run_tour(None)
+            tour_payload.setdefault("read_state_available", False)
+            detail["diff_tour"] = tour_payload
+
+    if norm_view is not None:
+        detail["view"] = norm_view
+    if requested_sections:
+        detail["sections"] = sorted(requested_sections)
+
     if model is not None:
         detail = model.filter(detail)
     detail["comment"] = comment_markdown(detail)  # dựng từ bản đã lọc
     return detail
+
+
+__all__ = [
+    "MAX_LISTED",
+    "clear_pr_read_hunks",
+    "comment_markdown",
+    "cross_repo_impact",
+    "mark_pr_hunk_read_state",
+    "pr_detail_json",
+    "review_status_json",
+    "rule_findings",
+    "rule_findings_report",
+    "select_tests",
+    "stale_docs",
+    "triage_prs",
+    "unreferenced",
+]
 
 
 def review_status_json(detail: dict) -> dict:

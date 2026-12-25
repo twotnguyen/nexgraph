@@ -6,11 +6,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionStore, type SessionScope } from '../src/main/features/agent/session-store'
 import { transcript } from '../src/main/features/agent/session-transcript'
 
-const fsState = vi.hoisted(() => ({ beforeAppend: null as (() => void) | null, partialAppendBytes: null as number | null, failUnlink: null as ((path: string) => boolean) | null }))
+const fsState = vi.hoisted(() => ({ beforeAppend: null as (() => void) | null, partialAppendBytes: null as number | null, failUnlink: null as ((path: string) => boolean) | null, forceSymlinkPath: null as string | null }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
+    lstatSync: ((file: Parameters<typeof actual.lstatSync>[0], options?: Parameters<typeof actual.lstatSync>[1]) => {
+      const stat = actual.lstatSync(file, options as never)
+      if (fsState.forceSymlinkPath && String(file) === fsState.forceSymlinkPath) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { isSymbolicLink: () => true })
+      }
+      return stat
+    }) as typeof actual.lstatSync,
     appendFileSync: ((file: Parameters<typeof actual.appendFileSync>[0], data: Parameters<typeof actual.appendFileSync>[1], options: Parameters<typeof actual.appendFileSync>[2]) => {
       const hook = fsState.beforeAppend
       fsState.beforeAppend = null
@@ -746,5 +753,114 @@ describe('persistent NexGraph session store (R2b)', () => {
     expect(existsSync(join(keep.directory, 'tasks', `${keepTask.id}.json`))).toBe(true)
     expect(existsSync(keepCheckpoint)).toBe(true)
     expect(store.list(scope).map((item) => item.id)).toEqual([keep.record.id])
+  })
+
+  it('G034 K01 test_fork_preserves_parent: rẽ nhánh tại beforeMessageId giữ [M1, M2], không nhân M2, giữ nguyên gốc [M1, M2, M3] và lưu quan hệ nhánh', async () => {
+    const { store, dataDir, scope } = setup()
+    const source = await store.open(scope, 'model-a')
+    const m1Id = source.manager.appendMessage({ role: 'user', content: 'M1', timestamp: 1 })
+    const m2Id = source.manager.appendMessage({ role: 'assistant', content: 'M2', timestamp: 2 })
+    const m3Id = source.manager.appendMessage({ role: 'user', content: 'M3', timestamp: 3 })
+    store.touch(source, 'model-a', 'M1')
+
+    const preview = await store.previewFork(scope, 'model-a', source.record.id, {
+      beforeMessageId: m3Id,
+      forkPolicy: 'asOf'
+    })
+    expect(preview).toMatchObject({
+      sessionId: source.record.id,
+      beforeMessageId: m3Id,
+      forkPolicy: 'asOf',
+      lastKeptMessageId: m2Id,
+      lastKeptPreview: 'M2',
+      firstDroppedMessageId: m3Id,
+      firstDroppedPreview: 'M3',
+      keptCount: 2,
+      droppedCount: 1,
+      workspaceFilesUntouched: true
+    })
+
+    const child = await store.fork(scope, 'model-a', source.record.id, {
+      beforeMessageId: m3Id,
+      forkPolicy: 'asOf'
+    })
+    expect(child.parentSessionId).toBe(source.record.id)
+    expect(child.forkedFromMessageId).toBe(m3Id)
+    expect(child.forkPolicy).toBe('asOf')
+
+    const reopenedStore = new SessionStore(dataDir)
+    const reopenedParent = await reopenedStore.open(scope, 'model-a', source.record.id)
+    const reopenedChild = await reopenedStore.open(scope, 'model-a', child.record.id)
+
+    expect(reopenedParent.manager.listMessages().map((m) => m.text)).toEqual(['M1', 'M2', 'M3'])
+    expect(reopenedChild.manager.listMessages().map((m) => m.text)).toEqual(['M1', 'M2'])
+    expect(reopenedChild.manager.listMessages().map((m) => m.id)).toEqual([m1Id, m2Id])
+    expect(reopenedChild.manager.getBranchMetadata()).toMatchObject({
+      sessionId: child.record.id,
+      parentSessionId: source.record.id,
+      forkedFromMessageId: m3Id,
+      forkPolicy: 'asOf',
+      ownerAccount: scope.account
+    })
+    expect(reopenedStore.listWithLineage(scope).find((s) => s.id === child.record.id)).toMatchObject({
+      parentSessionId: source.record.id,
+      forkedFromMessageId: m3Id,
+      forkPolicy: 'asOf',
+      ownerAccount: scope.account
+    })
+  })
+
+  it('G034 K01: chính sách fork initial đặt lại dữ liệu phụ (usage/activity), asOf giữ dữ liệu tới đúng mốc rẽ', async () => {
+    const { store, scope } = setup()
+    const source = await store.open(scope, 'model-a')
+    source.manager.appendMessage({ role: 'user', content: 'M1', timestamp: 1 })
+    source.manager.appendMessage({ role: 'assistant', content: 'M2', timestamp: 2 })
+    source.manager.appendCustomEntry('nexgraph_usage', {
+      turnId: 't1', inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null
+    })
+    source.manager.appendActivityEvent({ eventId: 'a1', sessionId: source.record.id, turnId: 't1', callId: 'c1', kind: 'tool_start', toolName: 'read_code', timestamp: 10 })
+    const m3Id = source.manager.appendMessage({ role: 'user', content: 'M3', timestamp: 3 })
+    source.manager.appendCustomEntry('nexgraph_usage', {
+      turnId: 't2', inputTokens: 500, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null
+    })
+    store.touch(source, 'model-a', 'M1')
+
+    const forkAsOf = await store.fork(scope, 'model-a', source.record.id, { beforeMessageId: m3Id, forkPolicy: 'asOf' })
+    const { transcriptUsage } = await import('../src/main/features/agent/session-transcript')
+    expect(transcriptUsage(forkAsOf)).toMatchObject({ inputTokens: 100, outputTokens: 20 })
+    expect(forkAsOf.manager.getPublicActivityTimeline().turns).toHaveLength(1)
+
+    const forkInitial = await store.fork(scope, 'model-a', source.record.id, { beforeMessageId: m3Id, forkPolicy: 'initial' })
+    expect(forkInitial.manager.listMessages().map((m) => m.text)).toEqual(['M1', 'M2'])
+    expect(transcriptUsage(forkInitial)).toMatchObject({ inputTokens: 0, outputTokens: 0 })
+    expect(forkInitial.manager.getPublicActivityTimeline().turns).toHaveLength(0)
+  })
+
+  it('G034 K01: session/rewind tua lại nhánh JSONL bền vững qua reopen và từ chối symlink ở previewFork/rewind', async () => {
+    const { store, dataDir, scope } = setup()
+    const source = await store.open(scope, 'model-a')
+    source.manager.appendMessage({ role: 'user', content: 'M1', timestamp: 1 })
+    const m2Id = source.manager.appendMessage({ role: 'assistant', content: 'M2', timestamp: 2 })
+    source.manager.appendMessage({ role: 'user', content: 'M3', timestamp: 3 })
+    store.setOcId(source, 'ses_oc_parent')
+    store.touch(source, 'model-a', 'M1')
+
+    const rewound = await store.rewind(scope, 'model-a', source.record.id, m2Id)
+    expect(rewound.workspaceFilesModified).toBe(false)
+    expect(rewound.targetMessageId).toBe(m2Id)
+
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a', source.record.id)
+    expect(reopened.manager.listMessages().map((m) => m.text)).toEqual(['M1', 'M2'])
+    expect(reopened.record.ocId).toBeUndefined()
+    expect(reopened.manager.searchMessages('M2').map((m) => m.id)).toEqual([m2Id])
+
+    fsState.forceSymlinkPath = reopened.manager.getSessionFile()
+    try {
+      await expect(store.previewFork(scope, 'model-a', source.record.id)).rejects.toMatchObject({ code: 'session_corrupt' })
+      await expect(store.fork(scope, 'model-a', source.record.id)).rejects.toMatchObject({ code: 'session_corrupt' })
+      await expect(store.rewind(scope, 'model-a', source.record.id, m2Id)).rejects.toMatchObject({ code: 'session_corrupt' })
+    } finally {
+      fsState.forceSymlinkPath = null
+    }
   })
 })

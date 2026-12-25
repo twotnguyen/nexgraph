@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
-import type { AgentSessionInfo, AgentTask } from '@nexgraph/contracts/agent-types'
+import type {
+  AgentSessionInfo,
+  AgentTask,
+  BranchPreviewResult,
+  ForkPolicyMode,
+  SessionRewindResult
+} from '@nexgraph/contracts/agent-types'
 import { writeJson } from '../../platform/settings'
 import { NexGraphSessionLog } from './session-log'
 
@@ -20,6 +26,11 @@ type SessionRecord = AgentSessionInfo & {
   ocId?: string
   /** Tệp JSONL Pi cũ bị hỏng một phần và không thể di trú: mở ở chế độ chỉ đọc. */
   readOnly?: boolean
+  /** Quan hệ nhánh & chủ sở hữu ổn định cho K01. */
+  parentSessionId?: string
+  forkedFromMessageId?: string
+  forkPolicy?: ForkPolicyMode
+  ownerAccount?: string
 }
 type SessionIndex = { version: 1; scope: string; activeId: string | null; sessions: SessionRecord[] }
 export type StoredSession = {
@@ -30,6 +41,18 @@ export type StoredSession = {
   readOnly: boolean
   /** ID phiên OpenCode của phiên gốc khi vừa fork; dùng để gọi POST /api/session/:id/fork ở lượt đầu. */
   forkFromOcId?: string
+  /** Mốc beforeMessageId đã dùng khi fork (truyền vào forkOcSession). */
+  forkedFromMessageId?: string
+  forkBeforeMessageId?: string
+  forkPolicy?: ForkPolicyMode
+  parentSessionId?: string
+}
+
+export type SessionLineageInfo = AgentSessionInfo & {
+  parentSessionId: string | null
+  forkedFromMessageId: string | null
+  forkPolicy: ForkPolicyMode | null
+  ownerAccount: string | null
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -87,6 +110,10 @@ export class SessionStore {
         !Number.isSafeInteger(item.messageCount) || item.messageCount < 0 || item.provider !== scope.provider || item.baseUrl !== scope.baseUrl ||
         (item.ocId !== undefined && (typeof item.ocId !== 'string' || !item.ocId || item.ocId.length > 256)) ||
         (item.readOnly !== undefined && typeof item.readOnly !== 'boolean') ||
+        (item.parentSessionId !== undefined && !ID.test(item.parentSessionId)) ||
+        (item.forkedFromMessageId !== undefined && (typeof item.forkedFromMessageId !== 'string' || !item.forkedFromMessageId || item.forkedFromMessageId.length > 128)) ||
+        (item.forkPolicy !== undefined && item.forkPolicy !== 'initial' && item.forkPolicy !== 'asOf') ||
+        (item.ownerAccount !== undefined && (typeof item.ownerAccount !== 'string' || item.ownerAccount.length > 512)) ||
         (item.task && (!ID.test(item.task.id) || item.task.sessionId !== item.id)))) {
       throw failure('session_corrupt', 'Hội thoại không khớp dự án hoặc tài khoản đang chọn.')
     }
@@ -103,7 +130,27 @@ export class SessionStore {
   }
 
   list(scope: SessionScope): AgentSessionInfo[] {
-    return this.index(scope).sessions.map(({ file: _file, task: _task, ocId: _ocId, readOnly: _readOnly, ...info }) => info)
+    return this.index(scope).sessions.map(({
+      file: _file, task: _task, ocId: _ocId, readOnly: _readOnly,
+      parentSessionId: _parentSessionId, forkedFromMessageId: _forkedFromMessageId,
+      forkPolicy: _forkPolicy, ownerAccount: _ownerAccount,
+      ...info
+    }) => info)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  listWithLineage(scope: SessionScope): SessionLineageInfo[] {
+    return this.index(scope).sessions.map(({
+      file: _file, task: _task, ocId: _ocId, readOnly: _readOnly,
+      parentSessionId, forkedFromMessageId, forkPolicy, ownerAccount,
+      ...info
+    }) => ({
+      ...info,
+      parentSessionId: parentSessionId ?? null,
+      forkedFromMessageId: forkedFromMessageId ?? null,
+      forkPolicy: forkPolicy ?? null,
+      ownerAccount: ownerAccount ?? null
+    }))
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
@@ -149,14 +196,57 @@ export class SessionStore {
     return { scope, directory, record, manager, readOnly: manager.readOnly }
   }
 
-  async fork(scope: SessionScope, model: string, sourceId: string, ocId?: string): Promise<StoredSession> {
+  async previewFork(
+    scope: SessionScope,
+    model: string,
+    sourceId: string,
+    opts: { beforeMessageId?: string; forkPolicy?: ForkPolicyMode; missingHistoryReplay?: boolean } = {}
+  ): Promise<BranchPreviewResult> {
+    const source = await this.open(scope, model, sourceId)
+    const sourcePath = source.manager.getSessionFile()
+    if (existsSync(sourcePath)) assertSafeSessionFile(source.directory, sourcePath)
+    return source.manager.previewBranch({
+      beforeMessageId: opts.beforeMessageId,
+      forkPolicy: opts.forkPolicy ?? 'asOf',
+      missingHistoryReplay: opts.missingHistoryReplay
+    })
+  }
+
+  async fork(
+    scope: SessionScope,
+    model: string,
+    sourceId: string,
+    ocIdOrOpts?: string | { ocId?: string; beforeMessageId?: string; forkPolicy?: ForkPolicyMode; title?: string }
+  ): Promise<StoredSession> {
+    const opts = typeof ocIdOrOpts === 'string' || ocIdOrOpts === undefined
+      ? { ocId: ocIdOrOpts }
+      : ocIdOrOpts
+    const ocId = opts.ocId
+    const forkPolicy: ForkPolicyMode = opts.forkPolicy ?? 'asOf'
+    const beforeMessageId = opts.beforeMessageId
     const source = await this.open(scope, model, sourceId)
     const sourcePath = source.manager.getSessionFile()
     const id = randomUUID()
     if (existsSync(sourcePath)) assertSafeSessionFile(source.directory, sourcePath)
+    else if (beforeMessageId !== undefined) {
+      throw failure('bad_param', 'Không tìm thấy mốc tin nhắn cần rẽ nhánh trong hội thoại trống')
+    }
     const manager = existsSync(sourcePath)
-      ? NexGraphSessionLog.forkFrom(sourcePath, scope.root, source.directory, { id, ...(ocId ? { ocId } : {}) })
-      : NexGraphSessionLog.create(scope.root, source.directory, { id, ...(ocId ? { ocId } : {}) })
+      ? NexGraphSessionLog.forkFrom(sourcePath, scope.root, source.directory, {
+          id,
+          ...(ocId ? { ocId } : {}),
+          ...(beforeMessageId ? { beforeMessageId } : {}),
+          forkPolicy,
+          parentSessionId: sourceId,
+          ownerAccount: scope.account
+        })
+      : NexGraphSessionLog.create(scope.root, source.directory, {
+          id,
+          ...(ocId ? { ocId } : {}),
+          parentSessionId: sourceId,
+          forkPolicy,
+          ownerAccount: scope.account
+        })
     const sourceLeaf = source.manager.getLeafId()
     if (sourceLeaf && !existsSync(sourcePath)) {
       manager.appendCustomEntry('nexgraph_fork')
@@ -164,11 +254,16 @@ export class SessionStore {
       manager.appendCustomEntry('nexgraph_fork')
     }
     const now = Date.now()
+    const title = typeof opts.title === 'string' && opts.title.trim() ? opts.title.trim().slice(0, 160) : source.record.title
     const record: SessionRecord = {
-      id, title: source.record.title, provider: scope.provider, baseUrl: scope.baseUrl,
+      id, title, provider: scope.provider, baseUrl: scope.baseUrl,
       model: source.record.model, createdAt: now, updatedAt: now,
       messageCount: manager.messageCount(),
       file: basename(manager.getSessionFile()),
+      parentSessionId: sourceId,
+      ...(beforeMessageId ? { forkedFromMessageId: beforeMessageId } : {}),
+      forkPolicy,
+      ownerAccount: scope.account,
       ...(ocId ? { ocId } : {})
     }
     const index = this.index(scope)
@@ -177,7 +272,38 @@ export class SessionStore {
     this.save(scope, index)
     return {
       scope, directory: source.directory, record, manager, readOnly: false,
+      parentSessionId: sourceId,
+      forkPolicy,
+      ...(beforeMessageId ? { forkedFromMessageId: beforeMessageId, forkBeforeMessageId: beforeMessageId } : {}),
       ...(!ocId && source.record.ocId ? { forkFromOcId: source.record.ocId } : {})
+    }
+  }
+
+  /**
+   * Tua lại lịch sử hội thoại về hết `targetMessageId` (`session/rewind`, K01).
+   * RÀNG BUỘC BẢO MẬT CỨNG: chỉ thao tác JSONL + index hội thoại, KHÔNG BAO GIỜ chạm tệp workspace trên đĩa.
+   */
+  async rewind(scope: SessionScope, model: string, sessionId: string, targetMessageId: string): Promise<SessionRewindResult> {
+    if (!ID.test(sessionId)) throw failure('bad_param', 'Mã hội thoại không hợp lệ')
+    const stored = await this.open(scope, model, sessionId)
+    const filePath = stored.manager.getSessionFile()
+    if (existsSync(filePath)) assertSafeSessionFile(stored.directory, filePath)
+    const result = stored.manager.rewindTo(targetMessageId)
+    const index = this.index(scope)
+    const record = index.sessions.find((item) => item.id === sessionId)
+    if (record) {
+      // Xoá ocId cũ để lượt tiếp theo phát lại đúng lịch sử đã tua lại, không rò các tin sau mốc tua.
+      delete record.ocId
+      record.messageCount = stored.manager.messageCount()
+      record.updatedAt = Date.now()
+      stored.record = record
+      this.save(scope, index)
+    }
+    return {
+      sessionId: result.sessionId,
+      targetMessageId: result.targetMessageId,
+      workspaceFilesModified: false,
+      note: result.note
     }
   }
 

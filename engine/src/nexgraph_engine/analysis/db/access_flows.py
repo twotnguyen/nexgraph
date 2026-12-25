@@ -28,7 +28,14 @@ from nexgraph_engine.indexing.db.code_links import classify_write_ops_for_table
 from nexgraph_engine.storage.store.db_store import DbStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
-from .crud_matrix import WEAK_SCORE, _LineReader
+from .crud_matrix import (
+    WEAK_SCORE,
+    TransactionBoundary,
+    TransactionIndex,
+    _LineReader,
+    classify_operation_source,
+    resolve_schema_match,
+)
 from .service import _filter_snapshot
 
 MAX_LISTED_FLOWS = 1000
@@ -83,13 +90,22 @@ class Context:
     flows: list[Flow]
     reader: _LineReader
     blocked: set[int]
+    tables_by_name: dict[str, list[Any]] = field(default_factory=dict)
+    tx_index: TransactionIndex | None = None
 
 
 def _table_entry(record: Any) -> dict[str, Any]:
     return {"id": f"db:{record.full_name}", "label": record.name, "full_name": record.full_name, "schema": record.schema, "kind": record.kind}
 
 
-def _load_accesses(conn: sqlite3.Connection, by_node: dict[str, Any], keep_file: Callable[[str], bool] | None) -> dict[int, list[Access]]:
+def _load_accesses(
+    conn: sqlite3.Connection,
+    by_node: dict[str, Any],
+    keep_file: Callable[[str], bool] | None,
+    *,
+    tables_by_name: dict[str, list[Any]] | None = None,
+    reader: _LineReader | None = None,
+) -> dict[int, list[Access]]:
     rows = conn.execute(
         "SELECT c.ma_nut_nguon AS src, nd.id_nut AS dst, c.loai_con AS subtype, c.dong_bang_chung AS line,"
         "       c.muc_tin_cay AS confidence, c.diem_tin_cay AS score, t.duong_dan_tuong_doi AS file"
@@ -107,6 +123,11 @@ def _load_accesses(conn: sqlite3.Connection, by_node: dict[str, Any], keep_file:
             continue
         if keep_file is not None and r["file"] is not None and not keep_file(r["file"]):
             continue
+        if tables_by_name and reader is not None and len(tables_by_name.get(table.name.lower(), ())) > 1:
+            snippet = reader.snippet(r["file"], r["line"]) or reader.line(r["file"], r["line"])
+            keep_edge, _, _ = resolve_schema_match(snippet, table, tables_by_name)
+            if not keep_edge:
+                continue
         out.setdefault(int(r["src"]), []).append(
             Access(f"db:{table.full_name}", r["subtype"], r["file"], r["line"], r["confidence"], float(r["score"]))
         )
@@ -149,11 +170,19 @@ def load_context(store: GraphStore, root: Path, keep_file: Callable[[str], bool]
     snap = DbStore(store.conn).load_snapshot()
     allowed, _ = _filter_snapshot(snap, keep_file)
     by_node = {t.node_id: t for t in allowed if t.node_id}
+    tables_by_name: dict[str, list[Any]] = {}
+    for t in allowed:
+        tables_by_name.setdefault(t.name.lower(), []).append(t)
     tables = {f"db:{t.full_name}": _table_entry(t) for t in allowed}
-    accesses = _load_accesses(store.conn, by_node, keep_file) if by_node else {}
+    reader = _LineReader(root)
+    accesses = (
+        _load_accesses(store.conn, by_node, keep_file, tables_by_name=tables_by_name, reader=reader)
+        if by_node
+        else {}
+    )
     flows = _load_flows(store.conn)
     blocked = _blocked_nodes(store.conn, keep_file) if keep_file is not None else set()
-    return Context(tables, accesses, flows, _LineReader(root), blocked)
+    return Context(tables, accesses, flows, reader, blocked, tables_by_name, TransactionIndex(reader))
 
 
 def visible_steps(flow: Flow, blocked: set[int]) -> list[Step]:
@@ -202,6 +231,13 @@ def summarize_flow(ctx: Context, flow: Flow) -> dict[str, Any] | None:
     hits = flow_accesses(ctx, steps)
     if not hits:
         return None
+    tx_seen: dict[str, TransactionBoundary] = {}
+    if ctx.tx_index is not None:
+        for _, access in hits:
+            tx = ctx.tx_index.find(access.file, access.line)
+            if tx is not None:
+                tx_seen.setdefault(tx.id, tx)
+    txs = sorted(tx_seen.values(), key=lambda b: (b.file, b.line_start))
     return {
         "id": flow.id,
         "name": flow.name,
@@ -217,6 +253,7 @@ def summarize_flow(ctx: Context, flow: Flow) -> dict[str, Any] | None:
         "writes": sum(1 for _, a in hits if a.subtype != "reads_table"),
         "criticality": round(flow.criticality, 3),
         "truncated": flow.truncated,
+        "transactions": [tx.to_dict() for tx in txs],
     }
 
 
@@ -305,7 +342,7 @@ def _group_accesses(ctx: Context, pk: int) -> list[dict[str, Any]]:
     for a in ctx.accesses.get(pk, ()):
         g = groups.setdefault(
             (a.table_id, a.subtype),
-            {"table": a.table_id, "kind": _SUBTYPE_KIND[a.subtype], "ops": set(), "file": a.file, "line": a.line,
+            {"table": a.table_id, "subtype": a.subtype, "kind": _SUBTYPE_KIND[a.subtype], "ops": set(), "file": a.file, "line": a.line,
              "count": 0, "score": a.score, "confidence": a.confidence},
         )
         g["ops"].update(write_ops(ctx, a))
@@ -495,10 +532,17 @@ def _render(
             if g["table"] not in shown_tables:
                 shown_tables.append(g["table"])
             ops = _sorted_ops(g["ops"])
+            snippet = ctx.reader.snippet(g["file"], g["line"]) or ctx.reader.line(g["file"], g["line"])
+            op_source = classify_operation_source(
+                snippet,
+                edge_score=g["score"],
+                subtype=str(g.get("subtype") or "reads_table"),
+            )
             out_msgs.append(
                 {"kind": g["kind"], "from": src, "to": "D" if merged_db else f"T:{g['table']}", "label": "", "table": g["table"],
                  "table_label": ctx.tables[g["table"]]["label"], "ops": ops, "file": g["file"], "line": g["line"],
-                 "collapsed": 0, "confidence": g["confidence"], "weak": g["score"] < WEAK_SCORE}
+                 "collapsed": 0, "confidence": g["confidence"], "weak": g["score"] < WEAK_SCORE,
+                 "source": op_source, "dynamic_sql": op_source == "raw_dynamic"}
             )
     lifelines = [*used_code.values()]
     if merged_db and shown_tables:

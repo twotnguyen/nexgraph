@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.flows.entry import detect_entry_points
+from nexgraph_engine.analysis.query.topo import TopoGoal, topo_json
 from nexgraph_engine.analysis.report.health import compute_health
-from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.ids import EXTERNAL_FILE, file_node_id
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -19,7 +20,16 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 MAX_LOC_FILE_BYTES = 1_048_576
 _MAX_CENTRAL_FILES = 5
 _MAX_ENTRY_POINTS = 12
+_MAX_FEATURE_GROUPS = 24
+_MAX_GROUP_NODES = 60
 _MAX_EVIDENCE = 10
+_MONOREPO_ROOT_DIRS = frozenset({"apps", "packages", "services", "crates", "libs"})
+_FEATURE_SLICE_RE = re.compile(r"(?:^|/)(features|modules|domains|slices)/([^/]+)/", re.IGNORECASE)
+_GENERIC_ROUTE_SEGS = frozenset({"api", "v1", "v2", "v3", "rest", "graphql", "public", "internal"})
+_GENERIC_DIR_SEGS = frozenset({
+    "src", "lib", "app", "source", "controllers", "controller", "routes", "route",
+    "routers", "api", "handlers", "services", "service", "screens", "pages", "views",
+})
 
 _DOC_OR_ASSET_LANGS = frozenset({
     "markdown", "docx", "pdf", "xlsx", "media", "image", "external", "google_workspace", "text",
@@ -93,7 +103,8 @@ _CARD_LABELS = {
     },
 }
 
-_ENTRY_PRIORITY = {"main": 0, "route": 1, "cli": 2, "event": 3, "root": 4}
+_ENTRY_PRIORITY = {"main": 0, "route": 1, "cli": 2, "event": 3, "public_api": 4, "root": 5}
+_PUBLIC_API_ENTRY_FILES = frozenset({"__init__.py", "index.ts", "index.tsx", "index.js", "lib.rs", "mod.rs"})
 
 
 def _is_test_file(rel: str, is_test_flag: int) -> bool:
@@ -160,31 +171,182 @@ def _infer_project_type(
     return "library"
 
 
+def _is_allowed_rel(rel: str | None, keep_file: Callable[[str], bool] | None) -> bool:
+    if rel is None:
+        return True
+    if rel == EXTERNAL_FILE:
+        return False
+    return keep_file is None or keep_file(rel)
+
+
+def _monorepo_package_of(rel: str | None) -> str | None:
+    if not rel:
+        return None
+    parts = rel.split("/")
+    if len(parts) >= 3 and parts[0].lower() in _MONOREPO_ROOT_DIRS:
+        return f"{parts[0]}/{parts[1]}"
+    return None
+
+
+def _allocate_proportional_budget(counts: dict[str, int], budget: int) -> dict[str, int]:
+    """Phân bổ ngân sách tỷ lệ cho từng gói monorepo, đảm bảo mọi gói có ít nhất 1 suất khi đủ ngân sách."""
+    active = {pkg: cnt for pkg, cnt in counts.items() if cnt > 0}
+    if not active or budget <= 0:
+        return {}
+    if sum(active.values()) <= budget:
+        return dict(active)
+    if len(active) >= budget:
+        top = sorted(active, key=lambda p: (-active[p], p))[:budget]
+        return {pkg: (1 if pkg in top else 0) for pkg in active}
+
+    alloc = dict.fromkeys(active, 1)
+    rem = budget - len(active)
+    extra_cap = {pkg: cnt - 1 for pkg, cnt in active.items()}
+    total_cap = sum(extra_cap.values())
+    if total_cap > 0 and rem > 0:
+        remainders: list[tuple[float, int, str]] = []
+        for pkg in sorted(active):
+            exact = rem * extra_cap[pkg] / total_cap
+            whole = min(extra_cap[pkg], int(exact))
+            alloc[pkg] += whole
+            remainders.append((exact - whole, extra_cap[pkg] - whole, pkg))
+        leftover = budget - sum(alloc.values())
+        for _, _, pkg in sorted(remainders, key=lambda t: (-t[0], -t[1], t[2])):
+            if leftover <= 0:
+                break
+            if alloc[pkg] < active[pkg]:
+                alloc[pkg] += 1
+                leftover -= 1
+    return alloc
+
+
+def _collect_server_route_entries(
+    store: GraphStore,
+    keep_file: Callable[[str], bool] | None,
+) -> list[dict[str, Any]]:
+    rows = store.conn.execute(
+        "SELECT nh.ma_nut AS handler_pk, nh.id_nut AS handler_id, nh.nhan AS handler_label,"
+        " nh.ten_day_du AS handler_qname, nh.dong_bat_dau AS handler_line,"
+        " th.duong_dan_tuong_doi AS handler_file,"
+        " nr.nhan AS route_label, c.loai_con AS subtype"
+        " FROM canh c"
+        " JOIN nut nh ON nh.ma_nut = c.ma_nut_nguon"
+        " JOIN nut nr ON nr.ma_nut = c.ma_nut_dich"
+        " LEFT JOIN tep th ON th.ma_tep = nh.ma_tep"
+        " LEFT JOIN tep tr ON tr.ma_tep = nr.ma_tep"
+        " WHERE c.loai_canh = 'HANDLES' AND nr.loai_nut = 'route' AND nh.la_kiem_thu = 0"
+        " ORDER BY th.duong_dan_tuong_doi, nh.dong_bat_dau, nh.id_nut"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for r in rows:
+        hfile = r["handler_file"]
+        if not _is_allowed_rel(hfile, keep_file):
+            continue
+        nid = str(r["handler_id"])
+        if nid in seen:
+            continue
+        seen.add(nid)
+        out.append({
+            "node_id": nid,
+            "label": str(r["handler_label"]),
+            "qualified_name": str(r["handler_qname"]),
+            "kind": "route",
+            "detail": str(r["route_label"]),
+            "file": hfile,
+            "line": r["handler_line"],
+        })
+    return out
+
+
+def _collect_public_api_entries(
+    store: GraphStore,
+    code_files: list[tuple[str, str]],
+    keep_file: Callable[[str], bool] | None,
+    existing_ids: set[str],
+) -> list[dict[str, Any]]:
+    code_set = {rel for rel, _ in code_files}
+    if not code_set:
+        return []
+    in_deg: Counter[int] = Counter()
+    for src_file, dst_pk in store.conn.execute(
+        "SELECT ts.duong_dan_tuong_doi, c.ma_nut_dich FROM canh c"
+        " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+        " LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+        " WHERE c.loai_canh IN ('CALLS', 'IMPORTS', 'REFERENCES')"
+        "   AND c.ma_nut_nguon <> c.ma_nut_dich AND ns.la_kiem_thu = 0"
+    ):
+        if _is_allowed_rel(src_file, keep_file):
+            in_deg[int(dst_pk)] += 1
+
+    candidates: list[tuple[tuple[int, int, int, str, int, str], dict[str, Any]]] = []
+    for r in store.conn.execute(
+        "SELECT n.ma_nut, n.id_nut, n.loai_nut, n.nhan, n.ten_day_du, n.dong_bat_dau,"
+        " t.duong_dan_tuong_doi AS file"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE n.loai_nut IN ('function', 'class', 'method') AND n.la_kiem_thu = 0"
+    ):
+        rel = str(r["file"])
+        if rel not in code_set or not _is_allowed_rel(rel, keep_file):
+            continue
+        nid = str(r["id_nut"])
+        if nid in existing_ids:
+            continue
+        label = str(r["nhan"])
+        bare = label.removesuffix("()").strip()
+        short_name = bare.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        if not short_name or short_name.startswith("_") or short_name in ("constructor", "__init__"):
+            continue
+        base = posixpath.basename(rel).lower()
+        is_surface = base in _PUBLIC_API_ENTRY_FILES or rel.count("/") <= 1
+        kind_rank = 0 if r["loai_nut"] in ("function", "class") else 1
+        deg = in_deg.get(int(r["ma_nut"]), 0)
+        line = int(r["dong_bat_dau"] or 1)
+        sort_key = (0 if is_surface else 1, -deg, kind_rank, rel, line, nid)
+        candidates.append((
+            sort_key,
+            {
+                "node_id": nid,
+                "label": label,
+                "qualified_name": str(r["ten_day_du"]),
+                "kind": "public_api",
+                "detail": f"public {r['loai_nut']}",
+                "file": rel,
+                "line": line,
+            },
+        ))
+    candidates.sort(key=lambda pair: pair[0])
+    return [item for _, item in candidates[: _MAX_ENTRY_POINTS * 2]]
+
+
 def _collect_entry_points(
     store: GraphStore,
     root: Path,
     keep_file: Callable[[str], bool] | None,
-) -> list[dict[str, Any]]:
+    *,
+    code_files: list[tuple[str, str]] | None = None,
+    prioritize_public_api: bool = False,
+    is_monorepo: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]] | None]:
     raw_eps = detect_entry_points(store.conn, root)
-    if not raw_eps:
-        return []
-    pks = [ep.pk for ep in raw_eps]
-    marks = ",".join("?" * len(pks))
     loc_by_pk: dict[int, tuple[str | None, int | None]] = {}
-    for r in store.conn.execute(
-        f"SELECT n.ma_nut, t.duong_dan_tuong_doi AS file, n.dong_bat_dau AS line"
-        f" FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep WHERE n.ma_nut IN ({marks})",
-        pks,
-    ):
-        loc_by_pk[int(r["ma_nut"])] = (r["file"], r["line"])
+    if raw_eps:
+        pks = [ep.pk for ep in raw_eps]
+        marks = ",".join("?" * len(pks))
+        for r in store.conn.execute(
+            f"SELECT n.ma_nut, t.duong_dan_tuong_doi AS file, n.dong_bat_dau AS line"
+            f" FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep WHERE n.ma_nut IN ({marks})",
+            pks,
+        ):
+            loc_by_pk[int(r["ma_nut"])] = (r["file"], r["line"])
 
     out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for ep in raw_eps:
         rel_file, line = loc_by_pk.get(ep.pk, (None, None))
-        if rel_file == EXTERNAL_FILE:
+        if rel_file == EXTERNAL_FILE or not _is_allowed_rel(rel_file, keep_file):
             continue
-        if keep_file is not None and rel_file is not None and not keep_file(rel_file):
-            continue
+        seen_ids.add(ep.node_id)
         out.append({
             "node_id": ep.node_id,
             "label": ep.label,
@@ -194,8 +356,76 @@ def _collect_entry_points(
             "file": rel_file,
             "line": line,
         })
-    out.sort(key=lambda item: (_ENTRY_PRIORITY.get(str(item["kind"]), 9), str(item["node_id"])))
-    return out[:_MAX_ENTRY_POINTS]
+
+    for srv in _collect_server_route_entries(store, keep_file):
+        if srv["node_id"] not in seen_ids:
+            seen_ids.add(srv["node_id"])
+            out.append(srv)
+
+    if prioritize_public_api and code_files:
+        for pub in _collect_public_api_entries(store, code_files, keep_file, seen_ids):
+            if pub["node_id"] not in seen_ids:
+                seen_ids.add(pub["node_id"])
+                out.append(pub)
+
+    if not out:
+        return [], None
+
+    def _entry_sort_key(item: dict[str, Any]) -> tuple[int, int, str, int, str]:
+        bare = str(item.get("label") or "").removesuffix("()").strip()
+        short_name = bare.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        is_private_root = int(
+            item.get("kind") == "root"
+            and bool(short_name)
+            and short_name.startswith("_")
+            and short_name != "__main__"
+        )
+        return (
+            _ENTRY_PRIORITY.get(str(item["kind"]), 9),
+            is_private_root,
+            str(item.get("file") or ""),
+            int(item.get("line") or 0),
+            str(item["node_id"]),
+        )
+
+    out.sort(key=_entry_sort_key)
+
+    by_pkg: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in out:
+        pkg = _monorepo_package_of(item.get("file"))
+        by_pkg[pkg or "_root"].append(item)
+    named_pkgs = sorted(p for p in by_pkg if p != "_root")
+    if not (is_monorepo or len(named_pkgs) >= 2) or len(named_pkgs) < 2:
+        return out[:_MAX_ENTRY_POINTS], None
+
+    pkg_counts = {pkg: len(by_pkg[pkg]) for pkg in by_pkg}
+    alloc = _allocate_proportional_budget(pkg_counts, _MAX_ENTRY_POINTS)
+    balanced: list[dict[str, Any]] = []
+    for pkg in sorted(by_pkg, key=lambda p: (p == "_root", p)):
+        take = alloc.get(pkg, 0)
+        if take > 0:
+            balanced.extend(by_pkg[pkg][:take])
+    balanced.sort(
+        key=lambda item: (
+            _ENTRY_PRIORITY.get(str(item["kind"]), 9),
+            _monorepo_package_of(item.get("file")) or "",
+            str(item["node_id"]),
+        )
+    )
+    pkg_files: Counter[str] = Counter()
+    for rel, _ in code_files or ():
+        pkg = _monorepo_package_of(rel)
+        if pkg:
+            pkg_files[pkg] += 1
+    budgets = {
+        pkg: {
+            "available_entries": pkg_counts[pkg],
+            "allocated": alloc.get(pkg, 0),
+            "files": pkg_files.get(pkg, 0),
+        }
+        for pkg in named_pkgs
+    }
+    return balanced[:_MAX_ENTRY_POINTS], budgets
 
 
 def _file_edge_degrees(
@@ -516,6 +746,622 @@ def _collect_overview_evidence(
     return evidence
 
 
+def _slug_feature(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (raw or "").strip().lower()).strip("-")
+    return slug or "core"
+
+
+def _humanize_feature(slug: str) -> str:
+    words = [w for w in re.split(r"[-_./]+", slug) if w]
+    return " ".join(w.capitalize() for w in words) if words else "Core"
+
+
+def _route_identity(label: str, qualified_name: str) -> tuple[str, str]:
+    qname = qualified_name or ""
+    if qname.startswith("__route__"):
+        rest = qname[len("__route__"):]
+        meth, sep, rpath = rest.partition("__")
+        if sep and meth and rpath:
+            return meth.upper(), rpath
+    parts = (label or "").strip().split(None, 1)
+    if len(parts) == 2:
+        return parts[0].upper(), parts[1]
+    return "ANY", (label or "/").strip() or "/"
+
+
+def _module_stem(file_rel: str | None, fallback_label: str | None = None) -> str:
+    if file_rel:
+        match = _FEATURE_SLICE_RE.search(file_rel)
+        if match:
+            return match.group(2).lower()
+        parts = [p for p in file_rel.split("/") if p]
+        for seg in reversed(parts[:-1]):
+            if seg.lower() not in _GENERIC_DIR_SEGS and seg.lower() not in _MONOREPO_ROOT_DIRS:
+                return seg.lower()
+        stem = posixpath.splitext(parts[-1])[0].split(".")[0].lower()
+        if stem and stem not in ("index", "main", "app", "routes", "router", "urls"):
+            return stem
+    return _slug_feature(fallback_label or "core")
+
+
+def _route_feature_key(
+    route_path: str,
+    handler_file: str | None,
+    handler_label: str,
+    *,
+    is_monorepo: bool,
+    locale: str,
+) -> tuple[str, str, str]:
+    segs = [s for s in route_path.split("/") if s and not s.startswith((":", "{"))]
+    while segs and segs[0].lower() in _GENERIC_ROUTE_SEGS:
+        segs.pop(0)
+    pkg = _monorepo_package_of(handler_file) if is_monorepo else None
+    if segs and segs[0].lower() not in ("health", "ping", "status"):
+        slug = _slug_feature(segs[0])
+        rationale = (
+            f"Grouped by verified HTTP route prefix '/{segs[0]}'"
+            if locale == "en"
+            else f"Gom từ tiền tố HTTP route đã xác minh '/{segs[0]}'"
+        )
+    else:
+        slug = _slug_feature(_module_stem(handler_file, handler_label))
+        rationale = (
+            f"Grouped by verified route handler module '{slug}'"
+            if locale == "en"
+            else f"Gom từ mô-đun handler route đã xác minh '{slug}'"
+        )
+    gid = f"{pkg}:{slug}" if pkg else slug
+    name = f"{pkg.split('/')[-1]} / {_humanize_feature(slug)}" if pkg else _humanize_feature(slug)
+    return gid, name, rationale
+
+
+def _load_allowed_flows_for_groups(
+    conn: Any,
+    keep_file: Callable[[str], bool] | None,
+) -> list[dict[str, Any]]:
+    disallowed: set[int] = set()
+    if keep_file is not None:
+        for sr in conn.execute(
+            "SELECT b.ma_luong, tn.duong_dan_tuong_doi AS sf, tg.duong_dan_tuong_doi AS cf"
+            " FROM buoc_luong b JOIN nut bn ON bn.ma_nut = b.ma_nut"
+            " LEFT JOIN tep tn ON tn.ma_tep = bn.ma_tep"
+            " LEFT JOIN nut bg ON bg.ma_nut = b.ma_nut_goi"
+            " LEFT JOIN tep tg ON tg.ma_tep = bg.ma_tep"
+        ):
+            fid = int(sr["ma_luong"])
+            if fid in disallowed:
+                continue
+            if not _is_allowed_rel(sr["sf"], keep_file) or not _is_allowed_rel(sr["cf"], keep_file):
+                disallowed.add(fid)
+
+    flows: list[dict[str, Any]] = []
+    for r in conn.execute(
+        "SELECT l.ma_luong, l.ma_nut_vao, l.ten, l.loai_vao, l.mo_ta_vao,"
+        " n.id_nut, n.nhan, n.dong_bat_dau, t.duong_dan_tuong_doi AS file"
+        " FROM luong l JOIN nut n ON n.ma_nut = l.ma_nut_vao LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " ORDER BY l.diem DESC, l.ten, l.ma_luong"
+    ):
+        fid = int(r["ma_luong"])
+        if fid in disallowed or r["file"] == EXTERNAL_FILE or not _is_allowed_rel(r["file"], keep_file):
+            continue
+        flows.append({
+            "id": fid,
+            "entry_pk": int(r["ma_nut_vao"]),
+            "node_id": str(r["id_nut"]),
+            "name": str(r["ten"]),
+            "kind": str(r["loai_vao"]),
+            "detail": r["mo_ta_vao"],
+            "file": r["file"],
+            "line": int(r["dong_bat_dau"] or 1),
+        })
+    return flows
+
+
+def _load_group_graph_tables(
+    conn: Any,
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[dict[int, dict[str, Any]], dict[int, list[int]], dict[int, list[dict[str, Any]]], dict[int, list[int]]]:
+    nodes_by_pk: dict[int, dict[str, Any]] = {}
+    for r in conn.execute(
+        "SELECT n.ma_nut, n.id_nut, n.loai_nut, n.nhan, n.dong_bat_dau, n.la_kiem_thu,"
+        " t.duong_dan_tuong_doi AS file"
+        " FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+    ):
+        rel = r["file"]
+        if rel == EXTERNAL_FILE or not _is_allowed_rel(rel, keep_file):
+            continue
+        nodes_by_pk[int(r["ma_nut"])] = {
+            "pk": int(r["ma_nut"]),
+            "node_id": str(r["id_nut"]),
+            "kind": str(r["loai_nut"]),
+            "label": str(r["nhan"]),
+            "file": rel,
+            "line": int(r["dong_bat_dau"] or 1),
+            "is_test": bool(r["la_kiem_thu"]),
+        }
+
+    adj: dict[int, list[int]] = defaultdict(list)
+    for src, dst in conn.execute(
+        "SELECT c.ma_nut_nguon, c.ma_nut_dich FROM canh c"
+        " WHERE c.loai_canh IN ('CALLS', 'HTTP_CALLS', 'HANDLES', 'NAVIGATES_TO')"
+        " ORDER BY COALESCE(c.thu_tu_goi, 2147483647) ASC, c.dong_bang_chung ASC, c.ma_canh ASC"
+    ):
+        s_pk, d_pk = int(src), int(dst)
+        if s_pk in nodes_by_pk and d_pk in nodes_by_pk and s_pk != d_pk:
+            adj[s_pk].append(d_pk)
+
+    db_meta_by_pk: dict[int, tuple[str, str]] = {}
+    for r in conn.execute(
+        "SELECT b.ma_nut, b.ten_bang, b.ten_day_du, t.duong_dan_tuong_doi AS file"
+        " FROM db_bang b LEFT JOIN tep t ON t.ma_tep = b.ma_tep WHERE b.ma_nut IS NOT NULL"
+    ):
+        if _is_allowed_rel(r["file"], keep_file):
+            db_meta_by_pk[int(r["ma_nut"])] = (str(r["ten_bang"]), str(r["ten_day_du"]))
+
+    tables_by_src: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for r in conn.execute(
+        "SELECT c.ma_nut_nguon, c.ma_nut_dich, c.loai_con FROM canh c"
+        " WHERE c.loai_canh = 'REFERENCES'"
+    ):
+        s_pk, d_pk = int(r["ma_nut_nguon"]), int(r["ma_nut_dich"])
+        src_node = nodes_by_pk.get(s_pk)
+        dst_node = nodes_by_pk.get(d_pk)
+        if src_node is None or dst_node is None:
+            continue
+        sub = str(r["loai_con"] or "")
+        if dst_node["kind"] != NodeKind.TABLE.value and sub not in ("reads_table", "writes_table", "migrates_table"):
+            continue
+        short_name, full_name = db_meta_by_pk.get(d_pk, (dst_node["label"], dst_node["label"]))
+        tables_by_src[s_pk].append({
+            "node_id": dst_node["node_id"],
+            "name": short_name,
+            "full_name": full_name,
+            "file": dst_node["file"],
+            "line": dst_node["line"],
+        })
+
+    tests_by_src: dict[int, list[int]] = defaultdict(list)
+    for src, dst in conn.execute("SELECT ma_nut_nguon, ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY'"):
+        s_pk, d_pk = int(src), int(dst)
+        if s_pk in nodes_by_pk and d_pk in nodes_by_pk:
+            tests_by_src[s_pk].append(d_pk)
+
+    return nodes_by_pk, adj, tables_by_src, tests_by_src
+
+
+def _bfs_group_pks(
+    entry_pks: list[int],
+    nodes_by_pk: dict[int, dict[str, Any]],
+    adj: dict[int, list[int]],
+) -> set[int]:
+    visited: set[int] = set()
+    queue: deque[tuple[int, int]] = deque()
+    for epk in entry_pks:
+        if epk in nodes_by_pk and epk not in visited:
+            visited.add(epk)
+            queue.append((epk, 0))
+    while queue and len(visited) < _MAX_GROUP_NODES:
+        cur, depth = queue.popleft()
+        if depth >= 4:
+            continue
+        for nxt in adj.get(cur, ()):
+            if nxt not in visited and nxt in nodes_by_pk and not nodes_by_pk[nxt]["is_test"]:
+                visited.add(nxt)
+                queue.append((nxt, depth + 1))
+                if len(visited) >= _MAX_GROUP_NODES:
+                    break
+    return visited
+
+
+def _trace_group_members(
+    entry_pks: list[int],
+    seed_nodes: list[dict[str, Any]],
+    nodes_by_pk: dict[int, dict[str, Any]],
+    adj: dict[int, list[int]],
+    tables_by_src: dict[int, list[dict[str, Any]]],
+    tests_by_src: dict[int, list[int]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+    visited = _bfs_group_pks(entry_pks, nodes_by_pk, adj)
+    group_nodes: list[dict[str, Any]] = []
+    seen_node_ids: set[str] = set()
+
+    def _add_node(item: dict[str, Any]) -> None:
+        nid = str(item["node_id"])
+        if nid not in seen_node_ids:
+            seen_node_ids.add(nid)
+            group_nodes.append(item)
+
+    for sn in seed_nodes:
+        _add_node(sn)
+
+    for pk in sorted(visited):
+        nd = nodes_by_pk[pk]
+        _add_node({
+            "node_id": nd["node_id"],
+            "label": nd["label"],
+            "kind": nd["kind"],
+            "file": nd["file"],
+            "line": nd["line"],
+            "role": "entry" if pk in entry_pks else "callee",
+        })
+
+    tables_out: list[dict[str, Any]] = []
+    seen_tables: set[str] = set()
+    tests_out: list[dict[str, Any]] = []
+    seen_tests: set[str] = set()
+    for pk in sorted(visited):
+        for tbl in tables_by_src.get(pk, ()):
+            tnid = str(tbl["node_id"])
+            if tnid not in seen_tables:
+                seen_tables.add(tnid)
+                tables_out.append(tbl)
+            _add_node({
+                "node_id": tnid, "label": tbl["name"], "kind": NodeKind.TABLE.value,
+                "file": tbl["file"], "line": tbl["line"], "role": "data",
+            })
+        for tpk in tests_by_src.get(pk, ()):
+            tnd = nodes_by_pk.get(tpk)
+            if tnd is None:
+                continue
+            tnid = tnd["node_id"]
+            if tnid not in seen_tests:
+                seen_tests.add(tnid)
+                tests_out.append({
+                    "node_id": tnid, "label": tnd["label"], "file": tnd["file"], "line": tnd["line"],
+                })
+            _add_node({
+                "node_id": tnid, "label": tnd["label"], "kind": tnd["kind"],
+                "file": tnd["file"], "line": tnd["line"], "role": "test",
+            })
+
+    return group_nodes, tables_out, tests_out, seen_node_ids
+
+
+def _empty_feature_bucket(
+    gid: str,
+    name: str,
+    kind: str,
+    rationale: str,
+    confidence: str,
+    pkg: str | None,
+) -> dict[str, Any]:
+    return {
+        "id": f"feature:{gid}",
+        "name": name,
+        "kind": kind,
+        "rationale": rationale,
+        "confidence": confidence,
+        "package": pkg,
+        "entry_pks": [],
+        "seed_nodes": [],
+        "entry_points": [],
+        "routes": [],
+        "screens": [],
+        "seen_ep_ids": set(),
+    }
+
+
+def _populate_route_buckets(
+    buckets: dict[str, dict[str, Any]],
+    route_rows: list[Any],
+    *,
+    is_monorepo: bool,
+    locale: str,
+) -> set[int]:
+    covered: set[int] = set()
+    for r in route_rows:
+        meth, rpath = _route_identity(str(r["route_label"]), str(r["route_qname"]))
+        hfile = r["handler_file"]
+        gid, gname, rationale = _route_feature_key(
+            rpath, hfile, str(r["handler_label"]), is_monorepo=is_monorepo, locale=locale
+        )
+        if gid not in buckets:
+            buckets[gid] = _empty_feature_bucket(
+                gid, gname, "api_feature", rationale, "EXTRACTED", _monorepo_package_of(hfile)
+            )
+        b = buckets[gid]
+        hpk = int(r["handler_pk"])
+        covered.add(hpk)
+        if hpk not in b["entry_pks"]:
+            b["entry_pks"].append(hpk)
+        hid = str(r["handler_id"])
+        if hid not in b["seen_ep_ids"]:
+            b["seen_ep_ids"].add(hid)
+            b["entry_points"].append({
+                "node_id": hid, "label": str(r["handler_label"]), "kind": "route",
+                "file": hfile, "line": int(r["handler_line"] or 1),
+            })
+        b["routes"].append({
+            "id": str(r["route_id"]), "method": meth, "path": rpath,
+            "file": r["route_file"], "line": int(r["route_line"] or 1),
+        })
+        b["seed_nodes"].append({
+            "node_id": str(r["route_id"]), "label": f"{meth} {rpath}", "kind": NodeKind.ROUTE.value,
+            "file": r["route_file"], "line": int(r["route_line"] or 1), "role": "entry",
+        })
+    return covered
+
+
+def _populate_screen_and_flow_buckets(
+    buckets: dict[str, dict[str, Any]],
+    screen_rows: list[Any],
+    extra_entries: list[tuple[int, str, str, str | None, int, str]],
+    covered: set[int],
+    *,
+    is_monorepo: bool,
+    locale: str,
+) -> None:
+    for sr in screen_rows:
+        sfile = sr["file"]
+        stem = _slug_feature(_module_stem(sfile, str(sr["nhan"])))
+        pkg = _monorepo_package_of(sfile) if is_monorepo else None
+        gid = f"{pkg}:{stem}" if pkg else stem
+        gname = f"{pkg.split('/')[-1]} / {_humanize_feature(stem)}" if pkg else _humanize_feature(stem)
+        rationale = (
+            f"Grouped by UI screen '{sr['nhan']}'"
+            if locale == "en"
+            else f"Gom từ màn hình giao diện '{sr['nhan']}'"
+        )
+        if gid not in buckets:
+            buckets[gid] = _empty_feature_bucket(
+                gid, gname, "screen_feature", rationale, "EXTRACTED", _monorepo_package_of(sfile)
+            )
+        b = buckets[gid]
+        spk = int(sr["ma_nut"])
+        covered.add(spk)
+        if spk not in b["entry_pks"]:
+            b["entry_pks"].append(spk)
+        sid = str(sr["id_nut"])
+        if sid not in b["seen_ep_ids"]:
+            b["seen_ep_ids"].add(sid)
+            b["entry_points"].append({
+                "node_id": sid, "label": str(sr["nhan"]), "kind": "screen",
+                "file": sfile, "line": int(sr["dong_bat_dau"] or 1),
+            })
+        b["screens"].append({
+            "id": sid, "label": str(sr["nhan"]), "file": sfile, "line": int(sr["dong_bat_dau"] or 1),
+        })
+
+    for epk, enid, elabel, efile, eline, ekind in extra_entries:
+        if epk in covered:
+            continue
+        covered.add(epk)
+        stem = _slug_feature(_module_stem(efile, elabel))
+        pkg = _monorepo_package_of(efile) if is_monorepo else None
+        gid = f"{pkg}:{stem}" if pkg else stem
+        gname = f"{pkg.split('/')[-1]} / {_humanize_feature(stem)}" if pkg else _humanize_feature(stem)
+        rationale = (
+            f"Inferred from {ekind} entry '{elabel}' in '{stem}'"
+            if locale == "en"
+            else f"Suy luận từ điểm vào {ekind} '{elabel}' tại mô-đun '{stem}'"
+        )
+        if gid not in buckets:
+            buckets[gid] = _empty_feature_bucket(
+                gid, gname, "flow_feature", rationale, "INFERRED", _monorepo_package_of(efile)
+            )
+        b = buckets[gid]
+        if epk not in b["entry_pks"]:
+            b["entry_pks"].append(epk)
+        if enid not in b["seen_ep_ids"]:
+            b["seen_ep_ids"].add(enid)
+            b["entry_points"].append({
+                "node_id": enid, "label": elabel, "kind": ekind, "file": efile, "line": eline,
+            })
+
+
+def _finalize_feature_groups(
+    built: list[dict[str, Any]],
+    node_sets: dict[str, set[str]],
+    node_group_freq: Counter[str],
+    *,
+    is_monorepo: bool,
+) -> list[dict[str, Any]]:
+    if is_monorepo and len(built) > _MAX_FEATURE_GROUPS:
+        pkg_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for g in built:
+            pkg_buckets[str(g.get("package") or "_root")].append(g)
+        alloc = _allocate_proportional_budget({k: len(v) for k, v in pkg_buckets.items()}, _MAX_FEATURE_GROUPS)
+        built = [g for pkg in sorted(pkg_buckets) for g in pkg_buckets[pkg][: alloc.get(pkg, 0)]]
+        node_group_freq = Counter()
+        for g in built:
+            for nid in node_sets[g["id"]]:
+                node_group_freq[nid] += 1
+    else:
+        built = built[:_MAX_FEATURE_GROUPS]
+
+    shared_all = {nid for nid, cnt in node_group_freq.items() if cnt >= 2}
+    for g in built:
+        g_ids = node_sets[g["id"]]
+        g["shared_node_ids"] = sorted(nid for nid in g_ids if nid in shared_all)
+        g["cross_references"] = [
+            {
+                "group_id": other["id"],
+                "group_name": other["name"],
+                "shared_node_ids": sorted(g_ids & node_sets[other["id"]]),
+            }
+            for other in built
+            if other is not g and (g_ids & node_sets[other["id"]])
+        ]
+    return built
+
+
+def _build_feature_groups(
+    store: GraphStore,
+    root_path: Path,
+    *,
+    pattern_info: dict[str, Any],
+    keep_file: Callable[[str], bool] | None,
+    locale: str,
+    is_monorepo: bool,
+) -> list[dict[str, Any]]:
+    conn = store.conn
+    nodes_by_pk, adj, tables_by_src, tests_by_src = _load_group_graph_tables(conn, keep_file)
+    if not nodes_by_pk:
+        return []
+
+    route_rows = [
+        r for r in conn.execute(
+            "SELECT nr.ma_nut AS route_pk, nr.id_nut AS route_id, nr.nhan AS route_label,"
+            " nr.ten_day_du AS route_qname, nr.dong_bat_dau AS route_line,"
+            " tr.duong_dan_tuong_doi AS route_file,"
+            " nh.ma_nut AS handler_pk, nh.id_nut AS handler_id, nh.nhan AS handler_label,"
+            " nh.dong_bat_dau AS handler_line, th.duong_dan_tuong_doi AS handler_file"
+            " FROM canh c"
+            " JOIN nut nh ON nh.ma_nut = c.ma_nut_nguon"
+            " JOIN nut nr ON nr.ma_nut = c.ma_nut_dich"
+            " LEFT JOIN tep th ON th.ma_tep = nh.ma_tep"
+            " LEFT JOIN tep tr ON tr.ma_tep = nr.ma_tep"
+            " WHERE c.loai_canh = 'HANDLES' AND nr.loai_nut = 'route' AND nh.la_kiem_thu = 0"
+            " ORDER BY th.duong_dan_tuong_doi, nh.dong_bat_dau, nr.id_nut"
+        ).fetchall()
+        if int(r["route_pk"]) in nodes_by_pk and int(r["handler_pk"]) in nodes_by_pk
+    ]
+    screen_rows = [
+        r for r in conn.execute(
+            "SELECT n.ma_nut, n.id_nut, n.nhan, n.dong_bat_dau, t.duong_dan_tuong_doi AS file"
+            " FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.loai_nut = ? ORDER BY t.duong_dan_tuong_doi, n.dong_bat_dau, n.id_nut",
+            (NodeKind.SCREEN.value,),
+        ).fetchall()
+        if int(r["ma_nut"]) in nodes_by_pk
+    ]
+
+    allowed_flows = _load_allowed_flows_for_groups(conn, keep_file)
+    non_root_flows = [f for f in allowed_flows if f["kind"] in ("main", "route", "cli", "event")]
+    flows_by_entry: dict[int, list[int]] = defaultdict(list)
+    for f in allowed_flows:
+        flows_by_entry[int(f["entry_pk"])].append(int(f["id"]))
+
+    raw_eps = [ep for ep in detect_entry_points(conn, root_path) if ep.pk in nodes_by_pk]
+    slice_entries = [
+        ep for ep in raw_eps
+        if nodes_by_pk[ep.pk]["file"] and _FEATURE_SLICE_RE.search(str(nodes_by_pk[ep.pk]["file"]))
+    ]
+    layering_failed = pattern_info["primary_id"] in ("script_or_library", "modular_flat")
+    if not route_rows and not screen_rows and not slice_entries and (layering_failed or not non_root_flows):
+        return []
+
+    buckets: dict[str, dict[str, Any]] = {}
+    covered = _populate_route_buckets(buckets, route_rows, is_monorepo=is_monorepo, locale=locale)
+    extra_entries = [
+        (f["entry_pk"], f["node_id"], f["name"], f["file"], f["line"], f["kind"])
+        for f in non_root_flows
+    ] + [
+        (ep.pk, ep.node_id, ep.label, nodes_by_pk[ep.pk]["file"], nodes_by_pk[ep.pk]["line"], ep.kind)
+        for ep in slice_entries
+    ]
+    _populate_screen_and_flow_buckets(
+        buckets, screen_rows, extra_entries, covered, is_monorepo=is_monorepo, locale=locale
+    )
+    if not buckets:
+        return []
+
+    built: list[dict[str, Any]] = []
+    node_sets: dict[str, set[str]] = {}
+    node_group_freq: Counter[str] = Counter()
+    for gid in sorted(buckets):
+        b = buckets[gid]
+        group_nodes, tables_out, tests_out, seen_ids = _trace_group_members(
+            b["entry_pks"], b["seed_nodes"], nodes_by_pk, adj, tables_by_src, tests_by_src
+        )
+        flow_ids = sorted({fid for pk in b["entry_pks"] for fid in flows_by_entry.get(pk, ())})
+        files_in_group = {str(n["file"]) for n in group_nodes if n.get("file")}
+        built.append({
+            "id": b["id"], "name": b["name"], "kind": b["kind"],
+            "rationale": b["rationale"], "confidence": b["confidence"], "package": b["package"],
+            "file_count": len(files_in_group), "entry_points": b["entry_points"],
+            "routes": b["routes"], "screens": b["screens"], "tables": tables_out, "tests": tests_out,
+            "nodes": group_nodes, "flow_ids": flow_ids, "shared_node_ids": [], "cross_references": [],
+        })
+        node_sets[b["id"]] = seen_ids
+        for nid in seen_ids:
+            node_group_freq[nid] += 1
+
+    return _finalize_feature_groups(built, node_sets, node_group_freq, is_monorepo=is_monorepo)
+
+
+def _build_ungrouped_overview(
+    store: GraphStore,
+    *,
+    code_files: list[tuple[str, str]],
+    allowed_set: set[str],
+    loc_by_file: dict[str, int],
+    symbols_per_file: Counter[str],
+    degrees: Counter[str],
+    locale: str,
+) -> dict[str, Any]:
+    edge_agg: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+    for src_f, dst_f, etype, cnt in store.conn.execute(
+        "SELECT ts.duong_dan_tuong_doi AS src_file, td.duong_dan_tuong_doi AS dst_file,"
+        " c.loai_canh AS etype, count(*) AS cnt"
+        " FROM canh c"
+        " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+        " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+        " JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE ns.ma_tep <> nd.ma_tep"
+        "   AND c.loai_canh IN ('IMPORTS', 'CALLS', 'REFERENCES', 'INHERITS', 'IMPLEMENTS', 'USES_TYPE')"
+        " GROUP BY ts.duong_dan_tuong_doi, td.duong_dan_tuong_doi, c.loai_canh"
+    ):
+        sf, df = str(src_f), str(dst_f)
+        if sf in allowed_set and df in allowed_set and sf != EXTERNAL_FILE and df != EXTERNAL_FILE:
+            edge_agg[(sf, df)][str(etype)] += int(cnt)
+
+    files_out = [
+        {
+            "file": rel,
+            "language": f_lang,
+            "loc": loc_by_file.get(rel, 0),
+            "symbols": symbols_per_file.get(rel, 0),
+            "degree": degrees.get(rel, 0),
+        }
+        for rel, f_lang in sorted(
+            code_files,
+            key=lambda pair: (-degrees.get(pair[0], 0), -loc_by_file.get(pair[0], 0), pair[0]),
+        )
+    ]
+    edges_out = [
+        {
+            "source": file_node_id(sf),
+            "target": file_node_id(df),
+            "source_file": sf,
+            "target_file": df,
+            "types": sorted(types_c),
+            "count": sum(types_c.values()),
+        }
+        for (sf, df), types_c in sorted(
+            edge_agg.items(),
+            key=lambda item: (-sum(item[1].values()), item[0][0], item[0][1]),
+        )
+    ]
+    reason = (
+        "No recognized feature routes, screens, or architectural layers; showing scanned files and real inter-file edges."
+        if locale == "en"
+        else "Chưa nhận diện được nhóm chức năng, route hoặc phân tầng kiến trúc; hiển thị tệp đã quét và cạnh phụ thuộc thật giữa các tệp."
+    )
+    return {
+        "reason": reason,
+        "files": files_out,
+        "edges": edges_out,
+        "total_files": len(files_out),
+        "total_edges": len(edges_out),
+    }
+
+
+def _build_reading_orders(
+    store: GraphStore,
+    keep_file: Callable[[str], bool] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    goals: tuple[TopoGoal, ...] = ("learn", "debug", "modify")
+    for g in goals:
+        res = topo_json(store, limit=12, scope="symbol", goal=g, keep_file=keep_file)
+        if not res["items"]:
+            res = topo_json(store, limit=12, scope="file", goal=g, keep_file=keep_file)
+        out[g] = res["items"]
+    return out
+
+
 def build_overview(
     store: GraphStore,
     root: Path,
@@ -524,7 +1370,7 @@ def build_overview(
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
 ) -> dict[str, Any]:
-    """Dựng hồ sơ tổng quan dự án: danh tính, ngôn ngữ/LOC, số liệu, điểm bắt đầu, thẻ xem trước và bằng chứng."""
+    """Dựng hồ sơ tổng quan dự án: danh tính, ngôn ngữ/LOC, số liệu, nhóm chức năng, điểm bắt đầu, thẻ xem trước và bằng chứng."""
     locale = "en" if lang == "en" else "vi"
     root_path = Path(root)
     conn = store.conn
@@ -547,7 +1393,19 @@ def build_overview(
 
     pattern_info = detect_arch_pattern(store, root_path, lang=locale, keep_file=keep_file)
     health = compute_health(conn)
-    entry_points = _collect_entry_points(store, root_path, keep_file)
+
+    monorepo_pkgs = {p for rel, _ in code_files if (p := _monorepo_package_of(rel)) is not None}
+    is_monorepo_layout = "Monorepo" in pattern_info["secondary_tags"] or len(monorepo_pkgs) >= 2
+    prioritize_public = counts["routes"] == 0 and counts["screens"] == 0
+
+    entry_points, package_budgets = _collect_entry_points(
+        store,
+        root_path,
+        keep_file,
+        code_files=code_files,
+        prioritize_public_api=prioritize_public,
+        is_monorepo=is_monorepo_layout,
+    )
 
     degrees = _file_edge_degrees(store, set(allowed_files))
     central_files = [
@@ -580,6 +1438,29 @@ def build_overview(
         langs=lang_files,
     )
 
+    feature_groups = _build_feature_groups(
+        store,
+        root_path,
+        pattern_info=pattern_info,
+        keep_file=keep_file,
+        locale=locale,
+        is_monorepo=project_type == "monorepo" or is_monorepo_layout,
+    )
+    ungrouped_overview = (
+        _build_ungrouped_overview(
+            store,
+            code_files=code_files,
+            allowed_set=set(allowed_files),
+            loc_by_file=loc_by_file,
+            symbols_per_file=symbols_per_file,
+            degrees=degrees,
+            locale=locale,
+        )
+        if not feature_groups
+        else None
+    )
+    reading_orders = _build_reading_orders(store, keep_file)
+
     anti_patterns_count = sum(
         1
         for item in health["anti_patterns"]
@@ -609,6 +1490,14 @@ def build_overview(
     resolved_pid = project_id or store.project_id() or ""
     confidence = "EXTRACTED" if (code_files and counts["allowed_nodes"] > 0) else "INFERRED"
 
+    start_here: dict[str, Any] = {
+        "entry_points": entry_points,
+        "central_files": central_files,
+        "recommended_tour_available": recommended_tour_available,
+    }
+    if package_budgets is not None:
+        start_here["package_budgets"] = package_budgets
+
     return {
         "project_id": resolved_pid,
         "project_name": root_path.name,
@@ -637,11 +1526,10 @@ def build_overview(
             "health_grade": str(health["grade"]),
             "health_scope_note": _HEALTH_SCOPE_NOTE[locale],
         },
-        "start_here": {
-            "entry_points": entry_points,
-            "central_files": central_files,
-            "recommended_tour_available": recommended_tour_available,
-        },
+        "start_here": start_here,
+        "feature_groups": feature_groups,
+        "ungrouped_overview": ungrouped_overview,
+        "reading_orders": reading_orders,
         "preview_cards": preview_cards,
         "confidence": confidence,
         "evidence": evidence,

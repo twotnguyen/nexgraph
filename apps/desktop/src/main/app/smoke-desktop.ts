@@ -226,7 +226,7 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
       throw new Error('no-Git Changes did not report the edited file and its cross-file caller')
     }
     const impact = await api.graph.impactOf(pid, helper.id)
-    if (impact.node.id !== helper.id || !impact.impacted.some((item) => item.node.id === external.id && item.hops === 1)) {
+    if (impact.node?.id !== helper.id || !impact.impacted.some((item) => item.node.id === external.id && item.hops === 1)) {
       throw new Error('graph IPC did not propagate impact to the caller in the other file')
     }
 

@@ -89,6 +89,13 @@ def test_mcp_git_hotspots_read_only_and_source_policy(api, tmp_path: Path):
     read_res = payload(call(server, "read_file", {"path": "src/core.py"}))
     assert "def compute" in read_res["text"]
 
+    # Gọi với scope và window
+    scoped = payload(call(server, "git_hotspots", {"scope": "src", "window": "all", "lang": "en"}))
+    assert scoped["has_git"] is True
+    assert scoped["scope"] == "src"
+    assert scoped["window"] == "all"
+    assert all(h["file"].startswith("src/") for h in scoped["hotspots"])
+
 
 def test_create_app_mounts_m4_routes(tmp_path: Path):
     from fastapi.testclient import TestClient

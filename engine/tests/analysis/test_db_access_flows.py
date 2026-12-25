@@ -672,3 +672,43 @@ def test_f4_sequence_and_dfd_keep_each_table_operation_on_a_shared_line(tmp_path
     assert "D" in sequence and "C" in sequence
     mermaid_dfd = render_dfd_mermaid(dfd, lang="vi")
     assert "cart" in mermaid_dfd and "vendor" in mermaid_dfd
+
+
+def test_g026_e04_access_flow_tracks_operation_source_transactions_and_schema(tmp_path: Path, index_project):
+    """E04: thông điệp luồng mang `source`, `dynamic_sql`, tóm tắt mang `transactions`, và giữ ranh giới schema."""
+    root = tmp_path / "e04_flow"
+    for sub in ("db", "src"):
+        (root / sub).mkdir(parents=True)
+    (root / "db" / "schema.sql").write_text(
+        "CREATE TABLE public.orders (id uuid PRIMARY KEY, status text);\n"
+        "CREATE TABLE billing.orders (id uuid PRIMARY KEY, total int);\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "app.py").write_text(
+        "from fastapi import FastAPI\nfrom repo import pay_order\n\napp = FastAPI()\n\n\n"
+        "@app.post('/pay')\ndef pay(session, oid):\n    return pay_order(session, oid)\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "repo.py").write_text(
+        "def pay_order(session, oid):\n"
+        "    with session.begin():\n"
+        "        session.execute(\"UPDATE public.orders SET status = 'paid' WHERE id = ?\", (oid,))\n"
+        "        return session.execute(f\"SELECT id FROM billing.orders WHERE id = '{oid}'\").fetchall()\n",
+        encoding="utf-8",
+    )
+    store, res, _ = index_project(root)
+    assert res.state == "hoan_tat"
+
+    listing = list_access_flows(store, root)
+    flow = by_name(listing)["pay"]
+    assert len(flow["transactions"]) == 1
+    assert flow["transactions"][0]["kind"] == "session"
+    assert (flow["transactions"][0]["line_start"], flow["transactions"][0]["line_end"]) == (2, 4)
+
+    detail = get_access_flow(store, root, flow["id"])
+    assert detail is not None
+    db_msgs = [m for m in detail["messages"] if m["kind"] in ("read", "write")]
+    assert {(m["table"], m["source"], m["dynamic_sql"]) for m in db_msgs} == {
+        ("db:public.orders", "sql", False),
+        ("db:billing.orders", "raw_dynamic", True),
+    }

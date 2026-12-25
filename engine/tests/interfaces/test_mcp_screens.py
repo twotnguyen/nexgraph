@@ -131,6 +131,23 @@ def test_mcp_list_screens_read_only_and_source_policy(api, tmp_path: Path):
     read_res = payload(call(server, "read_file", {"path": "src/screens/LoginScreen.tsx"}))
     assert "LoginScreen" in read_res["text"]
 
+    # Kiểm parity Wave 1 (sections="props", include_events=True) giữa MCP & HTTP /screens
+    mcp_ext = payload(call(server, "list_screens", {"lang": "en", "sections": "props", "include_events": True}))
+    http_ext = api.get(
+        f"/v1/projects/{pid}/screens",
+        params={"lang": "en", "sections": "props", "include_events": True},
+        headers={"X-NexGraph-Audience": "model"},
+    )
+    assert http_ext.status_code == 200
+    mcp_login = next(s for s in mcp_ext["screens"] if s["name"] == "LoginScreen")
+    http_login = next(s for s in http_ext.json()["screens"] if s["name"] == "LoginScreen")
+    assert "props" in mcp_login and "props" in http_login
+    assert "events" in mcp_login and "events" in http_login
+    assert mcp_login["props"] == http_login["props"]
+    assert mcp_login["events"] == http_login["events"]
+    assert "SecretAdminScreen" not in json.dumps(mcp_ext)
+    assert "SecretAdminScreen" not in json.dumps(http_ext.json())
+
 
 def test_create_app_mounts_m3_routes(tmp_path: Path):
     from fastapi.testclient import TestClient
@@ -143,6 +160,7 @@ def test_create_app_mounts_m3_routes(tmp_path: Path):
         "/v1/projects/missing-pid/screens/components",
         "/v1/projects/missing-pid/screens/state",
         "/v1/projects/missing-pid/screens/journeys",
+        "/v1/projects/missing-pid/diagnostics",
     ):
         resp = client.get(url, headers=headers)
         assert resp.status_code == 404

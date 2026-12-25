@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 
 [[package]]
@@ -53,16 +53,16 @@ wheels = [
 
 [[package]]
 name = "ast-grep-py"
-version = "0.51.3"
+version = "0.51.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d1/9c/4f488e38f990efc777371914c8a723dd43f6caa3c696e7ec0cdce55d885e/ast_grep_py-0.51.3.tar.gz", hash = "sha256:3cb69eaef05739cff7e220a4c630cb2872ef201fc8413bce702f3be670e827e9", size = 171401, upload-time = "2026-11-16T04:15:00.324Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fb/e3/c8a8b1a05292afabdb464af657a0210302e78b4b294e0df96e9e317dcbb1/ast_grep_py-0.51.4.tar.gz", hash = "sha256:c44623e9f389cd761fa31756e08db393cefac44c90d0e5e449244bee570451cb", size = 173378, upload-time = "2026-12-12T20:49:17.011Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0e/b0/591987660905e450f8d7d3f9c10d355878d7ac6b8d16d5b9cd9149cb3f11/ast_grep_py-0.51.3-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:901de3a6214d745770dbb3c727be009b8cafcedf4e56a8d184e4940c56127da2", size = 5666384, upload-time = "2026-11-16T04:14:19.344Z" },
-    { url = "https://files.pythonhosted.org/packages/08/8b/0e83ea51e320caeb47fdca8a31d0973e7e2c8e9b9ea5e45b05cb2bd4c17e/ast_grep_py-0.51.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:409f1cdb5015a19cfefba52bde41646fb27c690ac4bdfe2fc8ce3ff685f3a264", size = 5833937, upload-time = "2026-11-16T04:14:20.873Z" },
-    { url = "https://files.pythonhosted.org/packages/77/98/b8c60478a730f08e47c61dd65d5944455b31c70dc1a9b701ee0f17e64a41/ast_grep_py-0.51.3-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:dc416c1f7e97f0dac114f379d2f12e5a3d85da3e1e6801f3da858cd0739dee19", size = 5655958, upload-time = "2026-11-16T04:14:22.415Z" },
-    { url = "https://files.pythonhosted.org/packages/93/e5/5dc0f3d730dc3a2a81a38b4900d96e57408c9868deff3db0f6c5462c96f9/ast_grep_py-0.51.3-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:5074a995399ad6617b2ecae108d7a7ada26b349745c1b6fea8cb554bad97b598", size = 5775967, upload-time = "2026-11-16T04:14:23.931Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/a0/8a3e193a781847a36bea5f554f29eae2ea0d08e7d451b557e10c4273d6bf/ast_grep_py-0.51.3-cp312-cp312-win32.whl", hash = "sha256:b13032c4fd8508d18557a9e05ccbbf25767bd4083f5118585ee4d79e64cd07b0", size = 5387305, upload-time = "2026-11-16T04:14:25.564Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/90/ad1302ac8724496e3536918cddd1dd15a11bc9b5a774ddf7929892bfcd76/ast_grep_py-0.51.3-cp312-cp312-win_amd64.whl", hash = "sha256:dfd9456ae7d875f76c1683ecc94a4e7a7b1c6e329aaa448291788aef683d3dbe", size = 5542548, upload-time = "2026-11-16T04:14:27.186Z" },
+    { url = "https://files.pythonhosted.org/packages/73/30/bcc5223cb2fe866f8610cfa4f97526543c79ec1e80cf973b1e20a45a2a0f/ast_grep_py-0.51.4-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:d806e9561d0e0221bfabddd89f79e0b63033a3d420fd4edc3ccfbde89b770f44", size = 5767298, upload-time = "2026-12-12T20:48:39.713Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/49/90e41fa2cda8ce8dc940073e62fd1280d437733a46574cb6226bdc569f74/ast_grep_py-0.51.4-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:2e48991b27a8c019fb31a9b86f30bb3b1082abb17cf610b6c368b8ee5caaea4b", size = 5953900, upload-time = "2026-12-12T20:48:41.207Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/a1/53d4d5ea3950c2312e8190e16183d2d2d3fcb4ee000cf10394f20b15e958/ast_grep_py-0.51.4-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:6e295faa57d8a2bad5fda1d3a3add95c8a06593f7a76e17c97306b56813d925e", size = 5747305, upload-time = "2026-12-12T20:48:42.767Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/27/2615836b7374780c4a8ac9cd6003e900ac3beb144c99f6252957a8475ea6/ast_grep_py-0.51.4-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:17f4ec177e91ced4308551b4b81b1ff4c3a3ba9beab96e6f7b74116962f4700e", size = 5870955, upload-time = "2026-12-12T20:48:44.163Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/40/10e3049c6b23972df28f8328b37b13477e119e06f5067fb1ceab27d0b346/ast_grep_py-0.51.4-cp312-cp312-win32.whl", hash = "sha256:2051d025c1058d2e2b2b31b658ffe6737639ec77f18ec39c9742921fc01f47ec", size = 5496362, upload-time = "2026-12-12T20:48:45.616Z" },
+    { url = "https://files.pythonhosted.org/packages/77/07/1589be6c5d927a8f85bea1f134906cbe44cb254fbce19d27818338e75051/ast_grep_py-0.51.4-cp312-cp312-win_amd64.whl", hash = "sha256:521db4ed1b81d794a982a242df3b7ddaa5a4b27d5859414dbb54996bdeda4351", size = 5645339, upload-time = "2026-12-12T20:48:46.971Z" },
 ]
 
 [[package]]
@@ -341,11 +341,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.10"
+version = "4.7.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a1/cf/05bcdacabdc0aec7dc8e19d76281bd82325df62dae3b6430e9ba57397689/filelock-4.2.10.tar.gz", hash = "sha256:fcc3c0cb8bfe7f4b3bb0e231c04b15dbad068cb3c2515f343d8fde4dce93bd5d", size = 670595, upload-time = "2026-11-09T18:58:00.54Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fd/31/6a97257d2f6c287adae314ac5cdaf20fd89d700497daacbb16b9fa415b73/filelock-4.7.0.tar.gz", hash = "sha256:e8bd243a446fc6d5b72beaf66ea9c8fe861b9c9282cd22866c41e9899182c076", size = 776112, upload-time = "2026-12-18T23:46:05.467Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl", hash = "sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857", size = 218040, upload-time = "2026-11-09T18:57:59.088Z" },
+    { url = "https://files.pythonhosted.org/packages/98/67/9a25620cfe8714d1cbc824dfa137726f51c3f96907d03481d59dc4b9a826/filelock-4.7.0-py3-none-any.whl", hash = "sha256:4683ff145006a0a568ae9ebcacedab5b7c36974ff1852beb8d24eb543b68769b", size = 250968, upload-time = "2026-12-18T23:46:03.958Z" },
 ]
 
 [[package]]
@@ -752,6 +752,7 @@ dependencies = [
     { name = "ast-grep-py" },
     { name = "falkordb" },
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "graspologic-native" },
     { name = "jieba" },
     { name = "markdown-it-py" },
@@ -830,11 +831,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.14.2" },
-    { name = "ast-grep-py", specifier = ">=0.51.3" },
+    { name = "ast-grep-py", specifier = ">=0.51.4" },
     { name = "av", marker = "extra == 'media'", specifier = "==18.1.1" },
     { name = "falkordb", specifier = ">=1.8.2" },
     { name = "fastapi" },
     { name = "faster-whisper", marker = "extra == 'media'", specifier = ">=1.0" },
+    { name = "filelock", specifier = ">=4.3.0" },
     { name = "graspologic-native", specifier = ">=1.2.1,<2.0.0" },
     { name = "jieba", specifier = ">=0.42.1" },
     { name = "markdown-it-py", specifier = ">=4.3.0" },

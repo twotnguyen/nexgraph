@@ -4,18 +4,18 @@ import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { FileContent } from '@nexgraph/contracts/api'
 import type {
-  AgentExecutionPolicy, ApprovalDecision, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest
+  AgentExecutionPolicy, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest
 } from '@nexgraph/contracts/agent-types'
 import {
   FsError, readProjectFile as readProjectContent, readProjectFileBytes, resolveInside, writeProjectFile
 } from '../../../platform/project-fs'
-import { needsExplicitApproval, toProjectRelative, type ApprovalGate } from '../approval'
+import { needsExplicitApproval, sanitizeApprovalFeedback, toProjectRelative, type ApprovalDecisionResult, type ApprovalGate } from '../approval'
 import type { CheckpointStore } from '../checkpoints'
 import { captureWorkspaceSnapshot } from '../process-tools'
 import type { ProviderFailure } from '../session'
 import { TOOL_DEFS } from '../tools'
 import type { AgentMessage, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from '../types'
-import { NexHttpError, type NexMcpServer, type NexPermissionRule, type NexPromptFile, type NexSessionInfo } from './client'
+import { NexHttpError, type NexFormRequest, type NexMcpServer, type NexPermissionRule, type NexPromptFile, type NexSessionInfo } from './client'
 import { NEX_PROVIDER_ID, nexBasePermissionRules } from './config'
 
 /** Tối thiểu của client HTTP mà adapter cần; test truyền bản giả. */
@@ -31,7 +31,32 @@ export type NexSessionClient = {
   setModel(sessionId: string, model: { providerID: string; id: string }): Promise<void>
   /** `message` kèm `reject` được OpenCode chuyển cho model thành phản hồi (Permission.CorrectedError). */
   replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject', message?: string): Promise<void>
+  /** G049: Kênh phiếu hỏi cấu trúc (`Form.Service`) tách biệt hoàn toàn cổng duyệt ghi. */
+  listForms?(sessionId: string): Promise<NexFormRequest[]>
+  replyForm?(sessionId: string, formId: string, answer: Record<string, string | string[]>): Promise<void>
+  cancelForm?(sessionId: string, formId: string, message?: string): Promise<void>
   subscribe(listener: (event: { type: string; data?: Record<string, unknown> }) => void): () => void
+}
+
+/** Callback điều phối phiếu hỏi cấu trúc `question` từ runtime OpenCode 2.6.7 (`G049`). */
+export type NexFormRuntimeHandler = (
+  form: NexFormRequest,
+  actions: {
+    reply: (answer: Record<string, string | string[]>) => Promise<void>
+    cancel: (message?: string) => Promise<void>
+  }
+) => void
+
+/** Sự kiện vòng đời từ phiên con subagent chỉ đọc `nexgraph_reader` (`G050` — Tầng 3 ở Main). */
+export type NexChildSessionEvent = {
+  childSessionId: string
+  parentSessionId: string
+  kind: 'created' | 'tool_call' | 'source_read' | 'permission_blocked' | 'completed' | 'failed' | 'interrupted'
+  title?: string
+  toolName?: string
+  sourcePath?: string
+  error?: string
+  costUsd?: number | null
 }
 
 type Listener = (event: AgentSessionEvent) => void
@@ -51,6 +76,8 @@ export type NexSessionOptions = {
   gate?: Pick<ApprovalGate, 'request' | 'checkCommand'>
   /** Chế độ Hỏi/Lập kế hoạch: chỉ đọc, không hỏi duyệt ghi/lệnh. */
   isEdit?: () => boolean
+  /** Trạng thái Workspace Trust (`K07`): chỉ để giải thích/đối chiếu; tăng tin cậy KHÔNG bao giờ bỏ qua cổng duyệt ở chế độ Sửa. */
+  isTrustedWorkspace?: () => boolean
   /** Chính sách duyệt sửa tệp (`review` hỏi từng tệp, `auto` tự duyệt tệp an toàn ngoài danh sách ALWAYS_ASK). */
   getPolicy?: () => AgentExecutionPolicy
   /** Dự phòng cho unit test truyền gate rút gọn không có `checkCommand`. */
@@ -89,6 +116,12 @@ export type NexSessionOptions = {
   expectMcp?: boolean
   /** Tuỳ chọn cho test: thay DNS lookup khi kiểm chống SSRF cho `webfetch`. */
   lookupHost?: (hostname: string) => Promise<{ address: string }[]>
+  /** G049: cầu nối phiếu hỏi cấu trúc (`Form.Service` ↔ `FormBridge`, tách biệt `ApprovalGate`). */
+  onFormRequested?: NexFormRuntimeHandler
+  /** G049: báo phiếu hỏi đã khép trên runtime (`form.replied` / `form.cancelled`). */
+  onFormSettled?: (formId: string, status: 'replied' | 'cancelled') => void
+  /** G050: theo dõi vòng đời phiên con subagent chỉ đọc `nexgraph_reader` tại Main (Tầng 3). */
+  onChildSessionEvent?: (event: NexChildSessionEvent) => void
 }
 
 /** Lý do ApprovalGate trả khi người dùng bấm Từ chối: giữ DeclinedError của OpenCode, không gửi phản hồi. */
@@ -368,6 +401,10 @@ export class NexSession implements AgentSession {
   private lastStepTokens: number | null = null
   private stepTurnCounted = false
   private waitingPermission = 0
+  private waitingForm = 0
+  private activeFormIds = new Set<string>()
+  private childSessionIds = new Set<string>()
+  private childToolNames = new Map<string, string>()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private consecutiveRetries = 0
   /** Server đã phát `session.execution.started` nhưng chưa phát sự kiện kết thúc (`succeeded`/`failed`/`interrupted`). */
@@ -388,6 +425,8 @@ export class NexSession implements AgentSession {
   private pendingCommandCheckpoint: { finishCommand: CheckpointStore['finishCommand'] } | null = null
   /** Các tác vụ ghi CRLF + checkpoint đang chạy bất đồng bộ: phải chờ xong trước khi `prompt()` hoàn tất. */
   private pendingCheckpoints = new Set<Promise<void>>()
+  /** K05: Chống tái sử dụng requestId đã được xử lý (duyệt, từ chối, huỷ) trong cùng phiên. */
+  private settledPermissionIds = new Set<string>()
 
   constructor(private readonly o: NexSessionOptions) {
     this.currentModel = { ...o.model }
@@ -404,7 +443,27 @@ export class NexSession implements AgentSession {
   get messages(): readonly AgentMessage[] { return this.synthetic }
   getActiveToolNames(): string[] { return [...this.activeToolNames] }
   getOcId(): string | null { return this.ocId }
+  getChildSessionIds(): string[] { return [...this.childSessionIds] }
   getMcpStatus(): NexMcpServer | null { return this.lastMcpServer }
+
+  /** G050: Huỷ một phiên con cụ thể (hoặc toàn bộ cây con trực thuộc) trên runtime OpenCode (`stopTree`). */
+  async interruptChildSessions(targetChildId?: string): Promise<void> {
+    const ids = targetChildId
+      ? (this.childSessionIds.has(targetChildId) ? [targetChildId] : [])
+      : [...this.childSessionIds]
+    const results = await Promise.allSettled(ids.map((cid) => this.o.client.interrupt(cid)))
+    const parentId = this.ocId ?? ''
+    for (let idx = 0; idx < ids.length; idx++) {
+      const cid = ids[idx]
+      const res = results[idx]
+      if (res.status === 'fulfilled' || isHttpStatus(res.reason, 404)) {
+        this.childSessionIds.delete(cid)
+        this.o.onChildSessionEvent?.({ childSessionId: cid, parentSessionId: parentId, kind: 'interrupted' })
+      } else {
+        console.warn(`[nex:subagent] interrupt(${cid}) thất bại:`, res.reason instanceof Error ? res.reason.message : String(res.reason))
+      }
+    }
+  }
 
   setActiveToolsByName(toolNames: string[]): void {
     this.activeToolNames = [...toolNames]
@@ -577,6 +636,8 @@ export class NexSession implements AgentSession {
     this.rejected = false
     this.stepTurnCounted = false
     this.waitingPermission = 0
+    this.waitingForm = 0
+    this.activeFormIds.clear()
     this.consecutiveRetries = 0
     this.promptHttpError = null
     this.crlfFixupsByCall.clear()
@@ -643,9 +704,25 @@ export class NexSession implements AgentSession {
   }
 
   async abort(): Promise<void> {
-    if (!this.busy || !this.ocId) return
+    if (!this.ocId) return
+    if (!this.busy) {
+      if (this.childSessionIds.size > 0) await this.interruptChildSessions()
+      return
+    }
     this.aborted = true
     const ocId = this.ocId
+    // G049: Huỷ im lặng mọi phiếu hỏi đang chờ khi người dùng dừng lượt.
+    const cancelForm = this.o.client.cancelForm
+    if (this.activeFormIds.size > 0 && cancelForm) {
+      const pendingForms = [...this.activeFormIds]
+      this.activeFormIds.clear()
+      this.waitingForm = 0
+      await Promise.allSettled(pendingForms.map((fid) => cancelForm.call(this.o.client, ocId, fid)))
+    }
+    // G050: Lan truyền hủy toàn bộ cây phiên con (`stopTree`).
+    if (this.childSessionIds.size > 0) {
+      await this.interruptChildSessions()
+    }
     if (this.orphanExecutions === 0) {
       const wasActiveOnServer = this.serverExecutionActive
       const terminalBefore = this.terminalSeq
@@ -685,6 +762,19 @@ export class NexSession implements AgentSession {
     if (this.disposed) return
     this.disposed = true
     this.clearIdleTimer()
+    const cancelForm = this.o.client.cancelForm
+    if (this.ocId && this.activeFormIds.size > 0 && cancelForm) {
+      const ocId = this.ocId
+      const pendingForms = [...this.activeFormIds]
+      this.activeFormIds.clear()
+      this.waitingForm = 0
+      await Promise.allSettled(pendingForms.map((fid) => cancelForm.call(this.o.client, ocId, fid)))
+    }
+    if (this.childSessionIds.size > 0) {
+      await this.interruptChildSessions()
+      this.childSessionIds.clear()
+      this.childToolNames.clear()
+    }
     this.resetExecutionTracking()
     this.unwatch?.()
     this.unwatch = null
@@ -771,12 +861,12 @@ export class NexSession implements AgentSession {
 
   private armIdleTimer(): void {
     this.clearIdleTimer()
-    if (this.disposed || !this.pending || this.pending.settled || this.waitingPermission > 0) return
+    if (this.disposed || !this.pending || this.pending.settled || this.waitingPermission > 0 || this.waitingForm > 0) return
     const ms = this.o.idleTimeoutMs ?? 90_000
     if (ms <= 0) return
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      if (this.disposed || !this.pending || this.pending.settled || this.waitingPermission > 0) return
+      if (this.disposed || !this.pending || this.pending.settled || this.waitingPermission > 0 || this.waitingForm > 0) return
       const message = 'Không nhận được phản hồi tiếp từ nhà cung cấp AI (luồng bị gián đoạn hoặc quá thời gian chờ). Hãy thử gửi lại.'
       this.interruptCurrentOnServer()
       this.o.onProviderFailure?.({ code: 'ai_connection_error', message })
@@ -802,8 +892,24 @@ export class NexSession implements AgentSession {
   private onEvent(event: { type: string; data?: Record<string, unknown> }): void {
     if (this.disposed) return
     const data = isObject(event.data) ? event.data : {}
-    const sessionId = asString(data.sessionID)
-    if (!this.ocId || sessionId !== this.ocId) return
+    // G050: ghi nhận phiên con mới được sinh từ phiên cha hiện tại qua SSE `session.created`.
+    if (event.type === 'session.created' && this.ocId) {
+      const rec = isObject(data.session) ? data.session : data
+      const childId = asString(rec.id) || asString(data.sessionID)
+      const parentId = asString(rec.parentID)
+      if (childId && parentId === this.ocId && childId !== this.ocId) {
+        this.trackChildSession(childId, asString(rec.title) || undefined)
+      }
+    }
+    const formObj = event.type === 'form.created' && isObject(data.form) ? data.form : null
+    const sessionId = asString(data.sessionID) || (formObj ? asString(formObj.sessionID) : '')
+    if (!this.ocId) return
+    // G050 (Tầng 3 ở Main): Xử lý riêng mọi sự kiện từ phiên con subagent chỉ đọc.
+    if (sessionId && sessionId !== this.ocId && this.childSessionIds.has(sessionId)) {
+      this.onChildEvent(sessionId, event.type, data, formObj)
+      return
+    }
+    if (sessionId !== this.ocId) return
     if (event.type === 'session.execution.started') {
       this.serverExecutionActive = true
       return
@@ -824,10 +930,23 @@ export class NexSession implements AgentSession {
       if (event.type === 'permission.asked') {
         const requestId = asString(data.id)
         if (requestId) void this.o.client.replyPermission(sessionId, requestId, 'reject').catch(() => {})
+      } else if (event.type === 'form.created' && formObj && this.o.client.cancelForm) {
+        const formId = asString(formObj.id)
+        if (formId) void this.o.client.cancelForm(sessionId, formId).catch(() => {})
       }
       return
     }
     if (event.type === 'permission.asked') { void this.onPermission(data); return }
+    if (event.type === 'form.created' && formObj) { this.onFormCreated(formObj); return }
+    if (event.type === 'form.replied' || event.type === 'form.cancelled') {
+      const formId = asString(data.id) || asString(data.formID)
+      if (formId && this.activeFormIds.delete(formId)) {
+        this.waitingForm = Math.max(0, this.waitingForm - 1)
+        this.armIdleTimer()
+      }
+      if (formId) this.o.onFormSettled?.(formId, event.type === 'form.replied' ? 'replied' : 'cancelled')
+      return
+    }
     const isRetryEvent = event.type === 'session.retry' || event.type === 'session.retrying' || event.type === 'session.retry.scheduled'
       || (event.type === 'session.status' && isObject(data.status) && data.status.type === 'retry')
     if (!isRetryEvent) this.armIdleTimer()
@@ -856,6 +975,11 @@ export class NexSession implements AgentSession {
       case 'session.tool.success': {
         const id = asString(data.id)
         const name = this.toolNames.get(id) ?? ''
+        if (name === 'subagent') {
+          const meta = isObject(data.metadata) ? data.metadata : (isObject(data.output) ? data.output : null)
+          const childId = meta ? asString(meta.sessionID) : ''
+          if (childId && childId !== this.ocId) this.trackChildSession(childId)
+        }
         if (!name || /edit|write|patch/i.test(name)) {
           this.finalizeApprovedEdits(id || undefined)
         }
@@ -1055,6 +1179,7 @@ export class NexSession implements AgentSession {
       for (const [relPath, approved] of fixups) {
         try {
           const hadBom = approved.startsWith('\uFEFF')
+          const expectedEol = approved.includes('\r\n') ? '\r\n' : '\n'
           const normalizedApproved = approved.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
           if (this.o.readFile || this.o.writeFile) {
             const abs = resolveInside(this.o.root, relPath)
@@ -1064,7 +1189,7 @@ export class NexSession implements AgentSession {
               else {
                 const snap = await readProjectContent(this.o.root, relPath)
                 await writeProjectFile(this.o.root, relPath, normalizedApproved, {
-                  eol: '\r\n', bom: hadBom || snap.bom, expectedVersion: snap.version
+                  eol: expectedEol, bom: hadBom || snap.bom, expectedVersion: snap.version
                 })
               }
             }
@@ -1073,7 +1198,7 @@ export class NexSession implements AgentSession {
             if (rawCurrent !== approved && rawCurrent.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n') === normalizedApproved) {
               const snap = await readProjectContent(this.o.root, relPath)
               await writeProjectFile(this.o.root, relPath, normalizedApproved, {
-                eol: '\r\n', bom: hadBom || snap.bom, expectedVersion: snap.version
+                eol: expectedEol, bom: hadBom || snap.bom, expectedVersion: snap.version
               })
             }
           }
@@ -1124,11 +1249,174 @@ export class NexSession implements AgentSession {
     else pending.resolve()
   }
 
+  /** G049: nhận `form.created` từ `Form.Service` của OpenCode 2.6.7 (tách biệt hoàn toàn `ApprovalGate`). */
+  private onFormCreated(rawForm: Record<string, unknown>): void {
+    const ocId = this.ocId
+    const formId = asString(rawForm.id)
+    if (!ocId || !formId) return
+    const form: NexFormRequest = {
+      id: formId,
+      sessionID: asString(rawForm.sessionID) || ocId,
+      ...(typeof rawForm.title === 'string' ? { title: rawForm.title } : {}),
+      ...(typeof rawForm.description === 'string' ? { description: rawForm.description } : {}),
+      ...(isObject(rawForm.metadata) ? { metadata: rawForm.metadata } : {}),
+      fields: Array.isArray(rawForm.fields) ? (rawForm.fields as NexFormRequest['fields']) : []
+    }
+    if (!this.o.onFormRequested) {
+      if (this.o.client.cancelForm) {
+        void this.o.client.cancelForm(ocId, formId, 'Phiếu hỏi chưa có giao diện xử lý trong phiên này.').catch(() => {})
+      }
+      return
+    }
+    if (!this.activeFormIds.has(formId)) {
+      this.activeFormIds.add(formId)
+      this.waitingForm++
+      this.clearIdleTimer()
+    }
+    const settleLocal = (): void => {
+      if (this.activeFormIds.delete(formId)) {
+        this.waitingForm = Math.max(0, this.waitingForm - 1)
+        this.armIdleTimer()
+      }
+    }
+    this.o.onFormRequested(form, {
+      reply: async (answer) => {
+        try {
+          if (this.o.client.replyForm) {
+            await this.o.client.replyForm(ocId, formId, answer)
+          }
+          settleLocal()
+        } catch (err) {
+          if (isHttpStatus(err, 404)) settleLocal()
+          throw err
+        }
+      },
+      cancel: async (message) => {
+        try {
+          if (this.o.client.cancelForm) {
+            await this.o.client.cancelForm(ocId, formId, message)
+          }
+          settleLocal()
+        } catch (err) {
+          if (isHttpStatus(err, 404)) settleLocal()
+          throw err
+        }
+      }
+    })
+  }
+
+  /** G050: Ghi nhận phiên con thuộc phiên cha hiện tại để áp Tầng 3 cô lập và lan truyền huỷ (`stopTree`). */
+  private trackChildSession(childId: string, title?: string): void {
+    if (!this.ocId || !childId || childId === this.ocId) return
+    const isNew = !this.childSessionIds.has(childId)
+    this.childSessionIds.add(childId)
+    if (isNew) {
+      this.o.onChildSessionEvent?.({
+        childSessionId: childId,
+        parentSessionId: this.ocId,
+        kind: 'created',
+        ...(title ? { title } : {})
+      })
+    }
+  }
+
+  /** G050 (Tầng 3 ở Main): Phiên con chỉ đọc tuyệt đối không được xin quyền ghi/lệnh/mạng hay mở phiếu hỏi. */
+  private onChildEvent(
+    childId: string,
+    eventType: string,
+    data: Record<string, unknown>,
+    formObj: Record<string, unknown> | null
+  ): void {
+    const parentId = this.ocId ?? ''
+    if (eventType === 'permission.asked') {
+      const requestId = asString(data.id)
+      const action = asString(data.action)
+      if (requestId) {
+        void this.o.client.replyPermission(
+          childId,
+          requestId,
+          'reject',
+          'Trợ lý phụ chỉ đọc không được phép yêu cầu quyền ghi, chạy lệnh hoặc truy cập mạng (P0-16).'
+        ).catch(() => {})
+      }
+      this.o.onChildSessionEvent?.({
+        childSessionId: childId,
+        parentSessionId: parentId,
+        kind: 'permission_blocked',
+        toolName: action || undefined
+      })
+      return
+    }
+    if (eventType === 'form.created' && formObj) {
+      const formId = asString(formObj.id)
+      if (formId && this.o.client.cancelForm) {
+        void this.o.client.cancelForm(childId, formId, 'Trợ lý phụ chỉ đọc không được mở phiếu hỏi tương tác.').catch(() => {})
+      }
+      return
+    }
+    if (eventType === 'session.tool.input.started') {
+      this.childToolNames.set(asString(data.id), asString(data.name))
+      return
+    }
+    if (eventType === 'session.tool.called') {
+      const callId = asString(data.id)
+      const toolName = this.childToolNames.get(callId) ?? asString(data.name)
+      const input = isObject(data.input) ? data.input : {}
+      const rawPath = asString(input.path) || asString(input.file)
+      this.o.onChildSessionEvent?.({
+        childSessionId: childId,
+        parentSessionId: parentId,
+        kind: rawPath ? 'source_read' : 'tool_call',
+        ...(toolName ? { toolName } : {}),
+        ...(rawPath ? { sourcePath: rawPath } : {})
+      })
+      return
+    }
+    if (eventType === 'session.tool.success' || eventType === 'session.tool.failed') {
+      this.childToolNames.delete(asString(data.id))
+      return
+    }
+    if (eventType === 'session.execution.succeeded') {
+      this.childSessionIds.delete(childId)
+      this.o.onChildSessionEvent?.({
+        childSessionId: childId,
+        parentSessionId: parentId,
+        kind: 'completed'
+      })
+      return
+    }
+    if (eventType === 'session.execution.failed') {
+      this.childSessionIds.delete(childId)
+      this.o.onChildSessionEvent?.({
+        childSessionId: childId,
+        parentSessionId: parentId,
+        kind: 'failed',
+        error: errorText(data.error) || 'Trợ lý phụ gặp lỗi'
+      })
+      return
+    }
+    if (eventType === 'session.execution.interrupted') {
+      this.childSessionIds.delete(childId)
+      this.o.onChildSessionEvent?.({
+        childSessionId: childId,
+        parentSessionId: parentId,
+        kind: 'interrupted'
+      })
+    }
+  }
+
   /** Yêu cầu duyệt của Nex đi qua đúng hộp duyệt (ApprovalCard) và chính sách `allowCommands` / H-02 của app. */
   private async onPermission(data: Record<string, unknown>): Promise<void> {
     const sessionId = asString(data.sessionID)
     if (!this.ocId || sessionId !== this.ocId) return
     const requestId = asString(data.id)
+    if (requestId && this.settledPermissionIds.has(requestId)) {
+      try {
+        await this.o.client.replyPermission(sessionId, requestId, 'reject', 'Yêu cầu duyệt này đã được xử lý và không thể dùng lại.')
+      } catch { /* phiên đã đóng */ }
+      return
+    }
+    if (requestId) this.settledPermissionIds.add(requestId)
     const action = asString(data.action)
     const resources = Array.isArray(data.resources) ? data.resources.map(asString) : []
     const metadata = isObject(data.metadata) ? data.metadata : {}
@@ -1167,7 +1455,19 @@ export class NexSession implements AgentSession {
       unshown = 'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không sửa tệp, không chạy lệnh. Hãy đề xuất thay đổi bằng lời.'
     }
 
-    let decision: ApprovalDecision = { allow: false, reason: unshown }
+    let decision: ApprovalDecisionResult = { allow: false, reason: unshown }
+    const handleRejection = (result: ApprovalDecisionResult): string | undefined => {
+      if (result.allow) return undefined
+      const feedback = typeof result.feedback === 'string' ? sanitizeApprovalFeedback(result.feedback) : ''
+      if (feedback) return feedback
+      if (result.reason === USER_DECLINED) {
+        this.rejected = true
+        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
+        return undefined
+      }
+      const abortedDecision = this.aborted || this.orphanExecutions > 0 || result.reason === 'Đã dừng'
+      return !abortedDecision && result.reason ? result.reason : undefined
+    }
 
     if (shellCommand !== null) {
       // H-01: Mọi lệnh shell PHẢI đi qua `gate.checkCommand(...)` để tôn trọng `allowCommands` (mặc định TẮT).
@@ -1198,6 +1498,9 @@ export class NexSession implements AgentSession {
       } else {
         decision = { allow: false, reason: COMMANDS_DISABLED_REASON }
       }
+      if (decision.allow && this.o.isEdit?.() === false) {
+        decision = { allow: false, reason: 'Chế độ hiện tại chỉ cho phép đọc.' }
+      }
       if (decision.allow) {
         const checkpoints = this.o.getCheckpoints?.()
         if (checkpoints?.beginCommand && checkpoints.finishCommand && !this.pendingCommandCheckpoint) {
@@ -1207,10 +1510,6 @@ export class NexSession implements AgentSession {
             this.pendingCommandCheckpoint = { finishCommand: checkpoints.finishCommand.bind(checkpoints) }
           } catch { /* bỏ qua checkpoint lệnh nếu vượt giới hạn hoặc có tệp chưa lưu */ }
         }
-      }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
       }
     } else if (rememberRequest) {
       if (this.o.gate) {
@@ -1227,11 +1526,11 @@ export class NexSession implements AgentSession {
       } else {
         decision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt ghi bộ nhớ dự án.' }
       }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
+      if (decision.allow && this.o.isEdit?.() === false) {
+        decision = { allow: false, reason: 'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không ghi vào bộ nhớ dự án (nexgraph_remember).' }
       }
     } else if (fileEntries.length > 0) {
+      // K07: Tăng Workspace Trust không bao giờ bỏ qua cổng duyệt ở chế độ Sửa; chỉ policy='auto' do người dùng bật mới tự duyệt tệp nguồn ngoài ALWAYS_ASK.
       const autoApprove = this.o.getPolicy?.() === 'auto' && fileEntries.every(({ request }) => !needsExplicitApproval(request.path))
       if (autoApprove) {
         decision = { allow: true }
@@ -1250,13 +1549,16 @@ export class NexSession implements AgentSession {
       } else {
         decision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt cho thao tác này.' }
       }
+      if (decision.allow && this.o.isEdit?.() === false) {
+        decision = { allow: false, reason: 'Chế độ hiện tại chỉ cho phép đọc. Không thể ghi tệp.' }
+      }
       if (decision.allow) {
         for (const { request, fingerprint } of fileEntries) {
           try {
             // H-02: kiểm tra lại `resolveInside` ngay trước khi cho ghi (chặn symlink/bảo vệ đổi giữa chừng).
             resolveInside(this.o.root, request.path)
             this.o.assertEditable?.(request.path)
-            // SEC-05 / H-05: chống TOCTOU — xác minh SHA-256 + mtime tệp không đổi từ lúc dựng bản xem trước.
+            // SEC-05 / H-05 / K05: chống TOCTOU — xác minh SHA-256 + mtime tệp không đổi từ lúc dựng bản xem trước.
             const latest = this.captureEditFingerprint(request.path)
             if (
               !latest
@@ -1282,17 +1584,15 @@ export class NexSession implements AgentSession {
         const fixups = this.crlfFixupsByCall.get(callKey) ?? new Map<string, string>()
         const edits = this.pendingEditsByCall.get(callKey) ?? new Map<string, FileContent | null>()
         for (const { request } of fileEntries) {
-          if (request.before.includes('\r\n')) fixups.set(request.path, request.after)
+          if (request.before.includes('\r\n') || request.before.startsWith('\uFEFF')) {
+            fixups.set(request.path, request.after)
+          }
           if (this.o.getCheckpoints && !edits.has(request.path)) {
             edits.set(request.path, await this.readSnapshot(request.path))
           }
         }
         if (fixups.size > 0) this.crlfFixupsByCall.set(callKey, fixups)
         if (edits.size > 0) this.pendingEditsByCall.set(callKey, edits)
-      }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
       }
     } else if (webRequest && this.o.gate) {
       this.waitingPermission++
@@ -1305,16 +1605,9 @@ export class NexSession implements AgentSession {
         this.waitingPermission = Math.max(0, this.waitingPermission - 1)
         this.armIdleTimer()
       }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
-      }
     }
 
-    const abortedDecision = this.aborted || this.orphanExecutions > 0 || (!decision.allow && decision.reason === 'Đã dừng')
-    const message = !decision.allow && !abortedDecision && decision.reason && decision.reason !== USER_DECLINED
-      ? decision.reason
-      : undefined
+    const message = handleRejection(decision)
     try { await this.o.client.replyPermission(sessionId, requestId, decision.allow ? 'once' : 'reject', message) } catch { /* phiên đã đóng */ }
   }
 

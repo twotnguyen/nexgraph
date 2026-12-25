@@ -29,7 +29,13 @@ from nexgraph_engine.indexing.graphify_import.mapping import (
 from nexgraph_engine.indexing.graphify_import.paths import report_path, resolve_inside_root, root_realpath
 from nexgraph_engine.core.ids import file_node_id
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
-from nexgraph_engine.indexing.index.discovery import is_test_path, language_of
+from nexgraph_engine.indexing.index.discovery import (
+    compile_include_spec,
+    is_test_path,
+    language_of,
+    matches_include_spec,
+)
+from nexgraph_engine.indexing.index.source_state import compute_resolution_inputs_digest
 from nexgraph_engine.core.text.keywords import search_keywords
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -423,7 +429,7 @@ def _parse_hyperedges(data: dict, nodes: list[NodeRow], root: Path, known_files:
 
 
 def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None = None,
-                sourceless: str = "external") -> ParsedGraph:
+                sourceless: str = "external", include_globs: list[str] | None = None) -> ParsedGraph:
     """Ánh xạ graph.json → các hàng chờ ghi. Hàm thuần, không mở CSDL."""
     data = load_graph_json(graph_json_path)
     raw_nodes: list[dict] = data["nodes"]
@@ -434,6 +440,14 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
     cohesion, analysis_community = _load_analysis(analysis_path)
     communities = _collect_communities(raw_nodes, cohesion, analysis_community)
     nodes, kinds, degraded, skipped = _parse_nodes(raw_nodes, raw_links, node_file, analysis_community, sourceless)
+    include_spec = compile_include_spec(include_globs)
+    if include_spec is not None:
+        files = {f for f in files if f == EXTERNAL_FILE or matches_include_spec(include_spec, f)}
+        nodes = [n for n in nodes if n.file in files]
+        node_files = {n.file for n in nodes}
+        if EXTERNAL_FILE in files and EXTERNAL_FILE not in node_files:
+            files.discard(EXTERNAL_FILE)
+        kinds = dict(Counter(n.kind.value for n in nodes))
     edges, skipped_edges = _parse_edges(raw_links, nodes)
     hyperedges = _parse_hyperedges(data, nodes, root, files)
 
@@ -631,7 +645,8 @@ def edge_insert_rows(parsed: ParsedGraph, pk_of_id: dict[str, int]) -> list[tupl
 
 
 def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
-                      analysis_path: Path | None = None, *, exclude: list[str] | None = None) -> ImportReport:
+                      analysis_path: Path | None = None, *, exclude: list[str] | None = None,
+                      include_globs: list[str] | None = None) -> ImportReport:
     """Nạp đầy đủ một `graph.json` vào CSDL hiện có; một giao dịch, đồ thị cũ bị thay trọn vẹn.
 
     `root` là gốc dự án (khoá tương đối của `source_file`). `analysis_path` mặc định là
@@ -641,8 +656,9 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
     root = Path(root).resolve()
     graph_json_path = Path(graph_json_path)
     analysis_path = analysis_path or graph_json_path.parent / ".graphify_analysis.json"
-    parsed = parse_graph(graph_json_path, root=root, analysis_path=analysis_path)
+    parsed = parse_graph(graph_json_path, root=root, analysis_path=analysis_path, include_globs=include_globs)
     records, missing, rejected_disk = file_records(root, parsed.files)
+    resolution_digest = compute_resolution_inputs_digest(root)
 
     conn = store.conn
     with store.atomic():
@@ -700,7 +716,13 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
         enrich = enrich_missing_fields(store, root)
         tested_by = derive_tested_by(store)
         store.snapshot_baseline()
-        store.set_run_state(run_id, "hoan_tat", files_done=len(file_pk), files_total=len(file_pk))
+        store.set_run_state(
+            run_id,
+            "hoan_tat",
+            files_done=len(file_pk),
+            files_total=len(file_pk),
+            resolution_inputs_digest=resolution_digest,
+        )
 
     conn.execute("PRAGMA optimize")
     return ImportReport(

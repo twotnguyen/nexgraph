@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode, type ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -46,6 +46,7 @@ vi.mock('../../features/editor/monaco', () => ({
 }))
 
 import { WorkspaceScreen } from './WorkspaceScreen'
+import { useWorkspaceGraph } from './workspace/useWorkspaceGraph'
 import { WorkbenchBar } from '../layout/WorkbenchBar'
 import { WorkspaceTabsProvider, reconcileTabPrefs, toggleMainTabHidden, toggleMainTabPin } from './workspace/workspaceTabsStore'
 import { installKeymap, runCommand } from '../../shared/lib/commands'
@@ -868,7 +869,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     await userEvent.clear(box)
     await userEvent.type(box, 'go')
     fireEvent.click(await screen.findByRole('button', { name: /go/ }))
-    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [a.id, b.id]))
+    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [a.id, b.id], { maxHops: 4, directed: true, alternatives: 5 }))
     expect(await screen.findByText('Không tìm thấy liên kết trực tiếp trong graph')).toBeInTheDocument()
     expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(0)
   })
@@ -1077,6 +1078,8 @@ describe('WorkspaceScreen: multibuffer', () => {
     const pane = screen.getByRole('tabpanel', { name: 'Dấu trang' })
     const marks = must(within(pane).getByLabelText('lib/a.dart:1-4').closest<HTMLElement>('.multi-buffer'))
     expect(within(marks).getByLabelText('lib/b.dart:3-7')).toBeInTheDocument()
+    // G012: dùng mergeExcerpts giữ lại neo gốc (Mở neo ...)
+    expect(within(marks).getByRole('button', { name: /Mở neo lib\/a\.dart:1-4/ })).toBeInTheDocument()
     expect(await within(marks).findAllByLabelText('editor')).toHaveLength(2)
   })
 })
@@ -1532,7 +1535,7 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     await userEvent.type(searchBox, 'sign')
     const signBtn = await screen.findByRole('button', { name: /sign/ }, { timeout: 2000 })
     await userEvent.click(signBtn)
-    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [fromNode.id, toNode.id], { maxHops: 6, directed: false }))
+    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [fromNode.id, toNode.id], { maxHops: 6, directed: false, alternatives: 5 }))
   })
 
   it('nối tỷ lệ phân giải lời gọi và số chưa phân giải từ graph.stats xuống ChangesPanel', async () => {
@@ -1639,7 +1642,7 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
 
     await userEvent.click(screen.getByRole('tab', { name: 'Màn hình' }))
-    await waitFor(() => expect(bundle).toHaveBeenCalledWith('p1', 'vi'))
+    await waitFor(() => expect(bundle).toHaveBeenCalledWith('p1', { lang: 'vi', sections: 'props', includeEvents: true }))
     expect(await screen.findByRole('article', { name: 'HomeScreen' })).toBeInTheDocument()
   })
 
@@ -1708,5 +1711,247 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Học dự án' }))
     await waitFor(() => expect(studyGet).toHaveBeenCalledWith('p1', 'vi'))
     expect(await screen.findByRole('heading', { name: 'Tổng quan hệ thống' })).toBeInTheDocument()
+  })
+
+  it('G004 A04: header Workspace hiện huy hiệu độ mới, mở popover chi tiết và bấm đường dẫn mở tệp trong editor', async () => {
+    const statsFn = vi.fn(async () => ({
+      files: 5,
+      nodes_by_kind: { file: 5 },
+      edges_by_type: {},
+      languages: { typescript: 5 },
+      unresolved: 0,
+      indexed_at: 1_700_000_000,
+      stale: true,
+      changed_files: 1,
+      stale_reasons: ['uncommitted_edits'],
+      changed_file_paths: ['src/pay.ts']
+    }))
+    installNexgraph({
+      graph: { stats: statsFn }
+    })
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+
+    const head = document.querySelector('.ws-head') as HTMLElement
+    const badge = await within(head).findByRole('button', { name: 'Đồ thị đã cũ' })
+    await userEvent.click(badge)
+    const dialog = screen.getByRole('dialog', { name: 'Chi tiết độ mới của đồ thị' })
+    expect(dialog).toHaveTextContent('Có thay đổi chưa lập chỉ mục trên đĩa')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'src/pay.ts' }))
+    expect(await screen.findByRole('tab', { name: 'pay.ts', selected: true })).toBeInTheDocument()
+  })
+
+  it('G008 J02: Esc ưu tiên huỷ pathFrom trước, rồi huỷ highlightFlow đang chờ + xoá overlay + phục hồi nút chọn', async () => {
+    const nRoot = gnode('.#repository', 'root')
+    const n1 = gnode('src/a.ts::fn1#function', 'fn1')
+    const n2 = gnode('src/b.ts::fn2#function', 'fn2')
+    const neighbors = vi.fn(async (_p: string, q: { node: string }) => ({
+      nodes: q.node === '.#repository' ? [nRoot, n1] : [n1, n2],
+      edges: [],
+      truncated: false
+    }))
+    let resolvePaths!: (val: { nodes: GraphNode[]; edges: never[]; unconnected: never[] }) => void
+    const locate = vi.fn(async (_p: string, file: string) => ({ node: file === 'a.ts' ? n1 : n2 }))
+    const paths = vi.fn(() => new Promise<{ nodes: GraphNode[]; edges: never[]; unconnected: never[] }>((r) => { resolvePaths = r }))
+    let emitAgent!: (pid: string, e: import('@nexgraph/contracts/agent-types').AgentEvent) => void
+    const installed = installNexgraph({
+      ai: {
+        getSettings: vi.fn(async () => ({ runtime: 'nex' as const, provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'm1', hasKey: true })),
+        hasConsent: vi.fn(async () => true)
+      },
+      agent: {
+        prompt: vi.fn(async (pid: string) => {
+          emitAgent(pid, {
+            type: 'done',
+            text: 'Xem [[a.ts:1]] và [[b.ts:2]]',
+            citations: [
+              { raw: '[[a.ts:1]]', file: 'a.ts', start: 1, end: 1, valid: true, reason: null },
+              { raw: '[[b.ts:2]]', file: 'b.ts', start: 2, end: 2, valid: true, reason: null }
+            ]
+          })
+        })
+      },
+      graph: { neighbors, locate, paths, report: vi.fn(async () => ({
+        god_nodes: [], communities: [], surprising: [], questions: [], cycles: { cycles: [], total: 0 },
+        freshness: { indexed_at: null, index_commit: null, head_commit: null, changed_files: 0, stale: false },
+        gaps: { isolated: { total: 0, nodes: [] }, ambiguous_edges: { total: 0, edges: [] } }, benchmark: null, truncated: false
+      })) }
+    })
+    emitAgent = installed.emitAgent
+
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} initialTab="graph" /></div>)
+
+    // Chọn n1 trên đồ thị
+    fireEvent.click(await screen.findByText('fn1'))
+    await waitFor(() => expect(screen.getByText('lib/a.dart:3–9')).toBeInTheDocument())
+
+    // Bật pathFrom -> nhấn Esc -> chỉ hủy pathFrom, vẫn giữ n1 đang chọn
+    act(() => { runCommand('graph.shortest_path') })
+    expect(await screen.findByRole('status', { name: 'Chế độ chọn đích' })).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Chế độ chọn đích' })).toBeNull())
+    expect(screen.getByText('lib/a.dart:3–9')).toBeInTheDocument()
+
+    // Bấm "Tô luồng trên graph" trong khi paths đang pending -> nhấn Esc hủy request đang chờ và giữ nguyên n1
+    const chatBox = await screen.findByPlaceholderText(/Hỏi về dự án/)
+    await userEvent.type(chatBox, 'truy vết{Enter}')
+    const highlightBtn = await screen.findByRole('button', { name: 'Tô luồng trên graph' })
+    await userEvent.click(highlightBtn)
+    await waitFor(() => expect(paths).toHaveBeenCalledTimes(1))
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    // Ngay cả khi paths resolve muộn sau Esc thì overlay cũng không được bật lên
+    await act(async () => { resolvePaths({ nodes: [n1, n2], edges: [], unconnected: [] }) })
+    expect(screen.queryByRole('button', { name: 'Bỏ tô' })).toBeNull()
+    expect(screen.getByText('lib/a.dart:3–9')).toBeInTheDocument()
+  })
+
+  it('G008: Esc huỷ highlightFlow đang chạy theo token lượt chat nhưng KHÔNG làm kẹt showSubgraph / highlightFromChat kế tiếp', () => {
+    installNexgraph()
+    const setTab = vi.fn()
+    const setFeedback = vi.fn()
+    const { result } = renderHook(() => useWorkspaceGraph({
+      projectId: 'p1',
+      hidden: false,
+      tab: 'graph',
+      setTab,
+      setPanel: vi.fn(),
+      nextOpenSeq: () => 1,
+      setFeedback
+    }))
+
+    // Giả lập highlightFlow từ chat phát begin-highlight với token rồi người dùng nhấn Esc huỷ sớm
+    act(() => {
+      window.dispatchEvent(new CustomEvent('nexgraph:begin-highlight', { detail: { projectId: 'p1', token: 'chat:p1:1' } }))
+    })
+    act(() => {
+      fireEvent.keyDown(document, { key: 'Escape' })
+    })
+
+    // Nếu token cũ bị huỷ lỡ gọi highlightFromChat thì bỏ qua, nhưng showSubgraph (không có chat token) vẫn hiển thị bình thường!
+    const nLate = gnode('late', 'Late')
+    const nSubgraph = gnode('sub1', 'SubgraphNode')
+    act(() => {
+      result.current.highlightFromChat([nLate], [], null, { highlightToken: 'chat:p1:1' })
+    })
+    expect(result.current.overlay).toBeNull()
+
+    act(() => {
+      result.current.highlightFromChat([nSubgraph], [], null)
+    })
+    expect(result.current.overlay?.nodes.map((n) => n.id)).toEqual(['sub1'])
+  })
+
+  it('G011 & G012: nối source CST xuống OutlinePanel và truyền props Semantic Twin xuống SplitEditor', async () => {
+    const semanticTwin = vi.fn(async () => ({
+      file: 'lib/a.dart',
+      revision: 'rev-1',
+      stale: false,
+      provenance: 'deterministic' as const,
+      twins: [
+        {
+          node_id: 'lib/a.dart::run#function',
+          label: 'run',
+          file: 'lib/a.dart',
+          revision: 'rev-1',
+          stale: false,
+          provenance: 'deterministic' as const,
+          deterministic: {
+            summary: 'Chạy luồng chính',
+            blocks: [
+              { id: 'twin:1', index: 1, kind: 'call', file: 'lib/a.dart', line_start: 2, line_end: 4, summary: 'Gọi helper()' }
+            ]
+          }
+        }
+      ],
+      blocks: [
+        { id: 'twin:1', index: 1, kind: 'call', file: 'lib/a.dart', line_start: 2, line_end: 4, summary: 'Gọi helper()' }
+      ]
+    }))
+    installNexgraph({
+      fs: {
+        list: vi.fn(async () => ({ entries: [{ path: 'lib/a.dart', name: 'a.dart', kind: 'file' as const }], truncated: false })),
+        read: vi.fn(async () => ({ text: 'class Service {\n  void run() {}\n}', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'v1', readOnly: false }))
+      },
+      graph: { semanticTwin }
+    })
+
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+    await userEvent.dblClick(await screen.findByRole('treeitem', { name: 'a.dart' }))
+    const editorBox = await screen.findByLabelText('editor')
+
+    // G012: OutlinePanel nhận source='cst' khi fallback CST (không có LSP)
+    await userEvent.click(screen.getByRole('button', { name: 'Ký hiệu tệp' }))
+    const outlinePanel = await screen.findByRole('complementary', { name: 'Ký hiệu tệp' })
+    expect(within(outlinePanel).getByText('CST')).toBeInTheDocument()
+
+    // G011: chia đôi mở SplitEditor với isDirty + onRevealRange truyền từ WorkspaceMainViews
+    act(() => { expect(runCommand('editor.split_right')).toBe(true) })
+    await waitFor(() => expect(semanticTwin).toHaveBeenCalledWith('p1', { file: 'lib/a.dart' }))
+
+    // Sửa bộ đệm làm isDirty=true -> SplitEditor chuyển data-sync-state="frozen"
+    fireEvent.input(editorBox, { target: { value: 'class Service {\n  void run() { return }\n}' } })
+    const sidePane = must(document.querySelector<HTMLElement>('.editor-side[data-mirror-file="lib/a.dart"]'))
+    expect(sidePane).toHaveAttribute('data-sync-state', 'frozen')
+
+    // Chuyển sang tab Giải mã thấy banner đóng băng từ isDirty
+    await userEvent.click(within(sidePane).getByRole('tab', { name: 'Giải mã' }))
+    expect(within(sidePane).getByTestId('twin-sync-frozen')).toBeInTheDocument()
+  })
+
+  it('M3.3-int: ExportDialog trong WorkspaceDialogs không truyền Git SHA làm expectedRevision và onJumpToIssue nhảy thẳng tới mã nguồn', async () => {
+    const cleanReview = {
+      revision: 'rev:run-9:abcdef0123456789',
+      measured_geometry: true,
+      fail_closed_blocked: true,
+      issues: [
+        {
+          id: 'iss-jump-1',
+          group: 'source' as const,
+          severity: 'error' as const,
+          code: 'missing_evidence',
+          message: 'Thiếu neo nguồn tại src/app.ts:4',
+          file: 'src/app.ts',
+          line: 4,
+          label: 'appHandler'
+        }
+      ],
+      stats: {
+        source_match_pct: 50,
+        simplified_edges: 0,
+        hidden_nodes: 0,
+        overlapping_labels: 0,
+        clipped_labels: 0,
+        private_marker_count: 0
+      },
+      fix_suggestions: []
+    }
+    const qualityCheck = vi.fn(async () => ({ review: cleanReview }))
+    const read = vi.fn(async () => ({
+      text: 'const a = 1\nconst b = 2\nconst c = 3\nconst d = 4\n',
+      eol: '\n' as const,
+      bom: false,
+      mtimeMs: 1,
+      version: 'v1',
+      readOnly: false
+    }))
+    installNexgraph({
+      fs: { read },
+      exporter: { qualityCheck }
+    })
+
+    render(
+      <div style={{ width: 1000, height: 700 }}>
+        <WorkspaceScreen project={project({ last_index_commit: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' })} />
+      </div>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất…' }))
+    await waitFor(() => expect(qualityCheck).toHaveBeenCalled())
+    expect((qualityCheck.mock.calls[0] as unknown[])[1]).not.toHaveProperty('expectedRevision')
+
+    const jumpBtn = await screen.findByRole('button', { name: /Nhảy tới appHandler/ })
+    await userEvent.click(jumpBtn)
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Xuất đồ thị: demo' })).toBeNull())
+    expect(await screen.findByLabelText('editor')).toBeInTheDocument()
   })
 })

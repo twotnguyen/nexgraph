@@ -153,6 +153,27 @@ describe('EditorTools E3', () => {
       act(() => { runCommand('editor.select_smaller') })
       expect(selectRange).toHaveBeenCalledTimes(1)
     })
+
+    it('C06: dùng CST fallback từ syntaxSelection khi tắt LSP (symbols=[]) để mở rộng vùng chọn', () => {
+      let cursor = { line: 3, column: 7 }
+      const selectRange = vi.fn((next: { startLine: number; startColumn: number; endLine: number; endColumn: number }) => {
+        cursor = { line: next.startLine, column: next.startColumn }
+      })
+      const code = [
+        'class Service {',
+        '  run() {',
+        '    return 1',
+        '  }',
+        '}'
+      ].join('\n')
+      const active = { file: 'service.ts', handle: { ...handle(), getPosition: () => cursor, selectRange } as EditorHandle, text: () => code }
+      render(<EditorTools {...props(active)} symbols={[]} />)
+
+      act(() => { runCommand('editor.select_larger') })
+      expect(selectRange).toHaveBeenLastCalledWith({ startLine: 2, startColumn: 3, endLine: 4, endColumn: 4 })
+      act(() => { runCommand('editor.select_larger') })
+      expect(selectRange).toHaveBeenLastCalledWith({ startLine: 1, startColumn: 7, endLine: 5, endColumn: 2 })
+    })
   })
 
   describe('phân cấp lời gọi', () => {
@@ -495,5 +516,243 @@ describe('EditorTools: nhãn chốt lúc mount', () => {
     expect(await screen.findByText('Finding symbols…')).toBeInTheDocument()
     act(() => setLocale('vi'))
     expect(await screen.findByText('Đang tìm ký hiệu…')).toBeInTheDocument()
+  })
+})
+
+
+describe('EditorTools C09: bảng đối chiếu ứng viên triển khai (Graph vs LSP vs SCIP)', () => {
+  afterEach(() => setLocale('vi'))
+
+  it('hiển thị bảng đối chiếu Graph, LSP, SCIP, lọc và nhảy tới đúng tệp/dòng', async () => {
+    installNexgraph()
+    const api = window.nexgraph as NexGraphApi
+    api.lsp = {
+      implementation: vi.fn(async () => [
+        { file: 'src/jwt_auth.ts', line: 12, column: 3 },
+        { file: 'src/lsp_only.ts', line: 7, column: 1 }
+      ])
+    } as unknown as NexGraphApi['lsp']
+    api.graph = {
+      ...api.graph,
+      locate: vi.fn(async () => ({
+        node: {
+          id: 'src/iauth.ts::AuthProvider.login()#method',
+          kind: 'method',
+          label: 'login',
+          qualified_name: 'src/iauth.ts::AuthProvider.login()',
+          language: 'typescript',
+          file: 'src/iauth.ts',
+          line_start: 2,
+          line_end: 2,
+          is_test: false,
+          origin: 'ast',
+          signature: 'login(user: string): boolean',
+          community: null
+        }
+      })),
+      neighbors: vi.fn(async () => ({
+        nodes: [
+          {
+            id: 'src/jwt_auth.ts::JwtAuth.login()#method',
+            kind: 'method',
+            label: 'JwtAuth.login',
+            qualified_name: 'src/jwt_auth.ts::JwtAuth.login()',
+            language: 'typescript',
+            file: 'src/jwt_auth.ts',
+            line_start: 12,
+            line_end: 14,
+            is_test: false,
+            origin: 'ast',
+            signature: 'login(user: string)',
+            community: null
+          },
+          {
+            id: 'src/mock_auth.ts::MockAuth.login()#method',
+            kind: 'method',
+            label: 'MockAuth.login',
+            qualified_name: 'src/mock_auth.ts::MockAuth.login()',
+            language: 'typescript',
+            file: 'src/mock_auth.ts',
+            line_start: 5,
+            line_end: 7,
+            is_test: false,
+            origin: 'resolver',
+            signature: 'login(user: string)',
+            community: null
+          }
+        ],
+        edges: [
+          {
+            id: 1,
+            source: 'src/jwt_auth.ts::JwtAuth.login()#method',
+            target: 'src/iauth.ts::AuthProvider.login()#method',
+            type: 'IMPLEMENTS',
+            subtype: 'scip',
+            confidence: 'EXTRACTED',
+            confidence_score: 1,
+            origin: 'ast',
+            evidence: null
+          },
+          {
+            id: 2,
+            source: 'src/mock_auth.ts::MockAuth.login()#method',
+            target: 'src/iauth.ts::AuthProvider.login()#method',
+            type: 'IMPLEMENTS',
+            subtype: 'di',
+            confidence: 'INFERRED',
+            confidence_score: 0.8,
+            origin: 'resolver',
+            evidence: null
+          }
+        ],
+        truncated: false
+      }))
+    } as unknown as NexGraphApi['graph']
+
+    const active = { file: 'src/iauth.ts', handle: handle(), text: () => 'interface AuthProvider {}' }
+    const p = props(active)
+    render(<EditorTools {...p} />)
+
+    act(() => { runCommand('editor.implementation') })
+    const dialog = await screen.findByRole('dialog', { name: 'Ứng viên triển khai' })
+    expect(dialog).toBeInTheDocument()
+    expect(screen.getByText('LSP: Bật')).toBeInTheDocument()
+    expect(screen.getByText('src/jwt_auth.ts:12:3')).toBeInTheDocument()
+    expect(screen.getByText('src/mock_auth.ts:5:1')).toBeInTheDocument()
+    expect(screen.getByText('src/lsp_only.ts:7:1')).toBeInTheDocument()
+
+    // Lọc ứng viên và mở tệp đích
+    fireEvent.change(screen.getByLabelText('Lọc ứng viên triển khai'), { target: { value: 'mock_auth' } })
+    expect(screen.queryByText('src/lsp_only.ts:7:1')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /MockAuth\.login/ }))
+    expect(p.onOpen).toHaveBeenCalledWith('src/mock_auth.ts', 5, 1)
+  })
+
+  it('vẫn hiển thị ứng viên Graph/SCIP khi tắt LSP', async () => {
+    installNexgraph()
+    const api = window.nexgraph as NexGraphApi
+    api.lsp = undefined
+    api.graph = {
+      ...api.graph,
+      locate: vi.fn(async () => ({
+        node: {
+          id: 'src/iauth.ts::AuthProvider',
+          kind: 'class',
+          label: 'AuthProvider',
+          qualified_name: 'src/iauth.ts::AuthProvider',
+          language: 'typescript',
+          file: 'src/iauth.ts',
+          line_start: 1,
+          line_end: 3,
+          is_test: false,
+          origin: 'ast',
+          signature: null,
+          community: null
+        }
+      })),
+      neighbors: vi.fn(async () => ({
+        nodes: [
+          {
+            id: 'src/sql_auth.ts::SqlAuth',
+            kind: 'class',
+            label: 'SqlAuth',
+            qualified_name: 'src/sql_auth.ts::SqlAuth',
+            language: 'typescript',
+            file: 'src/sql_auth.ts',
+            line_start: 4,
+            line_end: 10,
+            is_test: false,
+            origin: 'resolver',
+            signature: null,
+            community: null
+          }
+        ],
+        edges: [
+          {
+            id: 1,
+            source: 'src/sql_auth.ts::SqlAuth',
+            target: 'src/iauth.ts::AuthProvider',
+            type: 'IMPLEMENTS',
+            subtype: 'heritage.imported',
+            confidence: 'INFERRED',
+            confidence_score: 0.8,
+            origin: 'resolver',
+            evidence: null
+          }
+        ],
+        truncated: false
+      }))
+    } as unknown as NexGraphApi['graph']
+
+    const active = { file: 'src/iauth.ts', handle: handle(), text: () => 'interface AuthProvider {}' }
+    render(<EditorTools {...props(active)} />)
+    act(() => { runCommand('editor.implementation') })
+    expect(await screen.findByText('LSP: Tắt (ngoại tuyến)')).toBeInTheDocument()
+    expect(screen.getByText('src/sql_auth.ts:4:1')).toBeInTheDocument()
+  })
+
+  it('G010: đọc candidates từ graph.implementations và không nuốt lỗi đồ thị khi thất bại', async () => {
+    installNexgraph()
+    const api = window.nexgraph as NexGraphApi
+    api.lsp = undefined
+    const locateNode = {
+      id: 'src/iauth.ts::AuthProvider',
+      kind: 'class' as const,
+      label: 'AuthProvider',
+      qualified_name: 'src/iauth.ts::AuthProvider',
+      language: 'typescript',
+      file: 'src/iauth.ts',
+      line_start: 1,
+      line_end: 3,
+      is_test: false,
+      origin: 'ast',
+      signature: null,
+      community: null
+    }
+    const implementations = vi.fn(async () => ({
+      target: { node: locateNode },
+      candidates: [
+        {
+          node: { ...locateNode, id: 'src/di_auth.ts::DiAuth', label: 'DiAuth', file: 'src/di_auth.ts', line_start: 8 },
+          file: 'src/di_auth.ts',
+          line: 8,
+          signature: 'login()',
+          sources: ['di'],
+          via: ['NestJS provider']
+        }
+      ],
+      overloads: [],
+      incompatible_arity: [],
+      lsp_enabled: false,
+      all_execute_at_runtime: false,
+      note: null
+    }))
+    api.graph = {
+      ...api.graph,
+      locate: vi.fn(async () => ({ node: locateNode })),
+      neighbors: vi.fn(async () => ({ nodes: [], edges: [], truncated: false })),
+      implementations
+    } as unknown as NexGraphApi['graph']
+
+    const active = { file: 'src/iauth.ts', handle: handle(), text: () => 'interface AuthProvider {}' }
+    const p = props(active)
+    render(<EditorTools {...p} />)
+    act(() => { runCommand('editor.implementation') })
+    expect(await screen.findByText('src/di_auth.ts:8:1')).toBeInTheDocument()
+    expect(implementations).toHaveBeenCalledWith('p1', { node: locateNode.id, line: 2 })
+
+    // Khi graph.neighbors lỗi và không có LSP hit -> gọi onError(errorMsg(err)), không nuốt thành 'Không tìm thấy phần triển khai.'
+    api.graph.neighbors = vi.fn(async () => { throw new Error('Graph index locked') })
+    act(() => { runCommand('editor.implementation') })
+    await waitFor(() => expect(p.onError).toHaveBeenCalledWith({ key: 'Graph index locked' }))
+    expect(p.onError).not.toHaveBeenCalledWith({ key: 'Không tìm thấy phần triển khai.' })
+
+    // Khi LSP có hit nhưng graph lỗi -> mở bảng cùng cảnh báo lỗi đồ thị
+    api.lsp = {
+      implementation: vi.fn(async () => [{ file: 'src/lsp_hit.ts', line: 3, column: 2 }])
+    } as unknown as NexGraphApi['lsp']
+    act(() => { runCommand('editor.implementation') })
+    expect(await screen.findByText('src/lsp_hit.ts:3:2')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Graph index locked')
   })
 })

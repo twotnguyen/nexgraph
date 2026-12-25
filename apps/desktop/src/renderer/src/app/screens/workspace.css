@@ -214,7 +214,7 @@
   overflow: visible;
   min-height: var(--ws-header);
   flex: 0 0 var(--ws-header);
-  gap: 10px;
+  gap: 8px;
   padding: 0 12px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
@@ -292,6 +292,7 @@
 
 .workspace-shell .ws-tabs {
   flex: 1 1 auto;
+  flex-wrap: nowrap;
   min-width: 0;
   align-items: center;
   gap: 3px;
@@ -300,10 +301,10 @@
   border-bottom: 0;
   background: var(--color-surface);
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
   overscroll-behavior-inline: contain;
 }
-.workspace-shell .ws-tabs::-webkit-scrollbar { display: none; }
+.workspace-shell .ws-tabs::-webkit-scrollbar { height: 4px; }
 
 .workspace-shell .ws-tab-row[data-overflow-left='true'] .ws-tabs {
   mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
@@ -824,10 +825,20 @@
   .workspace-shell .report-view table.report-nodes td:first-child::before { content: ''; }
 }
 
-.workspace-shell .canvas-wrap:has(> .flows-view) { container-type: inline-size; }
-.workspace-shell .flows-view { grid-template-columns: minmax(190px, .25fr) minmax(0, 1fr) minmax(220px, .28fr); }
-.workspace-shell .flows-view > .canvas-col { grid-column: 2 / -1; min-width: 0; min-height: 0; }
+.workspace-shell .canvas-wrap:has(.flows-view),
+.workspace-shell .legacy-view-frame-body:has(> .flows-view) {
+  container-type: inline-size;
+  container-name: flows-host;
+  min-width: 0;
+  overflow: hidden;
+}
+.workspace-shell .flows-view { grid-template-columns: minmax(190px, .25fr) minmax(0, 1fr) minmax(220px, .28fr); min-width: 0; min-height: 0; overflow: hidden; }
+.workspace-shell .flows-view > :first-child { min-width: 0; min-height: 0; overflow: hidden; }
+.workspace-shell .flows-view > .canvas-col { grid-column: 2 / -1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; container-name: flows-canvas; }
 .workspace-shell .flows-view:has(> :nth-child(3)) > .canvas-col { grid-column: 2; }
+.workspace-shell .flows-view > :nth-child(3) { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.workspace-shell .flows-view > .canvas-col > .canvas-area { flex: 1 1 120px; min-height: 110px; min-width: 0; overflow: hidden; }
+.workspace-shell .flows-view > .canvas-col > .player-bar { flex: 0 1 auto; min-width: 0; max-width: 100%; max-height: 55%; overflow-y: auto; overflow-x: hidden; box-sizing: border-box; }
 .workspace-shell .flow-card { text-align: left; }
 .workspace-shell .flow-card-detail,
 .workspace-shell .crit-bar,
@@ -841,6 +852,12 @@
 .workspace-shell .chat:not([hidden]) {
   flex: 0 0 var(--ws-chat);
   width: var(--ws-chat);
+  min-width: 0;
+}
+.workspace-shell .ws-dock-slot > .ws-chat-portal-inner > .chat:not([hidden]),
+.workspace-shell .ws-dock-slot > .chat:not([hidden]) {
+  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
 }
 .ws-column-splitter {
@@ -862,23 +879,68 @@
 @keyframes workspace-panel-in { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0 0; } }
 @keyframes workspace-spin { to { transform: rotate(360deg); } }
 
-@container (max-width: 780px) {
+@container flows-host (max-width: 820px) {
   .workspace-shell .flows-view { grid-template-columns: minmax(150px, 32%) minmax(0, 1fr); }
   .workspace-shell .flows-view:has(> :nth-child(3)) { grid-template-rows: minmax(0, 1fr) minmax(96px, 34%); }
   .workspace-shell .flows-view > :first-child { grid-row: 1 / -1; }
-  .workspace-shell .flows-view > :nth-child(3) { grid-column: 2; grid-row: 2; border-top: 1px solid var(--color-border); }
+  .workspace-shell .flows-view > :nth-child(3) { grid-column: 2; grid-row: 2; border-left: 0; border-top: 1px solid var(--color-border); }
 }
 
-@container (max-width: 440px) {
-  .workspace-shell .flows-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 27%) minmax(0, 1fr); }
-  .workspace-shell .flows-view:has(> :nth-child(3)) { grid-template-rows: minmax(120px, 27%) minmax(0, 1fr) minmax(94px, 26%); }
+@container flows-host (max-width: 640px) {
+  .workspace-shell .flows-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(108px, 24%) minmax(220px, 1fr); }
+  .workspace-shell .flows-view:has(> :nth-child(3)) { grid-template-rows: minmax(108px, 23%) minmax(220px, 1fr) minmax(112px, 28%); }
   .workspace-shell .flows-view > :first-child { grid-row: 1; grid-column: 1; border-right: 0; border-bottom: 1px solid var(--color-border); }
   .workspace-shell .flows-view > .canvas-col,
   .workspace-shell .flows-view:has(> :nth-child(3)) > .canvas-col { grid-column: 1; grid-row: 2; }
-  .workspace-shell .flows-view > :nth-child(3) { grid-column: 1; grid-row: 3; }
+  .workspace-shell .flows-view > :nth-child(3) { grid-column: 1; grid-row: 3; border-left: 0; border-top: 1px solid var(--color-border); }
+}
+
+@container flows-canvas (max-width: 540px) {
+  .workspace-shell .flows-view .player-bar {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .workspace-shell .flows-view .player-controls,
+  .workspace-shell .flows-view .player-speed,
+  .workspace-shell .flows-view .player-speed .segmented {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    min-width: 0;
+  }
+  .workspace-shell .flows-view .step-counter {
+    min-width: 0;
+    text-align: left;
+  }
+}
+
+@media (max-width: 1120px) and (min-width: 980px) {
+  .workspace-shell .ws-dock-slot {
+    flex: 0 0 min(var(--ws-chat), 300px);
+    width: min(var(--ws-chat), 300px);
+  }
+}
+
+@media (max-width: 1100px) {
+  .workspace-shell .ws-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0 4px;
+  }
+  .workspace-shell .ws-tabs .tab {
+    flex: 0 0 auto;
+    padding: 0 9px;
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 979px) {
+  .workspace-shell .ws-dock-slot {
+    flex: 0 0 auto;
+    width: 0;
+  }
   .workspace-shell .chat:not([hidden]) {
     position: absolute;
     z-index: 9;
@@ -896,11 +958,14 @@
 
 /* Hàng header chật (cửa sổ ~1024 khi cả hai panel mở): bỏ nhãn chữ và cụm ít thiết yếu để
    nút Xuất/AI luôn nằm trong hàng thay vì tràn khỏi mép phải. */
+@container workspace-header (max-width: 820px) {
+  .ws-head .arch-pattern-badge-wrap { max-width: 136px; }
+}
 @container workspace-header (max-width: 760px) {
   .ws-head .ws-back-text,
   .ws-head .ws-actions button > span,
   .ws-head .ws-path { display: none; }
-  .ws-head .arch-pattern-chip { max-width: 140px; }
+  .ws-head .arch-pattern-chip { max-width: 124px; }
 }
 
 @media (max-width: 780px) {

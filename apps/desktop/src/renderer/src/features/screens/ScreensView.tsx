@@ -1,22 +1,39 @@
-import type { ComponentTreeData, ComponentTreeNode, ScreensBundleData, ScreensClientBridge, ScreensStoryboardData, ScreensSubView, StateEventFlow, StateManagementData, StateStoreItem, UserJourneyItem, UserJourneysData } from '@nexgraph/contracts/m3-screens'
+import type { ComponentTreeData, ComponentTreeNode, ScreenEventBinding, ScreenPropDef, ScreensBundleData, ScreensStoryboardData, ScreensSubView, StateEventFlow, StateManagementData, StateStoreItem, UserJourneyItem, UserJourneysData } from '@nexgraph/contracts/m3-screens'
+import type { DesignTokensPayload } from '@nexgraph/contracts/m5-extensions'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewEvidenceItem, ViewExportFormat, ViewSummaryData } from '@nexgraph/contracts/view-shell'
-import { Background, Controls, ReactFlow } from '@xyflow/react'
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Background, Controls, getNodesBounds, getViewportForBounds, ReactFlow, useReactFlow, useStore } from '@xyflow/react'
+import { Fragment, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { formatNumber } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
-import { AutoFit } from '../../shared/ui/AutoFit'
+import { formatNumber, getLocale } from '../../shared/lib/locale'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useTheme } from '../../shared/lib/useTheme'
 import { CanvasState } from '../../shared/ui/CanvasState'
-import { ConfidenceBadge, CrossLinkMenu, ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
-import { apiCallKey, apiCallLabel, collectTreemapItems, computeTreemapTiles, countComponents, filterComponentTree, findComponentById, layoutScreenNodes, resolveNodeLoc, rwFile, rwLabel, rwLine, screenRouteText } from './screensModel'
+import { breakablePath, ConfidenceBadge, CrossLinkMenu, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
+import { ComponentTreeRows } from './ComponentTreeRows'
+import { DesignTokensPanel } from './DesignTokensPanel'
 import { screenFlowNodeTypes } from './ScreenFlowNode'
 import { buildScreensCsv, buildScreensMarkdown, buildScreensMermaid, buildScreensSvg, triggerDownload } from './screensExport'
-import { ComponentTreeRows } from './ComponentTreeRows'
+import { apiCallKey, apiCallLabel, collectTreemapItems, computeTreemapTiles, countComponents, filterComponentTree, findComponentById, layoutScreenNodes, resolveNodeLoc, rwFile, rwLabel, rwLine, screenRouteText } from './screensModel'
 import './screens-view.css'
 
+type ScreensLocalSubView = ScreensSubView | 'design_tokens'
+
+type BundleWithOptionalTokens = ScreensBundleData & {
+  design_tokens?: DesignTokensPayload | null
+}
+
+type ScreensLoadOpts = 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }
+
 interface ScreensBridge {
-  screens?: ScreensClientBridge
+  screens?: {
+    bundle?: (projectId: string, opts?: ScreensLoadOpts) => Promise<ScreensBundleData>
+    storyboard?: (projectId: string, opts?: ScreensLoadOpts) => Promise<ScreensStoryboardData>
+    components?: (projectId: string, opts?: ScreensLoadOpts) => Promise<ComponentTreeData>
+    state?: (projectId: string, lang?: 'vi' | 'en') => Promise<StateManagementData>
+    journeys?: (projectId: string, lang?: 'vi' | 'en') => Promise<UserJourneysData>
+    designTokens?: (projectId: string, opts?: ScreensLoadOpts) => Promise<DesignTokensPayload>
+  }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
   }
@@ -29,19 +46,83 @@ interface ScreensBridge {
   }
 }
 
+const STORYBOARD_FIT_OPTIONS = { padding: 0.12, minZoom: 0.2, maxZoom: 1.25 } as const
+
+function StoryboardFitSync({
+  containerRef,
+  resetKey
+}: {
+  containerRef: RefObject<HTMLDivElement | null>
+  resetKey: string
+}) {
+  const storeWidth = useStore((s) => s.width)
+  const storeHeight = useStore((s) => s.height)
+  const { fitView, getNodes, setViewport } = useReactFlow()
+
+  const applyFit = useCallback(() => {
+    const nodes = getNodes()
+    if (nodes.length === 0) return
+    const rect = containerRef.current?.getBoundingClientRect()
+    const w = storeWidth > 0 ? storeWidth : (rect?.width ?? 0)
+    const h = storeHeight > 0 ? storeHeight : (rect?.height ?? 0)
+    if (w > 0 && h > 0) {
+      const bounds = getNodesBounds(nodes)
+      if (bounds.width > 0 && bounds.height > 0) {
+        const vp = getViewportForBounds(
+          bounds,
+          w,
+          h,
+          STORYBOARD_FIT_OPTIONS.minZoom,
+          STORYBOARD_FIT_OPTIONS.maxZoom,
+          STORYBOARD_FIT_OPTIONS.padding
+        )
+        void setViewport(vp, { duration: 0 })
+      }
+    }
+    void fitView({ ...STORYBOARD_FIT_OPTIONS, duration: 0 })
+  }, [containerRef, fitView, getNodes, setViewport, storeHeight, storeWidth])
+
+  useEffect(() => {
+    void resetKey
+    if (typeof requestAnimationFrame !== 'function') {
+      applyFit()
+      return
+    }
+    const raf = requestAnimationFrame(() => applyFit())
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+    }
+  }, [applyFit, resetKey])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      applyFit()
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [applyFit, containerRef])
+
+  return null
+}
+
 export interface ScreensViewProps {
   projectId: string
   projectName?: string
   revision?: number
-  initialSubView?: ScreensSubView
+  initialSubView?: ScreensLocalSubView
   /** Dữ liệu truyền trực tiếp cho unit test hoặc trạng thái nạp sẵn. */
   data?: ScreensBundleData | null
+  /** Dữ liệu Design Tokens truyền trực tiếp (G046). */
+  designTokens?: DesignTokensPayload | null
   /** Bộ nạp tổng hợp tuỳ chọn; mặc định ưu tiên `window.nexgraph.screens.bundle` hoặc 4 endpoint lẻ. */
   loadBundle?: (projectId: string) => Promise<ScreensBundleData>
   loadStoryboard?: (projectId: string) => Promise<ScreensStoryboardData>
   loadComponents?: (projectId: string) => Promise<ComponentTreeData>
   loadState?: (projectId: string) => Promise<StateManagementData>
   loadJourneys?: (projectId: string) => Promise<UserJourneysData>
+  loadDesignTokens?: (projectId: string) => Promise<DesignTokensPayload>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -90,6 +171,65 @@ function stepKindClass(kind: string): string {
   return ''
 }
 
+function eventScopeLabel(scopeKind?: string | null): string | null {
+  if (!scopeKind) return null
+  if (scopeKind === 'svelte_markup') return 'Svelte markup'
+  if (scopeKind === 'jsx') return 'JSX'
+  if (scopeKind === 'template') return 'Template'
+  if (scopeKind === 'dart') return 'Dart'
+  return scopeKind
+}
+
+function propDisplayText(prop: ScreenPropDef): string {
+  const opt = prop.required === false ? '?' : ''
+  const typeText = prop.type ? `: ${prop.type}` : ''
+  const defText = prop.default_value ? ` = ${prop.default_value}` : ''
+  return `${prop.name}${opt}${typeText}${defText}`
+}
+
+function renderEventBindingChip(
+  ev: ScreenEventBinding,
+  keyPrefix: string,
+  onOpenCode: (file: string, line?: number, endLine?: number) => void
+) {
+  const scopeLbl = eventScopeLabel(ev.scope_kind)
+  return (
+    <span
+      key={keyPrefix}
+      className="screens-chip"
+      data-scope-kind={ev.scope_kind ?? undefined}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}
+    >
+      <strong>{ev.event_type || ev.name}</strong>
+      {ev.name && ev.event_type && ev.name !== ev.event_type && <span>({ev.name})</span>}
+      {ev.handler && <span>→ {ev.handler}</span>}
+      {scopeLbl && (
+        <span className="screens-chip is-state" style={{ fontSize: '9.5px', padding: '0 4px' }}>
+          {scopeLbl}
+        </span>
+      )}
+      {ev.conditional && (
+        <span className="screens-muted">[{tr('khi')}: {ev.conditional}]</span>
+      )}
+      {ev.api_call_id && (
+        <span className="screens-chip is-api" style={{ fontSize: '9.5px', padding: '0 4px' }}>
+          {ev.api_call_id}
+        </span>
+      )}
+      {ev.file && (
+        <button
+          type="button"
+          className="screens-link-btn"
+          style={{ fontSize: '10px' }}
+          onClick={() => onOpenCode(ev.file as string, ev.line ?? 1)}
+        >
+          {breakablePath(ev.file)}:{ev.line ?? 1}
+        </button>
+      )}
+    </span>
+  )
+}
+
 /**
  * Thẻ Màn hình & Giao diện (M3) xây dựng trên ViewShell:
  * 1. Storyboard: sơ đồ chuyển màn hình `NAVIGATES_TO` + thẻ chi tiết (route, params, APIs, state, file:line)
@@ -103,11 +243,13 @@ export function ScreensView({
   revision = 0,
   initialSubView,
   data: injectedData,
+  designTokens: injectedTokens,
   loadBundle,
   loadStoryboard,
   loadComponents,
   loadState,
   loadJourneys,
+  loadDesignTokens,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -122,9 +264,16 @@ export function ScreensView({
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
 
-  const [subView, setSubView] = useState<ScreensSubView>(initialSubView ?? 'storyboard')
+  const [fetchedTokens, setFetchedTokens] = useState<DesignTokensPayload | null>(injectedTokens ?? null)
+  const [tokensLoading, setTokensLoading] = useState(false)
+  const [tokensError, setTokensError] = useState<Message | null>(null)
+  const [tokensReloadSeq, setTokensReloadSeq] = useState(0)
+
+  const theme = useTheme()
+  const [subView, setSubView] = useState<ScreensLocalSubView>(initialSubView ?? 'storyboard')
   const [frameworkFilter, setFrameworkFilter] = useState<string>('ALL')
   const [query, setQuery] = useState('')
+  const [wireframeMode, setWireframeMode] = useState(false)
   const [selectedScreenId, setSelectedScreenId] = useState<string | null>(null)
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null)
   const [collapsedCompIds, setCollapsedCompIds] = useState<Set<string>>(() => new Set())
@@ -132,6 +281,9 @@ export function ScreensView({
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const [actionError, setActionError] = useState<Message | null>(null)
+  const flowCanvasRef = useRef<HTMLDivElement | null>(null)
+  const tokensLoadedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     void revision
@@ -144,9 +296,25 @@ export function ScreensView({
     }
     let alive = true
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as ScreensBridge | undefined) : undefined
-    const bundleLoader = loadBundle ?? bridge?.screens?.bundle
-    const sbLoader = loadStoryboard ?? bridge?.screens?.storyboard
-    const compLoader = loadComponents ?? bridge?.screens?.components
+    const fallbackOpts = { sections: 'props', includeEvents: true } as const
+    const bridgeBundle = bridge?.screens?.bundle
+    const bridgeStoryboard = bridge?.screens?.storyboard
+    const bridgeComponents = bridge?.screens?.components
+    const bundleLoader = loadBundle
+      ? (pid: string) => loadBundle(pid)
+      : bridgeBundle
+        ? (pid: string) => bridgeBundle(pid, fallbackOpts)
+        : undefined
+    const sbLoader = loadStoryboard
+      ? (pid: string) => loadStoryboard(pid)
+      : bridgeStoryboard
+        ? (pid: string) => bridgeStoryboard(pid, fallbackOpts)
+        : undefined
+    const compLoader = loadComponents
+      ? (pid: string) => loadComponents(pid)
+      : bridgeComponents
+        ? (pid: string) => bridgeComponents(pid, { lang: getLocale(), includeEvents: true })
+        : undefined
     const stateLoader = loadState ?? bridge?.screens?.state
     const journeyLoader = loadJourneys ?? bridge?.screens?.journeys
 
@@ -200,6 +368,57 @@ export function ScreensView({
   ])
 
   const bundle = injectedData !== undefined ? injectedData : fetchedData
+  const bundleTokens = (bundle as BundleWithOptionalTokens | null)?.design_tokens ?? null
+
+  useEffect(() => {
+    if (injectedTokens !== undefined) {
+      setFetchedTokens(injectedTokens)
+      setTokensLoading(false)
+      setTokensError(null)
+      return
+    }
+    if (bundleTokens) {
+      setFetchedTokens(bundleTokens)
+      setTokensLoading(false)
+      setTokensError(null)
+      return
+    }
+    if (subView !== 'design_tokens') {
+      return
+    }
+    const loadKey = `${projectId}:${revision}:${tokensReloadSeq}`
+    if (tokensLoadedKeyRef.current === loadKey) {
+      return
+    }
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as ScreensBridge | undefined) : undefined
+    const tokensLoader = loadDesignTokens ?? bridge?.screens?.designTokens
+    if (!tokensLoader) {
+      setTokensLoading(false)
+      return
+    }
+    let alive = true
+    setTokensLoading(true)
+    setTokensError(null)
+    void tokensLoader(projectId)
+      .then((res) => {
+        if (!alive) return
+        tokensLoadedKeyRef.current = loadKey
+        setFetchedTokens(res)
+        setTokensLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        tokensLoadedKeyRef.current = loadKey
+        setTokensError(errorMsg(err))
+        setTokensLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, tokensReloadSeq, subView, injectedTokens, bundleTokens, loadDesignTokens])
+
+  const effectiveTokens = injectedTokens !== undefined ? injectedTokens : (bundleTokens ?? fetchedTokens)
+  const designTokensList = effectiveTokens?.tokens ?? []
 
   const screens = bundle?.storyboard?.screens ?? []
   const navEdges = bundle?.storyboard?.edges ?? []
@@ -226,18 +445,24 @@ export function ScreensView({
     return componentFlat.reduce((acc, n) => acc + Math.max(0, n.loc), 0)
   }, [bundle?.components, componentTree, componentFlat])
 
-  const isEmpty =
-    !bundle ||
-    (screens.length === 0 &&
-      componentTree.length === 0 &&
-      componentFlat.length === 0 &&
-      stores.length === 0 &&
-      eventFlows.length === 0 &&
-      journeys.length === 0)
+  const hasScreensCoreData =
+    Boolean(bundle) &&
+    (screens.length > 0 ||
+      componentTree.length > 0 ||
+      componentFlat.length > 0 ||
+      stores.length > 0 ||
+      eventFlows.length > 0 ||
+      journeys.length > 0)
+
+  const hasDesignTokensData =
+    designTokensList.length > 0 ||
+    (subView === 'design_tokens' && (tokensLoading || tokensError !== null || effectiveTokens !== null))
+
+  const isEmpty = !hasScreensCoreData && !hasDesignTokensData
 
   // Nếu dự án chưa phát hiện screen nhưng có component/state, chuyển tự động tới tab có dữ liệu khi không ép initialSubView.
   useEffect(() => {
-    if (initialSubView || !bundle || isEmpty) return
+    if (initialSubView || isEmpty) return
     if (screens.length === 0) {
       if (componentTree.length > 0 || componentFlat.length > 0) {
         setSubView('components')
@@ -245,9 +470,11 @@ export function ScreensView({
         setSubView('state')
       } else if (journeys.length > 0) {
         setSubView('journeys')
+      } else if (designTokensList.length > 0) {
+        setSubView('design_tokens')
       }
     }
-  }, [initialSubView, bundle, isEmpty, screens.length, componentTree.length, componentFlat.length, stores.length, eventFlows.length, journeys.length])
+  }, [initialSubView, isEmpty, screens.length, componentTree.length, componentFlat.length, stores.length, eventFlows.length, journeys.length, designTokensList.length])
 
   const frameworks = useMemo(() => {
     const set = new Set<string>(bundle?.storyboard?.frameworks ?? [])
@@ -273,6 +500,10 @@ export function ScreensView({
         s.file ?? '',
         ...(s.params ?? []),
         ...(s.states_used ?? []),
+        ...(s.props_detail ?? []).map((p) => `${p.name} ${p.type ?? ''}`),
+        ...(s.events ?? []).map((ev) => `${ev.event_type} ${ev.name} ${ev.handler ?? ''} ${ev.scope_kind ?? ''}`),
+        ...(s.render_conditions ?? []),
+        ...(s.unresolved_navigation ?? []).map((u) => u.expression),
         ...(s.apis_called ?? []).map(apiCallLabel)
       ]
       return hay.some((item) => item.toLowerCase().includes(needle))
@@ -281,7 +512,16 @@ export function ScreensView({
 
   const filteredEdges = useMemo(() => {
     const visibleIds = new Set(filteredScreens.map((s) => s.id))
-    return navEdges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target))
+    // Không bao giờ bịa cạnh cho điều hướng chưa giải đích hoặc đích không tồn tại trong danh sách màn hình.
+    return navEdges.filter((e) => !e.unresolved && visibleIds.has(e.source) && visibleIds.has(e.target))
+  }, [filteredScreens, navEdges])
+
+  const totalUnresolvedNavCount = useMemo(() => {
+    let count = navEdges.filter((e) => e.unresolved || e.dynamic).length
+    for (const s of filteredScreens) {
+      count += s.unresolved_navigation?.length ?? 0
+    }
+    return count
   }, [filteredScreens, navEdges])
 
   const effectiveScreenId = useMemo(() => {
@@ -289,10 +529,28 @@ export function ScreensView({
     return filteredScreens[0]?.id ?? null
   }, [filteredScreens, selectedScreenId])
 
-  const flowGraph = useMemo(
-    () => layoutScreenNodes(filteredScreens, filteredEdges, effectiveScreenId),
-    [filteredScreens, filteredEdges, effectiveScreenId]
-  )
+  const flowGraph = useMemo(() => {
+    const base = layoutScreenNodes(filteredScreens, filteredEdges, effectiveScreenId)
+    const metaByKey = new Map<string, { dynamic?: boolean; unresolved?: boolean }>()
+    for (const e of filteredEdges) {
+      const k = e.id || `${e.source}->${e.target}`
+      metaByKey.set(k, { dynamic: e.dynamic, unresolved: e.unresolved })
+    }
+    const edges = base.edges.map((edge) => {
+      const meta = metaByKey.get(edge.id)
+      if (!meta?.dynamic) return edge
+      const baseLabel = typeof edge.label === 'string' && edge.label ? edge.label : tr('điều hướng')
+      return {
+        ...edge,
+        label: `[${tr('Động')}] ${baseLabel}`,
+        style: {
+          ...edge.style,
+          strokeDasharray: '6 4'
+        }
+      }
+    })
+    return { nodes: base.nodes, edges }
+  }, [filteredScreens, filteredEdges, effectiveScreenId])
 
   const filteredTree = useMemo(
     () => filterComponentTree(componentTree, needle),
@@ -310,7 +568,8 @@ export function ScreensView({
   )
 
   const selectedComp = useMemo(() => {
-    const hit = findComponentById(componentTree, selectedCompId)
+    const tile = treemapTiles.find((t) => t.id === selectedCompId) ?? treemapTiles[0] ?? null
+    const hit = findComponentById(componentTree, selectedCompId ?? tile?.id ?? null)
     if (hit) {
       return {
         id: hit.id,
@@ -318,13 +577,24 @@ export function ScreensView({
         kind: hit.kind,
         file: hit.file,
         line: hit.line,
-        loc: resolveNodeLoc(hit),
+        loc: selectedCompId ? resolveNodeLoc(hit) : (tile?.loc ?? resolveNodeLoc(hit)),
         usages: hit.usages ?? 0,
-        props: hit.props ?? []
+        props: hit.props ?? [],
+        props_detail: hit.props_detail ?? [],
+        events: hit.events ?? [],
+        render_conditions: hit.render_conditions ?? [],
+        states: hit.states ?? []
       }
     }
-    const tile = treemapTiles.find((t) => t.id === selectedCompId) ?? treemapTiles[0] ?? null
     return tile
+      ? {
+          ...tile,
+          props_detail: [] as ScreenPropDef[],
+          events: [] as ScreenEventBinding[],
+          render_conditions: [] as string[],
+          states: [] as string[]
+        }
+      : null
   }, [componentTree, selectedCompId, treemapTiles])
 
   const filteredStores = useMemo(() => {
@@ -377,7 +647,17 @@ export function ScreensView({
   }, [journeys, frameworkFilter, needle])
 
   const summaryData: ViewSummaryData | undefined = useMemo(() => {
-    if (!bundle) return undefined
+    if (!bundle && designTokensList.length === 0) return undefined
+    const metrics = [
+      { id: 'screens', label: tr('Màn hình'), value: formatNumber(screens.length), tone: 'blue' as const },
+      { id: 'nav_edges', label: tr('Chuyển màn hình'), value: formatNumber(navEdges.length), tone: 'teal' as const },
+      { id: 'components', label: 'Component', value: formatNumber(totalComponents), tone: 'green' as const },
+      { id: 'state_stores', label: 'State Store', value: formatNumber(stores.length), tone: 'violet' as const },
+      { id: 'journeys', label: tr('Luồng người dùng'), value: formatNumber(journeys.length), tone: 'amber' as const },
+      ...(designTokensList.length > 0
+        ? [{ id: 'design_tokens', label: 'Design Tokens', value: formatNumber(designTokensList.length), tone: 'orange' as const }]
+        : [])
+    ]
     return {
       title: tr('Màn hình & Giao diện'),
       description: tr('{screens} màn hình ({edges} điều hướng), {comps} component ({loc} LOC), {stores} state store và {journeys} luồng người dùng.', {
@@ -388,16 +668,10 @@ export function ScreensView({
         stores: formatNumber(stores.length),
         journeys: formatNumber(journeys.length)
       }),
-      confidence: bundle.confidence ?? bundle.storyboard?.confidence ?? (screens.length > 0 ? 'EXTRACTED' : 'INFERRED'),
-      metrics: [
-        { id: 'screens', label: tr('Màn hình'), value: formatNumber(screens.length), tone: 'blue' },
-        { id: 'nav_edges', label: tr('Chuyển màn hình'), value: formatNumber(navEdges.length), tone: 'teal' },
-        { id: 'components', label: 'Component', value: formatNumber(totalComponents), tone: 'green' },
-        { id: 'state_stores', label: 'State Store', value: formatNumber(stores.length), tone: 'violet' },
-        { id: 'journeys', label: tr('Luồng người dùng'), value: formatNumber(journeys.length), tone: 'amber' }
-      ]
+      confidence: bundle?.confidence ?? bundle?.storyboard?.confidence ?? (screens.length > 0 ? 'EXTRACTED' : 'INFERRED'),
+      metrics
     }
-  }, [bundle, screens.length, navEdges.length, totalComponents, totalLoc, stores.length, journeys.length])
+  }, [bundle, screens.length, navEdges.length, totalComponents, totalLoc, stores.length, journeys.length, designTokensList.length])
 
   const evidenceItems: ViewEvidenceItem[] = useMemo(() => {
     if (!bundle) return []
@@ -489,6 +763,7 @@ export function ScreensView({
       if (!bundle) return
       setBusyAction('export')
       setNotice(null)
+      setActionError(null)
       try {
         if (onExport) {
           await onExport(format, bundle)
@@ -513,6 +788,8 @@ export function ScreensView({
           const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'screens', hiRes: true })
           if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
+      } catch (err: unknown) {
+        setActionError(errorMsg(err))
       } finally {
         setBusyAction(null)
       }
@@ -523,6 +800,7 @@ export function ScreensView({
   const handlePin = useCallback(async () => {
     if (!bundle) return
     setBusyAction('pin')
+    setActionError(null)
     try {
       const payload: CreatePinnedReportInput = {
         view_id: 'screens',
@@ -552,6 +830,8 @@ export function ScreensView({
       }
       setPinned(true)
       setNotice(msg('Đã ghim Màn hình & Giao diện vào Báo cáo.'))
+    } catch (err: unknown) {
+      setActionError(errorMsg(err))
     } finally {
       setBusyAction(null)
     }
@@ -616,6 +896,16 @@ export function ScreensView({
           <span>{tr('Luồng người dùng')}</span>
           <span className="screens-subtab-count">{journeys.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'design_tokens'}
+          className="screens-subtab"
+          onClick={() => setSubView('design_tokens')}
+        >
+          <span>Design Tokens</span>
+          <span className="screens-subtab-count">{designTokensList.length}</span>
+        </button>
       </div>
 
       {frameworks.length > 0 && (
@@ -676,8 +966,13 @@ export function ScreensView({
         onAction: onReindex ?? (onOpenTab ? () => onOpenTab('graph') : undefined)
       }}
     >
-      {bundle && !isEmpty && (
+      {!isEmpty && (
         <div className="screens-root">
+          {actionError && (
+            <p className="screens-notice is-error" role="alert">
+              {msgText(actionError)}
+            </p>
+          )}
           {notice && (
             <p className="screens-notice" role="status">
               {msgText(notice)}
@@ -695,29 +990,59 @@ export function ScreensView({
                       <h3 className="screens-section-title">
                         {tr('Luồng điều hướng màn hình (NAVIGATES_TO)')}
                       </h3>
-                      <span className="screens-muted">
-                        {tr('{n} màn hình · {e} chuyển hướng', {
-                          n: formatNumber(filteredScreens.length),
-                          e: formatNumber(filteredEdges.length)
-                        })}
-                      </span>
+                      <div className="screens-chips" style={{ alignItems: 'center' }}>
+                        <span className="screens-muted">
+                          {tr('{n} màn hình · {e} chuyển hướng', {
+                            n: formatNumber(filteredScreens.length),
+                            e: formatNumber(filteredEdges.length)
+                          })}
+                        </span>
+                        {totalUnresolvedNavCount > 0 && (
+                          <span
+                            className="screens-chip is-param"
+                            title={tr('Điều hướng động hoặc chưa giải đích được liệt kê tách biệt, không tự bịa cạnh.')}
+                          >
+                            {tr('{n} chưa giải đích', { n: formatNumber(totalUnresolvedNavCount) })}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="screens-pill"
+                          aria-pressed={wireframeMode}
+                          onClick={() => setWireframeMode((v) => !v)}
+                        >
+                          {tr('Khung dây')}
+                        </button>
+                      </div>
                     </header>
-                    <div className="screens-flow-canvas">
+                    <div
+                      ref={flowCanvasRef}
+                      className={`screens-flow-canvas${wireframeMode ? ' is-wireframe' : ''}`}
+                      style={wireframeMode ? { filter: 'grayscale(0.85)', borderStyle: 'dashed' } : undefined}
+                    >
                       <ReactFlow
                         nodes={flowGraph.nodes}
                         edges={flowGraph.edges}
                         nodeTypes={screenFlowNodeTypes}
+                        colorMode={theme}
                         onNodeClick={(_evt, node) => setSelectedScreenId(node.id)}
+                        onInit={(instance) => {
+                          void instance.fitView({ ...STORYBOARD_FIT_OPTIONS, duration: 0 })
+                        }}
                         proOptions={{ hideAttribution: true }}
                         nodesDraggable={false}
                         nodesConnectable={false}
                         fitView
-                        minZoom={0.25}
+                        fitViewOptions={STORYBOARD_FIT_OPTIONS}
+                        minZoom={0.2}
                         maxZoom={1.6}
                       >
                         <Background gap={18} size={1} />
                         <Controls showInteractive={false} />
-                        <AutoFit resetKey={`${filteredScreens.length}:${filteredEdges.length}:${effectiveScreenId ?? ''}`} />
+                        <StoryboardFitSync
+                          containerRef={flowCanvasRef}
+                          resetKey={`${filteredScreens.length}:${filteredEdges.length}:${effectiveScreenId ?? ''}`}
+                        />
                       </ReactFlow>
                     </div>
                   </section>
@@ -726,9 +1051,14 @@ export function ScreensView({
                     {filteredScreens.map((scr) => {
                       const route = screenRouteText(scr)
                       const params = scr.params ?? []
+                      const propsDetail = scr.props_detail ?? []
+                      const events = scr.events ?? []
+                      const renderConditions = scr.render_conditions ?? []
+                      const unresolvedNavs = scr.unresolved_navigation ?? []
                       const apis = scr.apis_called ?? []
                       const states = scr.states_used ?? []
                       const outgoing = filteredEdges.filter((e) => e.source === scr.id)
+                      const unresolvedEdges = navEdges.filter((e) => e.source === scr.id && e.unresolved)
                       const isSelected = scr.id === effectiveScreenId
 
                       return (
@@ -775,6 +1105,61 @@ export function ScreensView({
                             </div>
                           )}
 
+                          {propsDetail.length > 0 && (
+                            <div className="screens-card-meta-row">
+                              <span className="screens-card-label">{tr('Props khai báo')}</span>
+                              <div className="screens-chips">
+                                {propsDetail.map((prop, idx) => (
+                                  <span
+                                    key={`${scr.id}:prop:${prop.name}:${prop.line ?? idx}`}
+                                    className="screens-chip is-param"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                                  >
+                                    <span>{propDisplayText(prop)}</span>
+                                    {prop.source_file && (
+                                      <button
+                                        type="button"
+                                        className="screens-link-btn"
+                                        style={{ fontSize: '10px' }}
+                                        onClick={() => onOpenCode(prop.source_file as string, prop.line ?? 1)}
+                                      >
+                                        {breakablePath(prop.source_file)}:{prop.line ?? 1}
+                                      </button>
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {renderConditions.length > 0 && (
+                            <div className="screens-card-meta-row">
+                              <span className="screens-card-label">{tr('Điều kiện hiển thị')}</span>
+                              <div className="screens-chips">
+                                {renderConditions.map((cond) => (
+                                  <span key={`${scr.id}:cond:${cond}`} className="screens-chip">
+                                    {cond}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {events.length > 0 && (
+                            <div className="screens-card-meta-row">
+                              <span className="screens-card-label">{tr('Sự kiện & Handler')}</span>
+                              <div className="screens-chips">
+                                {events.map((ev, idx) =>
+                                  renderEventBindingChip(
+                                    ev,
+                                    `${scr.id}:ev:${ev.event_type}:${ev.name}:${ev.line ?? idx}`,
+                                    onOpenCode
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          )}
+
                           {apis.length > 0 && (
                             <div className="screens-card-meta-row">
                               <span className="screens-card-label">{tr('API được gọi')}</span>
@@ -815,9 +1200,64 @@ export function ScreensView({
                                       onClick={() => setSelectedScreenId(edge.target)}
                                     >
                                       <span>→ {targetScreen?.name ?? edge.target}</span>
+                                      {edge.dynamic && (
+                                        <span className="screens-chip is-param" style={{ fontSize: '9.5px', padding: '0 4px' }}>
+                                          {tr('Điều hướng động')}
+                                        </span>
+                                      )}
                                     </button>
                                   )
                                 })}
+                              </div>
+                            </div>
+                          )}
+
+                          {(unresolvedNavs.length > 0 || unresolvedEdges.length > 0) && (
+                            <div className="screens-card-meta-row" aria-label={tr('Điều hướng động / chưa giải')}>
+                              <span className="screens-card-label">{tr('Điều hướng động / chưa giải')}</span>
+                              <div className="screens-chips">
+                                {unresolvedNavs.map((un, idx) => (
+                                  <span
+                                    key={`${scr.id}:unres:${un.expression}:${un.line ?? idx}`}
+                                    className="screens-chip is-param"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}
+                                  >
+                                    <span>{un.expression}</span>
+                                    <span className="screens-muted">
+                                      ({un.reason === 'dynamic_target' ? tr('Điều hướng động — chưa gán đích') : tr('Chưa giải đích')})
+                                    </span>
+                                    {un.file && (
+                                      <button
+                                        type="button"
+                                        className="screens-link-btn"
+                                        style={{ fontSize: '10px' }}
+                                        onClick={() => onOpenCode(un.file as string, un.line ?? 1)}
+                                      >
+                                        {breakablePath(un.file)}:{un.line ?? 1}
+                                      </button>
+                                    )}
+                                  </span>
+                                ))}
+                                {unresolvedEdges.map((edge, idx) => (
+                                  <span
+                                    key={`${scr.id}:unres-edge:${edge.id ?? idx}`}
+                                    className="screens-chip is-param"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                                  >
+                                    <span>{edge.label || edge.trigger || edge.target}</span>
+                                    <span className="screens-muted">({tr('Chưa giải đích — không vẽ cạnh')})</span>
+                                    {edge.file && (
+                                      <button
+                                        type="button"
+                                        className="screens-link-btn"
+                                        style={{ fontSize: '10px' }}
+                                        onClick={() => onOpenCode(edge.file as string, edge.line ?? 1)}
+                                      >
+                                        {breakablePath(edge.file)}:{edge.line ?? 1}
+                                      </button>
+                                    )}
+                                  </span>
+                                ))}
                               </div>
                             </div>
                           )}
@@ -1000,6 +1440,63 @@ export function ScreensView({
                           >
                             {breakablePath(selectedComp.file)}:{selectedComp.line ?? 1}
                           </button>
+                        )}
+                        {(selectedComp.props_detail.length > 0 ||
+                          selectedComp.states.length > 0 ||
+                          selectedComp.render_conditions.length > 0 ||
+                          selectedComp.events.length > 0) && (
+                          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                            {selectedComp.props_detail.length > 0 && (
+                              <div className="screens-card-meta-row">
+                                <span className="screens-card-label">{tr('Props khai báo')}</span>
+                                <div className="screens-chips">
+                                  {selectedComp.props_detail.map((prop, idx) => (
+                                    <span key={`comp:prop:${prop.name}:${prop.line ?? idx}`} className="screens-chip is-param">
+                                      {propDisplayText(prop)}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {selectedComp.states.length > 0 && (
+                              <div className="screens-card-meta-row">
+                                <span className="screens-card-label">{tr('State sử dụng')}</span>
+                                <div className="screens-chips">
+                                  {selectedComp.states.map((st) => (
+                                    <span key={`comp:state:${st}`} className="screens-chip is-state">
+                                      {st}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {selectedComp.render_conditions.length > 0 && (
+                              <div className="screens-card-meta-row">
+                                <span className="screens-card-label">{tr('Điều kiện hiển thị')}</span>
+                                <div className="screens-chips">
+                                  {selectedComp.render_conditions.map((cond) => (
+                                    <span key={`comp:cond:${cond}`} className="screens-chip">
+                                      {cond}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {selectedComp.events.length > 0 && (
+                              <div className="screens-card-meta-row">
+                                <span className="screens-card-label">{tr('Sự kiện & Handler')}</span>
+                                <div className="screens-chips">
+                                  {selectedComp.events.map((ev, idx) =>
+                                    renderEventBindingChip(
+                                      ev,
+                                      `comp:ev:${ev.event_type}:${ev.name}:${ev.line ?? idx}`,
+                                      onOpenCode
+                                    )
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
@@ -1282,6 +1779,18 @@ export function ScreensView({
                 ))}
               </div>
             )
+          )}
+
+          {subView === 'design_tokens' && (
+            <DesignTokensPanel
+              data={effectiveTokens}
+              loading={tokensLoading}
+              error={tokensError}
+              onRetry={() => setTokensReloadSeq((n) => n + 1)}
+              onOpenCode={onOpenCode}
+              searchQuery={query}
+              hideSearch
+            />
           )}
         </div>
       )}

@@ -16,7 +16,8 @@ if (log) appendFileSync(log, 'launch\\n')
 if (process.env.FAKE_NEX_DUMP) writeFileSync(process.env.FAKE_NEX_DUMP, JSON.stringify({
   home: process.env.HOME, configDir: process.env.OPENCODE_CONFIG_DIR,
   hasPassword: !!process.env.OPENCODE_SERVER_PASSWORD, leaked: process.env.OPENAI_API_KEY ?? null,
-  providerKey: process.env.NEXGRAPH_NEX_PROVIDER_API_KEY ?? null
+  providerKey: process.env.NEXGRAPH_NEX_PROVIDER_API_KEY ?? null,
+  disableModelsFetch: process.env.OPENCODE_DISABLE_MODELS_FETCH ?? null
 }))
 const mode = process.env.FAKE_NEX_MODE || 'stay'
 const server = createServer((req, res) => {
@@ -131,7 +132,7 @@ describe('NexSidecar', () => {
       bin, dataDir: join(dir, 'nex'), projectKey: 'p1', cwd: root, config: () => config(root),
       spawnImpl,
       env: { FAKE_NEX_DUMP: dump, NEXGRAPH_NEX_PROVIDER_API_KEY: 'sk-provider-sentinel' },
-      envSource: { ...process.env, OPENAI_API_KEY: 'sk-parent-must-not-leak' }
+      envSource: { ...process.env, OPENAI_API_KEY: 'sk-parent-must-not-leak', OPENCODE_DISABLE_MODELS_FETCH: '1' }
     })
     const ready = await sidecar.start()
     expect(ready.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
@@ -142,6 +143,7 @@ describe('NexSidecar', () => {
     expect(env.hasPassword).toBe(true)
     expect(env.leaked).toBeNull()
     expect(env.providerKey).toBe('sk-provider-sentinel')
+    expect(env.disableModelsFetch).toBeNull()
     // Cấu hình trên đĩa đúng v2 và không chứa key provider.
     const written = JSON.parse(readFileSync(join(dir, 'nex', 'p1', 'home', '.config', 'opencode', 'opencode.json'), 'utf8')) as Record<string, unknown>
     expect(written).toHaveProperty('mcp.servers.nexgraph')
@@ -266,6 +268,63 @@ describe('NexSidecar', () => {
     expect(spawned).toBe(2)
     await sidecar.stop()
   }, 30_000)
+
+  it('[NEX-auth-nonblock] stop() khi /api/info đang chờ không để lần cũ đánh dấu running đè lên stop/start mới', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nex-fetch-race-'))
+    const root = mkdtempSync(join(tmpdir(), 'nex-fetch-proj-'))
+    let spawned = 0
+    let resolveFirstFetch!: (res: Response) => void
+    let fetchCount = 0
+    const children: (EventEmitter & {
+      pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null
+      stdout: PassThrough; stderr: PassThrough; kill: () => boolean
+    })[] = []
+    const sidecar = new NexSidecar({
+      bin: '/fake/opencode', dataDir: join(dir, 'nex'), projectKey: 'p-fetch-race', cwd: root, config: () => config(root),
+      platform: 'win32',
+      terminateTimeoutMs: 40,
+      signalTreeImpl: async (child) => {
+        const idx = children.findIndex((c) => c === (child as unknown))
+        if (idx >= 0) {
+          children[idx].exitCode = 1
+          children[idx].emit('exit', 1, null)
+        }
+      },
+      spawnImpl: (() => {
+        spawned++
+        const port = 42000 + spawned
+        const child = Object.assign(new EventEmitter(), {
+          pid: 9700 + spawned, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+          stdout: new PassThrough(), stderr: new PassThrough(),
+          kill: () => true
+        })
+        children.push(child)
+        setImmediate(() => child.stdout.write(`server listening on http://127.0.0.1:${port}\n`))
+        return child as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+      fetchImpl: (async () => {
+        fetchCount++
+        if (fetchCount === 1) {
+          return await new Promise<Response>((resolve) => { resolveFirstFetch = resolve })
+        }
+        return new Response('{"ok":true}', { status: 200 })
+      }) as typeof fetch
+    })
+
+    const firstSettled = sidecar.start().catch(() => {})
+    await waitFor(() => fetchCount === 1)
+    const stopPromise = sidecar.stop()
+    // /api/info của lần 1 trả 200 OK đúng lúc stop() đang chạy: tuyệt đối không được set _status = 'running'.
+    resolveFirstFetch(new Response('{"ok":true}', { status: 200 }))
+    await stopPromise
+    await firstSettled
+    expect(sidecar.status).toBe('stopped')
+
+    const second = await sidecar.start()
+    expect(second.baseUrl).toBe('http://127.0.0.1:42002')
+    expect(spawned).toBe(2)
+    await sidecar.stop()
+  })
 
   it('dùng HOME dùng chung + thư mục cấu hình riêng khi được chỉ định (tài khoản dùng cho mọi dự án)', async () => {
     const { bin, dir, spawnImpl } = fixture()

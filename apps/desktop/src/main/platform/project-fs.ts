@@ -28,8 +28,14 @@ const protectedPath = (relPath: string): FsError => new FsError('protected_path'
 const danglingLink = (): Error => Object.assign(new Error('Symlink treo'), { code: 'dangling_symlink' })
 const conflict = (relPath: string): FsError => new FsError('conflict', `Tệp đã thay đổi trên đĩa: ${relPath}`)
 
-const PROTECTED_NAMES = new Set(['.git', '.nexgraph', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'])
+const PROTECTED_NAMES = new Set(['.git', '.nexgraph', '.opencode', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'])
 const PROTECTED_PREFIXES = ['.env', 'credentials', 'kubeconfig', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']
+const SQLITE_EXTERNAL_RE = /\.(?:sqlite|sqlite3|db)$/i
+
+/** Tệp SQLite ngoài chỉ mở ở mức metadata (ủy quyền đọc truy vấn sang Engine Python `PRAGMA trusted_schema = OFF`). */
+export function isSqliteExternalFile(relPath: string): boolean {
+  return SQLITE_EXTERNAL_RE.test(relPath.trim())
+}
 
 /**
  * Deny-list dùng chung cho fs:read/write và cổng tool của AI (`pinPath` → `previewWrite`):
@@ -82,6 +88,33 @@ export function resolveInside(root: string, relPath: string): string {
   const rel = relative(realRoot, abs)
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside(relPath)
   if (isProtectedRel(rel)) throw protectedPath(relPath)
+  return abs
+}
+
+/** Chuẩn hoá đường dẫn tuyệt đối (ví dụ từ hộp thoại chọn tệp) và buộc nằm trong `root`, không chạm đường dẫn bảo vệ. */
+export function resolveAbsoluteInside(root: string, absPath: string): string {
+  if (!isAbsolute(absPath)) return resolveInside(root, absPath)
+  if (process.platform === 'win32' && absPath.slice(2).includes(':')) throw outside(absPath)
+  const realRoot = realpathSync.native(root)
+  const resolved = resolve(absPath)
+  const rawRootRel = relative(resolve(root), resolved)
+  if (rawRootRel !== '..' && !rawRootRel.startsWith(`..${sep}`) && !isAbsolute(rawRootRel) && isProtectedRel(rawRootRel)) {
+    throw protectedPath(absPath)
+  }
+  const rawRel = relative(realRoot, resolved)
+  if (rawRel !== '..' && !rawRel.startsWith(`..${sep}`) && !isAbsolute(rawRel) && isProtectedRel(rawRel)) {
+    throw protectedPath(absPath)
+  }
+  let abs: string
+  try {
+    abs = realpathLoose(resolved)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'dangling_symlink') throw outside(absPath)
+    throw e
+  }
+  const rel = relative(realRoot, abs)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside(absPath)
+  if (isProtectedRel(rel)) throw protectedPath(absPath)
   return abs
 }
 
@@ -205,6 +238,15 @@ function readProjectSnapshot(root: string, relPath: string, maxBytes = MAX_EDIT_
 }
 
 export async function readProjectFile(root: string, relPath: string): Promise<FileContent> {
+  if (isSqliteExternalFile(relPath)) {
+    const abs = resolveInside(root, relPath)
+    const st = lstatIfPresent(abs)
+    if (!st) throw notFound(relPath)
+    if (st.isSymbolicLink()) throw conflict(relPath)
+    if (!st.isFile()) throw notFound(relPath)
+    if (resolveInside(root, relPath) !== abs) throw conflict(relPath)
+    return { ...revision(st, null), text: '', eol: '\n', bom: false, readOnly: true, reason: 'not_text' }
+  }
   return decodeFile(readProjectSnapshot(root, relPath))
 }
 

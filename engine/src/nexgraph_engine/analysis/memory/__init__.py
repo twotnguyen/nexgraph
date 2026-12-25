@@ -11,17 +11,26 @@ import re
 import sqlite3
 import subprocess
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.adapters.graphify.serve import aggregate_lessons
 
+from nexgraph_engine.analysis.memory.annotations import recall_annotations
+from nexgraph_engine.analysis.memory.bitemporal import (
+    DateFilter,
+    build_bitemporal_clauses,
+    build_dnf_sql,
+    coerce_epoch,
+)
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.core.ids import EXTERNAL_FILE
-from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.db import open_app_db, open_graph_db
 from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.publication import GraphWriteBusy, graph_writer
 
@@ -133,10 +142,15 @@ def _normalize_commit(sha: str | None) -> str | None:
     return cleaned if 40 <= len(cleaned) <= 64 else None
 
 
+def _ky_uc_has_valid_at(conn: sqlite3.Connection) -> bool:
+    return any(r[1] == "valid_at" for r in conn.execute("PRAGMA table_info(ky_uc)"))
+
+
 def _row_to_item(row: sqlite3.Row, alive: dict[str, str] | None = None) -> dict:
     cols = set(row.keys())
     nodes = json.loads(row["node_ids_json"])
     status = row["trang_thai"] if "trang_thai" in cols and row["trang_thai"] else "hieu_luc"
+    valid_at_val = row["valid_at"] if "valid_at" in cols else None
     item: dict = {
         "id": row["id"],
         "kind": row["loai"],
@@ -145,6 +159,8 @@ def _row_to_item(row: sqlite3.Row, alive: dict[str, str] | None = None) -> dict:
         "outcome": row["ket_qua"],
         "created_at": row["tao_luc"],
         "source": row["nguon"],
+        "valid_at": valid_at_val,
+        "valid_at_unknown": valid_at_val is None,
         "valid_from_commit": row["valid_from_commit"] if "valid_from_commit" in cols else None,
         "invalid_at": row["invalid_at"] if "invalid_at" in cols else None,
         "expired_at": row["expired_at"] if "expired_at" in cols else None,
@@ -199,8 +215,10 @@ def _text(text: str, limit: int = MAX_TEXT) -> str:
 def remember(conn: sqlite3.Connection, kind: str, text: str, node_ids: list[str], source: str,
              now: datetime | None = None, allows: Callable[[str], bool] | None = None, *,
              root: Path | None = None, valid_from_commit: str | None = None,
-             supersedes_id: int | None = None) -> dict:
-    """Thêm Lesson/Decision/Incident/Owner (hỗ trợ hai trục thời gian W2.1).
+             supersedes_id: int | None = None,
+             valid_at: int | float | datetime | str | None = None,
+             invalid_at: int | float | datetime | str | None = None) -> dict:
+    """Thêm Lesson/Decision/Incident/Owner (hỗ trợ hai trục thời gian W2.1 / G030 H07).
     Trùng bản đang hiệu lực (cùng loại, chữ chuẩn hoá, tập node) và không có `supersedes_id` thì trả bản cũ.
     `allows` (cho AI/MCP): từ chối bằng `protected_source` nếu bất kỳ nút nào thuộc nguồn bị loại khỏi AI."""
     if kind not in KINDS:
@@ -209,7 +227,10 @@ def remember(conn: sqlite3.Connection, kind: str, text: str, node_ids: list[str]
         raise ValueError(f"Nguồn không hợp lệ: {source}")
     text, nodes = _text(text), _nodes(conn, node_ids, allows=allows)
     ts = _now(now)
+    valid_at_ts = coerce_epoch(valid_at)
+    invalid_at_ts = coerce_epoch(invalid_at)
     commit = _normalize_commit(valid_from_commit) or _git_head(root)
+    has_valid_at = _ky_uc_has_valid_at(conn)
 
     if supersedes_id is not None:
         old_row = conn.execute(
@@ -223,39 +244,56 @@ def remember(conn: sqlite3.Connection, kind: str, text: str, node_ids: list[str]
                     raise protected_source()
     else:
         key = normalize(text)
+        extra_col = ", valid_at" if has_valid_at else ""
         for row in conn.execute(
-            "SELECT id, noi_dung, node_ids_json, valid_from_commit, trang_thai, superseded_by"
+            f"SELECT id, noi_dung, node_ids_json, valid_from_commit, trang_thai, superseded_by{extra_col}"
             " FROM ky_uc WHERE loai = ? AND trang_thai <> 'het_hieu_luc'",
             (kind,),
         ):
             if normalize(row["noi_dung"]) == key and sorted(json.loads(row["node_ids_json"])) == nodes:
+                existing_valid_at = row["valid_at"] if has_valid_at else None
                 return {
                     "id": row["id"],
                     "created": False,
                     "node_ids": nodes,
+                    "valid_at": existing_valid_at,
+                    "valid_at_unknown": existing_valid_at is None,
                     "valid_from_commit": row["valid_from_commit"],
                     "trang_thai": row["trang_thai"],
                     "superseded_by": row["superseded_by"],
                 }
 
-    cur = conn.execute(
-        "INSERT INTO ky_uc (loai, noi_dung, node_ids_json, tao_luc, nguon, valid_from_commit, trang_thai)"
-        " VALUES (?, ?, ?, ?, ?, ?, 'hieu_luc')",
-        (kind, text, json.dumps(nodes, ensure_ascii=False), ts, source, commit),
-    )
+    if has_valid_at:
+        cur = conn.execute(
+            "INSERT INTO ky_uc (loai, noi_dung, node_ids_json, tao_luc, nguon,"
+            " valid_from_commit, valid_at, invalid_at, trang_thai)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'hieu_luc')",
+            (kind, text, json.dumps(nodes, ensure_ascii=False), ts, source, commit, valid_at_ts, invalid_at_ts),
+        )
+    else:
+        cur = conn.execute(
+            "INSERT INTO ky_uc (loai, noi_dung, node_ids_json, tao_luc, nguon,"
+            " valid_from_commit, invalid_at, trang_thai)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 'hieu_luc')",
+            (kind, text, json.dumps(nodes, ensure_ascii=False), ts, source, commit, invalid_at_ts),
+        )
     new_id = cur.lastrowid
     if supersedes_id is not None and new_id is not None:
+        superseded_invalid = valid_at_ts if valid_at_ts is not None else ts
         conn.execute(
             "UPDATE ky_uc SET trang_thai = 'het_hieu_luc',"
             " invalid_at = COALESCE(invalid_at, ?), expired_at = COALESCE(expired_at, ?),"
             " superseded_by = ? WHERE id = ?",
-            (ts, ts, new_id, supersedes_id),
+            (superseded_invalid, ts, new_id, supersedes_id),
         )
     return {
         "id": new_id,
         "created": True,
         "node_ids": nodes,
+        "valid_at": valid_at_ts,
+        "valid_at_unknown": valid_at_ts is None,
         "valid_from_commit": commit,
+        "invalid_at": invalid_at_ts,
         "trang_thai": "hieu_luc",
         "superseded_by": None,
     }
@@ -270,13 +308,17 @@ def update_memory(
     confirm: bool = False,
     root: Path | None = None,
     valid_from_commit: str | None = None,
+    valid_at: int | float | datetime | str | None = None,
+    invalid_at: int | float | datetime | str | None = None,
     now: datetime | None = None,
     allows: Callable[[str], bool] | None = None,
 ) -> dict:
     """Cập nhật nội dung hoặc xác nhận lại trạng thái hiệu lực của một ký ức (`PATCH /memory/{id}`)."""
+    has_valid_at = _ky_uc_has_valid_at(conn)
+    extra_col = ", valid_at" if has_valid_at else ""
     row = conn.execute(
         "SELECT id, loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon,"
-        " valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai"
+        f" valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai{extra_col}"
         " FROM ky_uc WHERE id = ?",
         (memory_id,),
     ).fetchone()
@@ -292,6 +334,11 @@ def update_memory(
     new_invalid = row["invalid_at"]
     new_expired = row["expired_at"]
     new_commit = row["valid_from_commit"]
+    new_valid_at = row["valid_at"] if has_valid_at else None
+    if valid_at is not None:
+        new_valid_at = coerce_epoch(valid_at)
+    if invalid_at is not None:
+        new_invalid = coerce_epoch(invalid_at)
     ts = _now(now)
 
     if confirm:
@@ -317,14 +364,21 @@ def update_memory(
             new_invalid = new_invalid or ts
             new_expired = new_expired or ts
 
-    conn.execute(
-        "UPDATE ky_uc SET noi_dung = ?, trang_thai = ?, valid_from_commit = ?, invalid_at = ?, expired_at = ?"
-        " WHERE id = ?",
-        (new_text, new_status, new_commit, new_invalid, new_expired, memory_id),
-    )
+    if has_valid_at:
+        conn.execute(
+            "UPDATE ky_uc SET noi_dung = ?, trang_thai = ?, valid_from_commit = ?, valid_at = ?,"
+            " invalid_at = ?, expired_at = ? WHERE id = ?",
+            (new_text, new_status, new_commit, new_valid_at, new_invalid, new_expired, memory_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE ky_uc SET noi_dung = ?, trang_thai = ?, valid_from_commit = ?, invalid_at = ?, expired_at = ?"
+            " WHERE id = ?",
+            (new_text, new_status, new_commit, new_invalid, new_expired, memory_id),
+        )
     updated = conn.execute(
         "SELECT id, loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon,"
-        " valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai"
+        f" valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai{extra_col}"
         " FROM ky_uc WHERE id = ?",
         (memory_id,),
     ).fetchone()
@@ -434,23 +488,147 @@ def _rating_body(noi_dung: str) -> dict:
     return body if isinstance(body, dict) else {"question": noi_dung}
 
 
-def lessons(conn: sqlite3.Connection, now: datetime | None = None, allows: Callable[[str], bool] | None = None) -> dict:
+def _combine_allows(
+    conn: sqlite3.Connection,
+    allows: Callable[[str], bool] | None,
+    source: SourcePolicy | None,
+) -> Callable[[str], bool] | None:
+    if source is None:
+        return allows
+    sf = source_filter(source, conn)
+    if allows is None:
+        return sf
+    return lambda nid: bool(allows(nid) and sf(nid))
+
+
+def _node_hashes_and_communities(
+    conn: sqlite3.Connection,
+    node_ids: list[str],
+    allows: Callable[[str], bool] | None = None,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Tra `node -> file_hash`, `node -> community_label` và `node -> rel_path` chỉ cho nút được phép."""
+    if not node_ids:
+        return {}, {}, {}
+    allowed_ids = [nid for nid in node_ids if allows is None or allows(nid)]
+    if not allowed_ids:
+        return {}, {}, {}
+    hashes: dict[str, str] = {}
+    communities: dict[str, str] = {}
+    files: dict[str, str] = {}
+    rows = conn.execute(
+        "SELECT n.id_nut, t.ma_bam, t.duong_dan_tuong_doi, n.loai_nut, COALESCE(nc.ten, k.ten) AS comm_label"
+        " FROM nut n"
+        " LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " LEFT JOIN khoi_kien_truc k ON k.ma_khoi = n.ma_khoi"
+        " LEFT JOIN nhan_cum nc ON nc.cum_id = CAST(n.ma_khoi AS TEXT)"
+        " WHERE n.id_nut IN (SELECT value FROM json_each(?))",
+        (json.dumps(allowed_ids),),
+    ).fetchall()
+    for r in rows:
+        nid = str(r[0])
+        if r[1] and r[3] in ("document", "file"):
+            hashes[nid] = str(r[1])
+        if r[2]:
+            files[nid] = str(r[2])
+        if r[4]:
+            communities[nid] = str(r[4])
+    return hashes, communities, files
+
+
+def lessons(
+    conn: sqlite3.Connection,
+    now: datetime | None = None,
+    allows: Callable[[str], bool] | None = None,
+    *,
+    source: SourcePolicy | None = None,
+) -> dict:
     """Bài học từ mọi đánh giá, tất định với `now` cho trước. Node không còn trong graph bị bỏ (như vendor).
-    `allows` (cho AI): bỏ cả đánh giá nào có node bị loại khỏi ngữ cảnh AI, để câu hỏi/cách sửa không lộ."""
-    docs = []
-    for ket_qua, noi_dung, nodes, ts in conn.execute(
-            "SELECT ket_qua, noi_dung, node_ids_json, tao_luc FROM ky_uc WHERE loai = 'danh_gia' ORDER BY tao_luc, id"):
-        if allows and not all(allows(n) for n in json.loads(nodes)):
+
+    H08:
+    - Lọc bỏ nguồn bị loại trừ (`SourcePolicy`/`allows`) **trước** khi tính tần suất và cộng đồng.
+    - Khử trùng đánh giá lặp / bản sao tài liệu cùng `content_hash` hoặc ADR nhập muộn để không nhân đôi trọng số.
+    - Bảo toàn `by_community`, bằng chứng hai phía tranh chấp (`evidence`) và `independent_sources` theo hash.
+    """
+    effective_allows = _combine_allows(conn, allows, source)
+    raw_rows: list[tuple[str, dict[str, Any], list[str], int]] = []
+    candidate_nodes: set[str] = set()
+    for ket_qua, noi_dung, nodes_raw, ts in conn.execute(
+        "SELECT ket_qua, noi_dung, node_ids_json, tao_luc FROM ky_uc WHERE loai = 'danh_gia' ORDER BY tao_luc, id"
+    ):
+        parsed_nodes = json.loads(nodes_raw)
+        if effective_allows and not all(effective_allows(n) for n in parsed_nodes):
             continue
         body = _rating_body(noi_dung)
-        docs.append({"date": datetime.fromtimestamp(ts, UTC).isoformat(), "outcome": OUTCOMES[ket_qua],
-                     "question": str(body.get("question", "")), "correction": str(body.get("correction") or ""),
-                     "source_nodes": json.loads(nodes)})
-    labels = _existing(conn, sorted({n for d in docs for n in d["source_nodes"]}))
-    agg = aggregate_lessons(docs, now=now, known_nodes=set(labels))
-    agg.pop("_node_provenance", None)
-    agg.pop("by_community", None)  # shortcut: chưa nhóm theo cộng đồng, thêm khi giao diện cần
-    return {**agg, "labels": labels}
+        raw_rows.append((ket_qua, body, parsed_nodes, int(ts)))
+        candidate_nodes.update(parsed_nodes)
+
+    sorted_candidates = sorted(candidate_nodes)
+    labels = _existing(conn, sorted_candidates) if sorted_candidates else {}
+    node_hashes, node_community, node_files = _node_hashes_and_communities(conn, sorted_candidates, effective_allows)
+
+    docs: list[dict[str, Any]] = []
+    seen_dedupe_keys: set[tuple[str, str, str, tuple[str, ...]]] = set()
+    independent_keys: set[str] = set()
+    for ket_qua, body, parsed_nodes, ts in raw_rows:
+        question = str(body.get("question", ""))
+        correction = str(body.get("correction") or "")
+        canonical_targets = tuple(
+            sorted(
+                f"hash:{node_hashes[n]}" if n in node_hashes else n
+                for n in parsed_nodes
+                if n in labels
+            )
+        )
+        dedupe_key = (
+            ket_qua,
+            normalize(question),
+            normalize(correction),
+            canonical_targets or tuple(sorted(parsed_nodes)),
+        )
+        if dedupe_key in seen_dedupe_keys:
+            continue
+        seen_dedupe_keys.add(dedupe_key)
+
+        for n in parsed_nodes:
+            if n not in labels:
+                continue
+            if n in node_hashes:
+                independent_keys.add(f"hash:{node_hashes[n]}")
+            elif n in node_files:
+                independent_keys.add(f"file:{node_files[n]}")
+            else:
+                independent_keys.add(f"node:{n}")
+
+        docs.append({
+            "date": datetime.fromtimestamp(ts, UTC).isoformat(),
+            "outcome": OUTCOMES[ket_qua],
+            "question": question,
+            "correction": correction,
+            "source_nodes": parsed_nodes,
+        })
+
+    agg = aggregate_lessons(
+        docs,
+        node_community=node_community or None,
+        now=now,
+        known_nodes=set(labels),
+    )
+    raw_prov = agg.pop("_node_provenance", {}) or {}
+    evidence: dict[str, list[dict[str, str]]] = {}
+    for nid, events in raw_prov.items():
+        if effective_allows and not effective_allows(nid):
+            continue
+        ordered = sorted(events, key=lambda e: (e[0], e[1]), reverse=True)
+        evidence[nid] = [
+            {"date": str(d), "question": str(q), "outcome": str(o)}
+            for d, q, o in ordered
+        ]
+    return {
+        **agg,
+        "labels": labels,
+        "evidence": evidence,
+        "independent_sources": len(independent_keys),
+    }
 
 
 def _lesson_of(agg: dict, node_id: str) -> dict | None:
@@ -461,46 +639,351 @@ def _lesson_of(agg: dict, node_id: str) -> dict | None:
     return None
 
 
-def recall(conn: sqlite3.Connection, *, query: str | None = None, node_id: str | None = None,
-           node_ids: Iterable[str] | None = None, limit: int = 20,
-           now: datetime | None = None, allows: Callable[[str], bool] | None = None,
-           include_history: bool = False) -> dict:
-    """Ký ức theo node và/hoặc theo từ khoá, mới trước. Node đã mất khỏi graph vẫn giữ, báo ở `missing_node_ids`.
-    Mặc định chỉ trả bản `hieu_luc` + `can_ra_lai`; `include_history=True` trả cả chuỗi `het_hieu_luc`.
-    `allows` (cho AI): node bị loại thì báo protected_source; bỏ mọi ký ức có node bị loại."""
-    wanted_nodes = [n for n in (node_ids or ()) if n]
-    if node_id and node_id not in wanted_nodes:
-        wanted_nodes.insert(0, node_id)
-    if not (query and query.strip()) and not wanted_nodes:
-        raise ValueError("Cần query hoặc node_id")
-    if allows:
-        for nid in wanted_nodes:
-            if not allows(nid):
-                raise protected_source()
-    wanted_set = set(wanted_nodes)
-    terms = _words(query or "")
-    hits: list[tuple[int, dict]] = []
-    where = "" if include_history else " WHERE trang_thai <> 'het_hieu_luc'"
-    for row in conn.execute(
-        "SELECT id, loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon,"
-        " valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai"
-        f" FROM ky_uc{where} ORDER BY tao_luc DESC, id DESC"
-    ):
-        nodes = json.loads(row["node_ids_json"])
-        if (wanted_set and not (wanted_set & set(nodes))) or (allows and not all(allows(n) for n in nodes)):
+_RECALL_SCOPES = (None, "memory", "investigation", "annotations", "lessons", "all")
+
+
+def _ref_allowed(
+    ref: dict[str, Any],
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+) -> bool:
+    rel_file = ref.get("file")
+    if isinstance(rel_file, str) and rel_file.strip() and rel_file != EXTERNAL_FILE:
+        cleaned = rel_file.strip().replace("\\", "/").lstrip("/")
+        if source is not None and not source.allows(cleaned):
+            return False
+    node_id = ref.get("node_id")
+    if isinstance(node_id, str) and node_id.strip() and allows is not None and not allows(node_id.strip()):
+        return False
+    anchor = ref.get("anchor")
+    if isinstance(anchor, str) and anchor.strip():
+        cand = anchor.split(":", 1)[0].split("#", 1)[0].strip().replace("\\", "/").lstrip("/")
+        if cand and ("/" in cand or "." in cand) and source is not None and not source.allows(cand):
+            return False
+    elif isinstance(anchor, dict):
+        if not _ref_allowed(anchor, source, allows):
+            return False
+    return True
+
+
+def _filter_snapshot_refs(
+    snap: Any,
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+) -> Any:
+    if not isinstance(snap, dict):
+        return snap
+    out = dict(snap)
+    if isinstance(out.get("anchors"), list):
+        out["anchors"] = [a for a in out["anchors"] if isinstance(a, dict) and _ref_allowed(a, source, allows)]
+    if isinstance(out.get("evidence"), list):
+        out["evidence"] = [e for e in out["evidence"] if isinstance(e, dict) and _ref_allowed(e, source, allows)]
+    if isinstance(out.get("claims"), list):
+        filtered_claims: list[dict[str, Any]] = []
+        for c in out["claims"]:
+            if not isinstance(c, dict):
+                continue
+            raw_cits = c.get("citations") or []
+            kept_cits = [ct for ct in raw_cits if isinstance(ct, dict) and _ref_allowed(ct, source, allows)]
+            if raw_cits and not kept_cits:
+                continue
+            c_copy = dict(c)
+            c_copy["citations"] = kept_cits
+            filtered_claims.append(c_copy)
+        out["claims"] = filtered_claims
+    return out
+
+
+def _filter_investigation(
+    inv: dict[str, Any],
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+) -> tuple[dict[str, Any] | None, set[str]]:
+    raw_anchors = list(inv.get("anchors") or [])
+    raw_evidence = list(inv.get("evidence") or [])
+    raw_claims = list(inv.get("claims") or [])
+    had_refs = (
+        len(raw_anchors)
+        + len(raw_evidence)
+        + sum(len(c.get("citations") or []) for c in raw_claims if isinstance(c, dict))
+    ) > 0
+
+    kept_anchors = [a for a in raw_anchors if isinstance(a, dict) and _ref_allowed(a, source, allows)]
+    kept_evidence = [e for e in raw_evidence if isinstance(e, dict) and _ref_allowed(e, source, allows)]
+    kept_claims: list[dict[str, Any]] = []
+    for c in raw_claims:
+        if not isinstance(c, dict):
             continue
-        item = _row_to_item(row)
-        haystack = " ".join(_words(" ".join(str(v) for v in (item["text"], item.get("answer"), item.get("correction"), *nodes) if v)))
+        raw_cits = c.get("citations") or []
+        kept_cits = [ct for ct in raw_cits if isinstance(ct, dict) and _ref_allowed(ct, source, allows)]
+        if raw_cits and not kept_cits:
+            continue
+        c_copy = dict(c)
+        c_copy["citations"] = kept_cits
+        kept_claims.append(c_copy)
+
+    kept_refs = (
+        len(kept_anchors)
+        + len(kept_evidence)
+        + sum(len(c.get("citations") or []) for c in kept_claims)
+    ) > 0
+    if had_refs and not kept_refs:
+        return None, set()
+
+    kept_revisions: list[dict[str, Any]] = []
+    for rev in inv.get("revisions") or []:
+        if not isinstance(rev, dict):
+            continue
+        rev_copy = dict(rev)
+        rev_copy["old"] = _filter_snapshot_refs(rev.get("old"), source, allows)
+        rev_copy["new"] = _filter_snapshot_refs(rev.get("new"), source, allows)
+        kept_revisions.append(rev_copy)
+
+    node_refs: set[str] = set()
+    for item in [*kept_anchors, *kept_evidence]:
+        nid = item.get("node_id")
+        if isinstance(nid, str) and nid.strip():
+            node_refs.add(nid.strip())
+    for c in kept_claims:
+        for ct in c.get("citations") or []:
+            nid = ct.get("node_id")
+            if isinstance(nid, str) and nid.strip():
+                node_refs.add(nid.strip())
+
+    filtered = dict(inv)
+    filtered["anchors"] = kept_anchors
+    filtered["evidence"] = kept_evidence
+    filtered["claims"] = kept_claims
+    filtered["revisions"] = kept_revisions
+    return filtered, node_refs
+
+
+def _recall_investigations(
+    conn: sqlite3.Connection,
+    *,
+    data_dir: Path | None,
+    project_id: str | None,
+    query: str | None,
+    wanted_set: set[str],
+    limit: int,
+    source: SourcePolicy | None,
+    allows: Callable[[str], bool] | None,
+    include_private: bool,
+) -> list[dict[str, Any]]:
+    pid = project_id
+    if pid is None:
+        row = conn.execute("SELECT ma_du_an FROM du_an LIMIT 1").fetchone()
+        pid = str(row[0]) if row and row[0] else None
+    if not pid or data_dir is None:
+        return []
+    app_db_path = Path(data_dir) / "app.db"
+    if not app_db_path.is_file():
+        return []
+
+    with closing(open_app_db(app_db_path, read_only=True)) as app_conn:
+        raw_items = AppPrefsStore(app_conn).list_investigations(pid)
+
+    allow_private = include_private and source is None and allows is None
+    terms = _words(query or "")
+    hits: list[tuple[int, int, str, dict[str, Any]]] = []
+    for inv in raw_items:
+        if not inv.get("shared", True) and not allow_private:
+            continue
+        filtered, node_refs = _filter_investigation(inv, source, allows)
+        if filtered is None:
+            continue
+        if wanted_set and not (wanted_set & node_refs):
+            continue
+        text_parts: list[str] = [
+            str(filtered.get("title") or ""),
+            str(filtered.get("question") or ""),
+            str(filtered.get("hypothesis") or ""),
+            str(filtered.get("notes") or ""),
+        ]
+        for c in filtered.get("claims") or []:
+            text_parts.append(str(c.get("text") or ""))
+        for e in filtered.get("evidence") or []:
+            text_parts.append(str(e.get("summary") or ""))
+        haystack = " ".join(_words(" ".join(text_parts)))
         score = sum(t in haystack for t in terms)
         if terms and not score:
             continue
-        hits.append((score, item))
-    hits.sort(key=lambda h: -h[0])  # sort ổn định: cùng điểm thì giữ thứ tự mới trước
-    memories = [item for _, item in hits[:max(1, min(limit, 200))]]
-    alive = _existing(conn, sorted({n for m in memories for n in m["node_ids"]} | wanted_set))
-    for m in memories:
-        m["missing_node_ids"] = [n for n in m["node_ids"] if n not in alive]
+        hits.append((score, int(filtered.get("updated_at") or 0), str(filtered.get("id") or ""), filtered))
+
+    hits.sort(key=lambda h: (-h[0], -h[1], h[2]))
+    return [item for _, _, _, item in hits[:max(1, min(limit, 200))]]
+
+
+def _filter_lessons_payload(
+    agg: dict[str, Any],
+    *,
+    wanted_set: set[str],
+    terms: list[str],
+) -> dict[str, Any]:
+    if not wanted_set and not terms:
+        return agg
+
+    def _matches_node(nid: str, label: str) -> bool:
+        if wanted_set and nid not in wanted_set:
+            return False
+        if terms:
+            hay = " ".join(_words(f"{nid} {label}"))
+            return any(t in hay for t in terms)
+        return True
+
+    labels = {
+        nid: lbl for nid, lbl in (agg.get("labels") or {}).items()
+        if _matches_node(nid, lbl)
+    }
+    kept_nodes = set(labels)
+    out = dict(agg)
+    out["labels"] = labels
+    for key in ("preferred", "tentative", "contested"):
+        out[key] = [e for e in (agg.get(key) or []) if e.get("node") in kept_nodes]
+    out["dead_ends"] = [
+        d for d in (agg.get("dead_ends") or [])
+        if (not wanted_set or (set(d.get("nodes") or ()) & wanted_set))
+        and (not terms or any(t in " ".join(_words(str(d.get("question") or ""))) for t in terms))
+    ]
+    out["corrections"] = [
+        c for c in (agg.get("corrections") or [])
+        if not terms or any(t in " ".join(_words(f"{c.get('question', '')} {c.get('correction', '')}")) for t in terms)
+    ]
+    out["evidence"] = {nid: ev for nid, ev in (agg.get("evidence") or {}).items() if nid in kept_nodes}
+    return out
+
+
+def recall(conn: sqlite3.Connection, *, query: str | None = None, node_id: str | None = None,
+           node_ids: Iterable[str] | None = None, limit: int = 20,
+           now: datetime | None = None, allows: Callable[[str], bool] | None = None,
+           include_history: bool = False,
+           scope: str | None = None,
+           data_dir: Path | None = None,
+           project_id: str | None = None,
+           source: SourcePolicy | None = None,
+           include_private: bool = False,
+           as_of: int | float | datetime | str | None = None,
+           known_at: int | float | datetime | str | None = None,
+           filters: Sequence[Sequence[DateFilter | Mapping[str, Any]]] | None = None,
+           list_all: bool = False) -> dict:
+    """Ký ức theo node, từ khoá và hai trục thời gian nửa mở `[valid_at, invalid_at)` × `[known_at, expired_at)`.
+
+    Hỗ trợ `scope`: `None`/`"memory"`, `"investigation"`, `"annotations"` (chỉ `shared=1`), `"lessons"`, `"all"`.
+    Mặc định khi không truyền `as_of`/`known_at` chỉ trả bản `hieu_luc` + `can_ra_lai`; `include_history=True` trả cả lịch sử.
+    `allows`/`source` (cho AI): node/tệp bị loại thì báo `protected_source`; lọc mọi mục có nguồn bị loại."""
+    if scope not in _RECALL_SCOPES:
+        raise ValueError(f"scope không hợp lệ: {scope!r}")
+
+    wanted_nodes = [n for n in (node_ids or ()) if n]
+    if node_id and node_id not in wanted_nodes:
+        wanted_nodes.insert(0, node_id)
+
+    effective_allows = _combine_allows(conn, allows, source)
+
+    if effective_allows:
+        for nid in wanted_nodes:
+            if not effective_allows(nid):
+                raise protected_source()
+
+    wanted_set = set(wanted_nodes)
+    has_mem_filter = bool((query and query.strip()) or wanted_nodes)
+    has_temporal = as_of is not None or known_at is not None or bool(filters)
+    if scope is None and not (has_mem_filter or has_temporal or include_history or list_all):
+        raise ValueError("Cần query hoặc node_id")
+
+    clamped_limit = max(1, min(limit, 200))
+    memories: list[dict] = []
+    alive: dict[str, str] = {}
+    if scope in (None, "memory") or (scope == "all" and (has_mem_filter or has_temporal or include_history or list_all)):
+        terms = _words(query or "")
+        hits: list[tuple[int, dict]] = []
+        bt_sql, bt_params = build_bitemporal_clauses(
+            as_of=as_of,
+            known_at=known_at,
+            include_history=include_history,
+        )
+        dnf_sql, dnf_params = build_dnf_sql(filters)
+        clauses = [c for c in (bt_sql, dnf_sql) if c]
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql_params = {**bt_params, **dnf_params}
+        extra_col = ", valid_at" if _ky_uc_has_valid_at(conn) else ""
+        for row in conn.execute(
+            "SELECT id, loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon,"
+            f" valid_from_commit, invalid_at, expired_at, superseded_by, trang_thai{extra_col}"
+            f" FROM ky_uc{where} ORDER BY tao_luc DESC, id DESC",
+            sql_params,
+        ):
+            nodes = json.loads(row["node_ids_json"])
+            if (wanted_set and not (wanted_set & set(nodes))) or (
+                effective_allows and not all(effective_allows(n) for n in nodes)
+            ):
+                continue
+            item = _row_to_item(row)
+            haystack = " ".join(
+                _words(" ".join(str(v) for v in (item["text"], item.get("answer"), item.get("correction"), *nodes) if v))
+            )
+            score = sum(t in haystack for t in terms)
+            if terms and not score:
+                continue
+            hits.append((score, item))
+        hits.sort(key=lambda h: -h[0])  # sort ổn định: cùng điểm thì giữ thứ tự mới trước
+        memories = [item for _, item in hits[:clamped_limit]]
+        alive = _existing(conn, sorted({n for m in memories for n in m["node_ids"]} | wanted_set))
+        for m in memories:
+            m["missing_node_ids"] = [n for n in m["node_ids"] if n not in alive]
+    elif wanted_set:
+        alive = _existing(conn, sorted(wanted_set))
+
     out: dict = {"memories": memories}
     if node_id:
-        out.update(node_id=node_id, node_exists=node_id in alive, lesson=_lesson_of(lessons(conn, now, allows), node_id))
+        out.update(
+            node_id=node_id,
+            node_exists=node_id in alive,
+            lesson=_lesson_of(lessons(conn, now, effective_allows), node_id),
+        )
+
+    if scope is not None:
+        out["scope"] = scope
+
+    total_extra = 0
+    if scope in ("investigation", "all"):
+        investigations = _recall_investigations(
+            conn,
+            data_dir=data_dir,
+            project_id=project_id,
+            query=query,
+            wanted_set=wanted_set,
+            limit=clamped_limit,
+            source=source,
+            allows=effective_allows,
+            include_private=include_private,
+        )
+        out["investigations"] = investigations
+        total_extra += len(investigations)
+
+    if scope in ("annotations", "all"):
+        annotations = recall_annotations(
+            conn,
+            data_dir=data_dir,
+            project_id=project_id,
+            query=query,
+            wanted_nodes=wanted_set,
+            limit=clamped_limit,
+            source=source,
+            allows=effective_allows,
+        )
+        out["annotations"] = annotations
+        total_extra += len(annotations)
+
+    if scope in ("lessons", "all"):
+        raw_lessons = lessons(conn, now=now, allows=effective_allows, source=source)
+        filtered_lessons = _filter_lessons_payload(raw_lessons, wanted_set=wanted_set, terms=_words(query or ""))
+        out["lessons"] = filtered_lessons
+        total_extra += len(filtered_lessons.get("preferred") or []) + len(filtered_lessons.get("tentative") or []) + len(filtered_lessons.get("contested") or [])
+
+    if scope in ("investigation", "annotations", "lessons"):
+        out["total"] = total_extra
+    elif scope == "all":
+        out["total"] = total_extra + len(memories)
+
     return out

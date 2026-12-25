@@ -3,8 +3,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  evaluateCompactionTrigger,
+  normalizeContextUsage,
+  resolveCompactionThresholds
+} from '../src/main/features/agent/context-window'
 import { AccountService, CUSTOM_MODEL_SPEC, type AccountNexBackend } from '../src/main/features/agent/accounts'
-import { nexConfig } from '../src/main/features/agent/nex/config'
+import { nexAccountConfig, nexConfig, nexRuntimePolicyMetadata } from '../src/main/features/agent/nex/config'
 import { contextWindowFailure, CONTEXT_WINDOW_MESSAGE } from '../src/main/features/agent/session'
 import { SecretStore } from '../src/main/platform/settings'
 import { fakeProvider, type Seen } from './fake-provider'
@@ -117,5 +122,35 @@ describe('F4 mục 1 — context window provider tuỳ chỉnh (Nex)', () => {
     const wideResult = await wide.test()
     expect(wideResult).toMatchObject({ ok: true })
     expect(wideResult.contextWarning).toBeUndefined()
+  })
+
+  it('G033 J07 & K10: normalizeContextUsage, compaction 2 ngưỡng và cô lập cấu hình thread', () => {
+    expect(normalizeContextUsage({ tokens: 100, window: 0 })).toBeNull()
+    expect(normalizeContextUsage({ inputTokens: 1200, outputTokens: 300, cacheReadTokens: 500, window: 65_536 })).toEqual({
+      tokens: 2000,
+      window: 65_536
+    })
+
+    const thresholds = resolveCompactionThresholds(128_000, {
+      reserveTokens: 10_000,
+      backgroundTokens: 25_000,
+      modelOverrides: { 'small-m': { reserveTokens: 4_000, backgroundTokens: 12_000 } }
+    }, 'small-m')
+    expect(thresholds.reserveTokens).toBe(4_000)
+    expect(thresholds.backgroundTokens).toBe(12_000)
+    expect(evaluateCompactionTrigger(118_000, 128_000, thresholds, 'small-m').mode).toBe('background')
+    expect(evaluateCompactionTrigger(125_000, 128_000, thresholds, 'small-m').mode).toBe('sync')
+
+    const threadCfg = nexAccountConfig({
+      root,
+      engine: { command: 'engine', args: [] },
+      dataDir,
+      configDir: join(base, 'cfg-thread'),
+      providerID: 'openai',
+      model: 'gpt-5',
+      threadOverrides: { thinking: { level: 'high', budgetTokens: 4096 } }
+    })
+    expect(threadCfg.thinking).toEqual({ level: 'high', budgetTokens: 4096 })
+    expect(nexRuntimePolicyMetadata().threadModelIsolation).toBe(true)
   })
 })

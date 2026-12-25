@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { installNexgraph, project } from '../../test-utils'
@@ -248,5 +248,99 @@ describe('ProjectOverviewScreen', () => {
     expect(api.semantic.narrative).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Giải thích bằng AI' }))
     await waitFor(() => expect(api.semantic.narrative).toHaveBeenCalledWith('p1', 'overview_narrative', { lang: 'vi', noCache: false }))
+  })
+
+  it('G004 A04: bấm huy hiệu độ mới mở popover chi tiết (changed_file_paths, stale_reasons, indexed_at) và giữ stale khi job bị hủy', async () => {
+    const user = userEvent.setup()
+    const statsFn = vi.fn()
+      .mockResolvedValueOnce({
+        ...stats,
+        indexed_at: 1_700_000_000,
+        stale: true,
+        changed_files: 2,
+        resolution_config_changed: true,
+        stale_reasons: ['resolution_config_changed', 'uncommitted_edits'],
+        changed_file_paths: ['tsconfig.json', 'src/orders.ts']
+      })
+      .mockResolvedValueOnce({
+        ...stats,
+        indexed_at: 1_700_000_300,
+        stale: false,
+        changed_files: 0,
+        resolution_config_changed: false,
+        stale_reasons: [],
+        changed_file_paths: []
+      })
+    const refreshMock = vi.fn(async () => ({ status: 'ok' as const, reason: null, added: 0, changed: 2, removed: 0, seconds: 0.2 }))
+    const { emit } = renderOverview({
+      graph: { stats: statsFn },
+      index: { refresh: refreshMock }
+    })
+
+    await screen.findByRole('button', { name: 'Đồ thị đã cũ' })
+    expect(screen.getByText('Graph cũ hơn mã nguồn')).toBeInTheDocument()
+
+    // Khi job bắt đầu chạy và bị hủy -> vẫn giữ stale và snapshot cũ
+    emit({ type: 'job_progress', job_id: 'j-cancel', project_id: 'p1', state: 'structure', files_done: 1, files_total: 2, message: null })
+    expect(await screen.findByRole('button', { name: /Đồ thị đã cũ · Đang quét lại/ })).toBeInTheDocument()
+    emit({ type: 'job_progress', job_id: 'j-cancel', project_id: 'p1', state: 'cancelled', files_done: 1, files_total: 2, message: null })
+    expect(await screen.findByRole('button', { name: 'Đồ thị đã cũ' })).toBeInTheDocument()
+    expect(statsFn).toHaveBeenCalledTimes(1)
+
+    // Bấm huy hiệu -> hiện popover chi tiết + nút Quét lại / Làm mới
+    await user.click(screen.getByRole('button', { name: 'Đồ thị đã cũ' }))
+    const dialog = screen.getByRole('dialog', { name: 'Chi tiết độ mới của đồ thị' })
+    expect(dialog).toHaveTextContent('tsconfig.json')
+    expect(dialog).toHaveTextContent('src/orders.ts')
+    expect(dialog).toHaveTextContent(/Cấu hình phân giải/)
+
+    await user.click(screen.getByRole('button', { name: 'Quét lại / Làm mới' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledWith('p1'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Đồ thị đồng bộ' })).toBeInTheDocument())
+  })
+
+  it('G004 sửa: ánh xạ đúng stale_reasons=["resolution_config"] và báo lỗi khi refresh bị skipped hoặc đổi projectId', async () => {
+    const user = userEvent.setup()
+    let resolveOldStats!: (v: typeof stats) => void
+    const statsP1 = new Promise<typeof stats>((res) => { resolveOldStats = res })
+    const statsFn = vi.fn()
+      .mockImplementationOnce(() => statsP1)
+      .mockResolvedValue({
+        ...stats,
+        indexed_at: 1_700_000_000,
+        stale: true,
+        changed_files: 0,
+        stale_reasons: ['resolution_config']
+      })
+    const refreshMock = vi.fn(async () => ({
+      status: 'skipped' as const,
+      reason: 'not_indexed' as const,
+      added: 0,
+      changed: 0,
+      removed: 0,
+      seconds: 0
+    }))
+
+    installNexgraph({
+      graph: { stats: statsFn },
+      index: { refresh: refreshMock }
+    })
+    const props = { onOpenWorkspace: vi.fn(), onReindex: vi.fn(), onBack: vi.fn() }
+    const view = render(<ProjectOverviewScreen project={indexed} {...props} />)
+
+    // Chuyển sang project p2 trước khi stats của p1 trả về -> response của p1 phải bị bỏ qua
+    view.rerender(<ProjectOverviewScreen project={project({ project_id: 'p2', name: 'project-two', last_indexed_at: 1_700_000_000 })} {...props} />)
+    resolveOldStats({ ...stats, files: 999 })
+
+    const badge = await screen.findByRole('button', { name: 'Đồ thị đã cũ' })
+    expect(screen.queryByText('999')).not.toBeInTheDocument()
+    await user.click(badge)
+    const dialog = screen.getByRole('dialog', { name: 'Chi tiết độ mới của đồ thị' })
+    expect(dialog).toHaveTextContent('Cấu hình phân giải (tsconfig / pyproject / .graphifyrc) đã thay đổi')
+    expect(dialog.textContent).not.toContain('resolution_config')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Quét lại / Làm mới' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/chưa được lập chỉ mục/)
+    expect(screen.getByRole('button', { name: 'Đồ thị đã cũ' })).toBeInTheDocument()
   })
 })

@@ -480,10 +480,205 @@ describe('ScreensView', () => {
     expect(navLabel.closest('.screens-journey-step')).toHaveClass('is-navigate')
     expect(handlerLabel.closest('.screens-journey-step')).toHaveClass('is-handler')
   })
+
+  it('E01: dùng colorMode tương thích @xyflow/react@12, hiển thị props_detail, state, Svelte markup events và điều hướng chưa giải không bịa cạnh', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const prevAppearance = document.documentElement.dataset.appearance
+    document.documentElement.dataset.appearance = 'dark'
+    try {
+      const e01Bundle: ScreensBundleData = {
+        storyboard: {
+          screens: [
+            {
+              id: 'scr:checkout',
+              name: 'CheckoutScreen',
+              route: '/checkout',
+              framework: 'SvelteKit',
+              params: ['orderId'],
+              props_detail: [
+                {
+                  name: 'orderTotal',
+                  type: 'number',
+                  required: true,
+                  source_file: 'src/routes/checkout/+page.svelte',
+                  line: 4
+                }
+              ],
+              states_used: ['cartStore'],
+              render_conditions: ['items.length > 0'],
+              events: [
+                {
+                  name: 'submitOrder',
+                  event_type: 'on:submit',
+                  handler: 'handleCheckout',
+                  scope_kind: 'svelte_markup',
+                  api_call_id: 'POST /orders/:id',
+                  file: 'src/routes/checkout/+page.svelte',
+                  line: 28
+                }
+              ],
+              unresolved_navigation: [
+                {
+                  expression: 'goto(nextRoute)',
+                  reason: 'dynamic_target',
+                  file: 'src/routes/checkout/+page.svelte',
+                  line: 34
+                }
+              ],
+              file: 'src/routes/checkout/+page.svelte',
+              line: 1,
+              confidence: 'EXTRACTED'
+            }
+          ],
+          edges: [
+            {
+              id: 'nav:fake-unresolved',
+              source: 'scr:checkout',
+              target: 'scr:missing-target',
+              label: 'goto(dynamicTarget)',
+              unresolved: true,
+              file: 'src/routes/checkout/+page.svelte',
+              line: 35,
+              confidence: 'AMBIGUOUS'
+            }
+          ],
+          frameworks: ['SvelteKit']
+        },
+        components: {
+          tree: [
+            {
+              id: 'comp:checkout-form',
+              name: 'CheckoutForm',
+              kind: 'component',
+              file: 'src/lib/CheckoutForm.svelte',
+              line: 2,
+              loc: 80,
+              usages: 1,
+              props: ['total'],
+              props_detail: [{ name: 'total', type: 'number', required: true }],
+              states: ['submitting'],
+              render_conditions: ['!isLocked'],
+              events: [
+                {
+                  name: 'clickPay',
+                  event_type: 'on:click',
+                  handler: 'submitPayment',
+                  scope_kind: 'svelte_markup',
+                  file: 'src/lib/CheckoutForm.svelte',
+                  line: 19
+                }
+              ]
+            }
+          ],
+          total_loc: 80,
+          total_components: 1
+        },
+        state: { stores: [], event_flows: [] },
+        journeys: { journeys: [] }
+      }
+
+      const { container } = render(
+        <div style={{ width: 1000, height: 700 }}>
+          <ScreensView projectId="p1" data={e01Bundle} onOpenCode={onOpenCode} />
+        </div>
+      )
+
+      // colorMode='dark' tương thích @xyflow/react@^12.12.0 áp class .dark lên .react-flow
+      const rfRoot = container.querySelector('.react-flow')
+      expect(rfRoot).not.toBeNull()
+      expect(rfRoot).toHaveClass('dark')
+      // Không bịa node đích hoặc cạnh cho điều hướng unresolved
+      expect(container.querySelectorAll('.react-flow__node')).toHaveLength(1)
+      expect(container.querySelectorAll('.react-flow__edge')).toHaveLength(0)
+
+      const checkoutCard = screen.getByRole('article', { name: 'CheckoutScreen' })
+      expect(within(checkoutCard).getByText('orderTotal: number')).toBeInTheDocument()
+      expect(within(checkoutCard).getByText('items.length > 0')).toBeInTheDocument()
+      expect(within(checkoutCard).getByText('Svelte markup')).toBeInTheDocument()
+      expect(within(checkoutCard).getByText(/handleCheckout/)).toBeInTheDocument()
+      expect(within(checkoutCard).getByText('goto(nextRoute)')).toBeInTheDocument()
+      expect(within(checkoutCard).getByText(/Điều hướng động — chưa gán đích/)).toBeInTheDocument()
+
+      await user.click(within(checkoutCard).getByRole('button', { name: /src\/routes\/checkout\/\+page\.svelte:28/ }))
+      expect(onOpenCode).toHaveBeenCalledWith('src/routes/checkout/+page.svelte', 28)
+
+      // Chuyển sang Cây Component & Treemap kiểm tra chi tiết props_detail / state / Svelte markup events
+      await user.click(screen.getByRole('tab', { name: /Cây Component & Treemap/ }))
+      const detailBar = document.querySelector('.screens-treemap-detail') as HTMLElement
+      expect(detailBar).toBeTruthy()
+      expect(within(detailBar).getByText('orderTotal: number'.replace('orderTotal', 'total'))).toBeInTheDocument()
+      expect(within(detailBar).getByText('submitting')).toBeInTheDocument()
+      expect(within(detailBar).getByText('!isLocked')).toBeInTheDocument()
+      expect(within(detailBar).getByText('Svelte markup')).toBeInTheDocument()
+    } finally {
+      if (prevAppearance === undefined) {
+        delete document.documentElement.dataset.appearance
+      } else {
+        document.documentElement.dataset.appearance = prevAppearance
+      }
+    }
+  })
+
+  it('hiển thị ngay 18 node với initialWidth/initialHeight và gửi { sections: "props", includeEvents: true } khi fallback bridge, đồng thời báo lỗi Export/Pin', async () => {
+    const user = userEvent.setup()
+    const screens18 = Array.from({ length: 18 }, (_, i) => ({
+      id: `scr:${i}`,
+      name: `Screen${i}`,
+      route: `/s${i}`,
+      framework: 'Flutter'
+    }))
+    const bridgeBundle = vi.fn(async () => ({
+      storyboard: { screens: screens18, edges: [], frameworks: ['Flutter'] },
+      components: { tree: [], total_loc: 0, total_components: 0 },
+      state: { stores: [], event_flows: [] },
+      journeys: { journeys: [] }
+    }))
+    const prevNex = (window as unknown as { nexgraph?: unknown }).nexgraph
+    ;(window as unknown as { nexgraph?: unknown }).nexgraph = {
+      screens: { bundle: bridgeBundle }
+    }
+    try {
+      const onExport = vi.fn(async () => {
+        throw new Error('xuất thất bại')
+      })
+      const onPinReport = vi.fn(async () => {
+        throw new Error('ghim thất bại')
+      })
+      const { container } = render(
+        <div style={{ width: 1000, height: 700 }}>
+          <ScreensView
+            projectId="p1"
+            onOpenCode={vi.fn()}
+            onExport={onExport}
+            onPinReport={onPinReport}
+          />
+        </div>
+      )
+
+      expect(await screen.findByRole('article', { name: 'Screen0' })).toBeInTheDocument()
+      expect(bridgeBundle).toHaveBeenCalledWith('p1', { sections: 'props', includeEvents: true })
+
+      // Toàn bộ 18 node đều render ngay và không bị visibility: hidden
+      const rfNodes = [...container.querySelectorAll<HTMLElement>('.react-flow__node')]
+      expect(rfNodes).toHaveLength(18)
+      expect(rfNodes.every((n) => n.style.visibility !== 'hidden')).toBe(true)
+
+      // Lỗi Export và Pin phải hiển thị alert thay vì unhandled rejection
+      await user.click(screen.getByRole('button', { name: 'Xuất' }))
+      await user.click(screen.getByRole('menuitem', { name: /Mermaid/ }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('xuất thất bại')
+
+      await user.click(screen.getByRole('button', { name: /Ghim vào Báo cáo/ }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('ghim thất bại')
+    } finally {
+      ;(window as unknown as { nexgraph?: unknown }).nexgraph = prevNex
+    }
+  })
 })
 
 describe('layoutScreenNodes', () => {
-  it('bẻ tầng đông thành cột con tối đa 8 hàng và chỉ gắn nhãn cạnh đang chọn', () => {
+  it('bẻ tầng đông thành cột con tối đa 4 hàng, gắn initialWidth/initialHeight và chỉ gắn nhãn cạnh đang chọn', () => {
     const screens = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, name: `S${i}`, framework: 'react' }))
     const edges = [
       { id: 'e1', source: 's0', target: 's1', trigger: 'ui.react_router.link' },
@@ -491,7 +686,8 @@ describe('layoutScreenNodes', () => {
     ]
     const { nodes, edges: flow } = layoutScreenNodes(screens as never, edges as never, 's0')
     const maxRows = Math.max(...nodes.map((n) => n.position.y)) / (88 + 34) + 1
-    expect(maxRows).toBeLessThanOrEqual(8)
+    expect(maxRows).toBeLessThanOrEqual(4)
+    expect(nodes.every((n) => n.initialWidth === 212 && n.initialHeight === 88)).toBe(true)
     expect(new Set(nodes.map((n) => `${n.position.x},${n.position.y}`)).size).toBe(nodes.length)
     expect(flow.find((e) => e.source === 's0')?.label).toBe('link')
     expect(flow.find((e) => e.source === 's2')?.label).toBeUndefined()
@@ -501,5 +697,21 @@ describe('layoutScreenNodes', () => {
     expect(navTriggerLabel('ui.react_router.navigate')).toBe('navigate')
     expect(navTriggerLabel('Bấm nút Đặt tour')).toBe('Bấm nút Đặt tour')
     expect(navTriggerLabel(undefined)).toBe('điều hướng')
+  })
+
+  it('fallback screens.components qua bridge truyền { lang, includeEvents: true }', async () => {
+    const prevNexgraph = (window as { nexgraph?: unknown }).nexgraph
+    const bridgeComponents = vi.fn(async () => sampleComponents())
+    ;(window as { nexgraph?: unknown }).nexgraph = {
+      screens: { components: bridgeComponents }
+    }
+    try {
+      render(<ScreensView projectId="p1" initialSubView="components" onOpenCode={vi.fn()} />)
+      await waitFor(() =>
+        expect(bridgeComponents).toHaveBeenCalledWith('p1', { lang: 'vi', includeEvents: true })
+      )
+    } finally {
+      ;(window as { nexgraph?: unknown }).nexgraph = prevNexgraph
+    }
   })
 })

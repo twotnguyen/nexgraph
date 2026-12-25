@@ -78,4 +78,50 @@ describe('highlightFlow', () => {
     expect(result.nodes.map((n) => n.id)).toEqual(['a', 'c'])
     expect(result.edges.map((e) => e.id)).toEqual([3])
   })
+
+  it('G008: chia trang 11 ID thành 10 + 1 không làm rơi ID thứ 11', async () => {
+    const citations = Array.from({ length: 11 }, (_, i) => cite(`f${i + 1}`, i + 1))
+    const result = await highlightFlow('p1', citations, deps(([x, y]) => ({
+      nodes: [node(x), node(y)], edges: [edge(1, x, y)], unconnected: []
+    })))
+    expect(result.totalIds).toBe(11)
+    expect(result.pages).toHaveLength(2)
+    expect(result.pageIndex).toBe(0)
+    expect(result.pages?.[0].nodes).toHaveLength(10)
+    expect(result.pages?.[1].nodes.map((n) => n.id)).toEqual(['f11'])
+    expect(result.nodes).toHaveLength(10)
+  })
+
+  it('G008: loại nút bị chặn bởi allowNode ở cả bảng định vị và nút trung gian trên đồ thị', async () => {
+    const citations = [cite('a'), cite('secret'), cite('b')]
+    const result = await highlightFlow(
+      'p1',
+      citations,
+      deps(([x, y]) => ({
+        nodes: [node(x), node('secret_bridge'), node(y)],
+        edges: [edge(10, x, 'secret_bridge'), edge(11, 'secret_bridge', y)],
+        unconnected: []
+      })),
+      { allowNode: (n) => !n.id.includes('secret') }
+    )
+    expect(result.nodes.map((n) => n.id)).toEqual(['a', 'b'])
+    expect(result.edges).toEqual([])
+  })
+
+  it('G008: AbortSignal huỷ ngay truy vấn highlightFlow đang chờ', async () => {
+    const controller = new AbortController()
+    const promise = highlightFlow(
+      'p1',
+      [cite('a'), cite('b')],
+      {
+        locate: async (_p: string, file: string) => {
+          if (file === 'b') controller.abort()
+          return { node: node(file) }
+        },
+        paths: async () => ({ nodes: [], edges: [], unconnected: [] })
+      },
+      { signal: controller.signal }
+    )
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' })
+  })
 })

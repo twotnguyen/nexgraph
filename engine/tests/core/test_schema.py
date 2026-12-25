@@ -200,6 +200,11 @@ def test_schema_sql_packaged():
 
     assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_1_to_2.sql").is_file()
     assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_4_to_5.sql").is_file()
+    assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_11_to_12.sql").is_file()
+    assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_12_to_13.sql").is_file()
+    assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_13_to_14.sql").is_file()
+    assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_app_7_to_8.sql").is_file()
+    assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_app_8_to_9.sql").is_file()
 
 
 def test_v5_has_flow_tables_and_upgrades_v4(tmp_path):
@@ -324,7 +329,7 @@ def test_open_does_not_retry_other_database_errors(tmp_path, monkeypatch):
 def _sql_v6() -> str:
     """graph.sql cắt trước mốc v7, để dựng CSDL đời cũ cho test nâng cấp."""
     sql = load_sql("graph")
-    return sql[:sql.index("-- v7")].replace("PRAGMA user_version = 11;", "PRAGMA user_version = 6;")
+    return sql[:sql.index("-- v7")].replace("PRAGMA user_version = 14;", "PRAGMA user_version = 6;")
 
 
 NEW_KINDS = ", 'type', 'variable', 'table', 'resource', 'config_key'"
@@ -391,7 +396,7 @@ V7_TABLES = {"nhan_cum", "ky_uc", "bo_nho_dem_ngu_nghia"}
 def test_v7_semantic_and_memory_tables(tmp_path):
     # W9/W10: nhãn cụm do AI đặt, ký ức (đánh giá câu trả lời + memory tay), cache ngữ nghĩa.
     c = open_graph_db(tmp_path / "g.db")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 11
+    assert c.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
     tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables >= V7_TABLES
     c.execute("INSERT INTO nhan_cum VALUES ('3', 'Thanh toán', ?, 'llm', 0)", ("a" * 64,))
@@ -415,7 +420,7 @@ def test_v6_upgrades_to_v7_keeping_data(tmp_path):
     c6 = sqlite3.connect(path)
     sql = load_sql("graph")
     cut = sql.index("-- v7")
-    c6.executescript(sql[:cut].replace("PRAGMA user_version = 11;", "PRAGMA user_version = 6;"))
+    c6.executescript(sql[:cut].replace("PRAGMA user_version = 14;", "PRAGMA user_version = 6;"))
     _seed_file(c6)
     _add_node(c6, "a.rs::f#function", "function")
     c6.commit()
@@ -442,13 +447,13 @@ def test_v7_upgrades_to_v8_with_image_flag_column(tmp_path):
     sql = load_sql("graph")
     sql_v8 = sql[:sql.index("-- v9")]
     line = next(l for l in sql_v8.splitlines() if l.strip().startswith("gom_anh"))
-    c7.executescript(sql_v8.replace(line + "\n", "").replace("PRAGMA user_version = 11;", "PRAGMA user_version = 7;"))
+    c7.executescript(sql_v8.replace(line + "\n", "").replace("PRAGMA user_version = 14;", "PRAGMA user_version = 7;"))
     _seed_file(c7)
     c7.commit()
     c7.close()
 
     c8 = open_graph_db(path)
-    assert c8.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 11
+    assert c8.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
     assert c8.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == GRAPH_SCHEMA_VERSION
     cols = {r[1] for r in c8.execute("PRAGMA table_info(lan_lap_chi_muc)")}
     assert "gom_anh" in cols
@@ -469,14 +474,14 @@ def test_v8_upgrades_to_v9_keeping_data(tmp_path):
     c8 = sqlite3.connect(path)
     sql = load_sql("graph")
     cut = sql.index("-- v9")
-    c8.executescript(sql[:cut].replace("PRAGMA user_version = 11;", "PRAGMA user_version = 8;"))
+    c8.executescript(sql[:cut].replace("PRAGMA user_version = 14;", "PRAGMA user_version = 8;"))
     _seed_file(c8)
     _add_node(c8, "a.rs::f#function", "function")
     c8.commit()
     c8.close()
 
     c9 = open_graph_db(path)
-    assert c9.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 11
+    assert c9.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
     assert c9.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == GRAPH_SCHEMA_VERSION
     assert c9.execute("SELECT count(*) FROM nut").fetchone()[0] == 1
     tables = {r["name"] for r in c9.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -573,7 +578,7 @@ def test_v9_real_db_with_erd_upgrades_cleanly_to_v10(tmp_path):
 
     c10 = open_graph_db(path)
     try:
-        assert c10.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 11
+        assert c10.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
         assert c10.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert c10.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == GRAPH_SCHEMA_VERSION
         assert c10.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -672,7 +677,7 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c = open_app_db(tmp_path / "app.db")
     try:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
         assert tables == {
@@ -682,6 +687,12 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
             "tuy_chon_the",
             "bao_cao_ghim",
             "tien_do_hoc",
+            "lo_trinh_hoc",
+            "so_dieu_tra",
+            "ghi_chu_neo",
+            "luat_kien_truc",
+            "moc_vi_pham_kien_truc",
+            "hunk_da_doc",
         }
         assert triggers == set()
         pid = "1" * 36
@@ -751,7 +762,7 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c4 = open_app_db(v2_path)
     try:
-        assert c4.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c4.execute("PRAGMA user_version").fetchone()[0] == 9
         assert {r[0] for r in c4.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
             "du_an_da_mo",
             "ai_theo_du_an",
@@ -759,6 +770,12 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
             "tuy_chon_the",
             "bao_cao_ghim",
             "tien_do_hoc",
+            "lo_trinh_hoc",
+            "so_dieu_tra",
+            "ghi_chu_neo",
+            "luat_kien_truc",
+            "moc_vi_pham_kien_truc",
+            "hunk_da_doc",
         }
         assert c4.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall() == []
         assert [tuple(r) for r in c4.execute("SELECT ma_du_an, duong_dan_tuyet_doi FROM du_an_da_mo")] == [(pid, "/q")]
@@ -814,7 +831,7 @@ def test_app_v5_upgrades_to_v6_idempotently_and_matches_fresh(tmp_path):
     c6 = open_app_db(v5_path)
     fresh = open_app_db(tmp_path / "fresh_v6.db")
     try:
-        assert c6.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
+        assert c6.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
         assert c6.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert c6.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert [tuple(r) for r in c6.execute("SELECT ma_du_an, gia_tri FROM chu_thich_db")] == [(pid, "Người dùng")]
@@ -831,7 +848,11 @@ def test_app_v5_upgrades_to_v6_idempotently_and_matches_fresh(tmp_path):
         assert schema_shape(c6) == schema_shape(fresh)
         # Luỹ đẳng khi gọi lại
         _migrate_app_5_to_6(c6)
-        assert c6.execute("PRAGMA user_version").fetchone()[0] == 6
+        c6_reopened = open_app_db(v5_path)
+        try:
+            assert c6_reopened.execute("PRAGMA user_version").fetchone()[0] == 9
+        finally:
+            c6_reopened.close()
     finally:
         c6.close()
         fresh.close()
@@ -895,6 +916,59 @@ def test_global_db_created_at_v1_and_matches_script(tmp_path):
         c2.close()
 
 
+def test_v11_upgrades_to_v12_with_resolution_inputs_digest(tmp_path):
+    """v11 → v12 (G004 / A04) và tiếp tục → v13: thêm `resolution_inputs_digest` trên `lan_lap_chi_muc`, giữ nguyên `moc_tep`."""
+    path = tmp_path / "v11.db"
+    c11 = sqlite3.connect(path)
+    sql = load_sql("graph")
+    sql_pre_v13 = sql[:sql.index("-- v13")]
+    # Dựng đúng bảng v11 (chưa có cột `resolution_inputs_digest`, `vai_tro`, `valid_at`)
+    lines = [
+        line for line in sql_pre_v13.splitlines(keepends=True)
+        if "resolution_inputs_digest" not in line
+        and "AND resolution_inputs_digest NOT GLOB" not in line
+        and "OR (length(resolution_inputs_digest) = 64" not in line
+        and "vai_tro" not in line
+        and "    valid_at " not in line
+    ]
+    sql_v11 = "".join(lines).replace("PRAGMA user_version = 14;", "PRAGMA user_version = 11;")
+    c11.executescript(sql_v11)
+    c11.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES (?, 'p', 0, 11, 0)", ("1" * 36,))
+    c11.execute(
+        "INSERT INTO lan_lap_chi_muc (ma_du_an, loai, trang_thai, bat_dau_luc, ket_thuc_luc, so_tep_xu_ly, so_tep_tong)"
+        " VALUES (?, 'day_du', 'hoan_tat', 10, 12, 1, 1)",
+        ("1" * 36,),
+    )
+    c11.execute("INSERT INTO moc_tep VALUES ('a.py', ?)", ("b" * 64,))
+    c11.commit()
+    c11.close()
+
+    c12 = open_graph_db(path)
+    fresh = open_graph_db(tmp_path / "fresh_v12.db")
+    try:
+        assert c12.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
+        assert c12.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 14
+        assert c12.execute("SELECT resolution_inputs_digest FROM lan_lap_chi_muc WHERE ma_lan = 1").fetchone()[0] is None
+        assert [tuple(r) for r in c12.execute("SELECT duong_dan_tuong_doi, ma_bam FROM moc_tep")] == [("a.py", "b" * 64)]
+
+        # Giá trị hợp lệ vs vi phạm CHECK
+        c12.execute("UPDATE lan_lap_chi_muc SET resolution_inputs_digest = ? WHERE ma_lan = 1", ("c" * 64,))
+        for bad in ("short", "A" * 64, "g" * 64, "c" * 63, "c" * 65):
+            with pytest.raises(sqlite3.IntegrityError):
+                c12.execute("UPDATE lan_lap_chi_muc SET resolution_inputs_digest = ? WHERE ma_lan = 1", (bad,))
+
+        def shape(c):
+            tbls = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tbls}
+
+        assert shape(c12) == shape(fresh)
+        assert c12.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert c12.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        c12.close()
+        fresh.close()
+
+
 def test_global_db_newer_version_rejected(tmp_path):
     from nexgraph_engine.core.schema.db import GLOBAL_SCHEMA_VERSION, open_global_db
     conn = open_global_db(tmp_path / "global.db")
@@ -902,3 +976,654 @@ def test_global_db_newer_version_rejected(tmp_path):
     conn.close()
     with pytest.raises(SchemaVersionError):
         open_global_db(tmp_path / "global.db")
+
+
+def _make_v12_graph_db(path: Path) -> None:
+    sql = load_sql("graph")
+    sql_pre_v13 = sql[:sql.index("-- v13")]
+    lines = [
+        line for line in sql_pre_v13.splitlines(keepends=True)
+        if "vai_tro" not in line and "    valid_at " not in line
+    ]
+    sql_v12 = "".join(lines).replace("PRAGMA user_version = 14;", "PRAGMA user_version = 12;")
+    c12 = sqlite3.connect(path)
+    c12.executescript(sql_v12)
+    c12.execute("PRAGMA foreign_keys = ON")
+    c12.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES (?, 'm3', 1, 12, 100)", ("1" * 36,))
+    c12.execute(
+        "INSERT INTO lan_lap_chi_muc (ma_du_an, loai, trang_thai, bat_dau_luc, ket_thuc_luc, so_tep_xu_ly, so_tep_tong)"
+        " VALUES (?, 'day_du', 'hoan_tat', 100, 110, 1, 1)",
+        ("1" * 36,),
+    )
+    c12.execute(
+        "INSERT INTO tep (ma_lan, duong_dan_tuong_doi, ngon_ngu, ma_bam, kich_thuoc, mtime)"
+        " VALUES (1, 'src/a.py', 'python', ?, 100, 100)",
+        ("a" * 64,),
+    )
+    c12.execute(
+        "INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, ma_tep, dong_bat_dau, dong_ket_thuc, nguon_goc)"
+        " VALUES ('src/a.py::caller#function', 'function', 'caller', 'caller', 1, 1, 20, 'ast')"
+    )
+    c12.execute(
+        "INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, ma_tep, dong_bat_dau, dong_ket_thuc, nguon_goc)"
+        " VALUES ('src/a.py::callee#function', 'function', 'callee', 'callee', 1, 22, 30, 'ast')"
+    )
+    c12.execute(
+        "INSERT INTO canh (ma_nut_nguon, ma_nut_dich, loai_canh, muc_tin_cay, diem_tin_cay, nguon_goc, dong_bang_chung, cot_bang_chung)"
+        " VALUES (1, 2, 'CALLS', 'EXTRACTED', 1.0, 'ast', 7, 4)"
+    )
+    c12.execute(
+        "INSERT INTO sieu_canh (id_sieu_canh, nhan, loai_quan_he, muc_tin_cay, diem_tin_cay, nguon_goc, ma_tep)"
+        " VALUES ('he:1', 'Nhóm 1', 'collaborates', 'INFERRED', 0.8, 'llm', 1)"
+    )
+    c12.execute("INSERT INTO sieu_canh_thanh_vien (ma_sieu_canh, ma_nut, thu_tu) VALUES (1, 1, 0), (1, 2, 1)")
+    c12.execute(
+        "INSERT INTO ky_uc (loai, noi_dung, tao_luc, nguon, trang_thai) VALUES ('decision', 'Quyết định cũ', 100, 'nguoi_dung', 'hieu_luc')"
+    )
+    c12.commit()
+    c12.close()
+
+
+def test_v12_upgrades_to_v13_with_runtime_trace_vai_tro_and_valid_at(tmp_path):
+    """M3.0: nâng cấp graph.db v12 → v13, bảo toàn dữ liệu, kiểm ràng buộc & tính luỹ đẳng."""
+    from nexgraph_engine.core.schema.db import _add_v13_columns
+
+    p = tmp_path / "v12.db"
+    _make_v12_graph_db(p)
+
+    # Mở chỉ đọc v12 phải báo SchemaOutdatedError
+    with pytest.raises(SchemaOutdatedError):
+        open_graph_db(p, read_only=True)
+
+    c13 = open_graph_db(p)
+    fresh = open_graph_db(tmp_path / "fresh_v13.db")
+    try:
+        assert c13.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
+        assert c13.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert c13.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert c13.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 14
+
+        def schema_shape(c):
+            tbls = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+            idxs = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"))
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tbls}, idxs
+
+        assert schema_shape(c13) == schema_shape(fresh)
+
+        # Dữ liệu cũ giữ nguyên, các cột mới DEFAULT NULL
+        assert [tuple(r) for r in c13.execute("SELECT ma_nut, vai_tro FROM sieu_canh_thanh_vien ORDER BY thu_tu")] == [
+            (1, None),
+            (2, None),
+        ]
+        assert c13.execute("SELECT valid_at FROM ky_uc WHERE id = 1").fetchone()[0] is None
+        c13.execute("UPDATE sieu_canh_thanh_vien SET vai_tro = 'entry' WHERE ma_sieu_canh = 1 AND ma_nut = 1")
+        with pytest.raises(sqlite3.IntegrityError):
+            c13.execute("UPDATE sieu_canh_thanh_vien SET vai_tro = ? WHERE ma_sieu_canh = 1 AND ma_nut = 1", ("x" * 65,))
+        c13.execute("INSERT INTO ky_uc (loai, noi_dung, tao_luc, nguon, valid_at) VALUES ('decision', 'Mới', 10, 'nguoi_dung', 5)")
+
+        # Ghi nhiều run độc lập vào vet_chay_lan + vet_chay_quan_sat và xóa riêng R1
+        c13.execute(
+            "INSERT INTO vet_chay_lan (run_id, dinh_dang, loai_tin_hieu, source_fingerprint, commit_sha, nap_luc)"
+            " VALUES ('R1', 'nexgraph_json', 'call_count', ?, ?, 1000)",
+            ("a" * 64, "b" * 40),
+        )
+        r1 = c13.execute("SELECT ma_lan_chay FROM vet_chay_lan WHERE run_id = 'R1'").fetchone()[0]
+        c13.execute(
+            "INSERT INTO vet_chay_lan (run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc)"
+            " VALUES ('R2', 'coverage_py', 'line_coverage', ?, 2000)",
+            ("c" * 64,),
+        )
+        r2 = c13.execute("SELECT ma_lan_chay FROM vet_chay_lan WHERE run_id = 'R2'").fetchone()[0]
+        c13.execute(
+            "INSERT INTO vet_chay_quan_sat (ma_lan_chay, ma_nut_nguon, ma_nut_dich, ma_tep, dong, cot, loai_tin_hieu, don_vi, so_luong)"
+            " VALUES (?, 1, 2, 1, 7, 4, 'call_count', 'calls', 2)",
+            (r1,),
+        )
+        c13.execute(
+            "INSERT INTO vet_chay_quan_sat (ma_lan_chay, ma_tep, dong, loai_tin_hieu, don_vi, so_luong)"
+            " VALUES (?, 1, 7, 'line_coverage', 'lines', 1)",
+            (r2,),
+        )
+        c13.execute("DELETE FROM vet_chay_lan WHERE ma_lan_chay = ?", (r1,))
+        assert c13.execute("SELECT count(*) FROM vet_chay_quan_sat WHERE ma_lan_chay = ?", (r1,)).fetchone()[0] == 0
+        assert c13.execute("SELECT count(*) FROM vet_chay_quan_sat WHERE ma_lan_chay = ?", (r2,)).fetchone()[0] == 1
+        assert c13.execute("SELECT count(*) FROM canh WHERE loai_canh = 'CALLS'").fetchone()[0] == 1
+
+        # Kiểm CHECK / UNIQUE / FK của vet_chay_*
+        for bad_sql, params in (
+            ("INSERT INTO vet_chay_lan (run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc) VALUES ('  ', 'nexgraph_json', 'call_count', ?, 1)", ("d" * 64,)),
+            ("INSERT INTO vet_chay_lan (run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc) VALUES ('R2', 'nexgraph_json', 'call_count', ?, 1)", ("d" * 64,)),
+            ("INSERT INTO vet_chay_lan (run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc) VALUES ('R3', 'bad_fmt', 'call_count', ?, 1)", ("d" * 64,)),
+            ("INSERT INTO vet_chay_lan (run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc) VALUES ('R3', 'v8', 'cpu_sample', 'BAD', 1)", ()),
+            ("INSERT INTO vet_chay_quan_sat (ma_lan_chay, ma_tep, dong, cot, loai_tin_hieu, don_vi, so_luong) VALUES (?, 1, NULL, 0, 'call_count', 'calls', 1)", (r2,)),
+            ("INSERT INTO vet_chay_quan_sat (ma_lan_chay, loai_tin_hieu, don_vi, so_luong) VALUES (?, 'call_count', 'calls', 1)", (r2,)),
+            ("INSERT INTO vet_chay_quan_sat (ma_lan_chay, ma_tep, loai_tin_hieu, don_vi, so_luong) VALUES (?, 1, 'call_count', 'calls', -1)", (r2,)),
+            ("INSERT INTO vet_chay_quan_sat (ma_lan_chay, ma_tep, loai_tin_hieu, don_vi, so_luong) VALUES (9999, 1, 'call_count', 'calls', 1)", ()),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                c13.execute(bad_sql, params)
+
+        assert c13.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert c13.execute("PRAGMA foreign_key_check").fetchall() == []
+        _add_v13_columns(c13)  # luỹ đẳng
+    finally:
+        c13.close()
+        fresh.close()
+
+    reopened = open_graph_db(p)
+    try:
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 14
+    finally:
+        reopened.close()
+
+
+def test_v12_to_v13_migration_rolls_back_on_mid_transaction_error(tmp_path, monkeypatch):
+    """Nếu migration v12 → v13 lỗi giữa chừng, toàn bộ DDL/DML phải rollback sạch."""
+    from nexgraph_engine.core.schema import db as schema_db
+
+    p = tmp_path / "v12_fail.db"
+    _make_v12_graph_db(p)
+
+    orig_split = schema_db._split_statements
+
+    def broken_split(sql: str) -> list[str]:
+        stmts = orig_split(sql)
+        if "CREATE TABLE IF NOT EXISTS vet_chay_lan" in sql:
+            return [*stmts[:-1], "SELECT * FROM bang_khong_ton_tai_de_gay_loi;"]
+        return stmts
+
+    monkeypatch.setattr(schema_db, "_split_statements", broken_split)
+    with pytest.raises(sqlite3.OperationalError, match="bang_khong_ton_tai_de_gay_loi"):
+        open_graph_db(p)
+
+    monkeypatch.setattr(schema_db, "_split_statements", orig_split)
+    raw = sqlite3.connect(p)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert raw.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 12
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'vet_chay_lan'").fetchone() is None
+        assert "vai_tro" not in {r[1] for r in raw.execute("PRAGMA table_info(sieu_canh_thanh_vien)")}
+        assert "valid_at" not in {r[1] for r in raw.execute("PRAGMA table_info(ky_uc)")}
+    finally:
+        raw.close()
+
+    # Mở lại bình thường sau khi hết lỗi thì nâng cấp thành công
+    ok = open_graph_db(p)
+    try:
+        assert ok.execute("PRAGMA user_version").fetchone()[0] == 14
+    finally:
+        ok.close()
+
+
+def _make_v13_graph_db(path: Path) -> None:
+    sql = load_sql("graph")
+    sql_v13 = (
+        sql[:sql.index("-- v14")]
+        .replace(", 'playwright_trace'", "")
+        .replace("PRAGMA user_version = 14;", "PRAGMA user_version = 13;")
+    )
+    c13 = sqlite3.connect(path)
+    c13.executescript(sql_v13)
+    c13.execute("PRAGMA foreign_keys = ON")
+    c13.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES (?, 'm5', 1, 13, 100)", ("2" * 36,))
+    c13.execute(
+        "INSERT INTO lan_lap_chi_muc (ma_du_an, loai, trang_thai, bat_dau_luc, ket_thuc_luc, so_tep_xu_ly, so_tep_tong)"
+        " VALUES (?, 'day_du', 'hoan_tat', 100, 110, 1, 1)",
+        ("2" * 36,),
+    )
+    c13.execute(
+        "INSERT INTO tep (ma_lan, duong_dan_tuong_doi, ngon_ngu, ma_bam, kich_thuoc, mtime)"
+        " VALUES (1, 'src/routes.ts', 'typescript', ?, 120, 100)",
+        ("a" * 64,),
+    )
+    c13.execute(
+        "INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, ma_tep, dong_bat_dau, dong_ket_thuc, nguon_goc)"
+        " VALUES ('src/routes.ts::handler#function', 'function', 'handler', 'handler', 1, 1, 20, 'ast')"
+    )
+    c13.execute(
+        "INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, ma_tep, dong_bat_dau, dong_ket_thuc, nguon_goc)"
+        " VALUES ('src/routes.ts::GET_/orders#route', 'route', 'GET /orders', '__route__GET__/orders', 1, 5, 5, 'ast')"
+    )
+    c13.execute(
+        "INSERT INTO vet_chay_lan (ma_lan_chay, run_id, dinh_dang, loai_tin_hieu, source_fingerprint, commit_sha, nap_luc)"
+        " VALUES (10, 'R1', 'nexgraph_json', 'call_count', ?, ?, 1000)",
+        ("b" * 64, "c" * 40),
+    )
+    c13.execute(
+        "INSERT INTO vet_chay_lan (ma_lan_chay, run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc)"
+        " VALUES (20, 'R2', 'har', 'http_request', ?, 2000)",
+        ("d" * 64,),
+    )
+    c13.execute(
+        "INSERT INTO vet_chay_quan_sat (ma_quan_sat, ma_lan_chay, ma_nut_nguon, ma_tep, dong, loai_tin_hieu, don_vi, so_luong)"
+        " VALUES (101, 10, 1, 1, 7, 'call_count', 'calls', 3)"
+    )
+    c13.execute(
+        "INSERT INTO vet_chay_quan_sat (ma_quan_sat, ma_lan_chay, ma_tep, dong, loai_tin_hieu, don_vi, so_luong)"
+        " VALUES (102, 20, 1, 5, 'http_request', 'requests', 1)"
+    )
+    c13.commit()
+    c13.close()
+
+
+def test_v13_upgrades_to_v14_with_playwright_trace_and_http_observations(tmp_path):
+    """M5.0: nâng cấp graph.db v13 → v14 giữ nguyên vet_chay_lan + vet_chay_quan_sat, thêm playwright_trace + vet_chay_http_quan_sat."""
+    p = tmp_path / "v13.db"
+    _make_v13_graph_db(p)
+
+    with pytest.raises(SchemaOutdatedError):
+        open_graph_db(p, read_only=True)
+
+    c14 = open_graph_db(p)
+    fresh = open_graph_db(tmp_path / "fresh_v14.db")
+    try:
+        assert c14.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
+        assert c14.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert c14.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert c14.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 14
+
+        def schema_shape(c):
+            tbls = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+            idxs = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"))
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tbls}, idxs
+
+        assert schema_shape(c14) == schema_shape(fresh)
+
+        # Dữ liệu v13 trên vet_chay_lan và vet_chay_quan_sat được bảo toàn nguyên vẹn
+        assert [tuple(r) for r in c14.execute("SELECT ma_lan_chay, run_id, dinh_dang FROM vet_chay_lan ORDER BY ma_lan_chay")] == [
+            (10, "R1", "nexgraph_json"),
+            (20, "R2", "har"),
+        ]
+        assert [tuple(r) for r in c14.execute("SELECT ma_quan_sat, ma_lan_chay, so_luong FROM vet_chay_quan_sat ORDER BY ma_quan_sat")] == [
+            (101, 10, 3.0),
+            (102, 20, 1.0),
+        ]
+
+        # Chấp nhận 'playwright_trace' và bảng vet_chay_http_quan_sat
+        c14.execute(
+            "INSERT INTO vet_chay_lan (ma_lan_chay, run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc)"
+            " VALUES (30, 'R-pw', 'playwright_trace', 'http_request', ?, 3000)",
+            ("e" * 64,),
+        )
+        c14.execute(
+            "INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong, ma_nut_route)"
+            " VALUES (30, 'GET', '/orders', 200, 2, 2)"
+        )
+        c14.execute(
+            "INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong, ma_nut_route)"
+            " VALUES (30, 'POST', '/orders/:id', NULL, 1, NULL)"
+        )
+
+        # Ràng buộc uq_vchttp_entry (kể cả NULL status_code) & CHECK
+        for bad_sql, params in (
+            ("INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) VALUES (30, 'POST', '/orders/:id', NULL, 1)", ()),
+            ("INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) VALUES (30, 'GET', '/orders?a=1', 200, 1)", ()),
+            ("INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) VALUES (30, 'GET', '/orders#frag', 200, 1)", ()),
+            ("INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) VALUES (30, 'GET', 'orders', 200, 1)", ()),
+            ("INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) VALUES (30, 'GET', '/x', 99, 1)", ()),
+            ("INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) VALUES (30, 'GET', '/x', 600, 1)", ()),
+            ("INSERT INTO vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) VALUES (30, 'GET', '/x', 200, 0)", ()),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                c14.execute(bad_sql, params)
+
+        # ON DELETE SET NULL khi xoá nút route & ON DELETE CASCADE khi xoá vet_chay_lan (cả vet_chay_quan_sat lẫn vet_chay_http_quan_sat)
+        c14.execute("DELETE FROM nut WHERE ma_nut = 2")
+        assert c14.execute("SELECT ma_nut_route FROM vet_chay_http_quan_sat WHERE ma_lan_chay = 30 AND method = 'GET'").fetchone()[0] is None
+        c14.execute("DELETE FROM vet_chay_lan WHERE ma_lan_chay = 30")
+        assert c14.execute("SELECT count(*) FROM vet_chay_http_quan_sat WHERE ma_lan_chay = 30").fetchone()[0] == 0
+        c14.execute("DELETE FROM vet_chay_lan WHERE ma_lan_chay = 10")
+        assert c14.execute("SELECT count(*) FROM vet_chay_quan_sat WHERE ma_lan_chay = 10").fetchone()[0] == 0
+        assert c14.execute("SELECT count(*) FROM vet_chay_quan_sat WHERE ma_lan_chay = 20").fetchone()[0] == 1
+
+        assert c14.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert c14.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        c14.close()
+        fresh.close()
+
+    reopened = open_graph_db(p)
+    try:
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 14
+    finally:
+        reopened.close()
+
+
+def test_v13_to_v14_migration_rolls_back_on_mid_transaction_error(tmp_path, monkeypatch):
+    """Nếu migration v13 → v14 lỗi giữa chừng (khi foreign_keys = OFF), rollback sạch và bật lại foreign_keys."""
+    from nexgraph_engine.core.schema import db as schema_db
+
+    p = tmp_path / "v13_fail.db"
+    _make_v13_graph_db(p)
+
+    orig_split = schema_db._split_statements
+
+    def broken_split(sql: str) -> list[str]:
+        stmts = orig_split(sql)
+        if "CREATE TABLE vet_chay_lan_v14" in sql:
+            return [*stmts[:-1], "SELECT * FROM bang_khong_ton_tai_v14;"]
+        return stmts
+
+    monkeypatch.setattr(schema_db, "_split_statements", broken_split)
+    with pytest.raises(sqlite3.OperationalError, match="bang_khong_ton_tai_v14"):
+        open_graph_db(p)
+
+    monkeypatch.setattr(schema_db, "_split_statements", orig_split)
+    raw = sqlite3.connect(p)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert raw.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 13
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'vet_chay_http_quan_sat'").fetchone() is None
+        assert [tuple(r) for r in raw.execute("SELECT ma_lan_chay, run_id FROM vet_chay_lan ORDER BY ma_lan_chay")] == [
+            (10, "R1"),
+            (20, "R2"),
+        ]
+        with pytest.raises(sqlite3.IntegrityError):
+            raw.execute(
+                "INSERT INTO vet_chay_lan (run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc)"
+                " VALUES ('R-pw', 'playwright_trace', 'http_request', ?, 1)",
+                ("e" * 64,),
+            )
+    finally:
+        raw.close()
+
+    ok = open_graph_db(p)
+    try:
+        assert ok.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert ok.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    finally:
+        ok.close()
+
+
+def _make_v7_app_db(path: Path, pid: str) -> None:
+    sql = load_sql("app")
+    sql_v7 = sql[:sql.index("-- 9. GHI_CHU_NEO")].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 7;")
+    c7 = sqlite3.connect(path)
+    c7.executescript(sql_v7)
+    c7.execute("INSERT INTO du_an_da_mo VALUES (?, '/repo/app_v7', 'app_v7', 'trong_du_an', 100, 0)", (pid,))
+    c7.execute(
+        "INSERT INTO lo_trinh_hoc (id, project_id, title, payload_json, revision, updated_at, user_edited_at)"
+        " VALUES ('t1', ?, 'Lộ trình', '{}', 1, 100, 100)",
+        (pid,),
+    )
+    c7.execute(
+        "INSERT INTO so_dieu_tra (id, project_id, title, status, payload_json, version, updated_at, created_at)"
+        " VALUES ('inv1', ?, 'Điều tra', 'open', '{}', 1, 100, 100)",
+        (pid,),
+    )
+    c7.commit()
+    c7.close()
+
+
+def test_app_v7_upgrades_to_v8_with_ghi_chu_neo_idempotently_and_rolls_back(tmp_path, monkeypatch):
+    """M3.0: app.db v7 → v8 thêm ghi_chu_neo bền vững, rollback sạch khi lỗi, mở lại luỹ đẳng."""
+    from nexgraph_engine.core.schema import db as schema_db
+    from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION
+
+    pid = "3" * 36
+    p = tmp_path / "app_v7.db"
+    _make_v7_app_db(p, pid)
+
+    orig_split = schema_db._split_statements
+
+    def broken_split(sql: str) -> list[str]:
+        stmts = orig_split(sql)
+        if "ghi_chu_neo" in sql:
+            return [*stmts[:-1], "INSERT INTO bang_khong_ton_tai VALUES (1);"]
+        return stmts
+
+    monkeypatch.setattr(schema_db, "_split_statements", broken_split)
+    with pytest.raises(sqlite3.OperationalError, match="bang_khong_ton_tai"):
+        open_app_db(p)
+
+    monkeypatch.setattr(schema_db, "_split_statements", orig_split)
+    raw = sqlite3.connect(p)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'ghi_chu_neo'").fetchone() is None
+    finally:
+        raw.close()
+
+    c8 = open_app_db(p)
+    fresh = open_app_db(tmp_path / "fresh_app_v8.db")
+    try:
+        assert c8.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
+        assert c8.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert c8.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+        def shape(c):
+            tbls = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+            idxs = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"))
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tbls}, idxs
+
+        assert shape(c8) == shape(fresh)
+        assert c8.execute("SELECT title FROM lo_trinh_hoc WHERE id = 't1'").fetchone()[0] == "Lộ trình"
+        assert c8.execute("SELECT title FROM so_dieu_tra WHERE id = 'inv1'").fetchone()[0] == "Điều tra"
+
+        c8.execute(
+            "INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, node_id, content_digest, body, author, created_at, updated_at)"
+            " VALUES ('n1', ?, 'src/app.py', 12, NULL, ?, 'Ghi chú', 'user', 1, 1)",
+            (pid, "a" * 64),
+        )
+        assert c8.execute("SELECT shared, rebind_status FROM ghi_chu_neo WHERE id = 'n1'").fetchone()[:] == (0, "bound")
+        c8.execute("DELETE FROM du_an_da_mo WHERE ma_du_an = ?", (pid,))
+        assert c8.execute("SELECT count(*) FROM ghi_chu_neo WHERE id = 'n1'").fetchone()[0] == 1
+
+        for bad_sql, params in (
+            ("INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, content_digest, body, author, created_at, updated_at) VALUES ('n2', ?, '/abs.py', 1, ?, 'b', 'user', 1, 1)", (pid, "a" * 64)),
+            ("INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, content_digest, body, author, created_at, updated_at) VALUES ('n2', ?, 'a.py', 0, ?, 'b', 'user', 1, 1)", (pid, "a" * 64)),
+            ("INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, content_digest, body, author, created_at, updated_at) VALUES ('n2', ?, 'a.py', 1, 'SHORT', 'b', 'user', 1, 1)", (pid,)),
+            ("INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, content_digest, body, shared, author, created_at, updated_at) VALUES ('n2', ?, 'a.py', 1, ?, 'b', 2, 'user', 1, 1)", (pid, "a" * 64)),
+            ("INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, content_digest, body, rebind_status, author, created_at, updated_at) VALUES ('n2', ?, 'a.py', 1, ?, 'b', 'bad', 'user', 1, 1)", (pid, "a" * 64)),
+            ("INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, content_digest, body, author, created_at, updated_at) VALUES ('n2', ?, 'a.py', 1, ?, 'b', 'bot', 1, 1)", (pid, "a" * 64)),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                c8.execute(bad_sql, params)
+    finally:
+        c8.close()
+        fresh.close()
+
+    reopened = open_app_db(p)
+    try:
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 9
+    finally:
+        reopened.close()
+
+
+def _make_v8_app_db(path: Path, pid: str) -> None:
+    sql = load_sql("app")
+    sql_v8 = sql[:sql.index("-- 10. LUAT_KIEN_TRUC")].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 8;")
+    c8 = sqlite3.connect(path)
+    c8.executescript(sql_v8)
+    c8.execute("INSERT INTO du_an_da_mo VALUES (?, '/repo/app_v8', 'app_v8', 'trong_du_an', 100, 0)", (pid,))
+    c8.execute(
+        "INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, node_id, content_digest, body, author, created_at, updated_at)"
+        " VALUES ('n-v8', ?, 'src/app.py', 5, NULL, ?, 'Ghi chú v8', 'user', 100, 100)",
+        (pid, "b" * 64),
+    )
+    c8.commit()
+    c8.close()
+
+
+def test_app_v8_upgrades_to_v9_with_m4_tables_idempotently_and_rolls_back(tmp_path, monkeypatch):
+    """M4.0: app.db v8 → v9 thêm luat_kien_truc, moc_vi_pham_kien_truc, hunk_da_doc; rollback khi lỗi; luỹ đẳng."""
+    from nexgraph_engine.core.schema import db as schema_db
+    from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION
+
+    pid = "4" * 36
+    p = tmp_path / "app_v8.db"
+    _make_v8_app_db(p, pid)
+
+    orig_split = schema_db._split_statements
+
+    def broken_split(sql: str) -> list[str]:
+        stmts = orig_split(sql)
+        if "luat_kien_truc" in sql:
+            return [*stmts[:-1], "INSERT INTO bang_khong_ton_tai VALUES (1);"]
+        return stmts
+
+    monkeypatch.setattr(schema_db, "_split_statements", broken_split)
+    with pytest.raises(sqlite3.OperationalError, match="bang_khong_ton_tai"):
+        open_app_db(p)
+
+    monkeypatch.setattr(schema_db, "_split_statements", orig_split)
+    raw = sqlite3.connect(p)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'luat_kien_truc'").fetchone() is None
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'moc_vi_pham_kien_truc'").fetchone() is None
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'hunk_da_doc'").fetchone() is None
+    finally:
+        raw.close()
+
+    c9 = open_app_db(p)
+    fresh = open_app_db(tmp_path / "fresh_app_v9.db")
+    try:
+        assert c9.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
+        assert c9.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert c9.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+        def shape(c):
+            tbls = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+            idxs = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"))
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tbls}, idxs
+
+        assert shape(c9) == shape(fresh)
+        assert c9.execute("SELECT body FROM ghi_chu_neo WHERE id = 'n-v8'").fetchone()[0] == "Ghi chú v8"
+
+        c9.execute(
+            "INSERT INTO luat_kien_truc (id, project_id, rule_set_hash, version, payload_json, created_at, updated_at)"
+            " VALUES ('r1', ?, ?, 1, '{\"rules\":[]}', 1, 1)",
+            (pid, "a" * 64),
+        )
+        c9.execute(
+            "INSERT INTO moc_vi_pham_kien_truc (id, project_id, rule_set_hash, scope_digest, scope_json, violations_json, created_at, updated_at)"
+            " VALUES ('b1', ?, ?, ?, '{}', '[]', 1, 1)",
+            (pid, "a" * 64, "b" * 64),
+        )
+        c9.execute(
+            "INSERT INTO hunk_da_doc (project_id, repo_key, base_sha, head_sha, file_path, hunk_digest, read_at)"
+            " VALUES (?, 'origin/main', ?, ?, 'src/a.py', ?, 1)",
+            (pid, "a" * 40, "b" * 40, "c" * 64),
+        )
+        c9.execute("DELETE FROM du_an_da_mo WHERE ma_du_an = ?", (pid,))
+        assert c9.execute("SELECT count(*) FROM luat_kien_truc WHERE id = 'r1'").fetchone()[0] == 1
+        assert c9.execute("SELECT count(*) FROM moc_vi_pham_kien_truc WHERE id = 'b1'").fetchone()[0] == 1
+        assert c9.execute("SELECT count(*) FROM hunk_da_doc WHERE project_id = ?", (pid,)).fetchone()[0] == 1
+    finally:
+        c9.close()
+        fresh.close()
+
+    reopened = open_app_db(p)
+    try:
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 9
+    finally:
+        reopened.close()
+
+
+def _make_v1_vectors_db(path: Path) -> None:
+    c1 = sqlite3.connect(path)
+    c1.executescript(
+        """
+        PRAGMA user_version = 1;
+        CREATE TABLE cau_hinh (khoa TEXT PRIMARY KEY, gia_tri TEXT NOT NULL);
+        CREATE TABLE nut_vec (
+            id_nut TEXT PRIMARY KEY,
+            mo_hinh TEXT NOT NULL,
+            chieu INTEGER NOT NULL CHECK (chieu BETWEEN 1 AND 4096),
+            vec BLOB NOT NULL,
+            ma_bam TEXT NOT NULL CHECK (length(ma_bam) = 64),
+            cap_nhat_luc INTEGER NOT NULL
+        );
+        CREATE INDEX idx_nut_vec_mo_hinh ON nut_vec (mo_hinh);
+        CREATE TABLE trang_thai_nhung (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            trang_thai TEXT NOT NULL DEFAULT 'idle' CHECK (trang_thai IN ('idle', 'running', 'done', 'error')),
+            mo_hinh TEXT,
+            da_nhung INTEGER NOT NULL DEFAULT 0,
+            tong_nut INTEGER NOT NULL DEFAULT 0,
+            lan_cuoi_nhung INTEGER NOT NULL DEFAULT 0,
+            lan_cuoi_giu INTEGER NOT NULL DEFAULT 0,
+            lan_cuoi_xoa INTEGER NOT NULL DEFAULT 0,
+            cap_nhat_luc INTEGER NOT NULL DEFAULT 0,
+            loi TEXT
+        );
+        INSERT INTO trang_thai_nhung (id) VALUES (1);
+        """
+    )
+    c1.execute("INSERT INTO cau_hinh VALUES ('bat', '1'), ('mo_hinh', 'nomic-embed-text')")
+    c1.execute(
+        "INSERT INTO nut_vec (id_nut, mo_hinh, chieu, vec, ma_bam, cap_nhat_luc) VALUES (?, ?, ?, ?, ?, ?)",
+        ("a.py::fn#function", "nomic-embed-text", 4, b"\x00" * 16, "a" * 64, 1000),
+    )
+    c1.commit()
+    c1.close()
+
+
+def test_vectors_v1_upgrades_to_v2_idempotently_and_rolls_back(tmp_path, monkeypatch):
+    """M3.0: semantic/<pid>.db v1 → v2 thêm 4 cột provenance nullable, rollback khi lỗi, giữ nguyên vector cũ."""
+    from nexgraph_engine.analysis.semantic_search import index as vec_index
+
+    assert vec_index.VECTORS_SCHEMA_VERSION == 2
+
+    v1_path = tmp_path / "vec_v1.db"
+    _make_v1_vectors_db(v1_path)
+
+    # Mô phỏng lỗi giữa giao dịch di trú -> rollback sạch về v1
+    orig_cols = vec_index._VECTORS_V2_COLUMNS
+    monkeypatch.setattr(vec_index, "_VECTORS_V2_COLUMNS", (*orig_cols[:2], ("bad col!", "TEXT INVALID SYNTAX")))
+    with pytest.raises(sqlite3.OperationalError):
+        vec_index.open_vectors_db(v1_path)
+
+    raw = sqlite3.connect(v1_path)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert [r[1] for r in raw.execute("PRAGMA table_info(nut_vec)")] == [
+            "id_nut", "mo_hinh", "chieu", "vec", "ma_bam", "cap_nhat_luc",
+        ]
+    finally:
+        raw.close()
+
+    monkeypatch.setattr(vec_index, "_VECTORS_V2_COLUMNS", orig_cols)
+
+    # Nâng cấp thành công qua open_vectors_db(path) và so khớp schema với DB tạo mới
+    upgraded = vec_index.open_vectors_db(v1_path)
+    fresh = vec_index.open_vectors_db(tmp_path / "vec_fresh.db", create=True)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert upgraded.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert upgraded.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert [tuple(r)[1:] for r in upgraded.execute("PRAGMA table_info(nut_vec)")] == [
+            tuple(r)[1:] for r in fresh.execute("PRAGMA table_info(nut_vec)")
+        ]
+        row = upgraded.execute(
+            "SELECT id_nut, vec, line_start, line_end, file_hash, encoder_version FROM nut_vec"
+        ).fetchone()
+        assert tuple(row) == ("a.py::fn#function", b"\x00" * 16, None, None, None, None)
+    finally:
+        upgraded.close()
+        fresh.close()
+
+    # Mở lại với create=True trên DB v1 khác cũng phải chạy migration chứ không ghi đè user_version suông
+    v1_create_path = tmp_path / "vec_v1_create.db"
+    _make_v1_vectors_db(v1_create_path)
+    upgraded2 = vec_index.open_vectors_db(v1_create_path, create=True)
+    try:
+        assert upgraded2.execute("PRAGMA user_version").fetchone()[0] == 2
+        cols = {r[1] for r in upgraded2.execute("PRAGMA table_info(nut_vec)")}
+        assert {"line_start", "line_end", "file_hash", "encoder_version"} <= cols
+        assert upgraded2.execute("SELECT count(*) FROM nut_vec").fetchone()[0] == 1
+    finally:
+        upgraded2.close()
+
+    # Mở lại lần 2 luỹ đẳng + từ chối version > 2
+    again = vec_index.open_vectors_db(v1_path, create=True)
+    try:
+        assert again.execute("PRAGMA user_version").fetchone()[0] == 2
+        again.execute("PRAGMA user_version = 3")
+        again.commit()
+    finally:
+        again.close()
+    with pytest.raises(RuntimeError, match="mới hơn"):
+        vec_index.open_vectors_db(v1_path)

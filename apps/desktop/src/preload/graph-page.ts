@@ -2,7 +2,7 @@
 // Preload của khung nhúng các trang trong `.nexgraph/` (ADR 0024).
 // Chạy trong isolated world của trang; nói chuyện với main world qua postMessage vì
 // `network`/`nodesDS` của graph.html là khai báo top-level, không phải thuộc tính window.
-import { ipcRenderer, webFrame } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { COMMUNITY_PAGE_FILE, GRAPH_PAGE_LOCALE_CHANNEL, GRAPH_PAGE_NODE_CHANNEL, GRAPH_PAGE_THEME_CHANNEL } from '@nexgraph/contracts/graph-pages'
 
 export const PAGE_NODE_CHANNEL = GRAPH_PAGE_NODE_CHANNEL
@@ -84,10 +84,43 @@ window.addEventListener('message', (event) => {
   onNode(data as { id: string })
 })
 
-// Đường chọn nút không đi qua showInfo: đọc lại lựa chọn của vis sau click.
+const SAFE_DIAGRAM_NODE_ID_RE = /^[A-Za-z0-9_.:/#-]{1,256}$/
+
+export function openDiagramNode(rawNodeId: unknown): boolean {
+  if (typeof rawNodeId !== 'string') return false
+  const nodeId = rawNodeId.trim()
+  if (
+    !nodeId
+    || nodeId.startsWith('__')
+    || nodeId === 'constructor'
+    || nodeId === 'prototype'
+    || nodeId.includes('..')
+    || nodeId.includes('://')
+    || !SAFE_DIAGRAM_NODE_ID_RE.test(nodeId)
+  ) {
+    return false
+  }
+  onNode({ id: nodeId, label: null, source_file: null, source_location: null, via: 'diagram-node-id' })
+  return true
+}
+
+if (typeof contextBridge?.exposeInMainWorld === 'function') {
+  contextBridge.exposeInMainWorld('nexgraphPage', {
+    openNode: (nodeId: string) => openDiagramNode(nodeId)
+  })
+}
+
+// Đường chọn nút không đi qua showInfo: đọc lại lựa chọn của vis sau click,
+// hoặc ánh xạ theo đúng `data-node-id` (tuyệt đối không dùng nhãn văn bản làm đường dẫn tệp).
 document.addEventListener('click', (event) => {
   const target = event.target as Element | null
-  if (!target?.closest?.('#graph, #search-results, .neighbor-link')) return
+  if (!target) return
+  if (KIND === 'other') {
+    const tagged = target.closest?.('.nx-diagram-card .mermaid svg [data-node-id], .mermaid svg [data-node-id]')
+    openDiagramNode(tagged?.getAttribute('data-node-id'))
+    return
+  }
+  if (!target.closest?.('#graph, #search-results, .neighbor-link')) return
   setTimeout(() => {
     void webFrame.executeJavaScript('typeof network !== "undefined" ? JSON.stringify(network.getSelectedNodes()) : "[]"')
       .then((ids: string) => {
@@ -172,6 +205,9 @@ function ensureCallflowUxStyle(): void {
 ensureCallflowUxStyle()
 
 let callflowObserverInstalled = false
+let callflowObserver: MutationObserver | null = null
+let callflowFallbackTimer = 0
+let localeObserver: MutationObserver | null = null
 
 function fitCallflowDiagrams(): void {
   if (KIND !== 'callflow') return
@@ -218,13 +254,14 @@ function installCallflowUx(): void {
   fitCallflowDiagrams()
   if (callflowObserverInstalled || typeof MutationObserver === 'undefined' || !document.body) return
   callflowObserverInstalled = true
-  const observer = new MutationObserver(() => {
+  callflowObserver = new MutationObserver(() => {
     fitCallflowDiagrams()
     if (pendingLocale !== null) applyCallflowLocale(pendingLocale !== 'en')
   })
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+  callflowObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
   // An toàn: nếu Mermaid lỗi không dựng được sau 8 giây, hiện lại nội dung để không kẹt mãi.
-  window.setTimeout(() => {
+  callflowFallbackTimer = window.setTimeout(() => {
+    callflowFallbackTimer = 0
     document.querySelectorAll<HTMLElement>('.mermaid:not(.is-enhanced)').forEach((el) => {
       if (!el.querySelector('svg')) el.classList.add('nx-mermaid-fallback')
     })
@@ -482,15 +519,38 @@ function installLocaleObserver(): void {
     : [document.getElementById('info-content'), document.getElementById('legend'), document.getElementById('stats')].filter(Boolean)
   if (!targets.length) return
   observerInstalled = true
-  const observer = new MutationObserver(() => {
+  localeObserver = new MutationObserver(() => {
     if (applyingLocale) return
     if (pendingLocale !== null) applyLocale(pendingLocale)
     else if (KIND === 'tree') scheduleTreeFit(true)
   })
   for (const target of targets) {
-    observer.observe(target as Node, { childList: true, subtree: true, characterData: false })
+    localeObserver.observe(target as Node, { childList: true, subtree: true, characterData: false })
   }
 }
+
+function disposeObserversAndTimers(): void {
+  if (callflowFallbackTimer) {
+    window.clearTimeout(callflowFallbackTimer)
+    callflowFallbackTimer = 0
+  }
+  if (treeFitTimer) {
+    window.clearTimeout(treeFitTimer)
+    treeFitTimer = 0
+  }
+  if (treeSettleTimer) {
+    window.clearTimeout(treeSettleTimer)
+    treeSettleTimer = 0
+  }
+  callflowObserver?.disconnect()
+  callflowObserver = null
+  callflowObserverInstalled = false
+  localeObserver?.disconnect()
+  localeObserver = null
+  observerInstalled = false
+}
+
+window.addEventListener('pagehide', disposeObserversAndTimers)
 
 ipcRenderer.on(PAGE_THEME_CHANNEL, (_event, pref: unknown) => applyTheme(pref))
 ipcRenderer.on(PAGE_LOCALE_CHANNEL, (_event, locale: unknown) => {

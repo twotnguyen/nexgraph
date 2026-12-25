@@ -72,3 +72,26 @@ def test_cross_repo_hides_nodes_excluded_from_ai(grouped):
     (lib_root / ".gitignore").write_text("src/calculator.ts\n", encoding="utf-8")
     after = payload(call(server, "query_graph", {"question": "checkout"}))
     assert not any("calculator.ts" in str(e) for e in after["cross_repo"])
+
+
+def test_query_graph_contracts_view_parity_and_revocation(api, grouped):
+    import json
+    from nexgraph_engine.analysis.global_graph.store import GlobalStore
+
+    root, data_dir, lib, app = grouped
+    server = build_server(root, data_dir, global_graph=True)
+
+    mcp_res = payload(call(server, "query_graph", {"view": "contracts", "limit": 50}))
+    http_res = api.get(
+        "/v1/global/contracts",
+        params={"limit": 50},
+        headers={"X-NexGraph-Audience": "model"},
+    )
+    assert http_res.status_code == 200
+    assert mcp_res == http_res.json()
+    assert mcp_res["items"]
+
+    # Thu hồi lib khỏi graph chung -> view='contracts' không còn rò lib
+    assert GlobalStore(data_dir).remove(lib) is True
+    after_mcp = payload(call(server, "query_graph", {"view": "contracts", "limit": 50}))
+    assert lib not in json.dumps(after_mcp, ensure_ascii=False)

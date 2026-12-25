@@ -6,6 +6,7 @@ thành cạnh nằm ở index/resolver.py.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -655,8 +656,20 @@ class _DartExtractor:
         errors: list[tuple[str, str]] = []
         if root.has_error:
             bad = next((x for x in _walk(root) if x.type == "ERROR" or x.is_missing), None)
-            where = f"dòng {bad.start_point[0] + 1}" if bad is not None else "không rõ vị trí"
-            errors.append(("parse_partial" if self.nodes else "parse_unusable", f"Cú pháp lỗi tại {where}"))
+            error_line = (bad.start_point[0] + 1) if bad is not None else None
+            where = f"dòng {error_line}" if error_line is not None else "không rõ vị trí"
+            msg = f"Cú pháp lỗi tại {where}"
+            if self.nodes:
+                detail = json.dumps({
+                    "error_line": error_line,
+                    "symbols_extracted": len(self.nodes),
+                    "language": "dart",
+                    "phase": "ast",
+                    "message": msg,
+                }, ensure_ascii=False)
+                errors.append(("parse_partial", detail))
+            else:
+                errors.append(("parse_unusable", msg))
         return FileExtraction(nodes=self.nodes, edges=self.edges, refs=self.refs,
                               bindings=self.bindings, errors=errors)
 

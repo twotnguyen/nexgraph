@@ -3962,3 +3962,300 @@
   overflow: hidden;
   background: var(--db-paper);
 }
+
+/* ---------- G026 E04: Cảnh báo DDL hỏng một phần, tách schema trùng tên & Chi tiết Hàm/Cột/SQL động ---------- */
+.db-view .db-ddl-warnings {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+  border-left: 3px solid var(--db-warn);
+  background: color-mix(in srgb, var(--db-warn) 10%, var(--db-card));
+  font-size: 12px;
+}
+
+.db-view .db-ddl-warnings.is-error {
+  border-left-color: var(--db-accent);
+  background: var(--error-soft);
+  color: var(--db-accent);
+}
+
+.db-view .db-ddl-warnings-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.db-view .db-ddl-summary {
+  font-weight: 600;
+}
+
+.db-view .db-ddl-warning-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-ddl-warning-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.db-view .db-ddl-file {
+  max-width: 280px;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--db-focus);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-view .db-ddl-file:hover {
+  text-decoration: underline;
+}
+
+.db-view .db-ddl-msg {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--db-ink);
+}
+
+.db-view .db-ddl-badge {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--db-border);
+  border-radius: 4px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.db-view .db-ddl-badge.is-recovered {
+  border-color: var(--green);
+  background: var(--success-soft);
+  color: var(--green);
+}
+
+.db-view .db-schema-disambiguation {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--db-head-bg);
+  font-size: 12px;
+}
+
+.db-view .db-disambig-label {
+  color: var(--db-muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.db-view .db-disambig-list,
+.db-view .db-disambig-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.db-view .db-disambig-list .db-pill-btn {
+  white-space: nowrap;
+}
+
+.db-view .db-e04-panel {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(46vh, 420px);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--db-card);
+  overflow-y: auto;
+}
+
+.db-view .db-e04-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.db-view .db-e04-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.db-view .db-e04-title-wrap h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.db-view .db-e04-dynamic-warn {
+  padding: 2px 8px;
+  border: 1px dashed var(--db-warn);
+  border-radius: 999px;
+  background: var(--amber-soft);
+  color: var(--db-warn);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.db-view .db-e04-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.db-view .db-e04-filters .db-pill-btn {
+  white-space: nowrap;
+}
+
+.db-view .db-e04-status {
+  margin: 0;
+  font-size: 12px;
+}
+
+.db-view .db-e04-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--db-accent);
+  border-radius: 6px;
+  background: var(--error-soft);
+  color: var(--db-accent);
+  font-size: 12px;
+}
+
+.db-view .db-e04-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--db-border);
+  border-radius: 6px;
+}
+
+.db-view .db-e04-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.db-view .db-e04-table th,
+.db-view .db-e04-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--db-hairline);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.db-view .db-e04-table th {
+  background: var(--db-head-bg);
+  color: var(--db-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.db-view .db-e04-fn-cell,
+.db-view .db-e04-meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.db-view .db-e04-fn-name {
+  font-weight: 600;
+}
+
+.db-view .db-e04-path {
+  max-width: 260px;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--db-focus);
+  font-size: 11px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-view .db-e04-path:hover {
+  text-decoration: underline;
+}
+
+.db-view .db-e04-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--db-border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.db-view .db-e04-source-badge.is-static {
+  border-color: color-mix(in srgb, var(--db-focus) 45%, var(--db-border));
+  background: var(--accent-soft);
+  color: var(--db-focus);
+}
+
+.db-view .db-e04-source-badge.is-dynamic {
+  border-style: dashed;
+  border-color: var(--db-warn);
+  background: var(--amber-soft);
+  color: var(--db-warn);
+}
+
+.db-view .db-e04-tx-btn {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border: 1px solid var(--db-border);
+  border-radius: 4px;
+  background: var(--db-head-bg);
+  color: var(--db-ink);
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-view .db-e04-tx-btn:hover {
+  border-color: var(--db-focus);
+}
+
+.db-view .db-e04-ambig-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--db-accent);
+  border-radius: 4px;
+  background: var(--error-soft);
+  color: var(--db-accent);
+  font-size: 10.5px;
+  white-space: nowrap;
+}

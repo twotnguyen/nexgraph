@@ -168,3 +168,65 @@ def test_search_with_curly_apostrophe_keeps_recall(copy_fixture, index_project):
     assert len(flow_curly) >= 10
     assert [i["node"]["id"] for i in flow_curly] == [i["node"]["id"] for i in flow_ascii]
 
+
+def test_compound_token_cjk_diacritic_and_hub_bias_ranking(tmp_path, index_project):
+    """D01: `"selection report"` xếp SelectionReport > Selection; hỗ trợ tiếng Việt có dấu, CJK và giảm thiên lệch hub."""
+    from nexgraph_engine.analysis.query.contracts import search_json
+    from nexgraph_engine.core.schema.enums import EdgeType, NodeKind, Origin
+    from nexgraph_engine.storage.store.models import Edge
+
+    root = tmp_path / "rank_proj"
+    root.mkdir()
+    (root / "selection.py").write_text(
+        "class Selection:\n    '''Report helper for selection report summary report.'''\n    pass\n\n"
+        "class SelectionReport:\n    '''Builds report.'''\n    pass\n\n"
+        "class NguoiDung:\n    pass\n\n"
+        "def người_dùng():\n    return 1\n\n"
+        "def 支付处理():\n    return 2\n\n"
+        "def target_worker():\n    return 3\n\n"
+        "def hub_worker():\n    return 4\n",
+        encoding="utf-8",
+    )
+    store, _, _ = index_project(root)
+
+    # 1. Adjacent-compound boost: "selection report" -> SelectionReport đứng trên Selection.
+    hits = search_json(store, "selection report", [NodeKind.CLASS.value], 10, any_terms=True, explain=True)
+    labels = [h["node"]["label"] for h in hits]
+    assert "SelectionReport" in labels and "Selection" in labels
+    assert labels.index("SelectionReport") < labels.index("Selection")
+    assert hits[labels.index("SelectionReport")]["explain"]["compound_boost"] > 0
+
+    # 2. Tiếng Việt có dấu: truy vấn có dấu khớp định danh có dấu; truy vấn không dấu khớp cả hai.
+    vi_hits = search_json(store, "người dùng", [NodeKind.CLASS.value, NodeKind.FUNCTION.value], 10, any_terms=True, explain=True)
+    assert any(h["node"]["label"] == "người_dùng" for h in vi_hits)
+    ascii_vi_hits = search_json(store, "nguoi dung", [NodeKind.CLASS.value, NodeKind.FUNCTION.value], 10, any_terms=True, explain=True)
+    ascii_labels = [h["node"]["label"] for h in ascii_vi_hits]
+    assert "người_dùng" in ascii_labels and "NguoiDung" in ascii_labels
+
+    # 3. CJK identifier splitting & search.
+    cjk_hits = search_json(store, "支付", [NodeKind.FUNCTION.value], 10, explain=True)
+    assert any(h["node"]["label"] == "支付处理" for h in cjk_hits)
+
+    # 4. Hub-bias penalty: thêm >= 25 cạnh tới hub_worker để nó thành hub và bị giảm điểm so với target_worker.
+    hub_id = "selection.py::hub_worker#function"
+    target_id = "selection.py::target_worker#function"
+    assert store.get_node(hub_id) is not None and store.get_node(target_id) is not None
+    # Thêm các nút phụ để nối 25 cạnh vào hub_worker.
+    from nexgraph_engine.storage.store.models import Node
+    extra_nodes = [
+        Node(f"selection.py::caller_{i}#function", NodeKind.FUNCTION, f"caller_{i}", f"caller_{i}", file="selection.py", line_start=1, line_end=2)
+        for i in range(25)
+    ]
+    store.add_nodes(extra_nodes)
+    store.add_edges([
+        Edge(f"selection.py::caller_{i}#function", hub_id, EdgeType.CALLS, origin=Origin.AST, line=1)
+        for i in range(25)
+    ])
+    store.commit()
+    hub_hits = search_json(store, "worker", [NodeKind.FUNCTION.value], 10, explain=True)
+    by_label = {h["node"]["label"]: h for h in hub_hits}
+    assert by_label["hub_worker"]["explain"]["hub_degree"] >= 25
+    assert by_label["hub_worker"]["explain"]["hub_penalty"] > 0
+    assert by_label["target_worker"]["explain"]["hub_penalty"] == 0
+    assert by_label["target_worker"]["score"] > by_label["hub_worker"]["score"]
+

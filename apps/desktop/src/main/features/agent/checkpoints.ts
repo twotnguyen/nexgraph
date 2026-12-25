@@ -1,9 +1,44 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { AgentMode, SessionRewindResult } from '@nexgraph/contracts/agent-types'
 import type { FileContent, FileRevision } from '@nexgraph/contracts/api'
 import { deleteProjectFile, FsError, readProjectFile, writeProjectFile } from '../../platform/project-fs'
+import { UserError } from '../../platform/user-error'
 import type { WritePreview } from './approval'
+
+/**
+ * Ràng buộc bảo mật cứng (K01):
+ * - Khôi phục tệp mã nguồn chỉ được phép ở chế độ Sửa (`edit`) và PHẢI qua cổng duyệt riêng (`approved === true`).
+ * - Chế độ Hỏi (`ask`) và Kế hoạch (`plan`) luôn chỉ đọc trên tệp workspace; tua lại hội thoại (`session/rewind`) tách cứng khỏi đĩa.
+ */
+export function assertCodeRollbackAllowed(opts: { mode: AgentMode; approved: boolean }): void {
+  if (opts.mode !== 'edit') {
+    throw new UserError(
+      'forbidden',
+      'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không hoàn tác tệp workspace. Tua lại hội thoại tách cứng khỏi tệp trên đĩa.'
+    )
+  }
+  if (opts.approved !== true) {
+    throw new UserError(
+      'forbidden',
+      'Khôi phục tệp mã nguồn từ checkpoint cần xác nhận riêng qua cổng duyệt.'
+    )
+  }
+}
+
+export function buildConversationOnlyRewindResult(
+  sessionId: string,
+  targetMessageId: string,
+  note = 'Tua lại hội thoại chỉ thao tác lịch sử phiên; tệp workspace trên đĩa không thay đổi.'
+): SessionRewindResult {
+  return {
+    sessionId,
+    targetMessageId,
+    workspaceFilesModified: false,
+    note
+  }
+}
 
 export type CheckpointFile = {
   id: string
@@ -15,6 +50,11 @@ export type CheckpointFile = {
   createdAt: number
   restored?: boolean
   deleted?: boolean
+}
+export type CheckpointFileDetail = CheckpointFile & {
+  eol: '\n' | '\r\n'
+  bom: boolean
+  afterVersion?: string | null
 }
 type RecordFile = CheckpointFile & {
   eol: '\n' | '\r\n'
@@ -53,6 +93,66 @@ export class CheckpointStore {
     return this.snapshot.files.map(({ id, path, before, after, created, deleted, state, createdAt }) => ({
       id, path, before, after, created, deleted, state, createdAt, restored: state === 'restored'
     }))
+  }
+
+  listDetailed(): CheckpointFileDetail[] {
+    return this.snapshot.files.map((item) => ({
+      id: item.id,
+      path: item.path,
+      before: item.before,
+      after: item.after,
+      created: item.created,
+      deleted: item.deleted,
+      state: item.state,
+      createdAt: item.createdAt,
+      restored: item.state === 'restored',
+      eol: item.eol,
+      bom: item.bom,
+      afterVersion: item.afterVersion
+    }))
+  }
+
+  hasPendingCommand(): boolean {
+    return Boolean(this.snapshot.command)
+  }
+
+  getRoot(): string {
+    return this.root
+  }
+
+  getTaskId(): string {
+    return this.snapshot.taskId
+  }
+
+  assertEditablePath(path: string): void {
+    this.assertEditable?.(path)
+  }
+
+  applyHunkUpdates(
+    updates: ReadonlyArray<{
+      path: string
+      state: 'applied' | 'restored'
+      after: string
+      afterVersion: string | null
+      deleted?: boolean
+    }>
+  ): Promise<void> {
+    if (updates.length === 0) return Promise.resolve()
+    return this.enqueue(async () => {
+      const byPath = new Map(updates.map((u) => [u.path, u]))
+      this.snapshot.files = this.snapshot.files.map((rec) => {
+        const u = byPath.get(rec.path)
+        if (!u) return rec
+        return {
+          ...rec,
+          state: u.state,
+          after: u.after,
+          afterVersion: u.afterVersion,
+          ...(u.deleted !== undefined ? { deleted: u.deleted } : {})
+        }
+      })
+      this.save()
+    })
   }
 
   private save(): void {
@@ -175,6 +275,11 @@ export class CheckpointStore {
       this.save()
       return changed
     })
+  }
+
+  async rollbackWithApproval(opts: { mode: AgentMode; approved: boolean }): Promise<RollbackResult> {
+    assertCodeRollbackAllowed(opts)
+    return this.rollback()
   }
 
   rollback(): Promise<RollbackResult> {

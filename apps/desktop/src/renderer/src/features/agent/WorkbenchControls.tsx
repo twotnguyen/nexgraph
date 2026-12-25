@@ -3,6 +3,9 @@ import type { AgentMode, ProjectCommands } from '@nexgraph/contracts/agent-types
 import { Icon } from '../../shared/ui/icons'
 import { tr } from '../../i18n/strings'
 import type { AgentInspection, AgentWorkbench } from './useAgentWorkbench'
+import type { AgentPreviewRequest } from './agentPanelModel'
+import { HunkRollbackPreview } from './HunkRollbackPreview'
+import { ToolCatalogPopover, type QueryStudioTemplateView, type ToolCatalogPopoverEntry } from './ToolCatalogPopover'
 import './agent-history.css'
 import { msgText } from '../../shared/lib/messages'
 import type { Message } from '../../shared/lib/messages'
@@ -73,18 +76,102 @@ export function WorkbenchHistory({ work, busy, onPicked }: { work: AgentWorkbenc
   </section>
 }
 
-export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { projectId: string; work: AgentWorkbench; busy: boolean; mode: AgentMode | null; onSuggest?: (text: string) => void }) {
+export type PolicyEffectView = 'blocked' | 'read_only' | 'ask' | 'allow'
+
+export interface PolicyLayerStepView {
+  layer: 'profile' | 'project_policy' | 'workspace_trust' | 'runtime'
+  decision: PolicyEffectView | 'inherit'
+  reason: string
+}
+
+export interface ToolPolicyEntryView {
+  tool: string
+  category: string
+  effect: PolicyEffectView
+  source: string
+  publicReason: string
+  chain: PolicyLayerStepView[]
+}
+
+export interface SourcePolicyEntryView {
+  id: string
+  kind: string
+  name: string
+  origin: string
+  effect: PolicyEffectView
+  loaded: boolean
+  sharedDataScope: string
+  publicReason: string
+  chain: PolicyLayerStepView[]
+}
+
+export interface ToolPolicyMetadataView {
+  mode: AgentMode
+  workspaceTrust: {
+    trusted: boolean
+    level: 'restricted' | 'trusted'
+    normalizedPath: string
+    note: string
+  }
+  subagentEnabled: boolean
+  tools: ToolPolicyEntryView[]
+  sources: SourcePolicyEntryView[]
+  summary: {
+    allow: number
+    readOnly: number
+    ask: number
+    blocked: number
+  }
+  metadataOnly: true
+}
+
+const EFFECT_LABELS: Record<PolicyEffectView, () => string> = {
+  blocked: () => tr('Bị chặn'),
+  read_only: () => tr('Chỉ đọc'),
+  ask: () => tr('Cần duyệt'),
+  allow: () => tr('Cho phép')
+}
+
+export function WorkbenchSettings({
+  projectId,
+  work,
+  busy,
+  mode,
+  onSuggest,
+  policyReport,
+  onLoadPolicy,
+  onToggleWorkspaceTrust
+}: {
+  projectId: string
+  work: AgentWorkbench
+  busy: boolean
+  mode: AgentMode | null
+  onSuggest?: (text: string) => void
+  policyReport?: ToolPolicyMetadataView | null
+  onLoadPolicy?: () => Promise<ToolPolicyMetadataView>
+  onToggleWorkspaceTrust?: (trusted: boolean) => Promise<void>
+}) {
   const [commands, setCommands] = useState<ProjectCommands | null>(null)
   const [localError, setLocalError] = useState<Message | null>(null)
   const [commandsLoading, setCommandsLoading] = useState(false)
+  const [loadedPolicy, setLoadedPolicy] = useState<ToolPolicyMetadataView | null>(null)
+  const [policyLoading, setPolicyLoading] = useState(false)
+  const [catalogOpen, setCatalogOpen] = useState(false)
+  const [catalogEntries, setCatalogEntries] = useState<ToolCatalogPopoverEntry[] | undefined>(undefined)
+  const [studioTemplates, setStudioTemplates] = useState<QueryStudioTemplateView[] | undefined>(undefined)
   const commandRead = useRef(0)
+  const policyRead = useRef(0)
   useEffect(() => {
     void projectId
     commandRead.current++
+    policyRead.current++
     setCommands(null); setLocalError(''); setCommandsLoading(false)
-    return () => { commandRead.current++ }
+    setLoadedPolicy(null); setPolicyLoading(false)
+    setCatalogOpen(false); setCatalogEntries(undefined); setStudioTemplates(undefined)
+    return () => { commandRead.current++; policyRead.current++ }
   }, [projectId])
   const locked = busy || work.pending || work.loading
+  const activePolicy = policyReport ?? loadedPolicy
   const loadCommands = async () => {
     const read = ++commandRead.current
     setCommandsLoading(true); setLocalError('')
@@ -94,6 +181,17 @@ export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { 
     } catch (e) {
       if (read === commandRead.current) setLocalError(errorMsg(e))
     } finally { if (read === commandRead.current) setCommandsLoading(false) }
+  }
+  const inspectPolicy = async () => {
+    if (!onLoadPolicy) return
+    const read = ++policyRead.current
+    setPolicyLoading(true); setLocalError('')
+    try {
+      const result = await onLoadPolicy()
+      if (read === policyRead.current) setLoadedPolicy(result)
+    } catch (e) {
+      if (read === policyRead.current) setLocalError(errorMsg(e))
+    } finally { if (read === policyRead.current) setPolicyLoading(false) }
   }
   return <section className="agent-subpanel" aria-label={tr('Quyền và giới hạn AI')}>
     <label>{tr('Thực thi')}<select disabled={locked || mode !== 'edit'} value={work.execution.policy} onChange={(event) => {
@@ -119,12 +217,137 @@ export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { 
     <p className="muted small">{tr('Hỏi và Lập kế hoạch luôn chỉ đọc. Quyền chạy lệnh không được bật lại tự động khi mở ứng dụng.')}</p>
     <button type="button" disabled={locked || commandsLoading} onClick={() => void loadCommands()}>{commandsLoading ? tr('Đang nhận diện lệnh…') : tr('Nhận diện lệnh dự án')}</button>
     {commands && <div className="agent-command-suggestions">{commands.commands.map((command) => <button type="button" key={command.id} disabled={locked} title={`${command.executable} ${command.args.join(' ')}`} onClick={() => onSuggest?.(tr('Hãy chạy {command} và phân tích kết quả. Nếu thất bại, tìm nguyên nhân và đề xuất hoặc thực hiện sửa phù hợp với chế độ hiện tại.', { command: `${command.executable} ${command.args.join(' ')}` }))}>{command.label}</button>)}{commands.warnings.map((warning) => <p className="muted small" key={warning}>{warning}</p>)}</div>}
+    {(onLoadPolicy || activePolicy) && (
+      <div className="agent-policy-panel" aria-label={tr('Quyền và nguồn')}>
+        {onLoadPolicy && (
+          <button type="button" disabled={locked || policyLoading} onClick={() => void inspectPolicy()}>
+            {policyLoading ? tr('Đang đọc bảng quyền…') : tr('Xem quyền và nguồn')}
+          </button>
+        )}
+        {activePolicy && (
+          <div className="agent-policy-details">
+            <p className="muted small">
+              {tr('Workspace Trust: {level} · {note}', {
+                level: activePolicy.workspaceTrust.trusted ? tr('Tin cậy') : tr('Hạn chế'),
+                note: activePolicy.workspaceTrust.note
+              })}
+            </p>
+            {onToggleWorkspaceTrust && (
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  setLocalError('')
+                  void onToggleWorkspaceTrust(!activePolicy.workspaceTrust.trusted)
+                    .then(() => inspectPolicy())
+                    .catch((err) => { setLocalError(errorMsg(err)) })
+                }}
+              >
+                {activePolicy.workspaceTrust.trusted ? tr('Đặt lại workspace hạn chế') : tr('Tin cậy workspace này')}
+              </button>
+            )}
+            <p className="muted small">
+              {tr('{subagentLabel} · Chỉ đọc {readOnly} · Cần duyệt {ask} · Bị chặn {blocked}', {
+                subagentLabel: activePolicy.subagentEnabled
+                  ? tr('Subagent: Chỉ đọc (nexgraph_reader · cô lập 3 tầng)')
+                  : tr('Subagent: TẮT (Hoãn có điều kiện · P0-16)'),
+                readOnly: activePolicy.summary.readOnly,
+                ask: activePolicy.summary.ask,
+                blocked: activePolicy.summary.blocked
+              })}
+            </p>
+            <div style={{ margin: '6px 0' }}>
+              <button
+                type="button"
+                aria-expanded={catalogOpen}
+                onClick={() => {
+                  const next = !catalogOpen
+                  setCatalogOpen(next)
+                  if (next) {
+                    const catalogFn = window.nexgraph.agent?.toolCatalog
+                    if (typeof catalogFn === 'function') {
+                      void catalogFn(projectId, mode ? { mode } : undefined)
+                        .then((r) => setCatalogEntries(r.tools))
+                        .catch((err) => setLocalError(errorMsg(err)))
+                    }
+                    const listFn = window.nexgraph.agent?.queryStudioList
+                    if (typeof listFn === 'function') {
+                      void listFn(projectId)
+                        .then(setStudioTemplates)
+                        .catch((err) => setLocalError(errorMsg(err)))
+                    }
+                  }
+                }}
+              >
+                {tr('Danh mục công cụ (@tools.catalog)')}
+              </button>
+              {catalogOpen && (() => {
+                const saveFn = window.nexgraph.agent?.queryStudioSave
+                const delFn = window.nexgraph.agent?.queryStudioDelete
+                return (
+                  <div style={{ marginTop: 6, maxWidth: '100%', overflowX: 'auto' }}>
+                    <ToolCatalogPopover
+                      open
+                      mode={mode ?? 'ask'}
+                      allowCommands={work.execution.allowCommands}
+                      subagentEnabled={activePolicy.subagentEnabled}
+                      projectId={projectId}
+                      entries={catalogEntries}
+                      templates={studioTemplates}
+                      onInsert={(snippet) => { onSuggest?.(snippet); setCatalogOpen(false) }}
+                      onInsertCatalog={(catalogText) => { onSuggest?.(catalogText); setCatalogOpen(false) }}
+                      onSaveTemplate={typeof saveFn === 'function'
+                        ? async (draft) => {
+                            const saved = await saveFn(projectId, draft)
+                            setStudioTemplates((prev) => [saved, ...(prev ?? []).filter((t) => t.id !== saved.id)])
+                            return saved
+                          }
+                        : undefined}
+                      onDeleteTemplate={typeof delFn === 'function'
+                        ? async (tid) => {
+                            await delFn(projectId, tid)
+                            setStudioTemplates((prev) => (prev ?? []).filter((t) => t.id !== tid))
+                          }
+                        : undefined}
+                      onClose={() => setCatalogOpen(false)}
+                    />
+                  </div>
+                )
+              })()}
+            </div>
+            <details>
+              <summary>{tr('Công cụ ({count})', { count: activePolicy.tools.length })}</summary>
+              <ul>
+                {activePolicy.tools.map((item) => (
+                  <li key={item.tool}>
+                    <strong>{item.tool}</strong> · <span>{EFFECT_LABELS[item.effect]()}</span> · <small>{item.source}</small>
+                    <div className="muted small">{item.publicReason}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+            <details>
+              <summary>{tr('Nguồn tác động ({count})', { count: activePolicy.sources.length })}</summary>
+              <ul>
+                {activePolicy.sources.map((src) => (
+                  <li key={src.id}>
+                    <strong>{src.name}</strong> · <span>{EFFECT_LABELS[src.effect]()}</span> · <small>{src.origin}</small> · <small>{src.loaded ? tr('Đã nạp') : tr('Không nạp')}</small>
+                    <div className="muted small">{src.publicReason}</div>
+                    <div className="muted small">{tr('Dữ liệu chia sẻ: {scope}', { scope: src.sharedDataScope })}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </div>
+        )}
+      </div>
+    )}
     {localError && <p role="alert" className="error">{msgText(localError)}</p>}
   </section>
 }
 
 /** Trạng thái tác vụ, token và công cụ của phiên; nằm ngay trên ô soạn tin. */
-export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectId: string; work: AgentWorkbench; busy: boolean; onInspect?: (inspection: AgentInspection) => void }) {
+export function WorkbenchStatus({ projectId, work, busy, onInspect, onPreview }: { projectId: string; work: AgentWorkbench; busy: boolean; onInspect?: (inspection: AgentInspection) => void; onPreview?: (request: AgentPreviewRequest) => void }) {
   const [localError, setLocalError] = useState<Message | null>(null)
   const activeTask = useRef(work.task?.id)
   activeTask.current = work.task?.id
@@ -145,10 +368,79 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectI
             for (const checkpoint of checkpoints) onInspect?.({ id: checkpoint.id, title: tr('Thay đổi · {path}', { path: checkpoint.path }), file: checkpoint.path, before: checkpoint.before, after: checkpoint.after })
           }).catch((e) => setLocalError(errorMsg(e)))
         }}>{tr('Xem thay đổi')}</button>
-        <button type="button" disabled={work.pending} onClick={() => runConfirmed({ message: tr('Khôi phục mã nguồn đã lưu trong checkpoint của tác vụ? Tệp đã bị sửa thêm sẽ được giữ và báo xung đột.'), confirmLabel: tr('Hoàn tác'), danger: true }, () => { void work.rollback() })}>{tr('Hoàn tác')}</button>
+        <button
+          type="button"
+          disabled={work.pending || work.hunkRollbackBusy}
+          onClick={() => {
+            if (typeof window.nexgraph.agent.previewHunkRollback === 'function') {
+              void work.previewHunkRollback()
+            } else {
+              runConfirmed(
+                {
+                  message: tr('Khôi phục mã nguồn đã lưu trong checkpoint của tác vụ? Tệp đã bị sửa thêm sẽ được giữ và báo xung đột.'),
+                  confirmLabel: tr('Hoàn tác'),
+                  danger: true
+                },
+                () => { void work.rollback() }
+              )
+            }
+          }}
+        >
+          {work.hunkRollbackBusy ? tr('Đang tải xem trước…') : tr('Hoàn tác')}
+        </button>
       </>}
     </div>}
-    {work.tools.length > 0 && <details className="agent-timeline"><summary>{tr('Công cụ ({count})', { count: work.tools.length })}</summary>{work.tools.map((tool) => <details key={tool.id}><summary>{tool.status === 'running' ? '◌' : tool.status === 'failed' ? '×' : '✓'} {tool.name} {tool.durationMs !== undefined && <small>{(tool.durationMs / 1000).toFixed(1)}s</small>}</summary><pre>{tool.input}</pre><pre>{tool.output || tr('Đang chờ kết quả…')}</pre>{onInspect && <button type="button" onClick={() => onInspect({ id: tool.id, title: tool.name, text: tr('Tham số\n{input}\n\nKết quả\n{output}', { input: tool.input, output: tool.output }) })}>{tr('Mở ở vùng làm việc')}</button>}</details>)}</details>}
+    {work.hunkRollbackPreview && (
+      <HunkRollbackPreview
+        preview={work.hunkRollbackPreview}
+        result={work.hunkRollbackResult}
+        selectedHunkIds={work.selectedHunkIds}
+        disabled={busy || work.pending}
+        busy={work.hunkRollbackBusy}
+        error={work.hunkRollbackError ? msgText(work.hunkRollbackError) : null}
+        onToggleHunk={work.toggleHunkSelection}
+        onSelectGroup={work.selectHunkGroup}
+        onSelectAll={work.selectAllHunks}
+        onApplyRollback={(ids) => { void work.rollbackHunks(ids, { approved: true }) }}
+        onCancel={work.dismissHunkRollback}
+        onInspectHunk={onInspect ? (item) => onInspect({
+          id: item.hunk_id,
+          title: tr('Hoàn tác hunk · {path}', { path: item.path }),
+          file: item.path,
+          text: item.preview_diff
+        }) : undefined}
+      />
+    )}
+    {work.tools.length > 0 && <details className="agent-timeline"><summary>{tr('Công cụ ({count})', { count: work.tools.length })}</summary>{work.tools.map((tool) => {
+      const artMatch = /@artifact\.read\(id="([A-Za-z0-9_-]+)",\s*offset=(\d+)\)/.exec(tool.output)
+      const hiddenMatch = /đã ẩn\s+(\d+)\s+byte/i.exec(tool.output)
+      const artifactId = artMatch?.[1]
+      const nextOffset = artMatch ? Number(artMatch[2]) : null
+      const hiddenBytes = hiddenMatch ? Number(hiddenMatch[1]) : undefined
+      const readArtifact = window.nexgraph.agent.readArtifact
+      const sessionId = work.sessionId
+      return <details key={tool.id}><summary>{tool.status === 'running' ? '◌' : tool.status === 'failed' ? '×' : '✓'} {tool.name} {tool.durationMs !== undefined && <small>{(tool.durationMs / 1000).toFixed(1)}s</small>}</summary><pre>{tool.input}</pre><pre>{tool.output || tr('Đang chờ kết quả…')}</pre>{onPreview && <button type="button" onClick={() => onPreview({
+        kind: 'document',
+        file: tool.name,
+        title: tool.name,
+        text: tr('Tham số\n{input}\n\nKết quả\n{output}', { input: tool.input, output: tool.output })
+      })}>{tr('Xem trước')}</button>}{onInspect && <button type="button" onClick={() => onInspect({
+        id: tool.id,
+        title: tool.name,
+        text: tr('Tham số\n{input}\n\nKết quả\n{output}', { input: tool.input, output: tool.output }),
+        ...(artifactId ? {
+          artifactId,
+          sessionId: sessionId ?? undefined,
+          nextOffset,
+          ...(hiddenBytes !== undefined ? { hiddenBytes } : {}),
+          ...(sessionId && readArtifact
+            ? {
+                onReadArtifact: (id: string, offset: number) => readArtifact(projectId, sessionId, id, offset)
+              }
+            : {})
+        } : {})
+      })}>{tr('Mở ở vùng làm việc')}</button>}</details>
+    })}</details>}
   </>
 }
 

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { gitCommitDiff } from '../src/main/features/git/history'
 import { gitBranches, gitRemote, gitRestore, gitStashAction, gitStashSave, gitStashes, gitSwitchBranch } from '../src/main/features/git/operations'
 import { gitBlame, gitCommit, gitDiffSides, gitStage, gitStatus, gitUnstage } from '../src/main/features/git/repo'
 
@@ -288,4 +289,82 @@ it('push, fetch và pull dùng kho bare cục bộ', WINDOWS_SLOW_GIT, async () 
     rm(bare)
     rm(clone)
   }
+})
+
+it('gitDiffSides không nuốt lỗi ref không tồn tại, thư mục không phải git, thư mục/symlink/EACCES thay cho deleted', WINDOWS_SLOW_GIT, async () => {
+  // 1. Ref không tồn tại -> throw git_failed thay vì giả before=''
+  await expect(gitDiffSides(root, 'src/a.ts', false, 'nonexistent_ref')).rejects.toMatchObject({ code: 'git_failed' })
+
+  // 2. Thư mục không phải kho git -> throw git_failed thay vì trả rỗng
+  const plain = mkdtempSync(join(tmpdir(), 'ng-plain-diff-'))
+  try {
+    writeFileSync(join(plain, 'a.ts'), 'x\n')
+    await expect(gitDiffSides(plain, 'a.ts', false)).rejects.toMatchObject({ code: 'git_failed' })
+  } finally {
+    rm(plain)
+  }
+
+  // 3. Đường dẫn là thư mục (EISDIR / không phải file) -> throw bad_param thay vì deleted: true
+  mkdirSync(join(root, 'src/subdir'), { recursive: true })
+  await expect(gitDiffSides(root, 'src/subdir', false)).rejects.toMatchObject({ code: 'bad_param' })
+
+  // 4. Symlink trỏ ra ngoài dự án -> throw outside_project thay vì deleted: true
+  const outside = mkdtempSync(join(tmpdir(), 'ng-sym-out-'))
+  try {
+    writeFileSync(join(outside, 'secret.ts'), 'leak\n')
+    symlinkSync(outside, join(root, 'src/escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(gitDiffSides(root, 'src/escape/secret.ts', false)).rejects.toMatchObject({ code: 'outside_project' })
+  } finally {
+    rm(outside)
+  }
+
+  // 5. Lỗi quyền đọc (EACCES trên POSIX) -> không bị nuốt thành deleted: true
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const locked = join(root, 'src/locked.ts')
+    writeFileSync(locked, 'secret\n')
+    sh('add', 'app/src/locked.ts')
+    sh('commit', '-q', '-m', 'add locked')
+    chmodSync(locked, 0o000)
+    try {
+      await expect(gitDiffSides(root, 'src/locked.ts', false)).rejects.toMatchObject({ code: 'EACCES' })
+    } finally {
+      chmodSync(locked, 0o644)
+    }
+  }
+
+  // 6. Unborn HEAD khi đã stage tệp đầu tiên vẫn hợp lệ (before = '', after = nội dung stage)
+  const fresh = mkdtempSync(join(tmpdir(), 'ng-unborn-'))
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: fresh })
+    writeFileSync(join(fresh, 'first.ts'), 'hello\n')
+    await gitStage(fresh, ['first.ts'])
+    expect(await gitDiffSides(fresh, 'first.ts', true)).toEqual({ before: '', after: 'hello\n' })
+  } finally {
+    rm(fresh)
+  }
+})
+
+it('gitCommitDiff bắt tệp nhị phân không có byte NUL trước khi giải mã UTF-8 và không nuốt lỗi commit', WINDOWS_SLOW_GIT, async () => {
+  // Nhị phân KHÔNG chứa byte 0x00 (chỉ gồm byte UTF-8 không hợp lệ)
+  const noNulBinaryV1 = Buffer.from([0x80, 0x81, 0xfe, 0xff, 0xc3, 0x28])
+  const noNulBinaryV2 = Buffer.from([0x90, 0xa0, 0xfe, 0xff, 0xe2, 0x28])
+  writeFileSync(join(root, 'raw.dat'), noNulBinaryV1)
+  sh('add', 'app/raw.dat')
+  sh('commit', '-q', '-m', 'add non-nul binary')
+  const addSha = sh('rev-parse', 'HEAD').trim()
+  expect(await gitCommitDiff(root, addSha, 'raw.dat')).toEqual({ before: '', after: '', binary: true })
+
+  writeFileSync(join(root, 'raw.dat'), noNulBinaryV2)
+  sh('add', 'app/raw.dat')
+  sh('commit', '-q', '-m', 'modify non-nul binary')
+  const modSha = sh('rev-parse', 'HEAD').trim()
+  expect(await gitCommitDiff(root, modSha, 'raw.dat')).toEqual({ before: '', after: '', binary: true })
+
+  sh('rm', '-q', 'app/raw.dat')
+  sh('commit', '-q', '-m', 'delete non-nul binary')
+  const delSha = sh('rev-parse', 'HEAD').trim()
+  expect(await gitCommitDiff(root, delSha, 'raw.dat')).toEqual({ before: '', after: '', binary: true, deleted: true })
+
+  // Commit không tồn tại hoặc repo lỗi -> throw git_failed, không nuốt
+  await expect(gitCommitDiff(root, '0'.repeat(40), 'raw.dat')).rejects.toMatchObject({ code: 'git_failed' })
 })

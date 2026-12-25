@@ -15,12 +15,14 @@ from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, build_serve
 from support import call, payload
 
 TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pattern", "get_architecture_delta",
-         "get_evidence", "get_impact", "verify_changes", "read_code",
+         "check_arch_rules", "dead_code",
+         "get_evidence", "get_impact", "verify_changes", "get_diagnostics", "read_code",
          "query_graph", "shortest_path", "god_nodes", "graph_stats", "get_community", "list_flows", "trace_flow", "get_context",
          "get_section", "get_callers", "tests_for", "find", "remember", "recall",
          "list_prs", "get_pr_impact", "triage_prs", "review_status", "read_file", "grep", "glob",
          "affected", "nexgraph_explore", "get_reading_order", "ast_search",
-         "list_routes", "route_sequence", "tech_stack", "list_screens", "git_hotspots"}
+         "list_routes", "route_sequence", "tech_stack", "list_screens", "git_hotspots", "trace_taint",
+         "inspect_tabular_file", "batch_query", "search_tools"}
 
 
 @pytest.fixture
@@ -866,3 +868,112 @@ def test_get_impact_accepts_a_node_id(indexed):
     assert "impacted" in body and "tests" in body
     bad = call(server, "get_impact", {"node_id": "nope#file"})
     assert bad.isError and "nope#file" in bad.content[0].text
+
+
+def test_verify_changes_keeps_default_keys_and_validates_extended_args(indexed):
+    server = build_server(*indexed)
+    default_res = payload(call(server, "verify_changes", {}))
+    assert set(default_res) == {
+        "ok",
+        "status",
+        "elapsed_ms",
+        "structural_delta",
+        "lsp_diagnostics",
+        "architecture_rules",
+        "targeted_tests",
+        "risk_summary",
+    }
+    ext_res = payload(call(server, "verify_changes", {
+        "include_hunks": True,
+        "sections": ["doc_drift", "callers"],
+        "scope": "working",
+    }))
+    assert ext_res["scope"] == "working"
+    assert "doc_drift" in ext_res
+    assert "caller_snapshots" in ext_res
+    assert "hunks" in ext_res
+    assert call(server, "verify_changes", {"base": "--exec=bad"}).isError is True
+    assert call(server, "verify_changes", {"sections": "invalid_section"}).isError is True
+
+
+def test_pr_tools_extended_triage_and_impact(indexed, monkeypatch):
+    import gh_fake
+
+    diff = (
+        "diff --git a/lib/services/auth_service.dart b/lib/services/auth_service.dart\n"
+        "--- a/lib/services/auth_service.dart\n+++ b/lib/services/auth_service.dart\n"
+        "@@ -1,2 +1,2 @@\n-bool login(String u) {\n+bool login(String u, String p) {\n   return true;\n"
+    )
+    view = (
+        '{"number": 8, "title": "t", "state": "OPEN", "headRefName": "f", "baseRefName": "main", "author": null,'
+        ' "isDraft": false, "reviewDecision": "", "statusCheckRollup": [],'
+        ' "baseRefOid": "' + ("a" * 40) + '", "headRefOid": "' + ("b" * 40) + '",'
+        ' "updatedAt": "2026-11-20T00:00:00Z"}'
+    )
+    gh_fake.install(monkeypatch, {("pr", "view", "8"): view, ("pr", "diff", "8"): diff})
+    server = build_server(*indexed)
+
+    tri = payload(call(server, "triage_prs", {"sections": "risk"}))
+    assert "items" in tri and "conflict_matrix" in tri
+    assert "risk_breakdown" in tri["items"][0]
+
+    imp = payload(call(server, "get_pr_impact", {
+        "pr_number": 8,
+        "sections": "risk",
+        "view": "review_first",
+        "goal": "security",
+        "include_hidden": True,
+        "repo_key": "acme/demo",
+    }))
+    assert "risk" in imp and "risk_breakdown" in imp
+    assert imp["diff_tour"]["repo_key"] == "acme/demo"
+    assert imp["diff_tour"]["hunks"]
+
+    # Default không truyền tham số mới -> giữ tập key cũ
+    imp_def = payload(call(server, "get_pr_impact", {"pr_number": 8}))
+    assert "risk" not in imp_def and "diff_tour" not in imp_def
+    assert call(server, "get_pr_impact", {"pr_number": 8, "base_sha": "--bad"}).isError is True
+
+
+def test_ast_search_rewrite_preview_zero_disk_writes(api, tmp_path):
+    root = tmp_path / "rw_mcp_proj"
+    root.mkdir()
+    (root / "a.py").write_text("def old_fn(x):\n    return x + 1\n", encoding="utf-8")
+    (root / "b.py").write_text("from a import old_fn\n\ndef run():\n    return old_fn(2)\n", encoding="utf-8")
+    (root / "secret.py").write_text("def hidden_fn():\n    return 9\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (root / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+
+    before_a = (root / "a.py").read_bytes()
+    before_b = (root / "b.py").read_bytes()
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+
+    res = payload(call(server, "ast_search", {
+        "mode": "rewrite_preview",
+        "action": "rename",
+        "target": "a.py::old_fn",
+        "new_name": "new_fn",
+    }))
+    assert res["mode"] == "rewrite_preview"
+    pv = res["rewrite_preview"]
+    assert pv["in_memory_only"] is True and pv["files_written"] == 0
+    assert pv["blocked"] is False
+    assert {h["file"] for h in pv["hunks"]} == {"a.py", "b.py"}
+    assert (root / "a.py").read_bytes() == before_a
+    assert (root / "b.py").read_bytes() == before_b
+
+    # SourcePolicy chặn target/scope_files thuộc tệp bị loại
+    assert call(server, "ast_search", {
+        "mode": "rewrite_preview",
+        "action": "rename",
+        "target": "secret.py::hidden_fn",
+        "new_name": "pub_fn",
+    }).isError is True
+
+    # mode='pattern' giữ nguyên shape tìm kiếm cũ
+    pat = payload(call(server, "ast_search", {"mode": "pattern", "pattern": "old_fn($X)", "lang": "python"}))
+    assert set(pat) == {"matches", "truncated", "lang", "elapsed_s"}
+    assert len(pat["matches"]) == 1

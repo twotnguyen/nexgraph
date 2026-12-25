@@ -1,16 +1,18 @@
 import logging
 import sqlite3
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
+from nexgraph_engine.analysis.query.model_view import MODEL_AUDIENCE_HEADER
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.interfaces.api.errors import ApiError, error_response
-from nexgraph_engine.indexing.index.discovery import discover
+from nexgraph_engine.indexing.index.discovery import normalize_include_globs
 from nexgraph_engine.indexing.index.extra_sources import ExtraSources
-from nexgraph_engine.indexing.preflight import run_preflight
+from nexgraph_engine.indexing.index.scan import resolve_subdir
+from nexgraph_engine.indexing.preflight import scan_project as preflight_scan_project
 from nexgraph_engine.pipeline.job_manager import IndexAlreadyRunning, UnknownProject
-from nexgraph_engine.indexing.index import scan as scan_module
 from nexgraph_engine.core.schema.db import (
     SchemaOutdatedError,
     SchemaVersionError,
@@ -56,6 +58,8 @@ class IndexBody(BaseModel):
     whisper_model: WhisperModelName | None = None
     precision_mode: Literal["standard", "scip"] = "standard"
     sources: SourcesBody | None = None
+    include_globs: list[str] = Field(default_factory=list, max_length=200)
+    scope_snapshot: dict[str, Any] | None = None
 
 
 def _transient_read_error(exc: BaseException) -> bool:
@@ -155,11 +159,66 @@ def _sources(body: IndexBody | None) -> ExtraSources | None:
                         scip_files=clean(s.scip_files), mcp_files=clean(s.mcp_files))
 
 
+def _prepare_index_scope(
+    body: IndexBody | None,
+) -> tuple[list[str] | None, list[str] | None, dict[str, Any] | None]:
+    if body is None:
+        return None, None, None
+    raw_snapshot = body.scope_snapshot
+    clean_exclude = [e.strip() for e in body.exclude if e.strip()]
+    snap_exclude = (
+        [e.strip() for e in raw_snapshot["exclude"] if isinstance(e, str) and e.strip()]
+        if isinstance(raw_snapshot, dict) and isinstance(raw_snapshot.get("exclude"), list)
+        else []
+    )
+    snap_policy_exclude = (
+        [e.strip() for e in raw_snapshot["policy_exclude"] if isinstance(e, str) and e.strip()]
+        if isinstance(raw_snapshot, dict) and isinstance(raw_snapshot.get("policy_exclude"), list)
+        else []
+    )
+    effective_exclude = list(dict.fromkeys([*clean_exclude, *snap_exclude, *snap_policy_exclude]))
+    body_globs = normalize_include_globs(body.include_globs)
+    snap_globs_raw = (
+        (raw_snapshot.get("include_globs") or raw_snapshot.get("includeGlobs"))
+        if isinstance(raw_snapshot, dict)
+        else None
+    )
+    snap_globs = normalize_include_globs(snap_globs_raw) if isinstance(snap_globs_raw, list) else []
+    effective_globs = body_globs or snap_globs
+
+    snapshot: dict[str, Any] | None
+    if isinstance(raw_snapshot, dict):
+        snapshot = dict(raw_snapshot)
+        snapshot.setdefault("subdir", body.subdir)
+        snapshot["exclude"] = list(dict.fromkeys([*clean_exclude, *snap_exclude]))
+        if snap_policy_exclude:
+            snapshot["policy_exclude"] = snap_policy_exclude
+        snapshot["include_globs"] = list(effective_globs)
+        snapshot.setdefault("precision_mode", body.precision_mode)
+        snapshot.setdefault("policy_enforced", True)
+    elif effective_globs:
+        snapshot = {
+            "subdir": body.subdir,
+            "exclude": list(effective_exclude),
+            "include_globs": list(effective_globs),
+            "include_docs": body.include_docs,
+            "include_media": body.include_media,
+            "include_config": body.include_config,
+            "include_images": body.include_images,
+            "precision_mode": body.precision_mode,
+            "policy_enforced": True,
+        }
+    else:
+        snapshot = None
+    return effective_exclude or None, effective_globs or None, snapshot
+
+
 @router.post("/projects/{project_id}/index", status_code=202)
 def start_index(project_id: str, request: Request, body: IndexBody | None = None):
+    exclude, include_globs, snapshot = _prepare_index_scope(body)
     try:
         return {"job_id": request.app.state.services.jobs.start_index(project_id, subdir=body.subdir if body else None,
-                                                                       exclude=[e for e in body.exclude if e.strip()] if body else None,
+                                                                       exclude=exclude,
                                                                        include_docs=body.include_docs if body else None,
                                                                        include_media=body.include_media if body else None,
                                                                        include_config=body.include_config if body else None,
@@ -169,7 +228,9 @@ def start_index(project_id: str, request: Request, body: IndexBody | None = None
                                                                        graphify_compat=body.graphify_compat if body else None,
                                                                        whisper_model=body.whisper_model if body else None,
                                                                        precision_mode=body.precision_mode if body else "standard",
-                                                                       sources=_sources(body))}
+                                                                       sources=_sources(body),
+                                                                       include_globs=include_globs,
+                                                                       scope_snapshot=snapshot)}
     except ProjectPathError as exc:
         raise ApiError(400, "bad_path", str(exc)) from exc
     except UnknownProject as exc:
@@ -194,36 +255,90 @@ def cancel_job(job_id: str, request: Request) -> dict:
     return {"cancelled": jobs.cancel(job_id)}
 
 
-@router.get("/projects/{project_id}/scan")
-def scan_project(project_id: str, request: Request) -> dict:
-    from collections import Counter
+def _filter_scan_for_model(result: dict[str, Any], policy: SourcePolicy) -> None:
+    raw_unreadable = result.get("unreadable_paths")
+    unreadable = [
+        u for u in (raw_unreadable if isinstance(raw_unreadable, list) else ())
+        if isinstance(u, str) and policy.allows(u, directory=True) and policy.allows(u)
+    ]
+    result["unreadable_paths"] = unreadable
+    result["unreadable_count"] = len(unreadable)
 
+    raw_top_dirs = result.get("top_dirs")
+    if isinstance(raw_top_dirs, list):
+        result["top_dirs"] = [
+            d for d in raw_top_dirs
+            if isinstance(d, dict) and isinstance(d.get("path"), str) and policy.allows(d["path"], directory=True)
+        ]
+
+    pf = result.get("preflight")
+    if not isinstance(pf, dict):
+        return
+    pf["excluded_samples"] = {}
+    for key, is_dir in (
+        ("suggested_subdirs", True),
+        ("generated_dirs", True),
+        ("heavy_files", False),
+        ("long_line_files", False),
+    ):
+        raw_items = pf.get(key)
+        if isinstance(raw_items, list):
+            pf[key] = [
+                item for item in raw_items
+                if isinstance(item, dict) and isinstance(item.get("path"), str)
+                and policy.allows(item["path"], directory=is_dir)
+            ]
+
+
+@router.get("/projects/{project_id}/scan")
+def scan_project(
+    project_id: str,
+    request: Request,
+    subdir: str | None = None,
+    exclude: Annotated[list[str] | None, Query()] = None,
+    policy_exclude: Annotated[list[str] | None, Query()] = None,
+    include_globs: Annotated[list[str] | None, Query()] = None,
+    include_docs: bool = False,
+    include_media: bool = False,
+    include_config: bool = False,
+    include_images: bool = False,
+) -> dict:
     info = request.app.state.services.registry.get(project_id)
     if info is None:
         raise ApiError(404, "unknown_project", f"Không có dự án {project_id}")
-    unreadable: list[str] = []
-    discovered = list(discover(info.path, unreadable=unreadable))
-    langs: Counter[str] = Counter()
-    dirs: Counter[str] = Counter()
-    for f in discovered:
-        langs[f.language] += 1
-        parts = f.rel_path.split("/")
-        if len(parts) >= 2:
-            dirs[parts[0]] += 1
-        if len(parts) >= 3:
-            dirs[f"{parts[0]}/{parts[1]}"] += 1
-    top = sorted(dirs.items(), key=lambda kv: (-kv[1], kv[0]))[:scan_module.MAX_TOP_DIRS]
-    preflight = run_preflight(info.path, discovered=discovered)
-    return {
-        "files": len(discovered),
-        "by_language": dict(langs),
-        "large": len(discovered) > scan_module.LARGE_FILE_COUNT,
-        "threshold": scan_module.LARGE_FILE_COUNT,
-        "top_dirs": [{"path": p, "files": n} for p, n in top],
-        "unreadable_paths": unreadable,
-        "unreadable_count": len(unreadable),
-        "preflight": preflight.to_dict(),
-    }
+    if subdir is not None:
+        try:
+            subdir = resolve_subdir(info.path, subdir)
+        except ProjectPathError as exc:
+            raise ApiError(400, "bad_path", str(exc)) from exc
+
+    is_model = request.headers.get(MODEL_AUDIENCE_HEADER) == "model"
+    effective_policy = [p for p in (policy_exclude or ()) if p.strip()]
+    if is_model and info.graph_db.exists():
+        try:
+            conn = open_graph_db(info.graph_db, read_only=True)
+            try:
+                effective_policy.extend(GraphStore(conn).last_exclude())
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.warning("Không đọc được chính sách loại trừ từ %s", info.graph_db, exc_info=True)
+            raise ApiError(503, "graph_unavailable", "Không đọc được chính sách loại trừ từ CSDL đồ thị.") from exc
+
+    result = preflight_scan_project(
+        info.path,
+        subdir=subdir,
+        exclude=[e for e in (exclude or ()) if e.strip()] or None,
+        policy_exclude=effective_policy or None,
+        include_globs=[g for g in (include_globs or ()) if g.strip()] or None,
+        include_docs=include_docs,
+        include_media=include_media,
+        include_config=include_config,
+        include_images=include_images,
+    )
+    if is_model:
+        _filter_scan_for_model(result, SourcePolicy(info.path, effective_policy))
+    return result
 
 
 @router.post("/projects/{project_id}/communities")
