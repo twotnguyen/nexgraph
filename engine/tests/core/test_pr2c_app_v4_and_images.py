@@ -114,7 +114,7 @@ def test_app_v3_migrates_to_v4_preserving_data_and_matching_fresh_schema(tmp_pat
     c4 = open_app_db(v3_path)
     fresh = open_app_db(tmp_path / "fresh_v4.db")
     try:
-        assert c4.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
+        assert c4.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 7
         assert [tuple(r) for r in c4.execute("SELECT ma_du_an, ten FROM du_an_da_mo")] == [(pid, "demo")]
         assert [tuple(r) for r in c4.execute("SELECT ma_du_an, bat, kieu_ket_noi, ten_model FROM ai_theo_du_an")] == [
             (pid, 1, "app", "claude-sonnet")
@@ -126,13 +126,19 @@ def test_app_v3_migrates_to_v4_preserving_data_and_matching_fresh_schema(tmp_pat
             "tuy_chon_the",
             "bao_cao_ghim",
             "tien_do_hoc",
+            "lo_trinh_hoc",
+            "so_dieu_tra",
         }
-        assert [
+        assert sorted(
             tuple(r)
             for r in c4.execute(
                 "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'index') AND sql IS NOT NULL"
             ).fetchall()
-        ] == [("index", "idx_bao_cao_ghim_du_an")]
+        ) == [
+            ("index", "idx_bao_cao_ghim_du_an"),
+            ("index", "idx_lo_trinh_hoc_project"),
+            ("index", "idx_so_dieu_tra_project"),
+        ]
         assert c4.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert c4.execute("PRAGMA foreign_key_check").fetchall() == []
         # Schema sau nâng cấp khớp tuyệt đối với app.sql v6 mới tinh.
@@ -148,7 +154,7 @@ def test_app_sql_design_and_engine_are_byte_identical_and_v4():
     design_app = REPO_ROOT / "design" / "database" / "app.sql"
     engine_sql = load_sql("app")
     assert design_app.read_text(encoding="utf-8") == engine_sql
-    assert "PRAGMA user_version = 6;" in engine_sql
+    assert "PRAGMA user_version = 7;" in engine_sql
     for dead in ("ket_noi_ai", "dong_y_gui_du_lieu", "phien_chat", "tin_nhan", "trich_dan", "doan_ma_da_gui"):
         assert dead not in engine_sql
 

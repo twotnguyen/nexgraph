@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog } from 'electron'
 import type { WebContents } from 'electron'
-import { isAbsolute, join } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { isAbsolute, join, relative } from 'node:path'
 import type { GraphifyRcConfig, IndexOptions, ScanOptions, ScipFallbackInfo, WatcherStatus, WhisperModelName } from '@nexgraph/contracts/graph-types'
 import { SecretStore } from '../../platform/settings'
 import { EngineApiError } from '../../platform/engine/api'
@@ -206,6 +207,25 @@ export function registerIndexingIpc(ctx: IpcContext): void {
             ...(explicitScip ? { existingScipPath: explicitScip } : {}),
             ...(protoScipFiles.length ? { existingScipPaths: protoScipFiles } : {})
           })
+          if (explicitScip) {
+            const relExplicit = relative(realpathSync.native(root), explicitScip).split('\\').join('/')
+            const prevScipFiles = effectiveOpts.sources?.scipFiles ?? []
+            const seen = new Set(prevScipFiles.map((p) => p.trim().replace(/\\/g, '/')))
+            const mergedScipFiles = seen.has(relExplicit) || seen.has(explicitScip)
+              ? prevScipFiles
+              : [...prevScipFiles, relExplicit]
+            effectiveOpts = {
+              ...effectiveOpts,
+              sources: {
+                cargo: effectiveOpts.sources?.cargo ?? false,
+                manifests: effectiveOpts.sources?.manifests ?? false,
+                postgres: effectiveOpts.sources?.postgres ?? false,
+                mcpFiles: effectiveOpts.sources?.mcpFiles ?? [],
+                ...effectiveOpts.sources,
+                scipFiles: mergedScipFiles
+              }
+            }
+          }
         } catch (err) {
           if (err instanceof ScipRunError) {
             if (err.code !== 'scip_aborted' && err.fallback && effectiveOpts.scipFallbackToStandard) {

@@ -42,6 +42,58 @@ import './study-view.css'
 
 export type { StudyLessonReturnState, StudyNavigationState, StudySubView }
 
+export type ChallengeEvidenceKind = 'route' | 'event' | 'string' | 'test' | 'data' | 'history' | 'relation'
+
+export interface BehaviorChallengeHint {
+  level: number
+  text: string
+}
+
+export interface BehaviorChallengeChoice {
+  node_id: string
+  blind_label: string
+  clue: string
+  kind?: string
+}
+
+export interface BehaviorChallenge {
+  id: string
+  evidence_kind: ChallengeEvidenceKind
+  title: string
+  prompt: string
+  tooltip: string
+  aria_label: string
+  evidence_clue: string
+  hints: BehaviorChallengeHint[]
+  choices: BehaviorChallengeChoice[]
+  answer_node_id: string
+  answer_label?: string
+  answer_file?: string
+  answer_line?: number
+  explanation?: string
+  source_revision?: string
+  file_hash?: string
+  has_sufficient_evidence?: boolean
+  grading_suspended?: boolean
+}
+
+type StudyPlanWithChallenges = StudyPlanData & {
+  challenges?: BehaviorChallenge[] | null
+  source_revision?: string | null
+}
+
+type LocalStudySubView = StudySubView | 'challenges'
+
+const CHALLENGE_EVIDENCE_LABELS: Record<ChallengeEvidenceKind, string> = {
+  route: 'Route',
+  event: 'Sự kiện',
+  string: 'Chuỗi',
+  test: 'Test',
+  data: 'Dữ liệu',
+  history: 'Lịch sử',
+  relation: 'Quan hệ'
+}
+
 type LessonGoal = ReadingOrderGoal
 
 const LESSON_GOALS: readonly { id: LessonGoal; label: string }[] = [
@@ -102,18 +154,27 @@ export interface StudyViewProps {
   projectId: string
   projectName?: string
   revision?: number
+  currentSourceRevision?: string | null
   initialSubView?: StudySubView
   navigationState?: StudyNavigationState
   onNavigationStateChange?: Dispatch<SetStateAction<StudyNavigationState>>
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
-  data?: StudyPlanData | null
+  data?: StudyPlanWithChallenges | null
+  /** Callback báo dữ liệu study vừa nạp xong (kèm `source_revision`). */
+  onDataLoaded?: (data: StudyPlanWithChallenges) => void
   /** Bộ nạp lộ trình học tuỳ chọn; mặc định gọi `window.nexgraph.study.get(projectId, lang)`. */
-  loadStudy?: (projectId: string, lang?: 'vi' | 'en') => Promise<StudyPlanData>
+  loadStudy?: (projectId: string, lang?: 'vi' | 'en') => Promise<StudyPlanWithChallenges>
   /** Bộ lưu tiến độ chặng học (`tien_do_hoc` trong `app.db`). */
   onUpdateProgress?: (
     projectId: string,
     input: StudyProgressInput
   ) => Promise<StudyPlanData | StudyProgressResult | undefined> | undefined
+  /** Bộ chấm thử thách săn hành vi tuỳ chọn (nếu cần chấm từ server). */
+  onGradeChallenge?: (
+    challengeId: string,
+    submittedNodeId: string,
+    opts?: { currentRevision?: string; lang?: 'vi' | 'en' }
+  ) => Promise<{ graded: boolean; correct: boolean | null; reason?: string | null }>
   /** Bộ nạp ghi nhớ `ky_uc` cho nút trọng tâm của chặng học. */
   loadNotes?: (projectId: string, nodeId?: string) => Promise<MemoryRecall>
   /** Bộ lưu ghi nhớ mới vào `ky_uc`. */
@@ -285,12 +346,15 @@ export function StudyView({
   projectId,
   projectName,
   revision = 0,
+  currentSourceRevision,
   initialSubView,
   navigationState: controlledNav,
   onNavigationStateChange,
   data: injectedData,
+  onDataLoaded,
   loadStudy,
   onUpdateProgress,
+  onGradeChallenge,
   loadNotes,
   addNote,
   onOpenCode,
@@ -304,7 +368,7 @@ export function StudyView({
   onReindex
 }: StudyViewProps) {
   const locale = useLocale()
-  const [fetchedData, setFetchedData] = useState<StudyPlanData | null>(injectedData ?? null)
+  const [fetchedData, setFetchedData] = useState<StudyPlanWithChallenges | null>(injectedData ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
@@ -326,6 +390,7 @@ export function StudyView({
     [controlledNav, onNavigationStateChange]
   )
   const subView = nav.subView
+  const [challengesTabActive, setChallengesTabActive] = useState(false)
   const selectedStageId = nav.selectedStageId
   const selectedFeatureKey = nav.selectedFeatureKey
   const lessonGoal = nav.lessonGoal
@@ -333,7 +398,12 @@ export function StudyView({
   const lessonReturnState = nav.lessonReturnState
 
   const setSubView = useCallback(
-    (next: StudySubView) => {
+    (next: LocalStudySubView) => {
+      if (next === 'challenges') {
+        setChallengesTabActive(true)
+        return
+      }
+      setChallengesTabActive(false)
       updateNav((cur) => ({ ...cur, subView: next }))
     },
     [updateNav]
@@ -363,10 +433,21 @@ export function StudyView({
   const [glossaryQuery, setGlossaryQuery] = useState('')
   const [glossaryKind, setGlossaryKind] = useState<string>('ALL')
 
+  // Thử thách săn hành vi (H04)
+  const [challengeFilter, setChallengeFilter] = useState<'ALL' | ChallengeEvidenceKind>('ALL')
+  const [selectedChallengeId, setSelectedChallengeId] = useState<string | null>(null)
+  const [challengeHintLevels, setChallengeHintLevels] = useState<Record<string, number>>({})
+  const [challengePickedNodeIds, setChallengePickedNodeIds] = useState<Record<string, string>>({})
+  const [challengeResults, setChallengeResults] = useState<
+    Record<string, { status: 'graded' | 'suspended'; correct: boolean | null; reason?: string | null }>
+  >({})
+  const [challengeRevealed, setChallengeRevealed] = useState<Record<string, boolean>>({})
+
   // Ghi chú theo nút (ky_uc)
   const [selectedNoteNodeId, setSelectedNoteNodeId] = useState<string>('')
   const [notesData, setNotesData] = useState<MemoryRecall | null>(null)
   const [notesLoading, setNotesLoading] = useState(false)
+  const [notesError, setNotesError] = useState<Message | null>(null)
   const [noteKind, setNoteKind] = useState<MemoryKind>('lesson')
   const [noteText, setNoteText] = useState('')
   const [noteBusy, setNoteBusy] = useState(false)
@@ -375,12 +456,15 @@ export function StudyView({
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const onDataLoadedRef = useRef(onDataLoaded)
+  onDataLoadedRef.current = onDataLoaded
 
   useEffect(() => {
     if (injectedData !== undefined) {
       setFetchedData(injectedData)
       setLoading(false)
       setError(null)
+      if (injectedData) onDataLoadedRef.current?.(injectedData)
       return
     }
     void revision
@@ -402,6 +486,7 @@ export function StudyView({
         setScoreOverrides({})
         setServerUnderstoodPct(null)
         setLoading(false)
+        onDataLoadedRef.current?.(res)
       })
       .catch((err: unknown) => {
         if (!alive) return
@@ -413,7 +498,20 @@ export function StudyView({
     }
   }, [projectId, revision, reloadSeq, locale, injectedData, loadStudy])
 
-  const rawStudyData = injectedData !== undefined ? injectedData : fetchedData
+  const rawStudyData = (injectedData !== undefined ? injectedData : fetchedData) as StudyPlanWithChallenges | null
+  const challenges = useMemo(() => {
+    const list = rawStudyData?.challenges
+    return Array.isArray(list) ? list : []
+  }, [rawStudyData])
+  const filteredChallenges = useMemo(
+    () => (challengeFilter === 'ALL' ? challenges : challenges.filter((c) => c.evidence_kind === challengeFilter)),
+    [challenges, challengeFilter]
+  )
+  const activeChallenge = useMemo(
+    () => filteredChallenges.find((c) => c.id === selectedChallengeId) ?? filteredChallenges[0] ?? null,
+    [filteredChallenges, selectedChallengeId]
+  )
+  const effectiveSourceRevision = currentSourceRevision ?? rawStudyData?.source_revision ?? null
   const rawLessons = useMemo(() => {
     const list = rawStudyData?.feature_lessons ?? rawStudyData?.lessons
     return Array.isArray(list) ? list : []
@@ -589,6 +687,12 @@ export function StudyView({
   useEffect(() => {
     if (prevProjectIdRef.current === projectId) return
     prevProjectIdRef.current = projectId
+    setChallengesTabActive(false)
+    setSelectedChallengeId(null)
+    setChallengeHintLevels({})
+    setChallengePickedNodeIds({})
+    setChallengeResults({})
+    setChallengeRevealed({})
     updateNav({
       subView: initialSubView ?? 'stages',
       selectedStageId: null,
@@ -655,6 +759,7 @@ export function StudyView({
     void notesReloadSeq
     if (!activeStage) {
       setNotesData(null)
+      setNotesError(null)
       return
     }
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
@@ -667,19 +772,23 @@ export function StudyView({
         : undefined)
     if (!recallFn) {
       setNotesData({ memories: [] })
+      setNotesError(null)
       return
     }
     let alive = true
     setNotesLoading(true)
+    setNotesError(null)
     void recallFn(projectId, effectiveNoteNodeId ?? undefined)
       .then((res) => {
         if (!alive) return
         setNotesData(res)
+        setNotesError(null)
         setNotesLoading(false)
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!alive) return
         setNotesData({ memories: [] })
+        setNotesError(errorMsg(err))
         setNotesLoading(false)
       })
     return () => {
@@ -881,6 +990,8 @@ export function StudyView({
           const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'study', hiRes: true })
           if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
+      } catch (err: unknown) {
+        setNotice(errorMsg(err))
       } finally {
         setBusyAction(null)
       }
@@ -891,6 +1002,7 @@ export function StudyView({
   const handlePin = useCallback(async () => {
     if (!rawStudyData) return
     setBusyAction('pin')
+    setNotice(null)
     try {
       const payload: CreatePinnedReportInput = {
         view_id: 'study',
@@ -917,6 +1029,8 @@ export function StudyView({
       }
       setPinned(true)
       setNotice(msg('Đã ghim tiến độ học dự án vào Báo cáo.'))
+    } catch (err: unknown) {
+      setNotice(errorMsg(err))
     } finally {
       setBusyAction(null)
     }
@@ -956,6 +1070,86 @@ export function StudyView({
     [onCrossLink, onOpenTab]
   )
 
+  const handleAskChallengeHint = useCallback(
+    (ch: BehaviorChallenge, hintLevel: number) => {
+      if (!onAskNex) return
+      // Tuyệt đối không đưa answer_label hay tên symbol đáp án vào prompt hỏi Nex
+      onAskNex({
+        viewId: 'study',
+        title: ch.title,
+        summary: tr('Đưa gợi ý mức {level} cho thử thách săn hành vi ({kind}): {prompt}. Chưa tiết lộ tên đáp án.', {
+          level: hintLevel,
+          kind: ch.evidence_kind,
+          prompt: ch.prompt
+        }),
+        filters: {
+          mode: 'ask',
+          intent: 'study',
+          challengeId: ch.id,
+          evidenceKind: ch.evidence_kind,
+          hintLevel
+        },
+        entityIds: []
+      })
+    },
+    [onAskNex]
+  )
+
+  const isChallengeSuspended = useCallback(
+    (ch: BehaviorChallenge): boolean => {
+      if (ch.grading_suspended || ch.has_sufficient_evidence === false) return true
+      if (ch.source_revision && effectiveSourceRevision && ch.source_revision !== effectiveSourceRevision) {
+        return true
+      }
+      return false
+    },
+    [effectiveSourceRevision]
+  )
+
+  const handleSubmitChallenge = useCallback(
+    async (ch: BehaviorChallenge) => {
+      const picked = challengePickedNodeIds[ch.id]
+      if (!picked) return
+      if (isChallengeSuspended(ch)) {
+        setChallengeResults((prev) => ({
+          ...prev,
+          [ch.id]: { status: 'suspended', correct: null, reason: 'source_revision_changed' }
+        }))
+        return
+      }
+      if (onGradeChallenge) {
+        try {
+          const gradeOpts = {
+            ...(effectiveSourceRevision ? { currentRevision: effectiveSourceRevision } : {}),
+            lang: locale
+          }
+          const res = await onGradeChallenge(ch.id, picked, gradeOpts)
+          if (!res.graded) {
+            setChallengeResults((prev) => ({
+              ...prev,
+              [ch.id]: { status: 'suspended', correct: null, reason: res.reason ?? 'source_revision_changed' }
+            }))
+            return
+          }
+          setChallengeResults((prev) => ({
+            ...prev,
+            [ch.id]: { status: 'graded', correct: Boolean(res.correct), reason: null }
+          }))
+          setChallengeRevealed((prev) => ({ ...prev, [ch.id]: true }))
+        } catch (err: unknown) {
+          setNotice(errorMsg(err))
+        }
+        return
+      }
+      setChallengeResults((prev) => ({
+        ...prev,
+        [ch.id]: { status: 'graded', correct: picked === ch.answer_node_id, reason: null }
+      }))
+      setChallengeRevealed((prev) => ({ ...prev, [ch.id]: true }))
+    },
+    [challengePickedNodeIds, effectiveSourceRevision, isChallengeSuspended, locale, onGradeChallenge]
+  )
+
   if (loading) {
     return (
       <ViewShell viewId="study" title={tr('Học dự án')}>
@@ -974,12 +1168,15 @@ export function StudyView({
 
   const isEmpty =
     !rawStudyData ||
-    (stages.length === 0 && rawStudyData.glossary.length === 0 && featureLessonGroups.length === 0)
+    (stages.length === 0 && rawStudyData.glossary.length === 0 && featureLessonGroups.length === 0 && challenges.length === 0)
 
-  const effectiveSubView: StudySubView =
-    subView === 'stages' && stages.length === 0 && featureLessonGroups.length > 0 && !initialSubView
+  const effectiveSubView: LocalStudySubView = challengesTabActive
+    ? 'challenges'
+    : subView === 'stages' && stages.length === 0 && featureLessonGroups.length > 0 && !initialSubView
       ? 'lessons'
-      : subView
+      : subView === 'stages' && stages.length === 0 && featureLessonGroups.length === 0 && challenges.length > 0 && !initialSubView
+        ? 'challenges'
+        : subView
 
   const toolbar = !isEmpty && (
     <div className="study-toolbar">
@@ -1004,6 +1201,18 @@ export function StudyView({
           >
             <span>{tr('Bài học chức năng')}</span>
             <span className="study-subtab-count">{featureLessonGroups.length}</span>
+          </button>
+        )}
+        {challenges.length > 0 && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveSubView === 'challenges'}
+            className="study-subtab"
+            onClick={() => setSubView('challenges')}
+          >
+            <span>{tr('Thử thách')}</span>
+            <span className="study-subtab-count">{challenges.length}</span>
           </button>
         )}
         <button
@@ -1316,6 +1525,10 @@ export function StudyView({
 
                       {notesLoading ? (
                         <p className="study-muted">{tr('Đang tải ghi nhớ…')}</p>
+                      ) : notesError ? (
+                        <p className="study-notice" role="alert">
+                          {msgText(notesError)}
+                        </p>
                       ) : notesData && notesData.memories.length > 0 ? (
                         <ul className="study-notes-list">
                           {notesData.memories.map((m) => (
@@ -1581,6 +1794,215 @@ export function StudyView({
                       )}
                     </section>
                   )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {effectiveSubView === 'challenges' && challenges.length > 0 && (
+            <section className="study-lessons-section" aria-label={tr('Thử thách săn hành vi')}>
+              <div className="study-glossary-controls" style={{ marginBottom: 10 }}>
+                <div className="study-glossary-pills" role="group" aria-label={tr('Lọc theo nguồn bằng chứng')}>
+                  <button
+                    type="button"
+                    className="study-pill-btn"
+                    aria-pressed={challengeFilter === 'ALL'}
+                    onClick={() => setChallengeFilter('ALL')}
+                  >
+                    {tr('Tất cả')} ({challenges.length})
+                  </button>
+                  {(['route', 'event', 'string', 'test', 'data', 'history', 'relation'] as const).map((kind) => {
+                    const count = challenges.filter((c) => c.evidence_kind === kind).length
+                    if (count === 0) return null
+                    return (
+                      <button
+                        key={kind}
+                        type="button"
+                        className="study-pill-btn"
+                        aria-pressed={challengeFilter === kind}
+                        onClick={() => setChallengeFilter(kind)}
+                      >
+                        {tr(CHALLENGE_EVIDENCE_LABELS[kind])} ({count})
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="study-lessons-layout">
+                <aside className="study-rail" aria-label={tr('Danh sách thử thách')}>
+                  <div className="study-rail-head">
+                    <h3>{tr('Thử thách hành vi')}</h3>
+                    <span className="study-muted">{filteredChallenges.length}</span>
+                  </div>
+                  <ul className="study-stage-list">
+                    {filteredChallenges.map((ch) => {
+                      const isActive = activeChallenge?.id === ch.id
+                      return (
+                        <li key={ch.id} className={`study-stage-card${isActive ? ' is-active' : ''}`}>
+                          <button
+                            type="button"
+                            className="study-stage-select"
+                            aria-pressed={isActive}
+                            aria-label={ch.aria_label}
+                            title={ch.tooltip}
+                            onClick={() => setSelectedChallengeId(ch.id)}
+                          >
+                            <span className="study-stage-main">
+                              <span className="study-stage-title">{ch.title}</span>
+                              <span className="study-kind-chip">{tr(CHALLENGE_EVIDENCE_LABELS[ch.evidence_kind])}</span>
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </aside>
+
+                <div className="study-detail">
+                  {activeChallenge && (() => {
+                    const ch = activeChallenge
+                    const hintLevel = challengeHintLevels[ch.id] ?? 1
+                    const pickedId = challengePickedNodeIds[ch.id] ?? ''
+                    const suspended = isChallengeSuspended(ch)
+                    const result = challengeResults[ch.id]
+                    const revealed = Boolean(challengeRevealed[ch.id])
+                    const visibleHints = (ch.hints ?? []).filter((h) => h.level <= hintLevel)
+
+                    return (
+                      <section className="study-card" aria-label={ch.aria_label} title={ch.tooltip}>
+                        <header className="study-detail-head">
+                          <div>
+                            <div className="study-detail-kicker">
+                              <span>{tr(CHALLENGE_EVIDENCE_LABELS[ch.evidence_kind])}</span>
+                              <span>· {tr('Gợi ý mức {n}/3', { n: hintLevel })}</span>
+                            </div>
+                            <h3 className="study-detail-title">{ch.title}</h3>
+                          </div>
+                          {onAskNex && (
+                            <button
+                              type="button"
+                              className="study-nex-btn"
+                              onClick={() => handleAskChallengeHint(ch, hintLevel)}
+                            >
+                              <Icon name="chat" size={14} />
+                              <span>{tr('Hỏi Nex gợi ý')}</span>
+                            </button>
+                          )}
+                        </header>
+
+                        <p className="study-detail-desc">{ch.prompt}</p>
+
+                        {suspended && (
+                          <p className="study-notice" role="status">
+                            {tr('Nguồn đã thay đổi hoặc chưa đủ bằng chứng — tạm ngừng tự chấm (không tính sai).')}
+                          </p>
+                        )}
+
+                        <div className="study-focus-section">
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                            {[1, 2, 3].map((lvl) => (
+                              <button
+                                key={`hint-${lvl}`}
+                                type="button"
+                                className="study-pill-btn"
+                                aria-pressed={hintLevel >= lvl}
+                                onClick={() => setChallengeHintLevels((prev) => ({ ...prev, [ch.id]: lvl }))}
+                              >
+                                {tr('Gợi ý mức {n}', { n: lvl })}
+                              </button>
+                            ))}
+                          </div>
+                          <ul className="study-focus-list">
+                            {visibleHints.map((h) => (
+                              <li key={`${ch.id}:h:${h.level}`} className="study-focus-item">
+                                <span className="study-muted">{h.text}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div className="study-quiz-choices" role="radiogroup" aria-label={ch.aria_label}>
+                          {ch.choices.map((choice) => {
+                            const isPicked = pickedId === choice.node_id
+                            const isRight = revealed && choice.node_id === ch.answer_node_id
+                            const isWrong = revealed && result?.status === 'graded' && isPicked && !result.correct
+                            const cls = isRight ? 'is-correct' : isWrong ? 'is-wrong' : ''
+                            return (
+                              <button
+                                key={`${ch.id}:ch:${choice.node_id}`}
+                                type="button"
+                                role="radio"
+                                aria-checked={isPicked}
+                                aria-label={choice.blind_label}
+                                title={choice.clue}
+                                className={`study-quiz-choice ${cls}`}
+                                onClick={() =>
+                                  setChallengePickedNodeIds((prev) => ({ ...prev, [ch.id]: choice.node_id }))
+                                }
+                              >
+                                <span className="study-choice-text">
+                                  <strong>{choice.blind_label}</strong> — {choice.clue}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+
+                        <div className="study-lesson-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="study-note-submit"
+                            disabled={!pickedId || suspended}
+                            onClick={() => void handleSubmitChallenge(ch)}
+                          >
+                            {tr('Kiểm tra đáp án')}
+                          </button>
+                          <button
+                            type="button"
+                            className="study-pill-btn"
+                            onClick={() => setChallengeRevealed((prev) => ({ ...prev, [ch.id]: true }))}
+                          >
+                            {tr('Mở đáp án kèm mã')}
+                          </button>
+                        </div>
+
+                        {result && (
+                          <div
+                            className={`study-quiz-feedback ${
+                              result.status === 'suspended' ? '' : result.correct ? 'is-correct' : 'is-wrong'
+                            }`}
+                            role="status"
+                          >
+                            {result.status === 'suspended'
+                              ? tr('Tạm ngừng tự chấm do nguồn đã đổi hoặc thiếu bằng chứng.')
+                              : result.correct
+                                ? tr('Chính xác! Bạn đã xác định đúng hành vi theo ID.')
+                                : tr('Chưa khớp với đáp án — hãy đối chiếu lại gợi ý và mã nguồn.')}
+                          </div>
+                        )}
+
+                        {revealed && (
+                          <div className="study-lesson-active-card" aria-label={tr('Đáp án và bằng chứng')}>
+                            <div className="study-lesson-active-meta">
+                              <strong>{ch.answer_label ?? ch.answer_node_id}</strong>
+                              <code className="study-kind-chip">{ch.answer_node_id}</code>
+                            </div>
+                            {ch.explanation && <p className="study-detail-desc">{ch.explanation}</p>}
+                            {ch.answer_file && (
+                              <button
+                                type="button"
+                                className="study-file-link"
+                                onClick={() => onOpenCode(ch.answer_file as string, ch.answer_line ?? 1)}
+                              >
+                                {breakablePath(ch.answer_file)}:{ch.answer_line ?? 1}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </section>
+                    )
+                  })()}
                 </div>
               </div>
             </section>

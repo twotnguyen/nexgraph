@@ -12,7 +12,7 @@ from nexgraph_engine.analysis.query.contracts import node_json, search_json
 from nexgraph_engine.analysis.query.ast_search import ast_search as ast_search_query
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.section import section_json
-from nexgraph_engine.analysis.query.topo import TopoGoal, TopoOrder, topo_json
+from nexgraph_engine.analysis.query.topo import TopoGoal, TopoOrder, TopoScope, topo_json
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
@@ -107,10 +107,14 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
         mode: Literal["keyword", "semantic", "hybrid", "entity", "topic", "text"] = "keyword",
         ui_anchors: list[dict[str, Any]] | None = None,
         group_by: Literal["flow", "community"] | None = None,
+        intent: Literal["study"] | None = None,
+        hint_level: int = 1,
+        revealed: bool = False,
     ) -> str | dict:
         """Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).
 
         Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.
+        Khi `intent="study"`, trả hướng dẫn gợi ý từng bước (`hint_level` 1–3) và ẩn đáp án khi `revealed=False`.
         Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,
         hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,
         lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format="json"` nếu cần JSON.
@@ -132,6 +136,9 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
                     data_dir=rt.data_dir,
                     ui_anchors=ui_anchors,
                     group_by=group_by,
+                    intent=intent,
+                    hint_level=hint_level,
+                    revealed=revealed,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
@@ -165,21 +172,31 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         limit: int = 100,
         goal: TopoGoal | None = None,
         flow_id: int | None = None,
+        scope: TopoScope = "file",
+        direction: TopoOrder | None = None,
+        exclude_type_only: bool = False,
+        exclude_edges: list[Any] | None = None,
     ) -> dict:
         """Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.
 
-        Hỗ trợ `goal` (`learn` | `debug` | `modify`) và `flow_id` để xếp hạng theo mục tiêu đọc kèm
-        rationale; mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.
+        Hỗ trợ `goal` (`learn` | `debug` | `modify`), `flow_id`, `scope` (`file`|`module`|`symbol`),
+        `direction` (`execution`|`build`), `exclude_type_only` và `exclude_edges` (mô phỏng cắt cạnh) để xếp hạng kèm rationale;
+        mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.
         """
         def body(s: GraphStore) -> dict:
             try:
                 return topo_json(
                     s,
                     order=order,
+                    direction=direction,
                     limit=max(1, min(limit, 2000)),
+                    scope=scope,
                     source=SourcePolicy(rt.root, s.last_exclude()),
+                    root=rt.root,
                     goal=goal,
                     flow_id=flow_id,
+                    exclude_type_only=exclude_type_only,
+                    exclude_edges=exclude_edges,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc

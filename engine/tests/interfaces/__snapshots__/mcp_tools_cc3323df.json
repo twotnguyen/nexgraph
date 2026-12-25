@@ -11,7 +11,7 @@
       "tools": [
         {
           "name": "nexgraph_explore",
-          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Khi `intent=\"study\"`, trả hướng dẫn gợi ý từng bước (`hint_level` 1–3) và ẩn đáp án khi `revealed=False`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
           "required": [
             "query"
           ],
@@ -103,6 +103,29 @@
                 ],
                 "default": null,
                 "title": "Group By"
+              },
+              "intent": {
+                "anyOf": [
+                  {
+                    "const": "study",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Intent"
+              },
+              "hint_level": {
+                "default": 1,
+                "title": "Hint Level",
+                "type": "integer"
+              },
+              "revealed": {
+                "default": false,
+                "title": "Revealed",
+                "type": "boolean"
               }
             },
             "required": [
@@ -285,7 +308,7 @@
         },
         {
           "name": "get_reading_order",
-          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Hỗ trợ `goal` (`learn` | `debug` | `modify`) và `flow_id` để xếp hạng theo mục tiêu đọc kèm\n        rationale; mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
+          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Hỗ trợ `goal` (`learn` | `debug` | `modify`), `flow_id`, `scope` (`file`|`module`|`symbol`),\n        `direction` (`execution`|`build`), `exclude_type_only` và `exclude_edges` (mô phỏng cắt cạnh) để xếp hạng kèm rationale;\n        mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -338,6 +361,50 @@
                 ],
                 "default": null,
                 "title": "Flow Id"
+              },
+              "scope": {
+                "default": "file",
+                "enum": [
+                  "file",
+                  "module",
+                  "symbol"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "execution",
+                      "build"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Direction"
+              },
+              "exclude_type_only": {
+                "default": false,
+                "title": "Exclude Type Only",
+                "type": "boolean"
+              },
+              "exclude_edges": {
+                "anyOf": [
+                  {
+                    "items": {},
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Edges"
               }
             },
             "title": "get_reading_orderArguments",
@@ -1271,7 +1338,7 @@
         },
         {
           "name": "get_arch_pattern",
-          "description": "Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng.",
+          "description": "Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng.\n\n        Khi `sections` có `\"cycles\"`, phân tích thêm thành phần liên thông mạnh / chu trình (hỗ trợ `scope` = `file`|`module`|`symbol`, `exclude_edges` để mô phỏng cắt cạnh) đã lọc `SourcePolicy` và giữ cảnh báo `partial_scan`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -1289,6 +1356,47 @@
                   "en"
                 ],
                 "title": "Lang",
+                "type": "string"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "exclude_edges": {
+                "anyOf": [
+                  {
+                    "items": {},
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Edges"
+              },
+              "scope": {
+                "default": "file",
+                "enum": [
+                  "file",
+                  "module",
+                  "symbol"
+                ],
+                "title": "Scope",
                 "type": "string"
               }
             },
@@ -1477,7 +1585,7 @@
         },
         {
           "name": "shortest_path",
-          "description": "Find the shortest path between two concepts in the knowledge graph. Follows stored edge\n        direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.\n\n        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có\n        `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ\n        (nghịch đảo của `undirected`), vẫn nhận. Chưa có graph.json → JSON của NexGraph.\n        ",
+          "description": "Find the shortest path between two concepts in the knowledge graph. Follows stored edge\n        direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.\n\n        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có\n        `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ\n        (nghịch đảo của `undirected`), vẫn nhận. Hỗ trợ `alternatives` (1–5 đường thay thế), `relations`\n        và `direction` (`out`|`in`|`both`) — khi dùng các tham số mở rộng sẽ bỏ qua `vendor_text` và lọc `SourcePolicy`.\n        ",
           "required": [
             "source",
             "target"
@@ -1539,6 +1647,46 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "alternatives": {
+                "default": 1,
+                "title": "Alternatives",
+                "type": "integer"
+              },
+              "relations": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Relations"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "out",
+                      "in",
+                      "both"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Direction"
               }
             },
             "required": [
@@ -1806,7 +1954,7 @@
         },
         {
           "name": "get_community",
-          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` để bỏ qua `vendor_text`\n        và trả kèm ranh giới liên cụm (`boundary`) + nút đại diện đã lọc qua `SourcePolicy`.\n        ",
+          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` hoặc `sections=['guide']`\n        để bỏ qua `vendor_text` và trả kèm ranh giới liên cụm (`boundary`) hoặc cẩm nang tự động offline (`guide`) đã lọc `SourcePolicy`.\n        ",
           "required": [
             "community_id"
           ],
@@ -1856,6 +2004,24 @@
                 "default": false,
                 "title": "Include Boundary",
                 "type": "boolean"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "required": [
@@ -2745,7 +2911,7 @@
       "tools": [
         {
           "name": "nexgraph_explore",
-          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Khi `intent=\"study\"`, trả hướng dẫn gợi ý từng bước (`hint_level` 1–3) và ẩn đáp án khi `revealed=False`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
           "required": [
             "query"
           ],
@@ -2837,6 +3003,29 @@
                 ],
                 "default": null,
                 "title": "Group By"
+              },
+              "intent": {
+                "anyOf": [
+                  {
+                    "const": "study",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Intent"
+              },
+              "hint_level": {
+                "default": 1,
+                "title": "Hint Level",
+                "type": "integer"
+              },
+              "revealed": {
+                "default": false,
+                "title": "Revealed",
+                "type": "boolean"
               }
             },
             "required": [
@@ -3019,7 +3208,7 @@
         },
         {
           "name": "get_reading_order",
-          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Hỗ trợ `goal` (`learn` | `debug` | `modify`) và `flow_id` để xếp hạng theo mục tiêu đọc kèm\n        rationale; mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
+          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Hỗ trợ `goal` (`learn` | `debug` | `modify`), `flow_id`, `scope` (`file`|`module`|`symbol`),\n        `direction` (`execution`|`build`), `exclude_type_only` và `exclude_edges` (mô phỏng cắt cạnh) để xếp hạng kèm rationale;\n        mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3072,6 +3261,50 @@
                 ],
                 "default": null,
                 "title": "Flow Id"
+              },
+              "scope": {
+                "default": "file",
+                "enum": [
+                  "file",
+                  "module",
+                  "symbol"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "execution",
+                      "build"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Direction"
+              },
+              "exclude_type_only": {
+                "default": false,
+                "title": "Exclude Type Only",
+                "type": "boolean"
+              },
+              "exclude_edges": {
+                "anyOf": [
+                  {
+                    "items": {},
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Edges"
               }
             },
             "title": "get_reading_orderArguments",
@@ -3880,7 +4113,7 @@
         },
         {
           "name": "get_arch_pattern",
-          "description": "Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng.",
+          "description": "Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng.\n\n        Khi `sections` có `\"cycles\"`, phân tích thêm thành phần liên thông mạnh / chu trình (hỗ trợ `scope` = `file`|`module`|`symbol`, `exclude_edges` để mô phỏng cắt cạnh) đã lọc `SourcePolicy` và giữ cảnh báo `partial_scan`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3898,6 +4131,47 @@
                   "en"
                 ],
                 "title": "Lang",
+                "type": "string"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "exclude_edges": {
+                "anyOf": [
+                  {
+                    "items": {},
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Edges"
+              },
+              "scope": {
+                "default": "file",
+                "enum": [
+                  "file",
+                  "module",
+                  "symbol"
+                ],
+                "title": "Scope",
                 "type": "string"
               }
             },
@@ -4086,7 +4360,7 @@
         },
         {
           "name": "shortest_path",
-          "description": "Find the shortest path between two concepts in the knowledge graph. Follows stored edge\n        direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.\n\n        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có\n        `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ\n        (nghịch đảo của `undirected`), vẫn nhận. Chưa có graph.json → JSON của NexGraph.\n        ",
+          "description": "Find the shortest path between two concepts in the knowledge graph. Follows stored edge\n        direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.\n\n        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có\n        `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ\n        (nghịch đảo của `undirected`), vẫn nhận. Hỗ trợ `alternatives` (1–5 đường thay thế), `relations`\n        và `direction` (`out`|`in`|`both`) — khi dùng các tham số mở rộng sẽ bỏ qua `vendor_text` và lọc `SourcePolicy`.\n        ",
           "required": [
             "source",
             "target"
@@ -4148,6 +4422,46 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "alternatives": {
+                "default": 1,
+                "title": "Alternatives",
+                "type": "integer"
+              },
+              "relations": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Relations"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "out",
+                      "in",
+                      "both"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Direction"
               }
             },
             "required": [
@@ -4415,7 +4729,7 @@
         },
         {
           "name": "get_community",
-          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` để bỏ qua `vendor_text`\n        và trả kèm ranh giới liên cụm (`boundary`) + nút đại diện đã lọc qua `SourcePolicy`.\n        ",
+          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` hoặc `sections=['guide']`\n        để bỏ qua `vendor_text` và trả kèm ranh giới liên cụm (`boundary`) hoặc cẩm nang tự động offline (`guide`) đã lọc `SourcePolicy`.\n        ",
           "required": [
             "community_id"
           ],
@@ -4465,6 +4779,24 @@
                 "default": false,
                 "title": "Include Boundary",
                 "type": "boolean"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "required": [
@@ -5505,7 +5837,7 @@
       "tools": [
         {
           "name": "nexgraph_explore",
-          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Khi `intent=\"study\"`, trả hướng dẫn gợi ý từng bước (`hint_level` 1–3) và ẩn đáp án khi `revealed=False`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
           "required": [
             "query"
           ],
@@ -5597,6 +5929,29 @@
                 ],
                 "default": null,
                 "title": "Group By"
+              },
+              "intent": {
+                "anyOf": [
+                  {
+                    "const": "study",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Intent"
+              },
+              "hint_level": {
+                "default": 1,
+                "title": "Hint Level",
+                "type": "integer"
+              },
+              "revealed": {
+                "default": false,
+                "title": "Revealed",
+                "type": "boolean"
               }
             },
             "required": [

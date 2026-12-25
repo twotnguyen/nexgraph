@@ -19,8 +19,9 @@ from nexgraph_engine.analysis.arch.builder import (
     build_architecture_projection,
 )
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project
+from nexgraph_engine.analysis.arch.cycles import analyze_cycles
 from nexgraph_engine.analysis.arch.evidence import edge_evidence
-from nexgraph_engine.analysis.arch.map import build_community_view, paginate_neighbors_result
+from nexgraph_engine.analysis.arch.map import build_community_guide, build_community_view, paginate_neighbors_result
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
@@ -628,7 +629,7 @@ def _node_lessons_section(store: GraphStore, rt: McpRuntime, policy: SourcePolic
     ]
     if matching:
         return matching
-    tour = build_feature_tour(store, entry_node_id=node_id, keep_file=policy.allows)
+    tour = build_feature_tour(store, entry_node_id=node_id, keep_file=policy.allows, root=rt.root)
     raw_steps = list(tour.get("steps") or [])
     if not raw_steps:
         return []
@@ -1162,6 +1163,104 @@ async def _run_affected(
     return await offload("affected", work)
 
 
+async def _run_get_arch_pattern(
+    rt: McpRuntime,
+    lang: Literal["vi", "en"],
+    sections: list[str] | str | None,
+    exclude_edges: list[Any] | None,
+    scope: Literal["file", "module", "symbol"],
+) -> dict:
+    requested_sections: set[str] | None = None
+    if sections is not None:
+        raw_list = [sections] if isinstance(sections, str) else list(sections)
+        requested_sections = {
+            part.strip().lower()
+            for item in raw_list
+            for part in str(item).split(",")
+            if part.strip()
+        }
+        unknown = requested_sections - {"pattern", "cycles"}
+        if unknown:
+            raise ToolError(f"section không hợp lệ: {sorted(unknown)!r}")
+
+    def body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
+        payload = detect_arch_pattern(
+            s,
+            rt.root,
+            lang=lang,
+            keep_file=policy.allows,
+        )
+        if requested_sections is not None and "cycles" in requested_sections:
+            try:
+                raw_cycles = analyze_cycles(
+                    s.conn,
+                    scope=scope,
+                    exclude_edges=exclude_edges,
+                    source=policy,
+                    root=rt.root,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            model = ModelGraph(s, rt.root, source=policy)
+            filtered_cycles = model.filter_cycles(raw_cycles)
+            if scope != "file":
+                filtered_cycles = model.filter(filtered_cycles)
+            payload = {**payload, "cycles": filtered_cycles}
+        return payload
+
+    return await rt.run("get_arch_pattern", body)
+
+
+def _run_shortest_path_sync(
+    rt: McpRuntime,
+    source: str,
+    target: str,
+    max_hops: int | None,
+    undirected: bool,
+    directed: bool | None,
+    project_path: str | None,
+    alternatives: int,
+    relations: list[str] | str | None,
+    direction: Literal["out", "in", "both"] | None,
+) -> str | dict:
+    has_ext = alternatives != 1 or relations is not None or direction is not None
+    if has_ext:
+        rt.check_project_path(project_path)
+    else:
+        text = rt.vendor_text("shortest_path", {
+            "source": source, "target": target,
+            "max_hops": 8 if max_hops is None else max_hops,
+            "undirected": (not directed) if directed is not None else undirected,
+        }, project_path)
+        if text is not None:
+            return text
+    go_directed = directed if directed is not None else not undirected
+    hops = max(1, min(4 if max_hops is None else max_hops, 8))
+
+    def body(s: GraphStore) -> dict:
+        try:
+            if not has_ext:
+                return rt.find_paths_fn(s, [source, target], hops, go_directed)
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            return rt.find_paths_fn(
+                s,
+                [source, target],
+                hops,
+                go_directed,
+                relations=relations,
+                direction=direction,
+                alternatives=alternatives,
+                source=policy,
+            )
+        except KeyError as exc:
+            raise ToolError(f"Không có nút {exc.args[0]}") from exc
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+
+    return rt.run_sync("shortest_path", body, (source, target))
+
+
 def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture(
@@ -1211,17 +1310,17 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await _run_get_evidence(rt, from_block, to_block, limit, edge)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_arch_pattern(lang: Literal["vi", "en"] = "vi") -> dict:
-        """Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng."""
-        return await rt.run(
-            "get_arch_pattern",
-            lambda s: detect_arch_pattern(
-                s,
-                rt.root,
-                lang=lang,
-                keep_file=SourcePolicy(rt.root, s.last_exclude()).allows,
-            ),
-        )
+    async def get_arch_pattern(
+        lang: Literal["vi", "en"] = "vi",
+        sections: list[str] | str | None = None,
+        exclude_edges: list[Any] | None = None,
+        scope: Literal["file", "module", "symbol"] = "file",
+    ) -> dict:
+        """Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng.
+
+        Khi `sections` có `"cycles"`, phân tích thêm thành phần liên thông mạnh / chu trình (hỗ trợ `scope` = `file`|`module`|`symbol`, `exclude_edges` để mô phỏng cắt cạnh) đã lọc `SourcePolicy` và giữ cảnh báo `partial_scan`.
+        """
+        return await _run_get_arch_pattern(rt, lang, sections, exclude_edges, scope)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_impact(
@@ -1271,36 +1370,31 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         )
 
     @mcp.tool(annotations=READ_ONLY)
-    async def shortest_path(source: str, target: str, max_hops: int | None = None, undirected: bool = False,
-                            directed: bool | None = None,
-                            project_path: str | None = None) -> str | dict:
+    async def shortest_path(
+        source: str,
+        target: str,
+        max_hops: int | None = None,
+        undirected: bool = False,
+        directed: bool | None = None,
+        project_path: str | None = None,
+        alternatives: int = 1,
+        relations: list[str] | str | None = None,
+        direction: Literal["out", "in", "both"] | None = None,
+    ) -> str | dict:
         """Find the shortest path between two concepts in the knowledge graph. Follows stored edge
         direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.
 
         `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có
         `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ
-        (nghịch đảo của `undirected`), vẫn nhận. Chưa có graph.json → JSON của NexGraph.
+        (nghịch đảo của `undirected`), vẫn nhận. Hỗ trợ `alternatives` (1–5 đường thay thế), `relations`
+        và `direction` (`out`|`in`|`both`) — khi dùng các tham số mở rộng sẽ bỏ qua `vendor_text` và lọc `SourcePolicy`.
         """
-        def work() -> str | dict:
-            text = rt.vendor_text("shortest_path", {
-                "source": source, "target": target,
-                "max_hops": 8 if max_hops is None else max_hops,
-                "undirected": (not directed) if directed is not None else undirected,
-            }, project_path)
-            if text is not None:
-                return text
-            go_directed = directed if directed is not None else not undirected
-            hops = max(1, min(4 if max_hops is None else max_hops, 8))
-
-            def body(s: GraphStore) -> dict:
-                try:
-                    return rt.find_paths_fn(s, [source, target], hops, go_directed)
-                except KeyError as exc:
-                    raise ToolError(f"Không có nút {exc.args[0]}") from exc
-
-            return rt.run_sync("shortest_path", body, (source, target))
-
-        return await offload("shortest_path", work)
+        return await offload(
+            "shortest_path",
+            lambda: _run_shortest_path_sync(
+                rt, source, target, max_hops, undirected, directed, project_path, alternatives, relations, direction
+            ),
+        )
 
 
 def _run_get_community_sync(
@@ -1310,6 +1404,7 @@ def _run_get_community_sync(
     token_budget: int,
     project_path: str | None,
     include_boundary: bool,
+    sections: list[str] | str | None = None,
 ) -> str | dict:
     raw = str(community_id)
     candidate = raw[4:] if raw.startswith("com:") else raw
@@ -1317,7 +1412,21 @@ def _run_get_community_sync(
         cid: int | str = int(candidate)
     except ValueError:
         cid = community_id  # không phải số: để vendor báo lỗi như bản gốc
-    if not include_boundary:
+    requested_sections: set[str] | None = None
+    if sections is not None:
+        raw_list = [sections] if isinstance(sections, str) else list(sections)
+        requested_sections = {
+            part.strip().lower()
+            for item in raw_list
+            for part in str(item).split(",")
+            if part.strip()
+        }
+        unknown = requested_sections - {"community", "boundary", "guide"}
+        if unknown:
+            raise ToolError(f"section không hợp lệ: {sorted(unknown)!r}")
+    want_guide = bool(requested_sections and "guide" in requested_sections)
+    want_boundary = include_boundary or bool(requested_sections and "boundary" in requested_sections)
+    if not want_boundary and not want_guide:
         text = rt.vendor_text("get_community", {
             "community_id": cid, "token_budget": token_budget,
         }, project_path)
@@ -1328,20 +1437,36 @@ def _run_get_community_sync(
             int(token_budget),
         ))
     rt.check_project_path(project_path)
+    cid_arg = f"com:{cid}" if isinstance(cid, int) else raw
 
     def boundary_body(s: GraphStore) -> dict:
         policy = SourcePolicy(rt.root, s.last_exclude())
+        model = ModelGraph(s, rt.root, source=policy)
         try:
             cv = build_community_view(
                 s.conn,
-                f"com:{cid}" if isinstance(cid, int) else raw,
+                cid_arg,
                 limit=max(1, min(limit, 2000)),
-                include_boundary=True,
+                include_boundary=want_boundary,
                 keep_file=policy.allows,
+            )
+            guide = (
+                build_community_guide(
+                    s.conn,
+                    cid_arg,
+                    root=rt.root,
+                    limit=max(1, min(limit, 2000)),
+                    keep_file=policy.allows,
+                )
+                if want_guide
+                else None
             )
         except UnknownBlock as exc:
             raise ToolError(f"Không có cộng đồng {community_id}") from exc
-        return _trim_community_to_budget(cv, int(token_budget))
+        trimmed = _trim_community_to_budget(model.filter(cv), int(token_budget))
+        if guide is not None:
+            trimmed = {**trimmed, "guide": model.filter(guide)}
+        return trimmed
 
     return rt.run_sync("get_community", boundary_body)
 
@@ -1414,18 +1539,23 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("graph_stats", work)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_community(community_id: int | str, limit: int = 200, token_budget: int = 2000,
-                            project_path: str | None = None,
-                            include_boundary: bool = False) -> str | dict:
+    async def get_community(
+        community_id: int | str,
+        limit: int = 200,
+        token_budget: int = 2000,
+        project_path: str | None = None,
+        include_boundary: bool = False,
+        sections: list[str] | str | None = None,
+    ) -> str | dict:
         """Get all nodes in a community by community ID.
 
         `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.
-        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` để bỏ qua `vendor_text`
-        và trả kèm ranh giới liên cụm (`boundary`) + nút đại diện đã lọc qua `SourcePolicy`.
+        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` hoặc `sections=['guide']`
+        để bỏ qua `vendor_text` và trả kèm ranh giới liên cụm (`boundary`) hoặc cẩm nang tự động offline (`guide`) đã lọc `SourcePolicy`.
         """
         return await offload(
             "get_community",
-            lambda: _run_get_community_sync(rt, community_id, limit, token_budget, project_path, include_boundary),
+            lambda: _run_get_community_sync(rt, community_id, limit, token_budget, project_path, include_boundary, sections),
         )
 
     @mcp.tool(annotations=READ_ONLY)

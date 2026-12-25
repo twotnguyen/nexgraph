@@ -717,4 +717,107 @@ describe('AgentPanel', () => {
       title: 'search'
     }))
   })
+
+  it('K05: mở lại đề xuất bị từ chối sau khi lượt đã xong cho phép duyệt thẻ mới và báo lỗi nếu reopenApproval trả null/lỗi', async () => {
+    let emit: (pid: string, e: AgentEvent) => void = () => {}
+    const approve = vi.fn(async (pid: string, id: string) => {
+      act(() => emit(pid, { type: 'approval_closed', id }))
+    })
+    const reopenedReq: ApprovalRequest = { ...editReq, id: 'r1-reopened' }
+    const reopenApproval = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(reopenedReq)
+
+    let resolvePrompt!: () => void
+    const prompt = vi.fn(() => new Promise<void>((resolve) => { resolvePrompt = resolve }))
+    emit = installNexgraph({
+      ...consented(),
+      agent: {
+        getMode: vi.fn(async () => 'edit' as const),
+        prompt,
+        approve,
+        reopenApproval
+      }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} />)
+    await ask('sửa auth.dart')
+    act(() => emit('p1', { type: 'approval', request: editReq }))
+    expect(await screen.findByText(/Sửa tệp lib\/auth\.dart/)).toBeInTheDocument()
+
+    // Từ chối lượt gốc rồi kết thúc lượt
+    await userEvent.click(screen.getByRole('button', { name: 'Từ chối' }))
+    expect(approve).toHaveBeenCalledWith('p1', 'r1', false)
+    act(() => {
+      emit('p1', { type: 'done', text: 'Đã hủy theo yêu cầu', citations: [] })
+      resolvePrompt()
+    })
+
+    // Lần 1: reopenApproval trả null -> phải hiện lỗi role="alert", không thoát âm thầm
+    const reopenBtn = await screen.findByRole('button', { name: 'Mở lại để xét' })
+    await userEvent.click(reopenBtn)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Không thể mở lại đề xuất này')
+
+    // Lần 2: reopenApproval trả thẻ mới -> mở thẻ mới và bấm Duyệt thay đổi gọi agent.approve với ID mới
+    await userEvent.click(screen.getByRole('button', { name: 'Mở lại để xét' }))
+    const approveReopenedBtn = await screen.findByRole('button', { name: 'Duyệt thay đổi' })
+    await userEvent.click(approveReopenedBtn)
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('p1', 'r1-reopened', true))
+  })
+
+  it('G017: autocomplete @ hiển thị @study.trail, @tools.policy, @diagram.validate đúng tiền tố và chuyển thành AgentContextItem', async () => {
+    const prompt = pending()
+    installNexgraph({
+      ...consented(),
+      fs: { files: vi.fn(async () => ({ files: ['src/app.ts'], truncated: false })) },
+      agent: { prompt }
+    })
+    render(<AgentPanel {...props()} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    // Gõ @ -> hiện cả 3 gợi ý đặc biệt cùng tệp
+    await userEvent.type(input, '@')
+    expect(await screen.findByRole('option', { name: /@study\.trail/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /@tools\.policy/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /@diagram\.validate/ })).toBeInTheDocument()
+
+    // Gõ @src -> không hiện @study.trail / @tools.policy / @diagram.validate
+    await userEvent.type(input, 'src')
+    expect(screen.queryByRole('option', { name: /@study\.trail/ })).toBeNull()
+    expect(screen.queryByRole('option', { name: /@tools\.policy/ })).toBeNull()
+    expect(screen.queryByRole('option', { name: /@diagram\.validate/ })).toBeNull()
+
+    // Gõ @study -> chọn @study.trail
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Xem @study')
+    await userEvent.click(await screen.findByRole('option', { name: /@study\.trail/ }))
+    expect(screen.getByText('@study.trail')).toBeInTheDocument()
+
+    // Gõ @tools -> chọn @tools.policy
+    await userEvent.type(input, ' và @tools')
+    await userEvent.click(await screen.findByRole('option', { name: /@tools\.policy/ }))
+    expect(screen.getByText('@tools.policy')).toBeInTheDocument()
+
+    // Gõ @diagram -> chọn @diagram.validate
+    await userEvent.type(input, ' cùng @diagram')
+    await userEvent.click(await screen.findByRole('option', { name: /@diagram\.validate/ }))
+    expect(screen.getByText('@diagram.validate')).toBeInTheDocument()
+
+    await userEvent.type(input, '{Enter}')
+    await waitFor(() =>
+      expect(prompt).toHaveBeenCalledWith(
+        'p1',
+        expect.any(String),
+        target,
+        {
+          context: [
+            { kind: 'study_trail', label: '@study.trail' },
+            { kind: 'tools_policy' },
+            { kind: 'diagram_validate', source: '', title: '@diagram.validate' }
+          ]
+        }
+      )
+    )
+  })
 })

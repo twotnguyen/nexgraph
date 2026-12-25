@@ -13,7 +13,10 @@ Kết hợp:
 from __future__ import annotations
 
 from collections import OrderedDict
+import hashlib
+import json
 from pathlib import Path
+import posixpath
 import re
 import threading
 from typing import Any
@@ -45,6 +48,7 @@ from nexgraph_engine.storage.store.search import search
 
 EXPLORE_MODES = ("keyword", "semantic", "hybrid", "entity", "topic", "text")
 EXPLORE_GROUP_BY = (None, "flow", "community")
+EXPLORE_INTENTS = (None, "study")
 EXPLORE_WEIGHTS: dict[str, float] = {
     "anchor": 2.0,
     "search": 1.0,
@@ -1028,6 +1032,441 @@ def _attach_mode_grouping(
         filtered["topic_communities"] = topic_communities
 
 
+def _study_blind_tokens(node_dict: dict[str, Any]) -> list[str]:
+    tokens: set[str] = set()
+    for raw in (node_dict.get("label"), node_dict.get("qualified_name")):
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        cleaned = raw.removesuffix("()").strip()
+        if len(cleaned) >= 2:
+            tokens.add(cleaned)
+        for part in re.split(r"[.:/\\#\s]+", cleaned):
+            p = part.strip()
+            if len(p) >= 2 and not p.startswith("__"):
+                tokens.add(p)
+    return sorted(tokens, key=lambda s: (-len(s), s.lower()))
+
+
+def _study_redact_text(text: str, forbidden: list[str], *, replacement: str = "[ẩn định danh]") -> str:
+    if not text:
+        return ""
+    out = text
+    for tok in forbidden:
+        if len(tok) < 2:
+            continue
+        escaped = re.escape(tok)
+        if len(tok) >= 4:
+            pat = rf"(?<![A-Za-z0-9]){escaped}(?:\(\))?(?![A-Za-z0-9])"
+        else:
+            pat = rf"(?<![A-Za-z0-9_]){escaped}(?:\(\))?(?![A-Za-z0-9_])"
+        out = re.sub(pat, replacement, out, flags=re.IGNORECASE)
+    return out
+
+
+def _collect_study_evidence(
+    store: GraphStore,
+    target_node: dict[str, Any],
+    source: SourcePolicy,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    nid = str(target_node.get("id") or "")
+    node_obj = store.get_node(nid)
+    if node_obj is None:
+        return [], []
+    pk = store.pk_of(nid)
+    evidence_sources: list[str] = []
+    evidence_items: list[dict[str, Any]] = []
+
+    def _add(kind: str, detail: str, file_rel: str | None = None, line: int | None = None) -> None:
+        if kind not in evidence_sources:
+            evidence_sources.append(kind)
+        evidence_items.append({
+            "kind": kind,
+            "detail": detail,
+            "file": file_rel,
+            "line": line,
+        })
+
+    # route / event từ luồng hoặc cạnh HANDLES
+    for f_row in store.conn.execute(
+        "SELECT l.loai_vao, l.mo_ta_vao, l.ten FROM luong l WHERE l.ma_nut_vao = ?",
+        (pk,),
+    ).fetchall():
+        kind_f = str(f_row[0])
+        desc = str(f_row[1] or f_row[2])
+        if kind_f == "route":
+            _add("route", f"HTTP route {desc}", node_obj.file, node_obj.line_start)
+        elif kind_f == "event":
+            _add("event", f"Event {desc}", node_obj.file, node_obj.line_start)
+
+    for r_row in store.conn.execute(
+        "SELECT nr.nhan, c.dong_bang_chung FROM canh c JOIN nut nr ON nr.ma_nut = c.ma_nut_dich"
+        " WHERE c.ma_nut_nguon = ? AND c.loai_canh = 'HANDLES' AND nr.loai_nut = 'route'",
+        (pk,),
+    ).fetchall():
+        _add("route", f"Handles route {r_row[0]}", node_obj.file, r_row[1])
+
+    if node_obj.doc:
+        _add("string", node_obj.doc.splitlines()[0][:120], node_obj.file, node_obj.line_start)
+
+    for t_row in store.conn.execute(
+        "SELECT nt.nhan, tt.duong_dan_tuong_doi, nt.dong_bat_dau FROM canh c"
+        " JOIN nut nt ON nt.ma_nut = c.ma_nut_dich LEFT JOIN tep tt ON tt.ma_tep = nt.ma_tep"
+        " WHERE c.ma_nut_nguon = ? AND c.loai_canh = 'TESTED_BY'",
+        (pk,),
+    ).fetchall():
+        tfile = str(t_row[1]) if t_row[1] else None
+        if tfile and tfile != EXTERNAL_FILE and not source.allows(tfile):
+            continue
+        _add("test", f"Tested by {t_row[0]}", tfile, t_row[2])
+
+    for d_row in store.conn.execute(
+        "SELECT nd.nhan, c.loai_con, c.dong_bang_chung FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " WHERE c.ma_nut_nguon = ? AND c.loai_canh = 'REFERENCES'"
+        " AND (nd.loai_nut = 'table' OR c.loai_con IN ('reads_table', 'writes_table', 'migrates_table'))",
+        (pk,),
+    ).fetchall():
+        _add("data", f"{d_row[1] or 'references'} table {d_row[0]}", node_obj.file, d_row[2])
+
+    try:
+        ky_rows = store.conn.execute(
+            "SELECT loai, noi_dung, node_ids_json FROM ky_uc"
+            " WHERE loai IN ('decision', 'incident', 'lesson') AND trang_thai <> 'het_hieu_luc'"
+            " ORDER BY tao_luc DESC LIMIT 20"
+        ).fetchall()
+    except Exception:
+        ky_rows = []
+    for kloai, ktext, kjson in ky_rows:
+        try:
+            nids = [str(x) for x in json.loads(kjson or "[]")]
+        except ValueError:
+            nids = []
+        if nid in nids and all((n := store.get_node(x)) is None or n.file is None or source.allows(n.file) for x in nids):
+            _add("history", f"{kloai}: {str(ktext).splitlines()[0][:100]}", node_obj.file, node_obj.line_start)
+
+    for rel_row in store.conn.execute(
+        "SELECT c.loai_canh, nd.nhan, td.duong_dan_tuong_doi, c.dong_bang_chung"
+        " FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE c.ma_nut_nguon = ? AND c.loai_canh IN ('CALLS', 'INHERITS', 'IMPLEMENTS', 'HTTP_CALLS')"
+        " ORDER BY c.ma_canh ASC LIMIT 5",
+        (pk,),
+    ).fetchall():
+        tfile = str(rel_row[2]) if rel_row[2] else None
+        if tfile and tfile != EXTERNAL_FILE and not source.allows(tfile):
+            continue
+        _add("relation", f"{rel_row[0]} -> {rel_row[1]}", node_obj.file, rel_row[3])
+
+    return evidence_sources, evidence_items
+
+
+def _opaque_study_id(raw_id: str, *, target_id: str, opaque_target_id: str, forbidden: list[str]) -> str:
+    if raw_id == target_id:
+        return opaque_target_id
+    if _study_redact_text(raw_id, forbidden) != raw_id:
+        return f"study:node:{hashlib.sha256(raw_id.encode('utf-8')).hexdigest()[:12]}"
+    return raw_id
+
+
+def _is_study_target_file(val: Any, *, tfile: str, forbidden: list[str]) -> bool:
+    if not isinstance(val, str) or not val:
+        return False
+    return (bool(tfile) and val == tfile) or (_study_redact_text(val, forbidden) != val)
+
+
+def _redact_study_node(
+    node: dict[str, Any],
+    *,
+    target_id: str,
+    opaque_target_id: str,
+    tfile: str,
+    forbidden: list[str],
+    force_blind: bool = False,
+) -> None:
+    raw_id = str(node.get("id") or "")
+    is_target = force_blind or (raw_id == target_id)
+    if is_target or _study_redact_text(raw_id, forbidden) != raw_id:
+        node["id"] = (
+            _opaque_study_id(raw_id, target_id=target_id, opaque_target_id=opaque_target_id, forbidden=forbidden)
+            if raw_id
+            else opaque_target_id
+        )
+    if is_target:
+        node["label"] = "[ẩn định danh]"
+        node["qualified_name"] = "[ẩn định danh]"
+        node["file"] = "[ẩn định danh]"
+    else:
+        for key in ("label", "qualified_name", "community_label"):
+            if isinstance(node.get(key), str):
+                node[key] = _study_redact_text(node[key], forbidden)
+        if _is_study_target_file(node.get("file"), tfile=tfile, forbidden=forbidden):
+            node["file"] = "[ẩn định danh]"
+    if isinstance(node.get("signature"), str):
+        node["signature"] = _study_redact_text(node["signature"], forbidden)
+
+
+def _redact_study_pointer(
+    ptr: dict[str, Any],
+    *,
+    target_id: str,
+    opaque_target_id: str,
+    tfile: str,
+    forbidden: list[str],
+) -> None:
+    node = ptr.get("node")
+    was_target = isinstance(node, dict) and node.get("id") == target_id
+    if isinstance(node, dict):
+        _redact_study_node(
+            node,
+            target_id=target_id,
+            opaque_target_id=opaque_target_id,
+            tfile=tfile,
+            forbidden=forbidden,
+            force_blind=was_target,
+        )
+    raw_ptr = ptr.get("pointer")
+    if was_target or (
+        isinstance(raw_ptr, str)
+        and ((tfile and raw_ptr.startswith(f"{tfile}:")) or _study_redact_text(raw_ptr, forbidden) != raw_ptr)
+    ):
+        ptr["pointer"] = "[ẩn định danh]"
+    if isinstance(ptr.get("summary"), str):
+        ptr["summary"] = _study_redact_text(ptr["summary"], forbidden)
+
+
+def _redact_study_items(
+    items: list[dict[str, Any]],
+    *,
+    target_id: str,
+    opaque_target_id: str,
+    tfile: str,
+    forbidden: list[str],
+) -> None:
+    for entry in items:
+        node = entry.get("node")
+        was_target = isinstance(node, dict) and node.get("id") == target_id
+        if isinstance(node, dict):
+            _redact_study_node(
+                node,
+                target_id=target_id,
+                opaque_target_id=opaque_target_id,
+                tfile=tfile,
+                forbidden=forbidden,
+                force_blind=was_target,
+            )
+        if "file" in entry and (was_target or _is_study_target_file(entry.get("file"), tfile=tfile, forbidden=forbidden)):
+            entry["file"] = "[ẩn định danh]"
+        code = entry.get("code")
+        if isinstance(code, dict):
+            if was_target or _is_study_target_file(code.get("file"), tfile=tfile, forbidden=forbidden):
+                code["file"] = "[ẩn định danh]"
+            for ckey in ("text", "numbered"):
+                if isinstance(code.get(ckey), str):
+                    code[ckey] = _study_redact_text(code[ckey], forbidden)
+        if isinstance(entry.get("pointers"), list):
+            new_ptrs: list[Any] = []
+            for sub_ptr in entry["pointers"]:
+                if isinstance(sub_ptr, dict):
+                    _redact_study_pointer(
+                        sub_ptr,
+                        target_id=target_id,
+                        opaque_target_id=opaque_target_id,
+                        tfile=tfile,
+                        forbidden=forbidden,
+                    )
+                    new_ptrs.append(sub_ptr)
+                else:
+                    s_ptr = str(sub_ptr)
+                    is_leak = was_target or (tfile and s_ptr.startswith(f"{tfile}:")) or _study_redact_text(s_ptr, forbidden) != s_ptr
+                    new_ptrs.append("[ẩn định danh]" if is_leak else sub_ptr)
+            entry["pointers"] = new_ptrs
+
+
+def _redact_study_collections(
+    filtered: dict[str, Any],
+    *,
+    target_id: str,
+    opaque_target_id: str,
+    tfile: str,
+    forbidden: list[str],
+) -> None:
+    blast = filtered.get("blast_radius")
+    if isinstance(blast, dict):
+        if isinstance(blast.get("seeds"), list):
+            blast["seeds"] = [
+                _opaque_study_id(str(s), target_id=target_id, opaque_target_id=opaque_target_id, forbidden=forbidden)
+                for s in blast["seeds"]
+            ]
+        for imp in blast.get("impacted") or []:
+            if isinstance(imp.get("node"), dict):
+                _redact_study_node(imp["node"], target_id=target_id, opaque_target_id=opaque_target_id, tfile=tfile, forbidden=forbidden)
+        for tst in blast.get("tests") or []:
+            if isinstance(tst, dict):
+                _redact_study_node(tst, target_id=target_id, opaque_target_id=opaque_target_id, tfile=tfile, forbidden=forbidden)
+
+    for id_key in ("direct_node_ids", "neighbor_node_ids"):
+        if isinstance(filtered.get(id_key), list):
+            filtered[id_key] = [
+                _opaque_study_id(str(x), target_id=target_id, opaque_target_id=opaque_target_id, forbidden=forbidden)
+                for x in filtered[id_key]
+            ]
+    for grp in filtered.get("groups") or []:
+        for g_key in ("node_ids", "direct_node_ids", "neighbor_node_ids"):
+            if isinstance(grp.get(g_key), list):
+                grp[g_key] = [
+                    _opaque_study_id(str(x), target_id=target_id, opaque_target_id=opaque_target_id, forbidden=forbidden)
+                    for x in grp[g_key]
+                ]
+        for git in grp.get("items") or []:
+            if isinstance(git, dict):
+                _redact_study_node(
+                    git,
+                    target_id=target_id,
+                    opaque_target_id=opaque_target_id,
+                    tfile=tfile,
+                    forbidden=forbidden,
+                    force_blind=(git.get("id") == target_id),
+                )
+
+
+def _redact_study_payload(
+    filtered: dict[str, Any],
+    *,
+    target_id: str,
+    opaque_target_id: str,
+    tfile: str,
+    forbidden: list[str],
+) -> None:
+    """Che toàn bộ định danh chứa tên symbol/tệp đáp án khỏi payload trả về khi chưa mở (`revealed=False`)."""
+    _redact_study_items(
+        filtered.get("items") or [],
+        target_id=target_id,
+        opaque_target_id=opaque_target_id,
+        tfile=tfile,
+        forbidden=forbidden,
+    )
+    for ptr in filtered.get("pointers") or []:
+        if isinstance(ptr, dict):
+            _redact_study_pointer(ptr, target_id=target_id, opaque_target_id=opaque_target_id, tfile=tfile, forbidden=forbidden)
+
+    for d in filtered.get("deduped") or []:
+        node = d.get("node")
+        was_target = isinstance(node, dict) and node.get("id") == target_id
+        if isinstance(node, dict):
+            _redact_study_node(node, target_id=target_id, opaque_target_id=opaque_target_id, tfile=tfile, forbidden=forbidden, force_blind=was_target)
+        raw_ref = d.get("ref")
+        if was_target or (
+            isinstance(raw_ref, str)
+            and ((tfile and raw_ref.startswith(f"{tfile}:")) or _study_redact_text(raw_ref, forbidden) != raw_ref)
+        ):
+            d["ref"] = "[ẩn định danh]"
+
+    for fl in filtered.get("flows") or []:
+        if isinstance(fl.get("entry"), dict):
+            _redact_study_node(fl["entry"], target_id=target_id, opaque_target_id=opaque_target_id, tfile=tfile, forbidden=forbidden)
+        for k in ("name", "detail"):
+            if isinstance(fl.get(k), str):
+                fl[k] = _study_redact_text(fl[k], forbidden)
+
+    if isinstance(filtered.get("anchors"), list):
+        filtered["anchors"] = [
+            "[ẩn định danh]"
+            if ((tfile and str(a).startswith(f"{tfile}:")) or str(a) == tfile or _study_redact_text(str(a), forbidden) != str(a))
+            else a
+            for a in filtered["anchors"]
+        ]
+
+    _redact_study_collections(
+        filtered,
+        target_id=target_id,
+        opaque_target_id=opaque_target_id,
+        tfile=tfile,
+        forbidden=forbidden,
+    )
+
+
+def _attach_study_intent(
+    store: GraphStore,
+    filtered: dict[str, Any],
+    source: SourcePolicy,
+    *,
+    hint_level: int,
+    revealed: bool,
+    is_stale: bool,
+) -> None:
+    """Bổ sung gợi ý từng mức cho `nexgraph_explore(intent='study')` — che tên đáp án khi chưa mở (`revealed=False`)."""
+    items = filtered.get("items") or []
+    pointers = filtered.get("pointers") or []
+    target_node: dict[str, Any] | None = None
+    if items and isinstance(items[0].get("node"), dict):
+        target_node = items[0]["node"]
+    elif pointers and isinstance(pointers[0].get("node"), dict):
+        target_node = pointers[0]["node"]
+
+    if target_node is None:
+        filtered["study_guidance"] = {
+            "intent": "study",
+            "hint_level": hint_level,
+            "revealed": revealed,
+            "target_node_id": None,
+            "evidence_sources": [],
+            "hints": [],
+            "current_hint": None,
+            "evidence_explanation": None,
+            "grading_suspended": bool(is_stale),
+        }
+        return
+
+    target_id = str(target_node.get("id") or "")
+    opaque_target_id = f"study:target:{hashlib.sha256(target_id.encode('utf-8')).hexdigest()[:12]}"
+    forbidden = _study_blind_tokens(target_node)
+    ev_sources, ev_items = _collect_study_evidence(store, target_node, source)
+
+    clue_parts = [_study_redact_text(str(e["detail"]), forbidden) for e in ev_items[:3]]
+    clue_summary = "; ".join(clue_parts) if clue_parts else "Quan sát hành vi gọi hàm và xử lý dữ liệu liên quan."
+    h1 = _study_redact_text(f"Gợi ý mức 1 (Hành vi): {clue_summary}", forbidden)
+
+    tfile = str(target_node.get("file") or "")
+    tdir = posixpath.dirname(tfile) or "."
+    tkind = str(target_node.get("kind") or "symbol")
+    comm_label = target_node.get("community_label")
+    scope_txt = f"cụm {comm_label}, " if comm_label else ""
+    h2 = _study_redact_text(f"Gợi ý mức 2 (Phạm vi): Tìm {tkind} trong {scope_txt}thư mục `{tdir}/`.", forbidden)
+
+    l_start = target_node.get("line_start") or 1
+    l_end = target_node.get("line_end") or l_start
+    h3 = (
+        f"Gợi ý mức 3 (Vị trí): Xem `{tfile}` dòng {l_start}–{l_end}."
+        if tfile
+        else "Gợi ý mức 3 (Vị trí): Đối chiếu trực tiếp định nghĩa nút mục tiêu."
+    )
+    all_hints = [
+        {"level": 1, "text": h1},
+        {"level": 2, "text": h2},
+        {"level": 3, "text": h3},
+    ]
+    unlocked_hints = all_hints[:hint_level]
+
+    if not revealed:
+        _redact_study_payload(
+            filtered,
+            target_id=target_id,
+            opaque_target_id=opaque_target_id,
+            tfile=tfile,
+            forbidden=forbidden,
+        )
+
+    filtered["study_guidance"] = {
+        "intent": "study",
+        "hint_level": hint_level,
+        "revealed": revealed,
+        "target_node_id": target_id if revealed else opaque_target_id,
+        "evidence_sources": ev_sources,
+        "hints": unlocked_hints,
+        "current_hint": unlocked_hints[-1]["text"] if unlocked_hints else None,
+        "evidence_explanation": ev_items if revealed else None,
+        "grading_suspended": bool(is_stale),
+    }
+
+
 def explore(
     store: GraphStore,
     root: Path,
@@ -1046,12 +1485,19 @@ def explore(
     data_dir: Path | None = None,
     ui_anchors: list[dict[str, Any]] | None = None,
     group_by: str | None = None,
+    intent: str | None = None,
+    hint_level: int = 1,
+    revealed: bool = False,
 ) -> dict:
     """Truy hồi ngữ cảnh hợp nhất: line anchor + UI anchors + FTS5 + RWR + Flow + Blast Radius + Session dedup."""
     if mode not in EXPLORE_MODES:
         raise ValueError(f"Chế độ tìm kiếm không hợp lệ: {mode}")
     if group_by not in EXPLORE_GROUP_BY:
         raise ValueError(f"group_by không hợp lệ: {group_by}")
+    if intent not in EXPLORE_INTENTS:
+        raise ValueError(f"intent không hợp lệ: {intent}")
+    if isinstance(hint_level, bool) or not isinstance(hint_level, int) or not 1 <= hint_level <= 3:
+        raise ValueError(f"hint_level phải trong khoảng 1..3, nhận {hint_level!r}")
     source = source or SourcePolicy(root, store.last_exclude())
     model = ModelGraph(store, root, source=source)
     is_stale, stale_banner = _stale_status(store, root, sources_dir, out_dir, source=source)
@@ -1106,7 +1552,10 @@ def explore(
         anchor_partials = partial_extraction_by_file(store, [*(f for f, _ in anchors), *ui_files], source=source)
         if anchor_partials:
             early["partial_extractions"] = anchor_partials
-        return model.filter(early)
+        filtered_early = model.filter(early)
+        if intent == "study":
+            _attach_study_intent(store, filtered_early, source, hint_level=hint_level, revealed=revealed, is_stale=is_stale)
+        return filtered_early
 
     top_seed_ids, flows, ranked = _gather_ranked_candidates(
         store, anchor_ids, search_ids, dict(search_hits), use_rwr=use_rwr, source=source,
@@ -1146,4 +1595,6 @@ def explore(
             store, filtered, mode=mode, group_by=group_by, vector_enabled=vector_enabled,
             direct_candidates=direct_candidates, topic_communities=topic_communities, model=model,
         )
+    if intent == "study":
+        _attach_study_intent(store, filtered, source, hint_level=hint_level, revealed=revealed, is_stale=is_stale)
     return filtered

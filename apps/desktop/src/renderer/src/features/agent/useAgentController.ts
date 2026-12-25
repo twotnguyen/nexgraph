@@ -6,7 +6,8 @@ import {
   type AgentMode,
   type AiConsentTarget,
   type ApprovalRequest,
-  type ModelInfo
+  type ModelInfo,
+  type ToolPolicyMetadataView
 } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation, GraphNode } from '@nexgraph/contracts/graph-types'
 import { scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
@@ -119,6 +120,8 @@ export function useAgentController({
   const [openTools, setOpenTools] = useState<number | string | null>(null)
   const [draft, setDraft] = useState(() => handoffInitial?.draft ?? '')
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(() => handoffInitial?.approvals ?? [])
+  const [rejectedApprovals, setRejectedApprovals] = useState<Array<{ request: ApprovalRequest; feedback?: string; reason?: string }>>([])
+  const [policyReport, setPolicyReport] = useState<ToolPolicyMetadataView | null>(null)
   const [mode, setMode] = useState<AgentMode | null>(() => handoffInitial?.mode ?? null)
   const [changingMode, setChangingMode] = useState(!lazy || !!ask)
   const profiles = useAgentProfiles()
@@ -171,6 +174,8 @@ export function useAgentController({
   const lastAskNonce = useRef<number | null>(null)
   const editingQueueRef = useRef(editingQueue)
   editingQueueRef.current = editingQueue
+  const reopenedIdsRef = useRef(new Set<string>())
+  const reopeningRef = useRef(false)
 
   const activate = useCallback(() => {
     setActivated((cur) => {
@@ -391,15 +396,21 @@ export function useAgentController({
       if (!mounted.current || pid !== projectId) return
       if (e.type === 'approval') {
         const { request } = e
-        if (!t || !isApproval(request)) return
+        if ((!t && !reopeningRef.current) || !isApproval(request)) return
         const web = request.tool === 'webfetch' || request.tool === 'websearch'
-        if (!web && (t.mode !== 'edit' || modeRef.current !== 'edit' || modePending.current)) return
+        if (!web && (modeRef.current !== 'edit' || modePending.current || (t && t.mode !== 'edit'))) return
+        if (!t && reopeningRef.current) reopenedIdsRef.current.add(request.id)
         setApprovals((cur) => (cur.some((a) => a.id === request.id) ? cur : [...cur, request]))
         announceAgent('approval', alertTitle.current)
         return
       }
       if (e.type === 'approval_closed') {
+        reopenedIdsRef.current.delete(e.id)
         setApprovals((cur) => cur.filter((a) => a.id !== e.id))
+        return
+      }
+      if (e.type === 'write_conflict') {
+        if (modeRef.current === 'edit') setError(errorMsg(e))
         return
       }
       if (e.type === 'session' && t && t.sessionId === null) {
@@ -411,10 +422,6 @@ export function useAgentController({
       if (!t) return
       if (t.cancelled) {
         if (e.type === 'done' || e.type === 'error') end()
-        return
-      }
-      if (e.type === 'write_conflict') {
-        if (t.mode === 'edit') setError(errorMsg(e))
         return
       }
       if (e.type === 'tool' && e.status === 'start') {
@@ -545,6 +552,7 @@ export function useAgentController({
     turn.current = current
     followMessages.current = true
     setMsgs((cur) => [...cur, { id: turnId, role: 'user', content: question, context: value.context }])
+    setRejectedApprovals([])
     if (clearComposer) setComposer({ text: '', attachments: [], images: [] })
     setError(null)
     setBusy(true)
@@ -860,20 +868,79 @@ export function useAgentController({
     }
   }
 
-  const decide = (approvalId: string, allow: boolean) => {
+  const decide = (approvalId: string, allow: boolean, feedback?: string) => {
     const request = approvals.find((a) => a.id === approvalId)
     const web = request?.tool === 'webfetch' || request?.tool === 'websearch'
-    const modeOk = () => web || (modeRef.current === 'edit' && turn.current?.mode === 'edit')
+    const isReopened = reopenedIdsRef.current.has(approvalId)
+    const modeOk = () => web || (modeRef.current === 'edit' && (isReopened || turn.current?.mode === 'edit'))
     if (!visible.current || modePending.current || !modeOk()) return
     const current = turn.current
     void (async () => {
       if (allow && !web) await beforePrompt?.()
-      if (!mounted.current || !visible.current || modePending.current || !modeOk() || turn.current !== current || current?.cancelled) return
-      await window.nexgraph.agent.approve(projectId, approvalId, allow)
-      if (!allow) onCloseInspect?.(approvalId)
+      if (!mounted.current || !visible.current || modePending.current || !modeOk() || (!isReopened && (turn.current !== current || current?.cancelled))) return
+      if (feedback !== undefined) await window.nexgraph.agent.approve(projectId, approvalId, allow, feedback)
+      else await window.nexgraph.agent.approve(projectId, approvalId, allow)
+      if (!allow) {
+        if (request && mounted.current) {
+          setRejectedApprovals((prev) => [...prev.filter((r) => r.request.id !== request.id), { request, ...(feedback ? { feedback } : {}) }])
+        }
+        onCloseInspect?.(approvalId)
+      }
     })().catch((e) => {
       if (mounted.current) setError(errorMessage(e))
     })
+  }
+
+  const reopenApproval = (rejectedRequestId: string) => {
+    const fn = window.nexgraph.agent.reopenApproval
+    if (!fn) {
+      setError(msg('Chưa hỗ trợ mở lại đề xuất đã từ chối.'))
+      return
+    }
+    reopeningRef.current = true
+    void fn(projectId, rejectedRequestId)
+      .then((reopened) => {
+        if (!mounted.current) return
+        if (!reopened) {
+          setError(msg('Không thể mở lại đề xuất này (phiên hoặc chế độ đã thay đổi).'))
+          return
+        }
+        reopenedIdsRef.current.add(reopened.id)
+        setRejectedApprovals((prev) => prev.filter((item) => item.request.id !== rejectedRequestId))
+        setApprovals((cur) => (cur.some((a) => a.id === reopened.id) ? cur : [...cur, reopened]))
+      })
+      .catch((e) => {
+        if (mounted.current) setError(errorMessage(e))
+      })
+      .finally(() => {
+        reopeningRef.current = false
+      })
+  }
+
+  const loadToolPolicy = async (): Promise<ToolPolicyMetadataView> => {
+    const fn = window.nexgraph.agent.toolPolicy
+    if (!fn) throw msgError('Chưa hỗ trợ đọc ma trận quyền công cụ')
+    const report = await fn(projectId)
+    if (mounted.current) setPolicyReport(report)
+    return report
+  }
+
+  const toggleWorkspaceTrust = async (trusted: boolean): Promise<void> => {
+    const fn = window.nexgraph.agent.setWorkspaceTrust
+    if (!fn) {
+      const err = msgError('Chưa hỗ trợ cập nhật trạng thái tin cậy workspace.')
+      if (mounted.current) setError(errorMessage(err))
+      throw err
+    }
+    try {
+      await fn(projectId, trusted)
+      if (window.nexgraph.agent.toolPolicy) {
+        await loadToolPolicy()
+      }
+    } catch (e) {
+      if (mounted.current) setError(errorMessage(e))
+      throw e
+    }
   }
 
   const changeModel = async (key: string) => {
@@ -987,10 +1054,10 @@ export function useAgentController({
     sessionQueue, editingQueue, editQueued, cancelEditQueue, removeQueuedItem: (itemId: number) => updateQueue((items) => removeQueued(items, itemId)),
     stopping, connect, setConnect, savedOpen, setSavedOpen, availableModels, toolsUnavailable,
     busy, tool, error, setError, checking, openTools, setOpenTools,
-    draft, approvals, mode, changingMode, modeLocked, composerLocked, workLocked, bootstrapping,
+    draft, approvals, rejectedApprovals, policyReport, mode, changingMode, modeLocked, composerLocked, workLocked, bootstrapping,
     profiles, activeProfile, disabledTools, work, effectiveContext, sessionTitle, modeHint, attachedFile,
     contextPreview, contextPreviewLoading, contextPreviewError, summaryGateLocked, removeViewEntity, confirmViewSummary,
     messagesRef, inputRef, modelSelectRef, followMessages,
-    pickProfile, attachEditor, changeModel, stop, sendNow, executeSlash, submit, highlight, decide, onConnected
+    pickProfile, attachEditor, changeModel, stop, sendNow, executeSlash, submit, highlight, decide, reopenApproval, loadToolPolicy, toggleWorkspaceTrust, onConnected
   }
 }

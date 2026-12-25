@@ -1011,11 +1011,24 @@ export interface PathConfidence {
   hop: number
 }
 
+export interface PathAlternative {
+  source?: string
+  target?: string
+  node_ids?: string[]
+  edge_ids?: number[]
+  nodes?: GraphNode[]
+  edges: GraphEdge[]
+  confidence?: PathConfidence | null
+  hops?: number
+}
+
 export interface PathResult {
   nodes: GraphNode[]
   edges: GraphEdge[]
   unconnected: string[]
   confidence?: PathConfidence | null
+  paths?: PathAlternative[]
+  alternatives?: PathAlternative[]
 }
 
 export interface IncompatibleCall {
@@ -1122,6 +1135,9 @@ export interface AskOptions {
 export interface PathsOptions {
   maxHops?: number
   directed?: boolean
+  alternatives?: number
+  relations?: string[] | string
+  direction?: 'out' | 'in' | 'both'
 }
 
 export interface ExplainOptions {
@@ -1192,7 +1208,66 @@ export interface ProjectMap {
   /** Tệp chưa có nút đồ thị (G004 / A03 blind spots). */
   unmapped_files?: string[]
 }
-export interface ImportCycles { cycles: { files: string[]; size: number }[]; total: number }
+export type CycleDependencyKind = 'runtime' | 'type_only' | 'deferred' | 'unknown'
+
+export interface CycleEdgeDetail {
+  edge_id?: number
+  source: string
+  target: string
+  source_node_id?: string
+  target_node_id?: string
+  type?: string
+  subtype?: string | null
+  dependency_kind?: CycleDependencyKind
+  file?: string | null
+  line?: number | null
+  col?: number | null
+  missing_reason?: string | null
+  breaks_scc?: boolean
+  cycles_broken?: number
+  reason?: string | null
+}
+
+export interface SimpleCycleDetail {
+  node_chain: string[]
+  edge_chain: CycleEdgeDetail[]
+  length: number
+  has_type_only?: boolean
+  has_deferred?: boolean
+}
+
+export interface CycleItem {
+  files: string[]
+  members?: string[]
+  size: number
+  node_chain?: string[]
+  edge_chain?: CycleEdgeDetail[]
+  edges?: CycleEdgeDetail[]
+  simple_cycles?: SimpleCycleDetail[]
+  cut_candidates?: CycleEdgeDetail[]
+}
+
+export interface CycleOptions {
+  limit?: number
+  scope?: 'file' | 'module' | 'symbol'
+  relations?: string[] | string
+  excludeEdges?: Array<string | [string, string]>
+  includeDetails?: boolean
+  partialScan?: boolean
+}
+
+export interface ImportCycles {
+  cycles: CycleItem[]
+  total: number
+  scope?: 'file' | 'module' | 'symbol'
+  relations?: string[]
+  is_partial?: boolean
+  partial_scan?: boolean
+  partial_reasons?: string[]
+  status?: string
+  summary?: string
+  cut_candidates?: CycleEdgeDetail[]
+}
 
 export type FlowKind = 'main' | 'route' | 'cli' | 'event' | 'root'
 
@@ -1410,6 +1485,17 @@ export interface TestsForResult {
 }
 
 export type TopoOrderDirection = 'execution' | 'build'
+export type TopoOrderScope = 'file' | 'module' | 'symbol'
+
+export interface TopoOrderOptions {
+  goal?: ReadingOrderGoal
+  flow_id?: number
+  scope?: TopoOrderScope
+  direction?: TopoOrderDirection
+  excludeTypeOnly?: boolean
+  excludeEdges?: Array<string | [string, string]>
+  relations?: string[] | string
+}
 
 export interface TopoOrderItem {
   id: string
@@ -1428,6 +1514,8 @@ export interface TopoOrderItem {
 /** Thứ tự đọc topo hai chiều (W3.1): execution Gốc → Lá, build Lá → Gốc. */
 export interface TopoOrderResult {
   order: TopoOrderDirection
+  direction?: TopoOrderDirection
+  scope?: TopoOrderScope
   goal?: ReadingOrderGoal | null
   flow_id?: number | null
   items: TopoOrderItem[]

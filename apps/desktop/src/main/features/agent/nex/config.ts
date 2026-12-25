@@ -280,3 +280,32 @@ export function nexProjectKey(projectId: string): string {
   const safe = projectId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80)
   return safe || 'project'
 }
+
+export type NexRuntimePolicyMetadata = {
+  enabledTools: readonly string[]
+  disabledTools: readonly string[]
+  removedPlugins: readonly string[]
+  fileGuard: typeof NEX_FILE_GUARD
+  websearchProvider: typeof NEX_WEBSEARCH_PROVIDER
+  basePermissionRules: NexPermissionRule[]
+  subagentEnabled: false
+  projectConfigIsolated: true
+  managedInstructionFile: typeof NEX_INSTRUCTIONS_FILE
+  managedPlugins: readonly string[]
+}
+
+/** Chỉ trả metadata chính sách runtime Nex (không chứa API key, env bí mật hay nội dung system prompt). */
+export function nexRuntimePolicyMetadata(): NexRuntimePolicyMetadata {
+  return {
+    enabledTools: [...NEX_ENABLED_TOOLS],
+    disabledTools: [...NEX_DISABLED_TOOLS],
+    removedPlugins: [...NEX_REMOVED_PLUGINS],
+    fileGuard: NEX_FILE_GUARD,
+    websearchProvider: NEX_WEBSEARCH_PROVIDER,
+    basePermissionRules: nexBasePermissionRules(),
+    subagentEnabled: false,
+    projectConfigIsolated: true,
+    managedInstructionFile: NEX_INSTRUCTIONS_FILE,
+    managedPlugins: [NEX_READ_ALIAS_PLUGIN_FILE, NEX_SHELL_ENV_PLUGIN_FILE]
+  }
+}

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import type { WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AgentContextItem, AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
@@ -19,6 +19,8 @@ import { nexGenerateText } from './nex/generate'
 import { createNexSession, nexAvailable } from './nex/runtime'
 import { NexSidecar, resolveNexBinary } from './nex/sidecar'
 import { notifyAgent } from './notify'
+import { sanitizeApprovalFeedback } from './approval'
+import { createWorkspaceTrustStore, formatToolPolicyMentionText, resolveEffectiveToolPolicy, type EffectiveToolPolicyReport } from './trust'
 import { verifyCitationClick } from './citations'
 import { previewAgentContext, simulateContextBudget } from './context'
 import { ARTIFACT_DEFAULT_PAGE_BYTES, readSessionArtifact } from './artifacts'
@@ -700,6 +702,42 @@ export function registerAgentIpc(ctx: IpcContext): void {
   // EngineApi đọc baseUrl/token mỗi lần gọi nên theo kịp engine khởi động lại.
   const liveApi = new EngineApi({ get baseUrl() { return handle().baseUrl }, get token() { return handle().token } })
   const editorStates = (editors = new EditorStateRegistry(rootOf))
+  const trustStore = createWorkspaceTrustStore({ persistedFile: join(dirname(prefsFile()), 'workspace-trust.json') })
+  const buildToolPolicyReport = async (pid: string, root: string): Promise<EffectiveToolPolicyReport> => {
+    const mode = agent.getMode(pid)
+    const execution = agent.getExecution(pid)
+    const disabledTools = getDisabledTools(pid)
+    const trustStatus = trustStore.getTrust(root)
+    const settings = await derivedSettings({ passive: true }).catch(() => null)
+    let hasConsent = false
+    if (settings?.model && settings.baseUrl) {
+      const consentTarget: AiConsentTarget = {
+        runtime: 'nex',
+        provider: settings.provider ?? 'opencode',
+        baseUrl: settings.baseUrl,
+        ...(settings.accountId ? { accountId: settings.accountId } : {}),
+        ...(settings.freeTier ? { freeTier: true } : {})
+      }
+      hasConsent = settings.nexDestination
+        ? await nexConsent.hasConsent(pid, consentTarget).catch(() => false)
+        : await (await acc()).hasConsent(pid, consentTarget).catch(() => false)
+    }
+    return resolveEffectiveToolPolicy({
+      root,
+      mode,
+      execution,
+      disabledTools,
+      trustStatus,
+      integration: settings?.provider
+        ? {
+            provider: settings.provider,
+            model: settings.model,
+            method: settings.freeTier ? 'free' : settings.hasKey ? 'api_key' : 'none',
+            hasConsent
+          }
+        : null
+    })
+  }
   // Runtime duy nhất là Nex (OpenCode 2.4.1 — ADR 0029).
   const agent = (agents = new AgentService({
     api: liveApi, dataDir,
@@ -709,6 +747,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       return nexAgentAccounts(a, nexConsent)
     },
     rootOf,
+    getToolPolicyText: async (pid) => formatToolPolicyMentionText(await buildToolPolicyReport(pid, await rootOf(pid))),
     editorState: (projectId) => editorStates.get(projectId),
     emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event }),
     createSession: (spec) => createNexSession(spec, {
@@ -762,9 +801,25 @@ export function registerAgentIpc(ctx: IpcContext): void {
   })
   agentOn('agent:get-disabled-tools', async (pid: string) => getDisabledTools(pid))
   on('agent:tool-names', async () => allToolNames())
-  agentOn('agent:approve', async (pid: string, id: string, allow: boolean) => {
+  agentOn('agent:approve', async (pid: string, id: string, allow: boolean, feedback?: unknown) => {
     if (allow === true) await editorStates.wait(pid)
-    return agent.approve(pid, id, allow === true)
+    const safeFeedback = typeof feedback === 'string' ? sanitizeApprovalFeedback(feedback) : undefined
+    return agent.approve(pid, id, allow === true, safeFeedback || undefined)
+  }, 'owner')
+  agentOn('agent:reopen-approval', async (pid: string, rejectedRequestId: unknown) => {
+    await rootOf(pid)
+    if (typeof rejectedRequestId !== 'string' || !rejectedRequestId.trim() || rejectedRequestId.length > 128) {
+      throw new AgentError('bad_param', 'Mã đề xuất cần mở lại không hợp lệ')
+    }
+    return agent.reopenApproval(pid, rejectedRequestId.trim())
+  }, 'owner')
+  agentOn('agent:tool-policy', async (pid: string) => buildToolPolicyReport(pid, await rootOf(pid)))
+  agentOn('agent:get-workspace-trust', async (pid: string) => trustStore.getTrust(await rootOf(pid)))
+  agentOn('agent:set-workspace-trust', async (pid: string, trusted: unknown) => {
+    if (typeof trusted !== 'boolean') {
+      throw new AgentError('bad_param', 'Trạng thái tin cậy workspace phải là boolean')
+    }
+    return trustStore.setTrust(await rootOf(pid), trusted)
   }, 'owner')
   agentClose('agent:close', async (pid: string) => {
     editorStates.clear(pid)
@@ -792,7 +847,14 @@ export function registerAgentIpc(ctx: IpcContext): void {
   agentOn('agent:preview-context', async (pid: string, rawItems: unknown) => {
     const root = await rootOf(pid)
     if (!Array.isArray(rawItems)) throw new AgentError('bad_param', 'Danh sách ngữ cảnh không hợp lệ')
-    return previewAgentContext({ root, api: liveApi, projectId: pid, items: rawItems as AgentContextItem[] })
+    return previewAgentContext({
+      root,
+      api: liveApi,
+      projectId: pid,
+      items: rawItems as AgentContextItem[],
+      getToolPolicyText: async () => formatToolPolicyMentionText(await buildToolPolicyReport(pid, root)),
+      getApprovalPreviewText: (requestId, feedback) => agent.previewApprovalForContext(pid, requestId, feedback)
+    })
   })
   agentOn('agent:read-artifact', async (pid: unknown, sessionId: unknown, artifactId: unknown, offset?: unknown, limitBytes?: unknown) => {
     const safePid = assertSafeId(pid, 'Mã dự án', 128)

@@ -560,15 +560,15 @@ def kiem_thu_do_thi():
     con.close()
 
 
-# ------------------------------------------------------------ CSDL cá nhân (app.sql v6)
+# ------------------------------------------------------------ CSDL cá nhân (app.sql v7)
 def kiem_thu_ca_nhan():
     P = "Cá nhân"
     con = mo("app.sql")
-    duong(P, "app.sql đặt PRAGMA user_version = 6",
-          con.execute("PRAGMA user_version").fetchone()[0] == 6)
+    duong(P, "app.sql đặt PRAGMA user_version = 7",
+          con.execute("PRAGMA user_version").fetchone()[0] == 7)
     tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
     triggers = {r[0] for r in con.execute("select name from sqlite_master where type='trigger'")}
-    duong(P, "app.sql v6 có đúng 6 bảng và 0 trigger chết",
+    duong(P, "app.sql v7 có đúng 8 bảng và 0 trigger chết",
           tables == {
               "du_an_da_mo",
               "ai_theo_du_an",
@@ -576,6 +576,8 @@ def kiem_thu_ca_nhan():
               "tuy_chon_the",
               "bao_cao_ghim",
               "tien_do_hoc",
+              "lo_trinh_hoc",
+              "so_dieu_tra",
           } and triggers == set(),
           f"tables={sorted(tables)}, triggers={sorted(triggers)}")
 
@@ -624,13 +626,31 @@ def kiem_thu_ca_nhan():
                " (?, 'stage-2', 'da_hieu', 100, 1),"
                " (?, 'stage-3', 'da_hieu', 0, 2)", (ma_da, ma_da, ma_da))
 
+    # v7: lo_trinh_hoc & so_dieu_tra
+    chen(con, "lo_trinh_hoc", id="trail-1", project_id=ma_da, title="Luồng đăng nhập",
+         payload_json='{"steps":[{"id":"s1"}],"current":1,"viewport":{"zoom":1.0},"filters":{},"anchors":[],"notes":""}',
+         revision=1, updated_at=1700000000003, user_edited_at=1700000000003)
+    duong(P, "v7 ghi lo_trinh_hoc hợp lệ",
+          con.execute("select count(*) from lo_trinh_hoc where id='trail-1'").fetchone()[0] == 1)
+
+    chen(con, "so_dieu_tra", id="inv-1", project_id=ma_da, title="Kiểm chứng ghi danh",
+         status="open", payload_json='{"claims":[],"revisions":[]}',
+         version=1, updated_at=1700000000004, created_at=1700000000004)
+    duong_chay(P, "v7 so_dieu_tra nhận đủ 4 trạng thái (open/inconclusive/verified/closed)", con,
+               "insert into so_dieu_tra (id, project_id, title, status, payload_json, version, updated_at, created_at) values"
+               " ('inv-2', ?, 'Q2', 'inconclusive', '{}', 1, 1, 1),"
+               " ('inv-3', ?, 'Q3', 'verified', '{}', 1, 1, 1),"
+               " ('inv-4', ?, 'Q4', 'closed', '{}', 1, 1, 1)", (ma_da, ma_da, ma_da))
+
     con.execute("savepoint s")
     con.execute("delete from du_an_da_mo where ma_du_an=?", (ma_da,))
-    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an nhưng giữ tuy_chon_the, bao_cao_ghim, tien_do_hoc",
+    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an nhưng giữ tuy_chon_the, bao_cao_ghim, tien_do_hoc, lo_trinh_hoc, so_dieu_tra",
           con.execute("select count(*) from ai_theo_du_an").fetchone()[0] == 0
           and con.execute("select count(*) from tuy_chon_the where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
           and con.execute("select count(*) from bao_cao_ghim where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
-          and con.execute("select count(*) from tien_do_hoc where ma_du_an=?", (ma_da,)).fetchone()[0] == 1)
+          and con.execute("select count(*) from tien_do_hoc where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from lo_trinh_hoc where project_id=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from so_dieu_tra where project_id=?", (ma_da,)).fetchone()[0] == 1)
     con.execute("rollback to s"); con.execute("release s")
 
     ins = lambda b, d: ("insert into %s (%s) values (%s)" % (b, ",".join(d), ",".join("?" * len(d))), tuple(d.values()))
@@ -673,6 +693,22 @@ def kiem_thu_ca_nhan():
         ("v6 tien_do_hoc diem_quiz quá 100", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="da_hieu", diem_quiz=101, cap_nhat_luc=1)), CHECK),
         ("v6 tien_do_hoc cap_nhat_luc âm", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="chua_hoc", cap_nhat_luc=-1)), CHECK),
         ("v6 tien_do_hoc trùng (ma_du_an, chang_id)", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="stage-1", trang_thai="da_hieu", cap_nhat_luc=2)), UNIQUE),
+        ("v7 lo_trinh_hoc id rỗng", *ins("lo_trinh_hoc", D(id="  ", project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc id quá 128 ký tự", *ins("lo_trinh_hoc", D(id="t" * 129, project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc project_id sai độ dài", *ins("lo_trinh_hoc", D(id="t2", project_id="short", title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc title toàn khoảng trắng", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="   ", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc payload_json không phải object", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="[]", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc payload_json JSON lỗi", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="{bad", revision=1, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc revision < 1", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="{}", revision=0, updated_at=1, user_edited_at=1)), CHECK),
+        ("v7 lo_trinh_hoc user_edited_at âm", *ins("lo_trinh_hoc", D(id="t2", project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=-1)), CHECK),
+        ("v7 lo_trinh_hoc trùng id", *ins("lo_trinh_hoc", D(id="trail-1", project_id=ma_da, title="T", payload_json="{}", revision=1, updated_at=1, user_edited_at=1)), UNIQUE),
+        ("v7 so_dieu_tra id rỗng", *ins("so_dieu_tra", D(id="  ", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra project_id sai độ dài", *ins("so_dieu_tra", D(id="i2", project_id="short", title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra status không hợp lệ", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="invalid", payload_json="{}", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra payload_json không phải object", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="[]", version=1, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra version < 1", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="{}", version=0, updated_at=1, created_at=1)), CHECK),
+        ("v7 so_dieu_tra created_at âm", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=-1)), CHECK),
+        ("v7 so_dieu_tra trùng id", *ins("so_dieu_tra", D(id="inv-1", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=1)), UNIQUE),
     ]
     for ten, sql, tham_so, mong in ca:
         am(P, ten, con, sql, tham_so, mong)

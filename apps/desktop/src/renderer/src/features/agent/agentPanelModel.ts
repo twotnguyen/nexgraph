@@ -109,6 +109,26 @@ export function slashCommands() {
   ]
 }
 
+export interface MentionCommandItem {
+  name: 'study.trail' | 'tools.policy' | 'diagram.validate'
+  kind: 'study_trail' | 'tools_policy' | 'diagram_validate'
+  detail: string
+}
+
+export function specialMentions(): MentionCommandItem[] {
+  return [
+    { name: 'study.trail', kind: 'study_trail', detail: tr('Lộ trình học đã lưu của dự án') },
+    { name: 'tools.policy', kind: 'tools_policy', detail: tr('Chính sách công cụ & phạm vi truy cập hiện tại') },
+    { name: 'diagram.validate', kind: 'diagram_validate', detail: tr('Kiểm tra cú pháp sơ đồ Mermaid') }
+  ]
+}
+
+export function filterSpecialMentions(mentions: readonly MentionCommandItem[], query: string): MentionCommandItem[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return [...mentions]
+  return mentions.filter((item) => item.name.toLowerCase().startsWith(needle))
+}
+
 /** Câu hỏi của lượt mà câu trả lời thứ `i` thuộc về. */
 export function questionBefore(msgs: AgentMsg[], i: number): string {
   for (let j = i - 1; j >= 0; j--) if (msgs[j].role === 'user') return msgs[j].content
@@ -192,6 +212,10 @@ export const contextLabel = (item: AgentContextItem): string => {
     return escapeDisplayIdentifier(`${item.file}${item.start ? `:${item.start}${item.end && item.end !== item.start ? `-${item.end}` : ''}` : ''}${item.dirty ? ` · ${tr('bản nháp')}` : ''}`)
   }
   if (item.kind === 'view') return escapeDisplayIdentifier(item.title)
+  if (item.kind === 'tools_policy') return '@tools.policy'
+  if (item.kind === 'approval_preview') return '@approval.preview'
+  if (item.kind === 'diagram_validate') return escapeDisplayIdentifier(item.title ?? '@diagram.validate')
+  if (item.kind === 'study_trail') return escapeDisplayIdentifier(item.label ?? (item.trailId ? `@study.trail:${item.trailId}` : '@study.trail'))
   if (item.label) return escapeDisplayIdentifier(item.label)
   if (item.kind === 'node') return escapeDisplayIdentifier(item.nodeId)
   if (item.kind === 'flow') return tr('Luồng {id}', { id: item.flowId })

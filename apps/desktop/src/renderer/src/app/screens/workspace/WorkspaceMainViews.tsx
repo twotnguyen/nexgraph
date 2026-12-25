@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { Viewport } from '@xyflow/react'
 import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
@@ -187,6 +187,30 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   const overlayDialogRef = useRef<HTMLElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const [pinDraft, setPinDraft] = useState('')
+  const [studyRevState, setStudyRevState] = useState<{
+    projectId: string
+    revision: number
+    sourceRevision: string | null
+  } | null>(null)
+  const currentStudySourceRevision =
+    studyRevState && studyRevState.projectId === p.projectId
+      ? studyRevState.revision === p.revision
+        ? studyRevState.sourceRevision
+        : `${studyRevState.sourceRevision ?? 'rev'}@${p.revision}`
+      : null
+  const changedFilesKey = (p.changes?.changed_files ?? []).map((f) => f.path).join('\0')
+  const loadLocalWiki = useCallback(
+    (pid: string) => {
+      const fn = window.nexgraph.graphPages?.localWiki
+      if (!fn) return Promise.resolve({ offline: true, pages: [], stale_pages: [], glossary: [] })
+      const changedFiles = changedFilesKey ? changedFilesKey.split('\0') : []
+      return fn(pid, {
+        ...(changedFiles.length > 0 ? { changedFiles } : {}),
+        lang: getLocale()
+      })
+    },
+    [changedFilesKey]
+  )
 
   useLayoutEffect(() => {
     if (chatPlacement !== 'center') {
@@ -397,6 +421,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         <LegacyViewFrame viewId="pages" title="Sơ đồ" summary="Các trang sơ đồ HTML sinh từ đồ thị dự án (cộng đồng, luồng gọi, sơ đồ đã ghim)" projectId={p.projectId} confidence="INFERRED" metricKeys={['files', 'functions', 'routes']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <GraphPagesView projectId={p.projectId} status={p.pagesStatus} revision={p.revision}
+            loadLocalWiki={window.nexgraph.graphPages?.localWiki ? loadLocalWiki : undefined}
             onOpenCode={(file, line) => p.onOpenCode(file, line)}
             onImpact={p.onImpactById}
             onAsk={p.onAskNex} />
@@ -598,8 +623,32 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
+          currentSourceRevision={currentStudySourceRevision}
           navigationState={p.studyNav}
           onNavigationStateChange={p.onStudyNavChange}
+          onDataLoaded={(data) => {
+            setStudyRevState({
+              projectId: p.projectId,
+              revision: p.revision,
+              sourceRevision: data.source_revision ?? null
+            })
+          }}
+          onGradeChallenge={(() => {
+            const fn = window.nexgraph.study?.gradeChallenge
+            return fn
+              ? (
+                  challengeId: string,
+                  submittedNodeId: string,
+                  opts?: { currentRevision?: string; lang?: 'vi' | 'en' }
+                ) => {
+                  const currentRevision = opts?.currentRevision ?? currentStudySourceRevision ?? undefined
+                  return fn(p.projectId, challengeId, submittedNodeId, {
+                    ...(currentRevision ? { currentRevision } : {}),
+                    ...(opts?.lang ? { lang: opts.lang } : {})
+                  })
+                }
+              : undefined
+          })()}
           onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
           onOpenNode={p.onOpenNodeId}
           onOpenTab={openTabOrCrossLink}

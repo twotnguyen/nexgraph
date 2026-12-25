@@ -1,17 +1,21 @@
-"""Xây dựng lộ trình học dự án 5 chặng từ Tour + Đồ thị + DB, quiz tất định và bảng thuật ngữ."""
+"""Xây dựng lộ trình học dự án 5 chặng, quiz tất định, thuật ngữ, wiki cục bộ (H03) và thử thách săn hành vi (H04)."""
 from __future__ import annotations
 
 import hashlib
+import json
 import posixpath
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from nexgraph_engine.analysis.arch.map import build_community_guide
 from nexgraph_engine.analysis.overview.profile import build_overview
-from nexgraph_engine.analysis.tour.build import build_feature_tour, build_tour
+from nexgraph_engine.analysis.tour.build import build_feature_tour, build_tour, compute_graph_revision
 from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -836,6 +840,7 @@ def _collect_goal_lesson_steps(
     goal: str,
     keep_file: Callable[[str], bool] | None,
     locale: str,
+    root: Path | None = None,
 ) -> tuple[list[dict[str, Any]], int | None]:
     tour_res = build_feature_tour(
         store,
@@ -845,6 +850,7 @@ def _collect_goal_lesson_steps(
         goal=goal,
         keep_file=keep_file,
         lang=locale,
+        root=root,
     )
     raw_steps = list(tour_res.get("steps") or [])
     final_flow_id = tour_res.get("flow_id")
@@ -927,6 +933,7 @@ def _single_feature_lesson(
     goal: str | None,
     keep_file: Callable[[str], bool] | None,
     locale: str,
+    root: Path | None = None,
 ) -> dict[str, Any] | None:
     by_goal: dict[str, list[dict[str, Any]]] = {}
     final_flow_id: int | None = resolved_flow_id
@@ -940,6 +947,7 @@ def _single_feature_lesson(
             goal=g,
             keep_file=keep_file,
             locale=locale,
+            root=root,
         )
         if g_flow_id is not None:
             final_flow_id = g_flow_id
@@ -1002,6 +1010,7 @@ def build_feature_lessons(
             goal=goal,
             keep_file=keep_file,
             locale=locale,
+            root=root,
         )
         return [lesson] if lesson is not None else []
 
@@ -1027,6 +1036,7 @@ def build_feature_lessons(
                 goal=goal,
                 keep_file=keep_file,
                 locale=locale,
+                root=root,
             )
             if lesson is not None:
                 lessons.append(lesson)
@@ -1053,6 +1063,7 @@ def build_feature_lessons(
             goal=goal,
             keep_file=keep_file,
             locale=locale,
+            root=root,
         )
         if lesson is not None:
             lessons.append(lesson)
@@ -1078,6 +1089,7 @@ def build_feature_lessons(
                 goal=goal,
                 keep_file=keep_file,
                 locale=locale,
+                root=root,
             )
             if lesson is not None:
                 lessons.append(lesson)
@@ -1149,13 +1161,17 @@ def build_study_plan(
 
     glossary = _build_glossary(nodes, tables, locale)
     feature_lessons = build_feature_lessons(store, root, keep_file=keep_file, lang=locale)
+    challenges = build_behavior_challenges(store, root, keep_file=keep_file, lang=locale)
+    source_revision = compute_graph_revision(store)
     return {
         "project_id": resolved_pid,
         "project_name": Path(root).name,
         "lang": locale,
+        "source_revision": source_revision,
         "stages": stages,
         "glossary": glossary,
         "feature_lessons": feature_lessons,
+        "challenges": challenges,
         "progress": {
             "total_stages": total_stages,
             "completed_stages": completed_stages,
@@ -1163,4 +1179,719 @@ def build_study_plan(
             "understood_pct": understood_pct,
         },
         "evidence": evidence,
+    }
+
+
+# ---------------------------------------------------------------------------
+# H03: Wiki cục bộ ngoại tuyến theo cụm & đánh dấu lỗi thời theo phụ thuộc
+# ---------------------------------------------------------------------------
+
+def build_local_wiki(
+    store: GraphStore,
+    root: Path,
+    *,
+    keep_file: Callable[[str], bool] | None = None,
+    changed_files: set[str] | None = None,
+    lang: str = "vi",
+) -> dict[str, Any]:
+    """Dựng toàn bộ mục wiki cục bộ theo cụm (offline, không LLM, lọc `SourcePolicy`)."""
+    locale = "en" if lang == "en" else "vi"
+    comm_ids = [
+        int(r[0])
+        for r in store.conn.execute("SELECT ma_khoi FROM khoi_kien_truc ORDER BY ma_khoi").fetchall()
+    ]
+    pages: list[dict[str, Any]] = []
+    for cid in comm_ids:
+        guide = build_community_guide(
+            store.conn,
+            cid,
+            root=root,
+            keep_file=keep_file,
+            changed_files=changed_files,
+            lang=locale,
+        )
+        if not guide["files"] and not guide["nodes"]:
+            continue
+        pages.append(guide)
+
+    _, nodes, _, tables = _load_allowed_data(store, keep_file)
+    glossary = _build_glossary(nodes, tables, locale)
+    return {
+        "offline": True,
+        "project_name": Path(root).name,
+        "lang": locale,
+        "pages": pages,
+        "stale_pages": [p["community"]["id"] for p in pages if p["stale"]],
+        "glossary": glossary,
+    }
+
+
+def mark_stale_wiki_pages(
+    wiki_payload: dict[str, Any],
+    changed_files: set[str] | list[str],
+) -> dict[str, Any]:
+    """Khi tệp `A` thay đổi, chỉ đánh dấu `stale=True` các trang wiki có `A` trong `depends_on_files`."""
+    normalized = {
+        str(p).replace("\\", "/").lstrip("./")
+        for p in changed_files
+        if str(p).strip()
+    }
+    updated_pages: list[dict[str, Any]] = []
+    for page in wiki_payload.get("pages") or []:
+        deps = [str(f) for f in (page.get("depends_on_files") or [])]
+        stale_hits = sorted(f for f in deps if f in normalized)
+        updated_pages.append({
+            **page,
+            "stale": len(stale_hits) > 0,
+            "stale_files": stale_hits,
+        })
+    return {
+        **wiki_payload,
+        "pages": updated_pages,
+        "stale_pages": [p["community"]["id"] for p in updated_pages if p["stale"]],
+    }
+
+
+# ---------------------------------------------------------------------------
+# H04: Thử thách săn hành vi (che tên đáp án, 7 nguồn bằng chứng, tạm ngừng khi nguồn đổi)
+# ---------------------------------------------------------------------------
+
+EVIDENCE_SOURCES = ("route", "event", "string", "test", "data", "history", "relation")
+_STRING_LITERAL_RE = re.compile(r"""(['"])([^'"\n\r]{6,80})\1""")
+_EVENT_HINT_RE = re.compile(r"\b(on_|emit|publish|dispatch|subscribe|handle_?event|listener|webhook)\b", re.IGNORECASE)
+
+
+def _forbidden_identifier_tokens(node: _AllowedNode) -> list[str]:
+    tokens: set[str] = set()
+    for raw in (node.label, node.qualified_name):
+        if not raw:
+            continue
+        cleaned = str(raw).removesuffix("()").strip()
+        if len(cleaned) >= 2:
+            tokens.add(cleaned)
+        for part in re.split(r"[.:/\\#\s]+", cleaned):
+            p = part.strip()
+            if len(p) >= 2 and not p.startswith("__"):
+                tokens.add(p)
+    # Sắp dài trước để tránh thay thế một phần chuỗi con trước chuỗi dài.
+    return sorted(tokens, key=lambda s: (-len(s), s.lower()))
+
+
+def _blind_text(text: str, forbidden: list[str], *, replacement: str) -> str:
+    if not text:
+        return ""
+    out = text
+    for tok in forbidden:
+        if len(tok) < 2:
+            continue
+        escaped = re.escape(tok)
+        if len(tok) >= 4:
+            # Cho phép khớp cả bên trong tên ghép dấu gạch dưới (vd. test_place_order) mà không cắt giữa chữ cái/số.
+            pattern = rf"(?<![A-Za-z0-9]){escaped}(?:\(\))?(?![A-Za-z0-9])"
+        else:
+            pattern = rf"(?<![A-Za-z0-9_]){escaped}(?:\(\))?(?![A-Za-z0-9_])"
+        out = re.sub(pattern, replacement, out, flags=re.IGNORECASE)
+    return out
+
+
+def _file_hashes_map(store: GraphStore) -> dict[str, str]:
+    return {
+        str(r[0]): str(r[1])
+        for r in store.conn.execute("SELECT duong_dan_tuong_doi, ma_bam FROM tep").fetchall()
+    }
+
+
+def _read_node_snippet(root: Path, rel: str, line_start: int, line_end: int) -> str:
+    try:
+        _, raw = read_contained_bytes(Path(root), rel, max_bytes=1_048_576)
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        s = max(0, line_start - 1)
+        e = min(len(lines), max(line_start, line_end))
+        return "\n".join(lines[s:e])
+    except (OSError, UnsafeProjectPathError, FileTooLargeError):
+        return ""
+
+
+def _challenge_distractors(
+    target: _AllowedNode,
+    nodes: list[_AllowedNode],
+    *,
+    en: bool,
+) -> list[dict[str, Any]]:
+    pool: list[_AllowedNode] = [target]
+    seen_ids = {target.id}
+    for cand in nodes:
+        if cand.id in seen_ids or cand.is_test:
+            continue
+        if cand.kind in (NodeKind.FUNCTION.value, NodeKind.METHOD.value, NodeKind.CLASS.value):
+            seen_ids.add(cand.id)
+            pool.append(cand)
+            if len(pool) >= 4:
+                break
+
+    # Xáo trộn tất định theo hash để đáp án không luôn ở vị trí 0
+    ordered = sorted(
+        pool,
+        key=lambda n: hashlib.sha256(f"{target.id}:{n.id}".encode()).hexdigest(),
+    )
+    out: list[dict[str, Any]] = []
+    for idx, cand in enumerate(ordered):
+        tag = chr(ord("A") + idx)
+        # Chỉ giữ clue hành vi/loại và tệp thư mục (tuyệt đối không lộ tên symbol đáp án trước khi mở)
+        dir_hint = posixpath.dirname(cand.file) or "."
+        clue = (
+            f"Candidate {tag} · {cand.kind} in `{dir_hint}/` ({cand.line})"
+            if en
+            else f"Ứng viên {tag} · {cand.kind} tại `{dir_hint}/` (dòng {cand.line})"
+        )
+        out.append({
+            "node_id": cand.id,
+            "blind_label": f"Ứng viên {tag}" if not en else f"Candidate {tag}",
+            "clue": clue,
+            "kind": cand.kind,
+        })
+    return out
+
+
+def _make_behavior_challenge(
+    *,
+    evidence_kind: str,
+    target: _AllowedNode,
+    raw_prompt: str,
+    raw_clue: str,
+    raw_hint2: str,
+    explanation: str,
+    all_nodes: list[_AllowedNode],
+    file_hashes: dict[str, str],
+    source_revision: str,
+    en: bool,
+) -> dict[str, Any]:
+    replacement = "[hidden symbol]" if en else "[ẩn định danh]"
+    forbidden = _forbidden_identifier_tokens(target)
+    blind_prompt = _blind_text(raw_prompt, forbidden, replacement=replacement)
+    blind_clue = _blind_text(raw_clue, forbidden, replacement=replacement)
+    blind_hint2 = _blind_text(raw_hint2, forbidden, replacement=replacement)
+
+    kind_titles = {
+        "vi": {
+            "route": "Săn hành vi từ Route / Endpoint",
+            "event": "Săn hành vi từ Sự kiện / Listener",
+            "string": "Săn hành vi từ Chuỗi / Thông điệp",
+            "test": "Săn hành vi từ Ca kiểm thử",
+            "data": "Săn hành vi từ Tương tác Dữ liệu",
+            "history": "Săn hành vi từ Lịch sử / Quyết định",
+            "relation": "Săn hành vi từ Quan hệ Đồ thị",
+        },
+        "en": {
+            "route": "Hunt behavior from Route / Endpoint",
+            "event": "Hunt behavior from Event / Listener",
+            "string": "Hunt behavior from String / Message",
+            "test": "Hunt behavior from Test Case",
+            "data": "Hunt behavior from Data Access",
+            "history": "Hunt behavior from History / Decision",
+            "relation": "Hunt behavior from Graph Relation",
+        },
+    }[("en" if en else "vi")]
+    title = kind_titles[evidence_kind]
+    hint1 = (
+        f"Behavior clue ({evidence_kind}): {blind_clue}"
+        if en
+        else f"Gợi ý hành vi ({evidence_kind}): {blind_clue}"
+    )
+    hint3 = (
+        f"Open `{target.file}` around line {target.line} to confirm the implementation."
+        if en
+        else f"Mở `{target.file}` quanh dòng {target.line} để đối chiếu cài đặt thực tế."
+    )
+    cid_hash = hashlib.sha256(f"{evidence_kind}:{target.id}".encode()).hexdigest()[:10]
+    tooltip = (
+        f"Behavior challenge ({evidence_kind}) — identify the responsible symbol by behavior"
+        if en
+        else f"Thử thách hành vi ({evidence_kind}) — xác định thành phần xử lý qua bằng chứng"
+    )
+    aria_label = _blind_text(f"{title}: {blind_clue}", forbidden, replacement=replacement)
+
+    return {
+        "id": f"challenge:{evidence_kind}:{cid_hash}",
+        "evidence_kind": evidence_kind,
+        "title": title,
+        "prompt": blind_prompt,
+        "tooltip": tooltip,
+        "aria_label": aria_label,
+        "evidence_clue": blind_clue,
+        "hints": [
+            {"level": 1, "text": hint1},
+            {"level": 2, "text": blind_hint2},
+            {"level": 3, "text": hint3},
+        ],
+        "choices": _challenge_distractors(target, all_nodes, en=en),
+        "answer_node_id": target.id,
+        "answer_label": target.label,
+        "answer_file": target.file,
+        "answer_line": target.line,
+        "explanation": explanation,
+        "source_revision": source_revision,
+        "file_hash": file_hashes.get(target.file, ""),
+        "has_sufficient_evidence": True,
+        "grading_suspended": False,
+    }
+
+
+def _route_challenge_candidate(
+    store: GraphStore,
+    nodes: list[_AllowedNode],
+    flows: list[dict[str, Any]],
+    by_pk: dict[int, _AllowedNode],
+    by_id: dict[str, _AllowedNode],
+    *,
+    en: bool,
+) -> tuple[_AllowedNode, str, str, str, str] | None:
+    route_target: _AllowedNode | None = None
+    route_desc = ""
+    for f in flows:
+        if f["entry_kind"] == "route" and f["node_id"] in by_id:
+            route_target = by_id[f["node_id"]]
+            route_desc = f["entry_detail"] or f["name"]
+            break
+    if route_target is None:
+        for src_pk, rlabel, rqname in store.conn.execute(
+            "SELECT c.ma_nut_nguon, nr.nhan, nr.ten_day_du FROM canh c"
+            " JOIN nut nr ON nr.ma_nut = c.ma_nut_dich"
+            " WHERE c.loai_canh = 'HANDLES' AND nr.loai_nut = 'route' ORDER BY c.ma_canh ASC"
+        ).fetchall():
+            cand = by_pk.get(int(src_pk))
+            if cand is not None and not cand.is_test:
+                route_target = cand
+                route_desc = str(rlabel or rqname)
+                break
+    if route_target is None:
+        route_target = next((n for n in nodes if n.kind == NodeKind.ROUTE.value), None)
+        if route_target is not None:
+            route_desc = route_target.label
+    if route_target is None:
+        return None
+    prompt = (
+        f"Which handler implements the HTTP route behavior `{route_desc}`?"
+        if en else f"Thành phần nào xử lý trực tiếp route HTTP `{route_desc}`?"
+    )
+    expl = (
+        f"`{route_target.label}` in `{route_target.file}:{route_target.line}` handles `{route_desc}`."
+        if en else f"`{route_target.label}` tại `{route_target.file}:{route_target.line}` xử lý `{route_desc}`."
+    )
+    return (
+        route_target,
+        prompt,
+        f"Route `{route_desc}`",
+        f"Located in `{posixpath.dirname(route_target.file) or '.'}/` ({route_target.kind}).",
+        expl,
+    )
+
+
+def _event_challenge_candidate(
+    nodes: list[_AllowedNode],
+    flows: list[dict[str, Any]],
+    by_id: dict[str, _AllowedNode],
+    *,
+    en: bool,
+) -> tuple[_AllowedNode, str, str, str, str] | None:
+    event_target: _AllowedNode | None = None
+    event_desc = ""
+    for f in flows:
+        if f["entry_kind"] == "event" and f["node_id"] in by_id:
+            event_target = by_id[f["node_id"]]
+            event_desc = f["entry_detail"] or f["name"]
+            break
+    if event_target is None:
+        for n in nodes:
+            if not n.is_test and n.kind in ("function", "method") and _EVENT_HINT_RE.search(n.label):
+                event_target = n
+                event_desc = "event / hook / listener handler"
+                break
+    if event_target is None:
+        return None
+    prompt = (
+        f"Which component reacts to event behavior ({event_desc})?"
+        if en else f"Thành phần nào phản hồi sự kiện / listener ({event_desc})?"
+    )
+    expl = (
+        f"`{event_target.label}` in `{event_target.file}:{event_target.line}` handles event `{event_desc}`."
+        if en else f"`{event_target.label}` tại `{event_target.file}:{event_target.line}` xử lý sự kiện `{event_desc}`."
+    )
+    return (
+        event_target,
+        prompt,
+        f"Event trigger: {event_desc}",
+        f"Defined as a {event_target.kind} in `{posixpath.dirname(event_target.file) or '.'}/`.",
+        expl,
+    )
+
+
+def _string_challenge_candidate(
+    root: Path,
+    nodes: list[_AllowedNode],
+    *,
+    en: bool,
+) -> tuple[_AllowedNode, str, str, str, str] | None:
+    string_target: _AllowedNode | None = None
+    string_literal = ""
+    for n in nodes:
+        if n.is_test or n.kind not in ("function", "method", "class"):
+            continue
+        snippet = _read_node_snippet(root, n.file, n.line, n.line + 40)
+        for m in _STRING_LITERAL_RE.finditer(snippet):
+            lit = m.group(2).strip()
+            if lit and n.label.lower() not in lit.lower() and not lit.startswith(("SELECT ", "INSERT ", "UPDATE ", "DELETE ")):
+                string_target = n
+                string_literal = lit
+                break
+        if string_target is not None:
+            break
+    if string_target is None:
+        for n in nodes:
+            if not n.is_test and n.doc:
+                string_target = n
+                string_literal = n.doc.splitlines()[0][:80]
+                break
+    if string_target is None:
+        return None
+    prompt = (
+        f"Which behavior emits or documents the literal `{string_literal}`?"
+        if en else f"Thành phần nào chứa chuỗi / mô tả hành vi `{string_literal}`?"
+    )
+    expl = (
+        f"`{string_target.label}` in `{string_target.file}:{string_target.line}` contains `{string_literal}`."
+        if en else f"`{string_target.label}` tại `{string_target.file}:{string_target.line}` chứa `{string_literal}`."
+    )
+    return (
+        string_target,
+        prompt,
+        f"String/Doc: `{string_literal}`",
+        f"Look inside a {string_target.kind} under `{posixpath.dirname(string_target.file) or '.'}/`.",
+        expl,
+    )
+
+
+def _test_challenge_candidate(
+    store: GraphStore,
+    by_pk: dict[int, _AllowedNode],
+    keep_file: Callable[[str], bool] | None,
+    *,
+    en: bool,
+) -> tuple[_AllowedNode, str, str, str, str] | None:
+    for src_pk, test_label, test_file in store.conn.execute(
+        "SELECT c.ma_nut_nguon, nt.nhan, tt.duong_dan_tuong_doi"
+        " FROM canh c JOIN nut nt ON nt.ma_nut = c.ma_nut_dich"
+        " LEFT JOIN tep tt ON tt.ma_tep = nt.ma_tep"
+        " WHERE c.loai_canh = 'TESTED_BY' ORDER BY c.ma_canh ASC"
+    ).fetchall():
+        cand = by_pk.get(int(src_pk))
+        if cand is None or cand.is_test:
+            continue
+        if test_file and not _is_allowed_file(str(test_file), keep_file):
+            continue
+        tname = _blind_text(str(test_label), _forbidden_identifier_tokens(cand), replacement="target")
+        prompt = (
+            f"Which production symbol is verified by test `{tname}`?"
+            if en else f"Thành phần nghiệp vụ nào được kiểm chứng bởi test `{tname}`?"
+        )
+        expl = (
+            f"Test `{test_label}` verifies `{cand.label}` at `{cand.file}:{cand.line}`."
+            if en else f"Ca kiểm thử `{test_label}` kiểm tra `{cand.label}` tại `{cand.file}:{cand.line}`."
+        )
+        return (
+            cand,
+            prompt,
+            f"Verified by test `{tname}`",
+            f"Check callers/targets of `{test_file or 'tests/'}` in `{posixpath.dirname(cand.file) or '.'}/`.",
+            expl,
+        )
+    return None
+
+
+def _data_challenge_candidate(
+    store: GraphStore,
+    tables: list[dict[str, Any]],
+    by_pk: dict[int, _AllowedNode],
+    by_id: dict[str, _AllowedNode],
+    *,
+    en: bool,
+) -> tuple[_AllowedNode, str, str, str, str] | None:
+    for src_pk, tbl_label, sub in store.conn.execute(
+        "SELECT c.ma_nut_nguon, nd.nhan, c.loai_con"
+        " FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " WHERE c.loai_canh = 'REFERENCES' AND (nd.loai_nut = 'table' OR c.loai_con IN ('reads_table', 'writes_table', 'migrates_table'))"
+        " ORDER BY c.ma_canh ASC"
+    ).fetchall():
+        cand = by_pk.get(int(src_pk))
+        if cand is None or cand.is_test:
+            continue
+        op = str(sub or "accesses")
+        prompt = (
+            f"Which symbol performs `{op}` on table `{tbl_label}`?"
+            if en else f"Thành phần nào thực hiện thao tác dữ liệu (`{op}`) lên bảng `{tbl_label}`?"
+        )
+        expl = (
+            f"`{cand.label}` in `{cand.file}:{cand.line}` references table `{tbl_label}`."
+            if en else f"`{cand.label}` tại `{cand.file}:{cand.line}` thao tác với bảng `{tbl_label}`."
+        )
+        return (cand, prompt, f"Table `{tbl_label}` ({op})", f"Data access {cand.kind} in `{posixpath.dirname(cand.file) or '.'}/`.", expl)
+
+    if tables:
+        top_tbl = tables[0]
+        tbl_node = by_id.get(str(top_tbl["node_id"])) if top_tbl.get("node_id") else None
+        if tbl_node is not None:
+            prompt = (
+                f"Which schema entity stores {top_tbl['col_count']} columns in `{top_tbl['file']}`?"
+                if en else f"Thực thể dữ liệu nào lưu {top_tbl['col_count']} cột trong `{top_tbl['file']}`?"
+            )
+            expl = (
+                f"Table `{top_tbl['full_name']}` is defined at `{top_tbl['file']}:{top_tbl['line']}`."
+                if en else f"Bảng `{top_tbl['full_name']}` được định nghĩa tại `{top_tbl['file']}:{top_tbl['line']}`."
+            )
+            return (tbl_node, prompt, f"Schema entity with {top_tbl['col_count']} columns", f"Defined in `{top_tbl['file']}`.", expl)
+    return None
+
+
+def _history_challenge_candidate(
+    store: GraphStore,
+    flows: list[dict[str, Any]],
+    by_id: dict[str, _AllowedNode],
+    keep_file: Callable[[str], bool] | None,
+    *,
+    en: bool,
+) -> tuple[_AllowedNode, str, str, str, str] | None:
+    hist_target: _AllowedNode | None = None
+    hist_note = ""
+    try:
+        ky_rows = store.conn.execute(
+            "SELECT loai, noi_dung, node_ids_json FROM ky_uc"
+            " WHERE loai IN ('decision', 'incident', 'lesson') AND trang_thai <> 'het_hieu_luc'"
+            " ORDER BY tao_luc DESC, id DESC LIMIT 20"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        ky_rows = []
+    for kloai, ktext, kjson in ky_rows:
+        try:
+            nids = [str(x) for x in json.loads(kjson or "[]")]
+        except ValueError:
+            nids = []
+        matched_n = next((by_id[nid] for nid in nids if nid in by_id), None)
+        if matched_n is not None and (keep_file is None or all(
+            (n := store.get_node(nid)) is None or n.file is None or _is_allowed_file(n.file, keep_file)
+            for nid in nids
+        )):
+            hist_target = matched_n
+            hist_note = f"{kloai}: {str(ktext).splitlines()[0][:90]}"
+            break
+    if hist_target is None and flows and flows[0]["node_id"] in by_id:
+        f0 = flows[0]
+        hist_target = by_id[f0["node_id"]]
+        hist_note = (
+            f"Primary entry flow ({f0['steps']} steps across {f0['files']} files)"
+            if en else f"Điểm vào chính lịch sử luồng ({f0['steps']} bước qua {f0['files']} tệp)"
+        )
+    if hist_target is None:
+        return None
+    prompt = (
+        f"Which symbol is tied to historical record `{hist_note}`?"
+        if en else f"Thành phần nào gắn với dấu vết lịch sử / quyết định `{hist_note}`?"
+    )
+    expl = (
+        f"`{hist_target.label}` in `{hist_target.file}:{hist_target.line}` is linked to `{hist_note}`."
+        if en else f"`{hist_target.label}` tại `{hist_target.file}:{hist_target.line}` gắn với `{hist_note}`."
+    )
+    return (hist_target, prompt, hist_note, f"Check {hist_target.kind} history in `{posixpath.dirname(hist_target.file) or '.'}/`.", expl)
+
+
+def _relation_challenge_candidate(
+    store: GraphStore,
+    by_pk: dict[int, _AllowedNode],
+    *,
+    en: bool,
+) -> tuple[_AllowedNode, str, str, str, str] | None:
+    for src_pk, dst_pk, rel_type, rel_line in store.conn.execute(
+        "SELECT c.ma_nut_nguon, c.ma_nut_dich, c.loai_canh, c.dong_bang_chung"
+        " FROM canh c WHERE c.loai_canh IN ('CALLS', 'INHERITS', 'IMPLEMENTS', 'HTTP_CALLS', 'NAVIGATES_TO')"
+        " ORDER BY c.muc_tin_cay = 'EXTRACTED' DESC, c.ma_canh ASC"
+    ).fetchall():
+        src_n = by_pk.get(int(src_pk))
+        dst_n = by_pk.get(int(dst_pk))
+        if src_n is None or dst_n is None or src_n.is_test or dst_n.is_test or src_n.id == dst_n.id:
+            continue
+        prompt = (
+            f"Which target symbol is invoked/referenced by `{src_n.label}` via `{rel_type}`?"
+            if en else f"Thành phần đích nào được `{src_n.label}` nối tới qua quan hệ `{rel_type}`?"
+        )
+        expl = (
+            f"`{src_n.label}` connects to `{dst_n.label}` ({dst_n.file}:{dst_n.line}) via `{rel_type}`."
+            if en else f"`{src_n.label}` nối tới `{dst_n.label}` ({dst_n.file}:{dst_n.line}) qua `{rel_type}`."
+        )
+        return (
+            dst_n,
+            prompt,
+            f"`{src_n.label}` --{rel_type}--> target",
+            f"Follow `{rel_type}` from `{src_n.file}:{rel_line or src_n.line}`.",
+            expl,
+        )
+    return None
+
+
+def build_behavior_challenges(
+    store: GraphStore,
+    root: Path,
+    *,
+    keep_file: Callable[[str], bool] | None = None,
+    lang: str = "vi",
+) -> list[dict[str, Any]]:
+    """Sinh bộ thử thách săn hành vi theo từng loại bằng chứng (`route`, `event`, `string`, `test`, `data`, `history`, `relation`).
+
+    Đáp án lưu theo `answer_node_id`, che tên symbol đáp án khỏi text, tooltip, aria-label và gợi ý mức 1.
+    """
+    en = lang == "en"
+    _, nodes, flows, tables = _load_allowed_data(store, keep_file)
+    if not nodes:
+        return []
+
+    by_pk = {n.pk: n for n in nodes}
+    by_id = {n.id: n for n in nodes}
+    file_hashes = _file_hashes_map(store)
+    source_rev = compute_graph_revision(store)
+
+    specs: list[tuple[str, tuple[_AllowedNode, str, str, str, str] | None]] = [
+        ("route", _route_challenge_candidate(store, nodes, flows, by_pk, by_id, en=en)),
+        ("event", _event_challenge_candidate(nodes, flows, by_id, en=en)),
+        ("string", _string_challenge_candidate(root, nodes, en=en)),
+        ("test", _test_challenge_candidate(store, by_pk, keep_file, en=en)),
+        ("data", _data_challenge_candidate(store, tables, by_pk, by_id, en=en)),
+        ("history", _history_challenge_candidate(store, flows, by_id, keep_file, en=en)),
+        ("relation", _relation_challenge_candidate(store, by_pk, en=en)),
+    ]
+
+    challenges: list[dict[str, Any]] = []
+    for evidence_kind, item in specs:
+        if item is None:
+            continue
+        target, raw_prompt, raw_clue, raw_hint2, explanation = item
+        challenges.append(_make_behavior_challenge(
+            evidence_kind=evidence_kind,
+            target=target,
+            raw_prompt=raw_prompt,
+            raw_clue=raw_clue,
+            raw_hint2=raw_hint2,
+            explanation=explanation,
+            all_nodes=nodes,
+            file_hashes=file_hashes,
+            source_revision=source_rev,
+            en=en,
+        ))
+    return challenges
+
+
+def grade_behavior_challenge(
+    store: GraphStore,
+    root: Path,
+    challenge: dict[str, Any],
+    submitted_node_id: str,
+    *,
+    current_revision: str | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """Chấm thử thách săn hành vi theo ID nút; tự động tạm ngừng chấm khi revision/tệp đổi hoặc thiếu bằng chứng."""
+    if not challenge.get("has_sufficient_evidence", True):
+        return {
+            "challenge_id": challenge.get("id"),
+            "status": "grading_suspended",
+            "graded": False,
+            "correct": None,
+            "reason": "insufficient_evidence",
+        }
+
+    actual_rev = current_revision or compute_graph_revision(store)
+    expected_rev = challenge.get("source_revision")
+    if expected_rev and actual_rev != expected_rev:
+        return {
+            "challenge_id": challenge.get("id"),
+            "status": "grading_suspended",
+            "graded": False,
+            "correct": None,
+            "reason": "source_revision_changed",
+        }
+
+    answer_id = str(challenge.get("answer_node_id") or "")
+    answer_node = store.get_node(answer_id) if answer_id else None
+    if answer_node is None or not _is_allowed_file(answer_node.file, keep_file):
+        return {
+            "challenge_id": challenge.get("id"),
+            "status": "grading_suspended",
+            "graded": False,
+            "correct": None,
+            "reason": "insufficient_evidence",
+        }
+
+    expected_hash = str(challenge.get("file_hash") or "")
+    candidate_files: list[str] = []
+    for raw_rel in (challenge.get("source_file"), challenge.get("answer_file"), answer_node.file):
+        if isinstance(raw_rel, str):
+            clean_rel = raw_rel.strip().replace("\\", "/").lstrip("./")
+            if clean_rel and clean_rel != EXTERNAL_FILE and clean_rel not in candidate_files:
+                if not _is_allowed_file(clean_rel, keep_file):
+                    return {
+                        "challenge_id": challenge.get("id"),
+                        "status": "grading_suspended",
+                        "graded": False,
+                        "correct": None,
+                        "reason": "insufficient_evidence",
+                    }
+                candidate_files.append(clean_rel)
+
+    for rel_file in candidate_files:
+        db_row = store.conn.execute(
+            "SELECT ma_bam FROM tep WHERE duong_dan_tuong_doi = ?",
+            (rel_file,),
+        ).fetchone()
+        db_hash = str(db_row[0]) if db_row and db_row[0] else ""
+        if expected_hash and db_hash and expected_hash != db_hash:
+            return {
+                "challenge_id": challenge.get("id"),
+                "status": "grading_suspended",
+                "graded": False,
+                "correct": None,
+                "reason": "source_revision_changed",
+            }
+        if expected_hash or db_hash:
+            try:
+                _, disk_bytes = read_contained_bytes(Path(root), rel_file, max_bytes=2 * 1024 * 1024)
+                disk_hash = hashlib.sha256(disk_bytes).hexdigest()
+                if (expected_hash and disk_hash != expected_hash) or (db_hash and disk_hash != db_hash):
+                    return {
+                        "challenge_id": challenge.get("id"),
+                        "status": "grading_suspended",
+                        "graded": False,
+                        "correct": None,
+                        "reason": "source_revision_changed",
+                    }
+            except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
+                return {
+                    "challenge_id": challenge.get("id"),
+                    "status": "grading_suspended",
+                    "graded": False,
+                    "correct": None,
+                    "reason": "source_revision_changed",
+                }
+
+    is_correct = str(submitted_node_id or "").strip() == answer_id
+    return {
+        "challenge_id": challenge.get("id"),
+        "status": "graded",
+        "graded": True,
+        "correct": is_correct,
+        "reason": None,
+        "answer": {
+            "node_id": answer_node.id,
+            "label": answer_node.label,
+            "file": answer_node.file,
+            "line_start": answer_node.line_start,
+            "line_end": answer_node.line_end,
+        },
+        "explanation": challenge.get("explanation") or "",
     }

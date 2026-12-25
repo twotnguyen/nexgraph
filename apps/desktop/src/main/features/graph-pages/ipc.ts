@@ -71,6 +71,18 @@ export function registerGraphPagesIpc(ctx: IpcContext, preloadDir: string): void
       ...(allowedLocations ? { allowedLocations } : {})
     })
   })
+  onTrusted('graph-pages:local-wiki', async (pid: string, opts?: unknown) => {
+    await rootOf(pid)
+    const rec = opts && typeof opts === 'object' && !Array.isArray(opts) ? (opts as Record<string, unknown>) : {}
+    const changedFiles = Array.isArray(rec.changedFiles)
+      ? rec.changedFiles.filter((f): f is string => typeof f === 'string' && Boolean(f.trim()) && !f.includes('\0') && f.length <= 2048).slice(0, 500)
+      : undefined
+    const lang: 'vi' | 'en' = rec.lang === 'en' ? 'en' : 'vi'
+    return api().localWiki(pid, {
+      ...(changedFiles?.length ? { changedFiles } : {}),
+      lang
+    })
+  })
   // NG-UI-3: cầu nối chọn nút từ khung nhúng → panel của app. Chỉ nhận từ main frame của guest
   // đã đăng ký (guestBinding) và chỉ gửi về đúng owner; owner mất thì bỏ tin, không fallback.
   // `on?.` vì test main giả lập ipcMain chỉ có `handle`; tiến trình thật luôn có `on`.

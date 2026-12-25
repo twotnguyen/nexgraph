@@ -100,3 +100,52 @@ export const GRAPH_PAGE_NODE_CHANNEL = 'graph-pages:node'
 export const GRAPH_PAGE_NODE_SELECTED = 'graph-pages:node-selected'
 export const GRAPH_PAGE_THEME_CHANNEL = 'nxpage:theme'
 export const GRAPH_PAGE_LOCALE_CHANNEL = 'nxpage:locale'
+
+export type LocalWikiGoal = 'learn' | 'debug' | 'modify'
+
+export interface LocalWikiPage {
+  community: {
+    id: string
+    label: string
+    slug?: string
+    size: number
+    cohesion: number
+    file_count: number
+  }
+  offline: boolean
+  synopsis: string
+  files: Array<{ path: string; symbols: number; degree: number; has_parse_error?: boolean }>
+  exports: Array<{
+    id: string
+    label: string
+    kind: string
+    file: string
+    line_start: number
+    line_end?: number
+    signature?: string | null
+  }>
+  dependencies: {
+    incoming: Array<Record<string, unknown>>
+    outgoing: Array<Record<string, unknown>>
+    neighbor_communities?: Array<{ id: string; label: string; edge_count: number }>
+    incoming_count: number
+    outgoing_count: number
+  }
+  adrs: Array<{ id: string; kind: string; title: string; content: string; file?: string | null }>
+  blind_spots: Array<{ kind: string; file?: string | null; line?: number; ref_name?: string; label?: string; detail?: string }>
+  wikilinks: Array<{ target_id: string; target_label: string; edge_count: number }>
+  backlinks: Array<{ source_id: string; source_label: string; edge_count: number }>
+  depends_on_files?: string[]
+  stale: boolean
+  stale_files?: string[]
+  goal_views?: Record<LocalWikiGoal, { title: string; steps: string[] }>
+}
+
+export interface LocalWikiData {
+  offline: boolean
+  project_name?: string
+  lang?: string
+  pages: LocalWikiPage[]
+  stale_pages?: string[]
+  glossary?: Array<{ term: string; kind: string; definition: string; file?: string | null; line?: number | null }>
+}

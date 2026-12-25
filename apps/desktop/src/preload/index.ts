@@ -108,7 +108,7 @@ const api: NexGraphApi = {
     locate: (pid, file, line) => call('graph:locate', pid, file, line),
     context: (pid, q, budget, opts) => call('graph:context', pid, q, budget, opts),
     map: (pid, opts) => call('graph:map', pid, opts),
-    cycles: (pid, limit) => call('graph:cycles', pid, limit),
+    cycles: (pid, opts) => call('graph:cycles', pid, opts),
     topoOrder: (pid, order, limit, opts) => call('graph:topo-order', pid, order, limit, opts),
     edgeEvidence: (pid, opts) => call('graph:edge-evidence', pid, opts),
     astSearch: (pid, pattern, opts) => call('graph:ast-search', pid, pattern, opts)
@@ -126,7 +126,13 @@ const api: NexGraphApi = {
   },
   study: {
     get: (pid, lang) => call('study:get', pid, lang),
-    updateProgress: (pid, input) => call('study:update-progress', pid, input)
+    updateProgress: (pid, input) => call('study:update-progress', pid, input),
+    listTrails: (pid, opts) => call('study:trails', pid, opts),
+    saveTrail: (pid, trail) => call('study:save-trail', pid, trail),
+    deleteTrail: (pid, trailId) => call('study:delete-trail', pid, trailId),
+    resolveTrailStep: (pid, trailId, stepIndex, nodeId) => call('study:resolve-trail-step', pid, trailId, stepIndex, nodeId),
+    rebindTrail: (pid, trailId) => call('study:rebind-trail', pid, trailId),
+    gradeChallenge: (pid, challengeId, submittedNodeId, opts) => call('study:grade-challenge', pid, challengeId, submittedNodeId, opts)
   },
   arch: {
     delta: (pid, opts) => call('arch:delta', pid, opts),
@@ -155,6 +161,7 @@ const api: NexGraphApi = {
     status: (pid) => call('graph-pages:status', pid),
     pinDiagram: (pid, req) => call('graph-pages:pin-diagram', pid, req),
     validateDiagram: (pid, input) => call('graph-pages:validate-diagram', pid, input),
+    localWiki: (pid, opts) => call('graph-pages:local-wiki', pid, opts),
     onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb)
   },
   workspace: {
@@ -360,7 +367,11 @@ const api: NexGraphApi = {
     setDisabledTools: (pid, tools) => call('agent:set-disabled-tools', pid, tools),
     getDisabledTools: (pid) => call('agent:get-disabled-tools', pid),
     toolNames: () => call('agent:tool-names'),
-    approve: (pid, id, allow) => call('agent:approve', pid, id, allow),
+    approve: (pid, id, allow, feedback) => call('agent:approve', pid, id, allow, feedback),
+    reopenApproval: (pid, rejectedRequestId) => call('agent:reopen-approval', pid, rejectedRequestId),
+    toolPolicy: (pid) => call('agent:tool-policy', pid),
+    getWorkspaceTrust: (pid) => call('agent:get-workspace-trust', pid),
+    setWorkspaceTrust: (pid, trusted) => call('agent:set-workspace-trust', pid, trusted),
     close: (pid) => call('agent:close', pid),
     snapshot: (pid) => call('agent:snapshot', pid),
     listSessions: (pid) => call('agent:list-sessions', pid),

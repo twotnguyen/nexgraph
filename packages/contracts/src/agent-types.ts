@@ -28,7 +28,74 @@ export type WebApprovalRequest = {
 }
 export type ApprovalRequest = FileApprovalRequest | CommandApprovalRequest | WebApprovalRequest
 
-export type ApprovalDecision = { allow: true } | { allow: false; reason: string }
+export type ApprovalDecision = { allow: true } | { allow: false; reason: string; feedback?: string }
+
+export type RejectedApprovalInfo = {
+  reason?: string
+  feedback?: string
+  requestId?: string
+}
+
+export type WorkspaceTrustLevel = 'restricted' | 'trusted'
+
+export type WorkspaceTrustStatus = {
+  trusted: boolean
+  level: WorkspaceTrustLevel
+  normalizedPath: string
+  source: 'default_restricted' | 'explicit_workspace' | 'parent_workspace'
+  matchedPath?: string
+}
+
+export type PolicyEffectView = 'blocked' | 'read_only' | 'ask' | 'allow'
+
+export interface PolicyLayerStepView {
+  layer: 'profile' | 'project_policy' | 'workspace_trust' | 'runtime'
+  decision: PolicyEffectView | 'inherit'
+  reason: string
+}
+
+export interface ToolPolicyEntryView {
+  tool: string
+  category: string
+  effect: PolicyEffectView
+  source: string
+  publicReason: string
+  chain: PolicyLayerStepView[]
+}
+
+export interface SourcePolicyEntryView {
+  id: string
+  kind: string
+  name: string
+  origin: string
+  effect: PolicyEffectView
+  loaded: boolean
+  sharedDataScope: string
+  publicReason: string
+  chain: PolicyLayerStepView[]
+}
+
+export interface ToolPolicyMetadataView {
+  mode: AgentMode
+  execution?: AgentExecutionSettings
+  workspaceTrust: {
+    trusted: boolean
+    level: WorkspaceTrustLevel
+    normalizedPath: string
+    source?: WorkspaceTrustStatus['source']
+    note: string
+  }
+  subagentEnabled: false
+  tools: ToolPolicyEntryView[]
+  sources: SourcePolicyEntryView[]
+  summary: {
+    allow: number
+    readOnly: number
+    ask: number
+    blocked: number
+  }
+  metadataOnly: true
+}
 
 /** Nhà cung cấp AI trong màn Tài khoản; renderer không bao giờ nhận key, chỉ `hasKey`. */
 export type ProviderInfo = {
@@ -147,6 +214,10 @@ export type AgentContextItem =
   | { kind: 'architecture'; blockId: string; label?: string }
   | { kind: 'database'; tableId: string; label?: string }
   | { kind: 'advisor'; suggestionId: string; label?: string }
+  | { kind: 'study_trail'; trailId?: string; label?: string }
+  | { kind: 'tools_policy' }
+  | { kind: 'approval_preview'; requestId?: string; feedback?: string }
+  | { kind: 'diagram_validate'; source: string; title?: string }
   | {
       kind: 'view'
       viewId: string

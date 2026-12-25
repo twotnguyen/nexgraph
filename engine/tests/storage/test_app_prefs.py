@@ -1,4 +1,4 @@
-"""Kiểm thử `AppPrefsStore` trên `app.db` v6: tuỳ chọn thẻ, báo cáo ghim, tiến độ học và di trú v5 → v6."""
+"""Kiểm thử `AppPrefsStore` trên `app.db` v7: tuỳ chọn thẻ, báo cáo ghim, tiến độ học, lộ trình học (`lo_trinh_hoc`) và di trú v5 → v6 → v7."""
 from __future__ import annotations
 
 import sqlite3
@@ -6,8 +6,13 @@ import uuid
 
 import pytest
 
-from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION, open_app_db
-from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore, DEFAULT_PROJECT_ID
+from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION, load_sql, open_app_db
+from nexgraph_engine.storage.store.app_prefs_store import (
+    MAX_STAGE_ID,
+    AppPrefsStore,
+    DEFAULT_PROJECT_ID,
+    TrailConflictError,
+)
 from nexgraph_engine.storage.store.projects import ProjectRegistry
 
 
@@ -196,9 +201,9 @@ def test_store_works_without_row_factory_and_handles_readonly_v5(tmp_path):
     finally:
         ro.close()
 
-    # Mở đọc-ghi để nâng cấp v5 → v6 rồi kiểm tra với kết nối thuần không đặt row_factory.
+    # Mở đọc-ghi để nâng cấp v5 → v7 rồi kiểm tra với kết nối thuần không đặt row_factory.
     upgraded = open_app_db(v5_db)
-    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 7
     upgraded.close()
 
     raw = sqlite3.connect(v5_db)
@@ -242,5 +247,251 @@ def test_prefs_pins_and_progress_survive_project_remove_and_reopen(tmp_path):
         assert store2.get_tab_prefs(pid)[0]["id"] == "api"
         assert store2.list_pins(pid)[0]["title"] == "Endpoints"
         assert store2.get_study_progress(pid)[0]["quiz_score"] == 100
+    finally:
+        conn2.close()
+
+
+def _create_v6_app_db(path) -> str:
+    pid = _pid()
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        PRAGMA foreign_keys = ON;
+        PRAGMA user_version = 6;
+        CREATE TABLE du_an_da_mo (
+            ma_du_an            TEXT    NOT NULL PRIMARY KEY CHECK (length(ma_du_an) = 36),
+            duong_dan_tuyet_doi TEXT    NOT NULL UNIQUE CHECK (length(duong_dan_tuyet_doi) <= 2048
+                                    AND (duong_dan_tuyet_doi GLOB '/*'
+                                         OR duong_dan_tuyet_doi GLOB '[A-Za-z]:[/\\]*'
+                                         OR duong_dan_tuyet_doi GLOB '[\\][\\]*')),
+            ten                 TEXT    NOT NULL CHECK (length(ten) BETWEEN 1 AND 255),
+            noi_luu             TEXT    NOT NULL CHECK (noi_luu IN ('trong_du_an', 'thu_muc_app')),
+            mo_lan_cuoi         INTEGER NOT NULL,
+            da_go               INTEGER NOT NULL DEFAULT 0 CHECK (da_go IN (0, 1))
+        );
+        CREATE TABLE ai_theo_du_an (
+            ma_du_an     TEXT    NOT NULL PRIMARY KEY REFERENCES du_an_da_mo (ma_du_an) ON DELETE CASCADE,
+            bat          INTEGER NOT NULL DEFAULT 0 CHECK (bat IN (0, 1)),
+            kieu_ket_noi TEXT    CHECK (kieu_ket_noi IS NULL OR kieu_ket_noi IN ('direct', 'app')),
+            ten_model    TEXT    CHECK (ten_model IS NULL OR length(ten_model) <= 200)
+        );
+        CREATE TABLE chu_thich_db (
+            ma_du_an     TEXT    NOT NULL CHECK (length(ma_du_an) = 36),
+            loai         TEXT    NOT NULL CHECK (loai IN ('column_desc', 'table_desc', 'relation_label', 'dfd_label', 'dfd_actor')),
+            khoa         TEXT    NOT NULL CHECK (length(trim(khoa)) BETWEEN 1 AND 512),
+            gia_tri      TEXT    NOT NULL CHECK (length(trim(gia_tri)) BETWEEN 1 AND 2000),
+            cap_nhat_luc INTEGER NOT NULL,
+            PRIMARY KEY (ma_du_an, loai, khoa)
+        );
+        CREATE TABLE tuy_chon_the (
+            ma_du_an      TEXT    NOT NULL PRIMARY KEY CHECK (ma_du_an = '__default__' OR length(ma_du_an) = 36),
+            cau_hinh_json TEXT    NOT NULL CHECK (json_valid(cau_hinh_json) AND json_type(cau_hinh_json) = 'array'),
+            cap_nhat_luc  INTEGER NOT NULL CHECK (cap_nhat_luc >= 0)
+        );
+        CREATE TABLE bao_cao_ghim (
+            id           INTEGER PRIMARY KEY,
+            ma_du_an     TEXT    NOT NULL CHECK (length(ma_du_an) = 36),
+            view_id      TEXT    NOT NULL CHECK (length(trim(view_id)) BETWEEN 1 AND 64),
+            tieu_de      TEXT    NOT NULL CHECK (length(trim(tieu_de)) BETWEEN 1 AND 255),
+            loai         TEXT    NOT NULL CHECK (loai IN ('summary', 'table', 'diagram', 'metrics', 'evidence')),
+            du_lieu_json TEXT    NOT NULL CHECK (json_valid(du_lieu_json)),
+            tao_luc      INTEGER NOT NULL CHECK (tao_luc >= 0)
+        );
+        CREATE INDEX idx_bao_cao_ghim_du_an ON bao_cao_ghim (ma_du_an, tao_luc DESC);
+        CREATE TABLE tien_do_hoc (
+            ma_du_an     TEXT    NOT NULL CHECK (length(ma_du_an) = 36),
+            chang_id     TEXT    NOT NULL CHECK (length(trim(chang_id)) BETWEEN 1 AND 128),
+            trang_thai   TEXT    NOT NULL CHECK (trang_thai IN ('chua_hoc', 'dang_hoc', 'da_hieu')),
+            diem_quiz    INTEGER CHECK (diem_quiz IS NULL OR diem_quiz BETWEEN 0 AND 100),
+            cap_nhat_luc INTEGER NOT NULL CHECK (cap_nhat_luc >= 0),
+            PRIMARY KEY (ma_du_an, chang_id)
+        );
+        """
+    )
+    conn.execute("INSERT INTO du_an_da_mo VALUES (?, '/repo/v6', 'v6', 'trong_du_an', 100, 0)", (pid,))
+    conn.execute("INSERT INTO tien_do_hoc VALUES (?, 'tong_quan', 'dang_hoc', 80, 100)", (pid,))
+    conn.commit()
+    conn.close()
+    return pid
+
+
+def test_app_v6_migrates_to_v7_matches_fresh_and_is_idempotent(tmp_path):
+    v6_path = tmp_path / "v6.db"
+    pid = _create_v6_app_db(v6_path)
+
+    ro = open_app_db(v6_path, read_only=True)
+    try:
+        ro_store = AppPrefsStore(ro)
+        assert ro_store.list_trails(pid) == []
+        assert ro_store.get_trail(pid, "t1") is None
+    finally:
+        ro.close()
+
+    upgraded = open_app_db(v6_path)
+    fresh = open_app_db(tmp_path / "fresh_v7.db")
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 7
+        assert upgraded.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert upgraded.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert [tuple(r) for r in upgraded.execute("SELECT ma_du_an, chang_id, trang_thai FROM tien_do_hoc")] == [
+            (pid, "tong_quan", "dang_hoc")
+        ]
+
+        def shape(c):
+            tables = sorted(
+                r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            )
+            indexes = sorted(
+                r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+            )
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tables}, indexes
+
+        assert shape(upgraded) == shape(fresh)
+        sql_text = load_sql("app")
+        assert "lo_trinh_hoc" in sql_text and "so_dieu_tra" in sql_text
+    finally:
+        upgraded.close()
+        fresh.close()
+
+    # Mở lại lần 2 không lỗi (luỹ đẳng)
+    reopened = open_app_db(v6_path)
+    try:
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 7
+    finally:
+        reopened.close()
+
+
+def test_trails_crud_project_isolation_stage_limit_and_user_edit_guard(tmp_path):
+    appdata = tmp_path / "appdata"
+    reg = ProjectRegistry(appdata)
+    root_a = tmp_path / "proj_a"
+    root_b = tmp_path / "proj_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    p_a = reg.open_project(root_a).project_id
+    p_b = reg.open_project(root_b).project_id
+
+    conn = open_app_db(appdata / "app.db")
+    try:
+        store = AppPrefsStore(conn)
+        assert MAX_STAGE_ID == 128
+
+        # Hai dự án mở cùng tên bước giống nhau phải cô lập hoàn toàn theo project_id
+        trail_a = store.save_trail(
+            p_a,
+            {
+                "id": "trail-a",
+                "title": "Đặt hàng",
+                "steps": [
+                    {"step_id": "s1", "order": 1, "title": "Bước 1", "file": "src/a.py", "name": "step_one", "notes": "Ghi chú A"},
+                    {"step_id": "s2", "order": 2, "title": "Bước 2", "file": "src/b.py", "name": "step_two", "notes": ""},
+                ],
+                "current_step": 1,
+                "path": ["s1", "s2"],
+                "viewport": {"zoom": 1.25, "x": 10, "y": 20},
+                "filters": {"kind": "all", "goal": "learn"},
+                "anchors": [{"file": "src/a.py", "kind": "function", "name": "step_one", "content_digest": "abc"}],
+                "notes": "Ghi chú chung A",
+            },
+        )
+        trail_b = store.save_trail(
+            p_b,
+            {
+                "id": "trail-b",
+                "title": "Đặt hàng",
+                "steps": [
+                    {"step_id": "s1", "order": 1, "title": "Bước 1", "file": "src/a.py", "name": "step_one", "notes": "Ghi chú B"},
+                ],
+                "current_step": 0,
+                "notes": "Ghi chú chung B",
+            },
+        )
+
+        assert [t["id"] for t in store.list_trails(p_a)] == ["trail-a"]
+        assert [t["id"] for t in store.list_trails(p_b)] == ["trail-b"]
+        assert trail_b["project_id"] == p_b
+        assert store.get_trail(p_a, "trail-b") is None
+        assert store.delete_trail(p_a, "trail-b") is False
+
+        # Không nhét JSON lộ trình vào tien_do_hoc.chang_id (giữ nguyên <= MAX_STAGE_ID = 128)
+        store.save_study_progress(p_a, "tong_quan", "dang_hoc", 70)
+        stage_ids = [r["stage_id"] for r in store.get_study_progress(p_a)]
+        assert stage_ids == ["tong_quan"]
+        assert all(len(sid) <= MAX_STAGE_ID and not sid.lstrip().startswith("{") for sid in stage_ids)
+
+        # Không thể ghi đè lộ trình của dự án khác
+        with pytest.raises(ValueError):
+            store.save_trail(p_b, {"id": "trail-a", "title": "Hijack", "steps": []})
+
+        # Bảo vệ chỉnh sửa người dùng mới hơn khi rebind/khôi phục tự động (is_user_edit=False)
+        stale_base_ts = trail_a["user_edited_at"]
+        user_updated = store.save_trail(
+            p_a,
+            {
+                **trail_a,
+                "title": "Đặt hàng (đã sửa tay)",
+                "notes": "Ghi chú tay mới nhất",
+                "steps": [
+                    {**trail_a["steps"][0], "notes": "Ghi chú bước 1 mới"},
+                    trail_a["steps"][1],
+                ],
+                "user_edited_at": stale_base_ts + 5000,
+            },
+            expected_revision=trail_a["revision"],
+            is_user_edit=True,
+        )
+        assert user_updated["revision"] == 2
+
+        # Một lần lưu tự động cũ (base_user_edited_at = stale_base_ts) cập nhật node_id mới nhưng KHÔNG được ghi đè ghi chú tay!
+        auto_merged = store.save_trail(
+            p_a,
+            {
+                "id": "trail-a",
+                "title": "Tên cũ trước khi sửa",
+                "notes": "Ghi chú cũ",
+                "steps": [
+                    {"step_id": "s1", "order": 1, "title": "Bước 1", "node_id": "src/a.py::step_one#function", "notes": "Ghi chú A"},
+                    {"step_id": "s2", "order": 2, "title": "Bước 2", "node_id": "src/b.py::step_two#function", "notes": ""},
+                ],
+                "current_step": 0,
+            },
+            base_user_edited_at=stale_base_ts,
+            is_user_edit=False,
+        )
+        assert auto_merged["title"] == "Đặt hàng (đã sửa tay)"
+        assert auto_merged["notes"] == "Ghi chú tay mới nhất"
+        assert auto_merged["steps"][0]["notes"] == "Ghi chú bước 1 mới"
+        assert auto_merged["steps"][0]["node_id"] == "src/a.py::step_one#function"
+        assert auto_merged["user_edited_at"] == user_updated["user_edited_at"]
+
+        # Ghi tay dựa trên revision/user_edited_at cũ phải báo xung đột
+        with pytest.raises(TrailConflictError):
+            store.save_trail(
+                p_a,
+                {"id": "trail-a", "title": "Cũ", "steps": []},
+                expected_revision=1,
+                is_user_edit=True,
+            )
+        with pytest.raises(TrailConflictError):
+            store.save_trail(
+                p_a,
+                {"id": "trail-a", "title": "Cũ", "steps": []},
+                base_user_edited_at=stale_base_ts,
+                is_user_edit=True,
+            )
+    finally:
+        conn.close()
+
+    # Gỡ dự án khỏi danh sách rồi mở lại vẫn giữ nguyên lộ trình
+    assert reg.remove(p_a) is True
+    assert reg.open_project(root_a).project_id == p_a
+    conn2 = open_app_db(appdata / "app.db", read_only=True)
+    try:
+        store2 = AppPrefsStore(conn2)
+        kept = store2.get_trail(p_a, "trail-a")
+        assert kept is not None and kept["notes"] == "Ghi chú tay mới nhất"
+        assert store2.get_trail(p_b, "trail-b") is not None
     finally:
         conn2.close()

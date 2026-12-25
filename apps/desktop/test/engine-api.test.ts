@@ -480,4 +480,79 @@ describe('EngineApi: F10 wave 1 routes', () => {
       diff_scope: 'unstaged'
     })
   })
+
+  it('M2.3-int: paths, cycles, topoOrder, study trails, challenges và localWiki gửi đúng query/body', async () => {
+    const p = await echo(api.paths('p1', ['a', 'b'], { maxHops: 4, directed: true, alternatives: 3, relations: ['CALLS'], direction: 'out' }))
+    expect(p.path).toBe('/v1/projects/p1/paths')
+    expect(p.body).toEqual({
+      node_ids: ['a', 'b'],
+      max_hops: 4,
+      directed: true,
+      alternatives: 3,
+      relations: ['CALLS'],
+      direction: 'out'
+    })
+
+    const cyc = await echo(api.cycles('p1', {
+      limit: 10,
+      scope: 'module',
+      relations: ['IMPORTS', 'CALLS'],
+      excludeEdges: [['a.ts', 'b.ts']],
+      includeDetails: true,
+      partialScan: false
+    }))
+    expect(cyc.path).toBe('/v1/projects/p1/cycles')
+    expect(cyc.query).toEqual({
+      limit: '10',
+      scope: 'module',
+      relations: 'IMPORTS,CALLS',
+      exclude_edges: '[["a.ts","b.ts"]]',
+      include_details: 'true',
+      partial_scan: 'false'
+    })
+
+    const topo = await echo(api.topoOrder('p1', 'build', 50, {
+      goal: 'debug',
+      flow_id: 2,
+      scope: 'module',
+      direction: 'build',
+      excludeTypeOnly: true,
+      excludeEdges: ['e1']
+    }))
+    expect(topo.path).toBe('/v1/projects/p1/topo')
+    expect(topo.query).toEqual({
+      order: 'build',
+      limit: '50',
+      goal: 'debug',
+      flow_id: '2',
+      scope: 'module',
+      direction: 'build',
+      exclude_type_only: 'true',
+      exclude_edges: '["e1"]'
+    })
+
+    const saved = await echo(api.saveTrail('p1', { title: 'T1', steps: [], current_step: 0, path: [] }))
+    expect(saved.method).toBe('POST')
+    expect(saved.path).toBe('/v1/projects/p1/study/trails')
+
+    const updated = await echo(api.saveTrail('p1', { id: 't1', title: 'T1', steps: [], current_step: 0, path: [] }))
+    expect(updated.method).toBe('PUT')
+    expect(updated.path).toBe('/v1/projects/p1/study/trails/t1')
+
+    const resStep = await echo(api.resolveTrailStep('p1', 't1', 0, 'n1'))
+    expect(resStep.path).toBe('/v1/projects/p1/study/trails/t1/steps/0/resolve')
+    expect(resStep.body).toEqual({ chosen_node_id: 'n1' })
+
+    const reb = await echo(api.rebindTrail('p1', 't1'))
+    expect(reb.method).toBe('POST')
+    expect(reb.path).toBe('/v1/projects/p1/study/trails/t1/rebind')
+
+    const grade = await echo(api.gradeChallenge('p1', 'ch-1', 'n1', { currentRevision: 'rev-1', lang: 'vi' }))
+    expect(grade.path).toBe('/v1/projects/p1/study/challenges/ch-1/grade')
+    expect(grade.body).toEqual({ submitted_node_id: 'n1', current_revision: 'rev-1', lang: 'vi' })
+
+    const wiki = await echo(api.localWiki('p1', { changedFiles: ['src/a.ts'], lang: 'vi' }))
+    expect(wiki.path).toBe('/v1/projects/p1/pages/wiki')
+    expect(wiki.query).toEqual({ lang: 'vi', changed_files: 'src/a.ts' })
+  })
 })

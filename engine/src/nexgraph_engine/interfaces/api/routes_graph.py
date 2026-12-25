@@ -271,7 +271,7 @@ def get_node(
                 if any(st.get("node_id") == resolved_id for st in (ls.get("steps") or []))
             ]
             if not lessons:
-                tour = build_feature_tour(store, entry_node_id=resolved_id, keep_file=keep)
+                tour = build_feature_tour(store, entry_node_id=resolved_id, keep_file=keep, root=info.path)
                 raw_steps = list(tour.get("steps") or [])
                 if raw_steps:
                     fid = str(tour.get("feature_id") or f"entry:{resolved_id}")

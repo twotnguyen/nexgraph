@@ -485,4 +485,141 @@ describe('ArchitectureCanvas', () => {
     fireEvent.click(nodeByText('apps'), { shiftKey: true })
     await waitFor(() => expect(nodeByText('apps').closest('.react-flow__node')).toHaveClass('selected'))
   })
+
+  it('B06: bật Thứ tự đọc theo phụ thuộc, đổi Thực thi <-> Xây dựng và mở mã bước hiện tại', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const topoView: ArchView = {
+      parent: null,
+      blocks: [
+        block('file:a.ts', 'a.ts', 'file', 1),
+        block('file:b.ts', 'b.ts', 'file', 1),
+        block('file:c.ts', 'c.ts', 'file', 1),
+        block('file:d.ts', 'd.ts', 'file', 1),
+        block('file:e.ts', 'e.ts', 'file', 1)
+      ],
+      links: [
+        { from: 'file:a.ts', to: 'file:b.ts', count: 1, types: { IMPORTS: 1 } },
+        { from: 'file:b.ts', to: 'file:c.ts', count: 1, types: { IMPORTS: 1 } },
+        { from: 'file:a.ts', to: 'file:d.ts', count: 1, types: { IMPORTS: 1 } },
+        { from: 'file:d.ts', to: 'file:c.ts', count: 1, types: { IMPORTS: 1 } }
+      ]
+    }
+    installNexgraph({
+      graph: { architecture: vi.fn(async () => topoView), archEvidence: vi.fn(async () => []) }
+    })
+
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} onOpenCode={onOpenCode} />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(5))
+
+    await user.click(screen.getByRole('button', { name: 'Thứ tự đọc' }))
+    const bar = await screen.findByRole('region', { name: 'Thứ tự đọc theo phụ thuộc' })
+    expect(bar).toHaveTextContent('Bước 1/5: a.ts · Lớp 0')
+
+    // Bước tiếp tới b.ts (Lớp 1) và mở mã bước hiện tại
+    await user.click(within(bar).getByRole('button', { name: 'Bước tiếp' }))
+    expect(bar).toHaveTextContent('Bước 2/5: b.ts · Lớp 1')
+    await user.click(within(bar).getByRole('button', { name: 'Mở mã bước hiện tại' }))
+    expect(onOpenCode).toHaveBeenCalledWith('b.ts', 1)
+
+    // Đổi sang Xây dựng (Nền -> Trên): đặt c.ts (Lớp 2) trước b.ts/d.ts rồi tới a.ts
+    await user.click(within(bar).getByRole('button', { name: 'Xây dựng (Nền → Trên)' }))
+    expect(bar).toHaveTextContent(/Bước 1\/5: (c\.ts|e\.ts)/)
+    await user.click(within(bar).getByRole('button', { name: 'Mở mã bước hiện tại' }))
+    expect(onOpenCode).toHaveBeenLastCalledWith(expect.stringMatching(/^(c|e)\.ts$/), 1)
+  })
+
+  it('G014 B06: bật Ẩn cạnh import type (mô phỏng) gọi topoOrder với excludeTypeOnly: true và hiện thứ tự C -> B -> D -> A', async () => {
+    const user = userEvent.setup()
+    const topoOrder = vi.fn(async (_pid: string, _order: string, _limit?: number, opts?: { excludeTypeOnly?: boolean }) => ({
+      order: 'execution' as const,
+      items: opts?.excludeTypeOnly
+        ? [
+            { id: 'file:C.ts', label: 'C', kind: 'file', file: 'C.ts', depth: 0, in_cycle: false },
+            { id: 'file:B.ts', label: 'B', kind: 'file', file: 'B.ts', depth: 1, in_cycle: false },
+            { id: 'file:D.ts', label: 'D', kind: 'file', file: 'D.ts', depth: 1, in_cycle: false },
+            { id: 'file:A.ts', label: 'A', kind: 'file', file: 'A.ts', depth: 2, in_cycle: false }
+          ]
+        : [
+            { id: 'file:A.ts', label: 'A', kind: 'file', file: 'A.ts', depth: 0, in_cycle: true, scc_id: 0 },
+            { id: 'file:B.ts', label: 'B', kind: 'file', file: 'B.ts', depth: 0, in_cycle: true, scc_id: 0 },
+            { id: 'file:C.ts', label: 'C', kind: 'file', file: 'C.ts', depth: 0, in_cycle: true, scc_id: 0 },
+            { id: 'file:D.ts', label: 'D', kind: 'file', file: 'D.ts', depth: 0, in_cycle: true, scc_id: 0 }
+          ],
+      total: 4,
+      truncated: false,
+      scc_count: opts?.excludeTypeOnly ? 0 : 1
+    }))
+
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async () => ROOT),
+        archEvidence: vi.fn(async () => []),
+        topoOrder
+      }
+    })
+
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <ArchitectureCanvas
+          projectId="p1"
+          onOpenNode={vi.fn()}
+          topoExcludeEdges={[['A.ts', 'D.ts']]}
+        />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+
+    await user.click(screen.getByRole('button', { name: 'Thứ tự đọc' }))
+    const bar = await screen.findByRole('region', { name: 'Thứ tự đọc theo phụ thuộc' })
+    await waitFor(() =>
+      expect(topoOrder).toHaveBeenCalledWith('p1', 'execution', 200, {
+        scope: 'file',
+        direction: 'execution',
+        excludeEdges: [['A.ts', 'D.ts']]
+      })
+    )
+    expect(within(bar).getByText('Trong vòng phụ thuộc')).toBeInTheDocument()
+
+    const toggle = within(bar).getByRole('checkbox', { name: /Ẩn cạnh import type \(mô phỏng\)/ })
+    await user.click(toggle)
+    await waitFor(() =>
+      expect(topoOrder).toHaveBeenLastCalledWith('p1', 'execution', 200, {
+        scope: 'file',
+        direction: 'execution',
+        excludeTypeOnly: true,
+        excludeEdges: [['A.ts', 'D.ts']]
+      })
+    )
+    expect(within(bar).getByLabelText('Danh sách thứ tự đọc')).toHaveTextContent('C → B → D → A')
+    expect(within(bar).queryByText('Trong vòng phụ thuộc')).not.toBeInTheDocument()
+  })
+
+  it('khi topoOrder báo lỗi, chỉ hiện role="alert" và không rơi xuống fallback deriveCanvasTopoOrder', async () => {
+    const user = userEvent.setup()
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async () => ROOT),
+        archEvidence: vi.fn(async () => []),
+        topoOrder: vi.fn(async () => { throw new Error('Lỗi tính topo từ engine') })
+      }
+    })
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+
+    await user.click(screen.getByRole('button', { name: 'Thứ tự đọc' }))
+    const bar = await screen.findByRole('region', { name: 'Thứ tự đọc theo phụ thuộc' })
+    expect(await within(bar).findByRole('alert')).toHaveTextContent('Lỗi tính topo từ engine')
+    expect(within(bar).queryByLabelText('Danh sách thứ tự đọc')).toBeNull()
+    expect(within(bar).queryByText(/Bước 1\//)).toBeNull()
+    expect(within(bar).queryByText('Chưa có bước để đọc.')).toBeNull()
+  })
 })

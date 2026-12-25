@@ -170,3 +170,71 @@ def test_api_context_markdown_line_anchor_and_explore_routes(api, copy_fixture):
     assert r_aff.status_code == 200
     hit_labels = {h["node"]["label"] for h in r_aff.json()["hits"]}
     assert "login_user" in hit_labels
+
+
+def test_explore_study_intent_redacts_ids_files_and_pointers_until_revealed(tmp_path, index_project):
+    """H04: khi intent='study' & revealed=False, không rò tên symbol/tệp đáp án qua target_node_id, items, file hoặc pointers."""
+    import json
+
+    clear_session()
+    proj = tmp_path / "study_redact"
+    (proj / "src").mkdir(parents=True)
+    # Tạo 1 hàm ngắn vào items và nhiều hàm dài để vượt ngân sách nhỏ -> ép sinh cả items lẫn pointers
+    body = "\n".join(f"  const v{i} = {i};" for i in range(45))
+    (proj / "src" / "reviews.service.ts").write_text(
+        "export class ReviewsService {\n"
+        "  createOrUpdateReview(userId: string) {\n    return this.notifyAuthor(userId);\n  }\n"
+        f"  notifyAuthor(userId: string) {{\n{body}\n    return userId;\n  }}\n"
+        f"  listReviews() {{\n{body}\n    return [];\n  }}\n"
+        f"  deleteReview(id: string) {{\n{body}\n    return id;\n  }}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    store, *_ = index_project(proj)
+    target_id = "src/reviews.service.ts::ReviewsService.createOrUpdateReview#method"
+
+    hidden = explore(
+        store,
+        proj,
+        "createOrUpdateReview notifyAuthor listReviews deleteReview",
+        budget=500,
+        max_inline_chars=600,
+        ui_anchors=[{"kind": "node", "node_id": target_id}],
+        intent="study",
+        hint_level=1,
+        revealed=False,
+    )
+    guidance = hidden["study_guidance"]
+    assert guidance["revealed"] is False
+    assert guidance["target_node_id"].startswith("study:target:")
+    assert guidance["target_node_id"] != target_id
+    assert hidden["items"]
+    assert hidden["pointers"]
+    assert hidden["items"][0]["node"]["id"] == guidance["target_node_id"]
+    assert hidden["items"][0]["node"]["label"] == "[ẩn định danh]"
+    assert hidden["items"][0]["node"]["file"] == "[ẩn định danh]"
+    assert hidden["items"][0]["code"]["file"] == "[ẩn định danh]"
+    # Không được rò tên symbol hoặc đường dẫn tệp đáp án ở bất kỳ trường JSON nào khi revealed=False
+    dumped = json.dumps(
+        {k: v for k, v in hidden.items() if k != "query"},
+        ensure_ascii=False,
+    ).lower()
+    assert "createorupdatereview" not in dumped
+    assert "reviewsservice" not in dumped
+    assert "src/reviews.service.ts" not in dumped
+
+    shown = explore(
+        store,
+        proj,
+        "createOrUpdateReview notifyAuthor listReviews deleteReview",
+        budget=500,
+        max_inline_chars=600,
+        ui_anchors=[{"kind": "node", "node_id": target_id}],
+        intent="study",
+        hint_level=3,
+        revealed=True,
+    )
+    assert shown["study_guidance"]["revealed"] is True
+    assert shown["study_guidance"]["target_node_id"] == target_id
+    assert shown["items"][0]["node"]["id"] == target_id
+    assert shown["items"][0]["node"]["file"] == "src/reviews.service.ts"

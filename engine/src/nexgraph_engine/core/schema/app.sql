@@ -1,9 +1,9 @@
 -- NexGraph: CSDL cá nhân (thư mục dữ liệu của ứng dụng, app.db).
--- Lược đồ v6: 6 bảng (du_an_da_mo, ai_theo_du_an, chu_thich_db, tuy_chon_the, bao_cao_ghim, tien_do_hoc).
+-- Lược đồ v7: 8 bảng (du_an_da_mo, ai_theo_du_an, chu_thich_db, tuy_chon_the, bao_cao_ghim, tien_do_hoc, lo_trinh_hoc, so_dieu_tra).
 -- Mỗi kết nối phải chạy: PRAGMA foreign_keys = ON;
 -- Khóa API / OAuth token KHÔNG nằm trong CSDL này (Electron giữ trong kho khóa hệ điều hành).
 
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 
 -- 1. DU_AN_DA_MO ----------------------------------------------------------
 CREATE TABLE du_an_da_mo (
@@ -72,3 +72,32 @@ CREATE TABLE tien_do_hoc (
     cap_nhat_luc INTEGER NOT NULL CHECK (cap_nhat_luc >= 0),
     PRIMARY KEY (ma_du_an, chang_id)
 );
+
+-- 7. LO_TRINH_HOC (v7 - G017 H02) ----------------------------------------
+-- Lộ trình khám phá bền vững theo dự án (đường đi, viewport, bộ lọc, neo ổn định, ghi chú).
+-- Không có khoá ngoại tới du_an_da_mo để giữ nguyên lộ trình khi gỡ/mở lại dự án hoặc rebuild graph.db.
+CREATE TABLE lo_trinh_hoc (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(trim(id)) BETWEEN 1 AND 128),
+    project_id     TEXT    NOT NULL CHECK (length(project_id) = 36),
+    title          TEXT    NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 255),
+    payload_json   TEXT    NOT NULL CHECK (json_valid(payload_json) AND json_type(payload_json) = 'object'),
+    revision       INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    updated_at     INTEGER NOT NULL CHECK (updated_at >= 0),
+    user_edited_at INTEGER NOT NULL CHECK (user_edited_at >= 0)
+);
+CREATE INDEX idx_lo_trinh_hoc_project ON lo_trinh_hoc (project_id, updated_at DESC);
+
+-- 8. SO_DIEU_TRA (v7 - G018 H09) -----------------------------------------
+-- Sổ điều tra giả thuyết, bằng chứng ủng hộ/phản bác và lịch sử hiệu đính theo dự án.
+-- Không có khoá ngoại tới du_an_da_mo để giữ nguyên sổ khi gỡ/mở lại dự án hoặc rebuild graph.db.
+CREATE TABLE so_dieu_tra (
+    id           TEXT    NOT NULL PRIMARY KEY CHECK (length(trim(id)) BETWEEN 1 AND 128),
+    project_id   TEXT    NOT NULL CHECK (length(project_id) = 36),
+    title        TEXT    NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 255),
+    status       TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'inconclusive', 'verified', 'closed')),
+    payload_json TEXT    NOT NULL CHECK (json_valid(payload_json) AND json_type(payload_json) = 'object'),
+    version      INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    updated_at   INTEGER NOT NULL CHECK (updated_at >= 0),
+    created_at   INTEGER NOT NULL CHECK (created_at >= 0)
+);
+CREATE INDEX idx_so_dieu_tra_project ON so_dieu_tra (project_id, updated_at DESC);

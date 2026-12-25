@@ -143,10 +143,13 @@ describe('phiên agent thuộc cửa sổ đã mở', () => {
 
     expect(await invokeAs({ sender: b }, 'agent:approve', 'p4', 'r1', true))
       .toMatchObject({ ok: false, error: { code: 'forbidden_owner' } })
+    expect(await invokeAs({ sender: b }, 'agent:approve', 'p4', 'r1', false))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_owner' } })
     expect(h.approvals).toEqual([])
 
     expect(await invokeAs({ sender: a }, 'agent:approve', 'p4', 'r1', true)).toMatchObject({ ok: true })
-    expect(h.approvals).toEqual(['p4:r1'])
+    expect(await invokeAs({ sender: a }, 'agent:approve', 'p4', 'r2', false)).toMatchObject({ ok: true })
+    expect(h.approvals).toEqual(['p4:r1', 'p4:r2'])
   })
 
   it('cửa sổ không phải chủ không dừng, đổi quyền chạy lệnh hay khôi phục tác vụ của cửa sổ chủ (MIN-49)', async () => {

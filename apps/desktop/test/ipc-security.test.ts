@@ -49,6 +49,7 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     listProjects() { return h.projects }
     stats() { return { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 } }
     aiSourceExcludes() { return [] }
+    listTrails() { return [] }
     exportGraph(...args: unknown[]) { h.exports.push(args); return { files: [join(args.at(-1) as string, 'a.html')], truncated: false } }
     affected(...args: unknown[]) {
       h.affectedCalls.push(args)
@@ -256,9 +257,13 @@ describe('IPC: đọc tệp nhị phân trong dự án', () => {
       expect(await invoke('fs:read-binary', 'p1', path))
         .toMatchObject({ ok: false, error: { code: 'outside_project' } })
     }
-    for (const path of ['.nexgraph/secret.png', '.env', 'binary-secret/secret.png']) {
+    for (const path of ['.nexgraph/secret.png', '.opencode/secret.png', '.env', 'binary-secret/secret.png']) {
       expect(await invoke('fs:read-binary', 'p1', path))
         .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    }
+    for (const path of ['.opencode/opencode.json', '.opencode/plugins/evil.js']) {
+      expect(await invoke('fs:read', 'p1', path)).toMatchObject({ ok: false, error: { code: 'protected_path' } })
+      expect(await invoke('fs:write', 'p1', path, '{}', { eol: '\n', bom: false, expectedVersion: null })).toMatchObject({ ok: false, error: { code: 'protected_path' } })
     }
   })
 
@@ -586,5 +591,83 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
       .toMatchObject({ ok: false, error: { code: 'bad_param' } })
     expect(await invokeAs(appEvent, 'graph:callers', 'p1', {}))
       .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+  })
+
+  it('M2.3-int: kiểm tra biên IPC và an toàn cho G014, G017, G021 và R1 wiring', async () => {
+    // G014: graph:paths, graph:cycles, graph:topo-order
+    expect(await invokeAs(appEvent, 'graph:paths', 'p1', ['a']))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:paths', 'p1', ['a', 'b'], { alternatives: 99 }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:cycles', 'p1', { scope: 'invalid' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:topo-order', 'p1', 'execution', 50, { scope: 'invalid' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    // G017: study:trails, graph-pages:local-wiki, @study.trail & R1 @diagram.validate
+    expect(await invokeAs({}, 'study:trails', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'study:trails', '../bad'))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'study:trails', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'study:trails', 'p1'))
+      .toMatchObject({ ok: true, data: [] })
+    expect(await invokeAs(appEvent, 'study:save-trail', 'p1', null))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'study:resolve-trail-step', 'p1', 't1', -1, 'n1'))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'study:grade-challenge', 'p1', '', 'n1'))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs({}, 'graph-pages:local-wiki', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'graph-pages:local-wiki', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+
+    // G021: agent:tool-policy, agent:get-workspace-trust, agent:set-workspace-trust, agent:reopen-approval
+    expect(await invokeAs({}, 'agent:tool-policy', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:tool-policy', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    const policyRes = await invokeAs(appEvent, 'agent:tool-policy', 'p1')
+    expect(policyRes).toMatchObject({
+      ok: true,
+      data: { metadataOnly: true, subagentEnabled: false, workspaceTrust: { trusted: false, level: 'restricted' } }
+    })
+    expect(JSON.stringify(policyRes)).not.toContain('sk-')
+
+    expect(await invokeAs({}, 'agent:set-workspace-trust', 'p1', true))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:set-workspace-trust', 'p1', 'yes'))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'agent:set-workspace-trust', 'p1', true))
+      .toMatchObject({ ok: true, data: { trusted: true, level: 'trusted' } })
+    expect(await invokeAs(appEvent, 'agent:get-workspace-trust', 'p1'))
+      .toMatchObject({ ok: true, data: { trusted: true, level: 'trusted' } })
+    // Đặt lại về restricted cho sạch trạng thái test.
+    expect(await invokeAs(appEvent, 'agent:set-workspace-trust', 'p1', false))
+      .toMatchObject({ ok: true, data: { trusted: false, level: 'restricted' } })
+
+    expect(await invokeAs({}, 'agent:reopen-approval', 'p1', 'req-1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:reopen-approval', 'p1', ''))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    // @tools.policy, @approval.preview, @diagram.validate qua agent:preview-context
+    const ctxRes = await invokeAs(appEvent, 'agent:preview-context', 'p1', [
+      { kind: 'tools_policy' },
+      { kind: 'approval_preview', feedback: 'Chỉ sửa hàm foo' },
+      { kind: 'diagram_validate', source: 'flowchart TD\nA --> B' }
+    ])
+    expect(ctxRes).toMatchObject({
+      ok: true,
+      data: {
+        allowed: [
+          { kind: 'tools_policy', reference: 'tools.policy' },
+          { kind: 'approval_preview', reference: 'approval.preview' },
+          { kind: 'diagram_validate', reference: 'diagram.validate' }
+        ]
+      }
+    })
   })
 })

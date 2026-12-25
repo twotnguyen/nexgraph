@@ -673,7 +673,7 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c = open_app_db(tmp_path / "app.db")
     try:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 7
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
         assert tables == {
@@ -683,6 +683,8 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
             "tuy_chon_the",
             "bao_cao_ghim",
             "tien_do_hoc",
+            "lo_trinh_hoc",
+            "so_dieu_tra",
         }
         assert triggers == set()
         pid = "1" * 36
@@ -752,7 +754,7 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c4 = open_app_db(v2_path)
     try:
-        assert c4.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c4.execute("PRAGMA user_version").fetchone()[0] == 7
         assert {r[0] for r in c4.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
             "du_an_da_mo",
             "ai_theo_du_an",
@@ -760,6 +762,8 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
             "tuy_chon_the",
             "bao_cao_ghim",
             "tien_do_hoc",
+            "lo_trinh_hoc",
+            "so_dieu_tra",
         }
         assert c4.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall() == []
         assert [tuple(r) for r in c4.execute("SELECT ma_du_an, duong_dan_tuyet_doi FROM du_an_da_mo")] == [(pid, "/q")]
@@ -815,7 +819,7 @@ def test_app_v5_upgrades_to_v6_idempotently_and_matches_fresh(tmp_path):
     c6 = open_app_db(v5_path)
     fresh = open_app_db(tmp_path / "fresh_v6.db")
     try:
-        assert c6.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
+        assert c6.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 7
         assert c6.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert c6.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert [tuple(r) for r in c6.execute("SELECT ma_du_an, gia_tri FROM chu_thich_db")] == [(pid, "Người dùng")]
@@ -832,7 +836,11 @@ def test_app_v5_upgrades_to_v6_idempotently_and_matches_fresh(tmp_path):
         assert schema_shape(c6) == schema_shape(fresh)
         # Luỹ đẳng khi gọi lại
         _migrate_app_5_to_6(c6)
-        assert c6.execute("PRAGMA user_version").fetchone()[0] == 6
+        c6_reopened = open_app_db(v5_path)
+        try:
+            assert c6_reopened.execute("PRAGMA user_version").fetchone()[0] == 7
+        finally:
+            c6_reopened.close()
     finally:
         c6.close()
         fresh.close()

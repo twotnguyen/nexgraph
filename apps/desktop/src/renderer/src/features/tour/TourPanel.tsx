@@ -1,11 +1,62 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FeatureLessonReturnAnchor, ReadingOrderGoal, TourStep } from '@nexgraph/contracts/graph-types'
+import type {
+  SaveTrailPayload,
+  SavedTrail,
+  SavedTrailStep,
+  TrailBranchCondition,
+  TrailCandidate,
+  TrailStopBoundary
+} from '@nexgraph/contracts/m4-views'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import { TopoOrderPanel } from '../../shared/ui/TopoOrderPanel'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgText, type Message } from '../../shared/lib/messages'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
+
+export type {
+  SaveTrailPayload,
+  SavedTrail,
+  SavedTrailStep,
+  TrailBranchCondition,
+  TrailCandidate,
+  TrailStopBoundary
+}
+
+function isTrailConflictError(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const rec = err as { code?: unknown; status?: unknown; message?: unknown }
+    if (rec.code === 'trail_conflict' || rec.status === 409) return true
+    if (typeof rec.message === 'string' && rec.message.includes('trail_conflict')) return true
+  }
+  return typeof err === 'string' && err.includes('trail_conflict')
+}
+
+function formatTrailError(err: unknown): Message {
+  if (isTrailConflictError(err)) {
+    return msg('Lộ trình học đã thay đổi ở nơi khác; hãy tải lại trước khi lưu đè.')
+  }
+  return errorMsg(err)
+}
+
+interface TourTrailBridge {
+  study?: {
+    listTrails?: (projectId: string, opts?: { rebind?: boolean }) => Promise<SavedTrail[]>
+    saveTrail?: (projectId: string, trail: SaveTrailPayload) => Promise<SavedTrail>
+    deleteTrail?: (projectId: string, trailId: string) => Promise<void>
+    resolveTrailStep?: (projectId: string, trailId: string, stepIndex: number, nodeId: string) => Promise<SavedTrail>
+    rebindTrail?: (projectId: string, trailId: string) => Promise<SavedTrail>
+  }
+}
+
+type EnrichedTourStep = TourStep & {
+  label?: string | null
+  branch_condition?: TrailBranchCondition | null
+  stop_boundary?: TrailStopBoundary | null
+  content_digest?: string | null
+  anchor?: Record<string, unknown> | null
+}
 
 interface Props {
   projectId: string
@@ -15,6 +66,12 @@ interface Props {
   onOpenNode: (nodeId: string) => void
   onOpenArch: (blockId: string) => void
   onOpenCode?: (file: string, line?: number, endLine?: number) => void
+  trails?: SavedTrail[]
+  onLoadTrails?: (projectId: string, opts?: { rebind?: boolean }) => Promise<SavedTrail[]>
+  onSaveTrail?: (projectId: string, trail: SaveTrailPayload) => Promise<SavedTrail>
+  onDeleteTrail?: (projectId: string, trailId: string) => Promise<void>
+  onResolveTrailStep?: (projectId: string, trailId: string, stepIndex: number, nodeId: string) => Promise<SavedTrail>
+  onRebindTrail?: (projectId: string, trailId: string) => Promise<SavedTrail>
 }
 
 type TourKindFilter = 'all' | TourStep['kind']
@@ -64,8 +121,22 @@ function formatTourReturnAnchor(
   return `${fallbackFile}:${lineStart} (#${step.order})`
 }
 
-export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, onOpenNode, onOpenArch, onOpenCode }: Props) {
-  const [steps, setSteps] = useState<TourStep[] | null>(null)
+export function TourPanel({
+  projectId,
+  revision = 0,
+  projectName,
+  onOpenFlow,
+  onOpenNode,
+  onOpenArch,
+  onOpenCode,
+  trails: injectedTrails,
+  onLoadTrails,
+  onSaveTrail,
+  onDeleteTrail,
+  onResolveTrailStep,
+  onRebindTrail
+}: Props) {
+  const [steps, setSteps] = useState<EnrichedTourStep[] | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const [index, setIndex] = useState(0)
   const [retry, setRetry] = useState(0)
@@ -73,10 +144,18 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
   const [kindFilter, setKindFilter] = useState<TourKindFilter>('all')
   const [goalFilter, setGoalFilter] = useState<TourGoalFilter>('all')
   const [returnState, setReturnState] = useState<TourReturnState | null>(null)
+  const [savedTrails, setSavedTrails] = useState<SavedTrail[]>(injectedTrails ?? [])
+  const [activeTrailId, setActiveTrailId] = useState<string | null>(null)
+  const [trailTitle, setTrailTitle] = useState('')
+  const [trailNotes, setTrailNotes] = useState('')
+  const [trailNotice, setTrailNotice] = useState<Message | null>(null)
+  const [trailBusy, setTrailBusy] = useState(false)
   const started = useRef<string | null>(null)
   const locale = useLocale()
   const handlersRef = useRef({ onOpenFlow, onOpenNode, onOpenArch, onOpenCode })
   handlersRef.current = { onOpenFlow, onOpenNode, onOpenArch, onOpenCode }
+  const onLoadTrailsRef = useRef(onLoadTrails)
+  onLoadTrailsRef.current = onLoadTrails
 
   // flow_id -> thẻ Luồng; block_id -> thẻ Kiến trúc; còn lại -> thẻ Graph ở nút của bước.
   const go = useCallback((list: TourStep[], i: number): void => {
@@ -96,7 +175,36 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
     setKindFilter('all')
     setGoalFilter('all')
     setReturnState(null)
+    setActiveTrailId(null)
+    setTrailTitle('')
+    setTrailNotes('')
+    setTrailNotice(null)
   }, [projectId])
+
+  useEffect(() => {
+    void revision
+    if (injectedTrails !== undefined) {
+      setSavedTrails(injectedTrails)
+      return
+    }
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as TourTrailBridge | undefined) : undefined
+    const loader = onLoadTrailsRef.current ?? bridge?.study?.listTrails
+    if (!loader) {
+      setSavedTrails([])
+      return
+    }
+    let alive = true
+    void loader(projectId, { rebind: true })
+      .then((items) => {
+        if (alive) setSavedTrails(Array.isArray(items) ? items : [])
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setSavedTrails([])
+        setTrailNotice(formatTrailError(err))
+      })
+    return () => { alive = false }
+  }, [projectId, revision, injectedTrails])
 
   useEffect(() => {
     void revision
@@ -228,6 +336,201 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
   const last = current === visibleSteps.length - 1
   const pct = Math.min(100, Math.round(((current + 1) / visibleSteps.length) * 100))
 
+  const activeTrail = activeTrailId ? savedTrails.find((t) => t.id === activeTrailId) ?? null : null
+  const activeTrailStep = activeTrail ? activeTrail.steps[Math.min(current, Math.max(0, activeTrail.steps.length - 1))] ?? null : null
+
+  const handleSaveCurrentTrail = async () => {
+    const cleanTitle = trailTitle.trim() || `${projectName} · ${currentStep.title}`.slice(0, 120)
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as TourTrailBridge | undefined) : undefined
+    const saver = onSaveTrail ?? bridge?.study?.saveTrail
+    const trailSteps: SavedTrailStep[] = visibleSteps.map((s, idx) => {
+      const prevStep = activeTrail?.steps[idx]
+      const prevAnchor = prevStep?.anchor && typeof prevStep.anchor === 'object'
+        ? prevStep.anchor
+        : (activeTrail?.anchors?.[idx] && typeof activeTrail.anchors[idx] === 'object' ? activeTrail.anchors[idx] : undefined)
+      const stepAnchor = s.anchor && typeof s.anchor === 'object' ? s.anchor : undefined
+      const resolvedNodeId = s.node?.id ?? s.node_id ?? null
+      const existingDigest =
+        (typeof stepAnchor?.content_digest === 'string' && stepAnchor.content_digest.trim()) ||
+        (typeof s.content_digest === 'string' && s.content_digest.trim()) ||
+        (typeof prevAnchor?.content_digest === 'string' && prevAnchor.content_digest.trim()) ||
+        undefined
+      const baseAnchor: Record<string, unknown> = {
+        ...(prevAnchor ?? {}),
+        ...(stepAnchor ?? {}),
+        node_id: resolvedNodeId,
+        file: s.file ?? s.node?.file ?? null,
+        kind: s.node?.kind ?? s.kind,
+        name: s.node?.label ?? s.label ?? s.title,
+        line_start: s.line_start ?? s.node?.line_start ?? null,
+        line_end: s.line_end ?? s.node?.line_end ?? null,
+        ...(existingDigest ? { content_digest: existingDigest } : {})
+      }
+      // Nếu chưa có content_digest ở client cho bước gắn node_id, để server build_trail_anchor tính digest thay vì gửi anchor rỗng digest.
+      const includeAnchor = Boolean(existingDigest) || !resolvedNodeId
+      return {
+        step_id: `step-${s.order}-${idx + 1}`,
+        order: idx + 1,
+        title: s.title,
+        notes: prevStep?.notes ?? '',
+        file: s.file ?? s.node?.file ?? null,
+        kind: s.node?.kind ?? s.kind,
+        name: s.node?.label ?? s.label ?? s.title,
+        node_id: resolvedNodeId,
+        line_start: s.line_start ?? s.node?.line_start ?? null,
+        line_end: s.line_end ?? s.node?.line_end ?? null,
+        rebind_status: 'bound',
+        branch_condition: s.branch_condition ?? null,
+        stop_boundary: s.stop_boundary ?? null,
+        ...(includeAnchor ? { anchor: baseAnchor } : {})
+      }
+    })
+    const allAnchorsReady = trailSteps.every((st) => Boolean(st.anchor))
+    const payload: SaveTrailPayload = {
+      ...(activeTrail
+        ? {
+            id: activeTrail.id,
+            expected_revision: activeTrail.revision,
+            base_user_edited_at: activeTrail.user_edited_at
+          }
+        : {}),
+      project_id: projectId,
+      title: cleanTitle,
+      steps: trailSteps,
+      current_step: current,
+      path: trailSteps.map((st) => st.node_id ?? st.step_id),
+      viewport: { focus_node_id: currentStep.node?.id ?? currentStep.node_id ?? null },
+      filters: { kind: kindFilter, goal: goalFilter },
+      ...(allAnchorsReady ? { anchors: trailSteps.map((st) => st.anchor ?? {}) } : {}),
+      notes: trailNotes
+    }
+    setTrailBusy(true)
+    setTrailNotice(null)
+    try {
+      if (saver) {
+        const saved = await saver(projectId, payload)
+        setSavedTrails((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)])
+        setActiveTrailId(saved.id)
+        setTrailTitle(saved.title)
+        setTrailNotes(saved.notes ?? '')
+      } else {
+        const localSaved: SavedTrail = {
+          ...payload,
+          id: payload.id ?? `trail-local-${Date.now()}`,
+          project_id: projectId,
+          revision: (activeTrail?.revision ?? 0) + 1,
+          updated_at: Date.now(),
+          user_edited_at: Date.now()
+        }
+        setSavedTrails((prev) => [localSaved, ...prev.filter((t) => t.id !== localSaved.id)])
+        setActiveTrailId(localSaved.id)
+        setTrailTitle(localSaved.title)
+      }
+      setTrailNotice(msg('Đã lưu hành trình theo dự án.'))
+    } catch (err) {
+      setTrailNotice(formatTrailError(err))
+    } finally {
+      setTrailBusy(false)
+    }
+  }
+
+  const handleOpenSavedTrail = (trail: SavedTrail) => {
+    setActiveTrailId(trail.id)
+    setTrailTitle(trail.title)
+    setTrailNotes(trail.notes ?? '')
+    const savedFilters = trail.filters ?? {}
+    if (typeof savedFilters.goal === 'string' && (savedFilters.goal === 'all' || savedFilters.goal === 'learn' || savedFilters.goal === 'debug' || savedFilters.goal === 'modify')) {
+      setGoalFilter(savedFilters.goal)
+    }
+    if (typeof savedFilters.kind === 'string') {
+      setKindFilter(savedFilters.kind as TourKindFilter)
+    }
+    const targetIdx = Math.min(Math.max(0, trail.current_step), Math.max(0, trail.steps.length - 1))
+    setIndex(targetIdx)
+    const targetStep = trail.steps[targetIdx]
+    // Nếu bước bị mơ hồ hoặc thiếu neo -> tạm dừng, không tự nhảy bừa
+    if (targetStep && targetStep.rebind_status !== 'ambiguous' && targetStep.rebind_status !== 'missing' && targetStep.node_id) {
+      handlersRef.current.onOpenNode(targetStep.node_id)
+    }
+  }
+
+  const handleResolveCandidate = async (trail: SavedTrail, stepIndex: number, cand: TrailCandidate) => {
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as TourTrailBridge | undefined) : undefined
+    const resolver = onResolveTrailStep ?? bridge?.study?.resolveTrailStep
+    setTrailBusy(true)
+    setTrailNotice(null)
+    try {
+      if (resolver) {
+        const updated = await resolver(projectId, trail.id, stepIndex, cand.node_id)
+        setSavedTrails((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+      } else {
+        setSavedTrails((prev) =>
+          prev.map((t) => {
+            if (t.id !== trail.id) return t
+            const nextSteps = t.steps.map((st, idx) =>
+              idx === stepIndex
+                ? {
+                    ...st,
+                    node_id: cand.node_id,
+                    file: cand.file,
+                    line_start: cand.line_start ?? null,
+                    line_end: cand.line_end ?? null,
+                    rebind_status: 'bound' as const,
+                    rebind_reason: null,
+                    candidates: []
+                  }
+                : st
+            )
+            return {
+              ...t,
+              steps: nextSteps,
+              needs_resolution: nextSteps.some((s) => s.rebind_status === 'ambiguous' || s.rebind_status === 'missing')
+            }
+          })
+        )
+      }
+      handlersRef.current.onOpenNode(cand.node_id)
+      setTrailNotice(msg('Đã gắn lại bước vào {label}.', { label: cand.label }))
+    } catch (err) {
+      setTrailNotice(formatTrailError(err))
+    } finally {
+      setTrailBusy(false)
+    }
+  }
+
+  const handleDeleteTrail = async (trailId: string) => {
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as TourTrailBridge | undefined) : undefined
+    const deleter = onDeleteTrail ?? bridge?.study?.deleteTrail
+    setTrailBusy(true)
+    setTrailNotice(null)
+    try {
+      if (deleter) await deleter(projectId, trailId)
+      setSavedTrails((prev) => prev.filter((t) => t.id !== trailId))
+      if (activeTrailId === trailId) setActiveTrailId(null)
+    } catch (err) {
+      setTrailNotice(formatTrailError(err))
+    } finally {
+      setTrailBusy(false)
+    }
+  }
+
+  const handleRebindTrail = async (trailId: string) => {
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as TourTrailBridge | undefined) : undefined
+    const rebinder = onRebindTrail ?? bridge?.study?.rebindTrail
+    if (!rebinder) return
+    setTrailBusy(true)
+    setTrailNotice(null)
+    try {
+      const updated = await rebinder(projectId, trailId)
+      setSavedTrails((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+      setTrailNotice(msg('Đã kiểm tra lại neo hành trình.'))
+    } catch (err) {
+      setTrailNotice(formatTrailError(err))
+    } finally {
+      setTrailBusy(false)
+    }
+  }
+
   const lessonFile = currentStep.file ?? currentStep.node?.file ?? null
   const lessonStart = currentStep.line_start ?? currentStep.node?.line_start ?? null
   const lessonEnd = currentStep.line_end ?? currentStep.node?.line_end ?? lessonStart
@@ -267,6 +570,92 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
       <div className="tour-progress" aria-hidden="true">
         <span style={{ width: `${pct}%` }} />
       </div>
+      <section className="tour-trail-bar" aria-label={tr('Thanh hành trình')}>
+        <div className="row">
+          <input
+            type="text"
+            aria-label={tr('Tên hành trình')}
+            placeholder={tr('Đặt tên hành trình…')}
+            value={trailTitle}
+            onChange={(e) => setTrailTitle(e.target.value)}
+          />
+          <button type="button" disabled={trailBusy} onClick={() => void handleSaveCurrentTrail()}>
+            {activeTrail ? tr('Cập nhật hành trình') : tr('Lưu hành trình')}
+          </button>
+          {activeTrail && (onRebindTrail || (typeof window !== 'undefined' && (window.nexgraph as unknown as TourTrailBridge | undefined)?.study?.rebindTrail)) && (
+            <button type="button" disabled={trailBusy} onClick={() => void handleRebindTrail(activeTrail.id)}>
+              {tr('Gắn lại neo')}
+            </button>
+          )}
+        </div>
+        <div className="row">
+          <input
+            type="text"
+            aria-label={tr('Ghi chú hành trình')}
+            placeholder={tr('Ghi chú riêng cho hành trình này…')}
+            value={trailNotes}
+            onChange={(e) => setTrailNotes(e.target.value)}
+          />
+        </div>
+        {trailNotice && <p role="status" className="muted small">{msgText(trailNotice)}</p>}
+        {savedTrails.length > 0 && (
+          <ul className="tour-saved-trails" aria-label={tr('Hành trình đã lưu')}>
+            {savedTrails.map((trItem) => {
+              const isSelected = trItem.id === activeTrailId
+              return (
+                <li key={trItem.id} className={isSelected ? 'cur' : undefined}>
+                  <button
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => handleOpenSavedTrail(trItem)}
+                  >
+                    {trItem.title} ({trItem.steps.length})
+                    {trItem.needs_resolution ? ` · ${tr('Cần chọn lại')}` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={tr('Xoá hành trình {title}', { title: trItem.title })}
+                    onClick={() => void handleDeleteTrail(trItem.id)}
+                  >
+                    ×
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {activeTrail && activeTrailStep && activeTrailStep.rebind_status === 'ambiguous' && (
+          <div className="tour-rebind-ambiguous" role="status" aria-label={tr('Chọn lại neo mơ hồ')}>
+            <p className="small">
+              {tr('Bước {n} bị mơ hồ sau khi lập chỉ mục lại — hãy chọn đúng đích để tiếp tục:', {
+                n: activeTrailStep.order
+              })}
+            </p>
+            <div className="row">
+              {(activeTrailStep.candidates ?? []).map((cand) => (
+                <button
+                  key={cand.node_id}
+                  type="button"
+                  disabled={trailBusy}
+                  onClick={() => void handleResolveCandidate(activeTrail, current, cand)}
+                >
+                  {cand.label} ({cand.file}:{cand.line_start ?? 1})
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {activeTrail && activeTrailStep && activeTrailStep.rebind_status === 'missing' && (
+          <div className="tour-rebind-missing" role="status">
+            <p className="muted small">
+              {tr('Bước {n} chưa thể tự gắn lại ({reason}) — giữ nguyên ghi chú và vị trí tạm dừng.', {
+                n: activeTrailStep.order,
+                reason: activeTrailStep.rebind_reason ?? 'unknown'
+              })}
+            </p>
+          </div>
+        )}
+      </section>
       {goalFilterBar}
       {kindFilterBar}
       {returnState && (
@@ -298,6 +687,20 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
               <span>
                 <b>{s.title}</b>
                 <p>{s.purpose ?? s.body}</p>
+                {s.branch_condition && (
+                  <span className="muted small">
+                    {tr('Nhánh điều kiện (G011): {label}', { label: s.branch_condition.control_label })}
+                  </span>
+                )}
+                {s.stop_boundary && (
+                  <span className="muted small">
+                    {tr('Điểm dừng (G006): {reason}', {
+                      reason: s.stop_boundary.ref_name
+                        ? `${s.stop_boundary.reason} (${s.stop_boundary.ref_name})`
+                        : s.stop_boundary.reason
+                    })}
+                  </span>
+                )}
               </span>
             </button>
           </li>

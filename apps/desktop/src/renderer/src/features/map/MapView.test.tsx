@@ -242,4 +242,9 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/stats timeout/))
     expect(screen.queryByRole('button', { name: /Điểm mù/ })).not.toBeInTheDocument()
   })
+
+  it('Wave 3: hiển thị cảnh báo ở dòng trạng thái khi graph.cycles lỗi', async () => {
+    setup({ cycles: vi.fn(async () => { throw new Error('cycles failed') }) })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/cycles failed/))
+  })
 })

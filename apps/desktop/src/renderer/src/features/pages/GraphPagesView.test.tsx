@@ -285,6 +285,167 @@ describe('chế độ xem trang đồ thị', () => {
     })
     expect(screen.getByRole('alert')).toHaveTextContent('Tệp gốc được giữ nguyên')
   })
+
+  it('G017 H03: hiển thị wiki cục bộ ngoại tuyến, đánh dấu cũ đúng trang phụ thuộc, điều hướng wikilink/backlink và góc nhìn theo mục tiêu', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const localWiki = {
+      offline: true,
+      project_name: 'demo',
+      pages: [
+        {
+          community: { id: 'com:1', label: 'Xác thực', size: 4, cohesion: 0.9, file_count: 2 },
+          offline: true,
+          synopsis: 'Cụm xác thực kiểm tra token và phiên người dùng.',
+          files: [{ path: 'src/auth/login.py', symbols: 3, degree: 4 }],
+          exports: [{ id: 'src/auth/login.py::verify_token#function', label: 'verify_token', kind: 'function', file: 'src/auth/login.py', line_start: 10 }],
+          dependencies: { incoming: [], outgoing: [], incoming_count: 1, outgoing_count: 0 },
+          adrs: [{ id: 'ky_uc:1', kind: 'decision', title: 'ADR-01: Dùng HS256', content: 'Kiểm tra chữ ký mỗi request.' }],
+          blind_spots: [{ kind: 'unresolved_ref', file: 'src/auth/login.py', line: 22, ref_name: 'ext.verify' }],
+          wikilinks: [],
+          backlinks: [{ source_id: 'com:2', source_label: 'Đặt hàng', edge_count: 2 }],
+          stale: true,
+          stale_files: ['src/auth/login.py'],
+          goal_views: {
+            learn: { title: 'Thứ tự đọc để nắm phân hệ', steps: ['src/auth/login.py::verify_token#function'] },
+            debug: { title: 'Điểm mù và luồng gọi ra biên', steps: ['src/auth/login.py'] },
+            modify: { title: 'Phụ thuộc ngược trước khi sửa', steps: ['com:2'] }
+          }
+        },
+        {
+          community: { id: 'com:2', label: 'Đặt hàng', size: 3, cohesion: 0.8, file_count: 1 },
+          offline: true,
+          synopsis: 'Cụm xử lý giỏ hàng độc lập.',
+          files: [{ path: 'src/orders/cart.py', symbols: 2, degree: 1 }],
+          exports: [],
+          dependencies: { incoming: [], outgoing: [], incoming_count: 0, outgoing_count: 1 },
+          adrs: [],
+          blind_spots: [],
+          wikilinks: [{ target_id: 'com:1', target_label: 'Xác thực', edge_count: 2 }],
+          backlinks: [],
+          stale: false,
+          stale_files: [],
+          goal_views: {
+            learn: { title: 'Thứ tự đọc để nắm phân hệ', steps: ['src/orders/cart.py'] },
+            debug: { title: 'Điểm mù và luồng gọi ra biên', steps: [] },
+            modify: { title: 'Phụ thuộc ngược trước khi sửa', steps: [] }
+          }
+        }
+      ],
+      glossary: [{ term: 'verify_token', kind: 'function', definition: 'Xác thực token JWT' }]
+    }
+
+    render(
+      <GraphPagesView
+        projectId="pid-1"
+        status={status({ graph: false, tree: false, callflow: null, wiki: [] })}
+        localWiki={localWiki}
+        revision={0}
+        onOpenCode={onOpenCode}
+      />
+    )
+
+    const wikiRegion = screen.getByRole('region', { name: 'Wiki cục bộ theo cụm' })
+    expect(within(wikiRegion).getByText(/Cụm xác thực kiểm tra token/)).toBeInTheDocument()
+    expect(within(wikiRegion).getByRole('status')).toHaveTextContent('Trang cũ (stale): phụ thuộc tệp đã thay đổi (src/auth/login.py)')
+    expect(within(wikiRegion).getByText('ADR-01: Dùng HS256')).toBeInTheDocument()
+    expect(within(wikiRegion).getByText(/ext\.verify/)).toBeInTheDocument()
+
+    // Bấm export mở mã nguồn
+    await user.click(within(wikiRegion).getByRole('button', { name: /verify_token · function/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/auth/login.py', 10)
+
+    // Đổi góc nhìn theo mục tiêu + bật chú giải tùy chọn
+    await user.click(within(wikiRegion).getByRole('button', { name: 'Sửa mã' }))
+    expect(within(wikiRegion).getByText('Phụ thuộc ngược trước khi sửa')).toBeInTheDocument()
+    await user.click(within(wikiRegion).getByRole('button', { name: 'Chú giải tùy chọn' }))
+    expect(within(wikiRegion).getByText(/Xác thực token JWT/)).toBeInTheDocument()
+
+    // Bấm backlink chuyển sang cụm Đặt hàng (không bị đánh dấu stale)
+    await user.click(within(wikiRegion).getByRole('button', { name: /← Đặt hàng \(2\)/ }))
+    expect(within(wikiRegion).getByText('Cụm xử lý giỏ hàng độc lập.')).toBeInTheDocument()
+    expect(within(wikiRegion).queryByText(/Trang cũ \(stale\)/)).toBeNull()
+
+    // Bấm wikilink quay lại cụm Xác thực
+    await user.click(within(wikiRegion).getByRole('button', { name: /\[\[Xác thực\]\] \(2\)/ }))
+    expect(within(wikiRegion).getByText(/Cụm xác thực kiểm tra token/)).toBeInTheDocument()
+  })
+
+  it('Wave 3: hiển thị banner role=alert khi tải localWiki thất bại', async () => {
+    const loadLocalWiki = vi.fn(async () => {
+      throw new Error('Không đọc được wiki cục bộ')
+    })
+    render(
+      <GraphPagesView
+        projectId="pid-1"
+        status={status({ graph: false, tree: false, callflow: null, wiki: [] })}
+        loadLocalWiki={loadLocalWiki}
+        revision={0}
+      />
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('Không đọc được wiki cục bộ')
+  })
+
+  it('G017 H03: làm mới localWiki khi revision đổi sau watcher re-index mà không lỗi UI', async () => {
+    const loadLocalWiki = vi.fn()
+      .mockResolvedValueOnce({
+        offline: true,
+        pages: [{
+          community: { id: 'com:1', label: 'Xác thực', size: 2, cohesion: 0.9, file_count: 1 },
+          offline: true,
+          synopsis: 'Trước sửa',
+          files: [{ path: 'src/auth.ts', symbols: 2, degree: 1 }],
+          exports: [],
+          dependencies: { incoming: [], outgoing: [], incoming_count: 0, outgoing_count: 0 },
+          adrs: [],
+          blind_spots: [],
+          wikilinks: [],
+          backlinks: [],
+          stale: true,
+          stale_files: ['src/auth.ts']
+        }]
+      })
+      .mockResolvedValueOnce({
+        offline: true,
+        pages: [{
+          community: { id: 'com:1', label: 'Xác thực', size: 2, cohesion: 0.9, file_count: 1 },
+          offline: true,
+          synopsis: 'Sau re-index',
+          files: [{ path: 'src/auth.ts', symbols: 2, degree: 1 }],
+          exports: [],
+          dependencies: { incoming: [], outgoing: [], incoming_count: 0, outgoing_count: 0 },
+          adrs: [],
+          blind_spots: [],
+          wikilinks: [],
+          backlinks: [],
+          stale: false,
+          stale_files: []
+        }]
+      })
+
+    const view = render(
+      <GraphPagesView
+        projectId="pid-1"
+        status={status({ graph: false, tree: false, callflow: null, wiki: [] })}
+        loadLocalWiki={loadLocalWiki}
+        revision={0}
+      />
+    )
+    expect(await screen.findByText('Trước sửa')).toBeInTheDocument()
+    expect(screen.getByText(/Trang cũ \(stale\)/)).toBeInTheDocument()
+
+    view.rerender(
+      <GraphPagesView
+        projectId="pid-1"
+        status={status({ graph: false, tree: false, callflow: null, wiki: [] })}
+        loadLocalWiki={loadLocalWiki}
+        revision={1}
+      />
+    )
+    expect(await screen.findByText('Sau re-index')).toBeInTheDocument()
+    expect(screen.queryByText(/Trang cũ \(stale\)/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })
 
 function fireEventEscape(target: Document): void {

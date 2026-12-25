@@ -505,3 +505,195 @@ def test_mcp_m21_wave1_tools_and_parity(api, tmp_path):
     assert len(mcp_ctx["items"][0]["anchors"]) == 2
     assert "secret/hidden.ts" not in json.dumps(mcp_ctx)
     assert "hiddenFn" not in json.dumps(mcp_ctx)
+
+
+def test_m23_int_mcp_and_http_parity(tmp_path, api):
+    """M2.3-int: xác thực đồng bộ G014 & G017 qua MCP (bypass vendor_text + SourcePolicy) và HTTP."""
+    root = tmp_path / "proj_m23"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "src" / "a.ts").write_text(
+        "import { bStep } from './b';\nexport function aEntry() { return bStep(); }\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "b.ts").write_text(
+        "import type { aEntry } from './a';\nexport function bStep() { return 42; }\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.ts").write_text(
+        "export function secretFn() { return 99; }\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    job = api.post(f"/v1/projects/{pid}/index", json={"include_globs": ["src/**", "secret/**"]})
+    assert job.status_code == 202
+    job_id = job.json()["job_id"]
+    import time
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        st = api.get(f"/v1/jobs/{job_id}").json()["state"]
+        if st in ("done", "error", "cancelled"):
+            assert st == "done"
+            break
+        time.sleep(0.02)
+
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    # Giả lập .nexgraph/graph.json để chứng minh các cờ mới G014/G017 bypass vendor_text.
+    (root / ".nexgraph" / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "aEntry", "label": "aEntry", "source_file": "src/a.ts"}], "links": []}),
+        encoding="utf-8",
+    )
+    (root / ".nexgraph" / "legacy-build").unlink(missing_ok=True)
+    server = build_server(root, tmp_path / "appdata_m23")
+
+    a_id = "src/a.ts::aEntry#function"
+    b_id = "src/b.ts::bStep#function"
+    hidden_id = "secret/hidden.ts::secretFn#function"
+
+    # G014: shortest_path mở rộng & POST /paths
+    mcp_path = payload(call(server, "shortest_path", {
+        "source": a_id,
+        "target": b_id,
+        "alternatives": 2,
+        "relations": "CALLS",
+        "direction": "out",
+    }))
+    http_path = api.post(
+        f"/v1/projects/{pid}/paths",
+        json={"node_ids": [a_id, b_id], "alternatives": 2, "relations": "CALLS", "direction": "out"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_path == http_path
+    assert api.post(
+        f"/v1/projects/{pid}/paths",
+        json={"node_ids": [a_id, hidden_id], "alternatives": 2},
+        headers=MODEL_HEADERS,
+    ).status_code == 403
+
+    # G014: get_arch_pattern(sections=["cycles"]) & GET /cycles
+    mcp_arch = payload(call(server, "get_arch_pattern", {"sections": ["cycles"], "scope": "file"}))
+    http_cycles = api.get(
+        f"/v1/projects/{pid}/cycles",
+        params={"scope": "file", "include_details": "true"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_arch["cycles"] == http_cycles
+    assert "partial_scan" in mcp_arch["cycles"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_arch)
+
+    # G014: get_reading_order mở rộng (exclude_type_only + exclude_edges) & GET /topo-order + /topo
+    mcp_topo = payload(call(server, "get_reading_order", {
+        "scope": "file",
+        "direction": "execution",
+        "exclude_type_only": True,
+    }))
+    http_topo = api.get(
+        f"/v1/projects/{pid}/topo-order",
+        params={"scope": "file", "direction": "execution", "exclude_type_only": "true"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_topo == http_topo
+    assert mcp_topo["scc_count"] == 0
+    assert "secret/hidden.ts" not in json.dumps(mcp_topo)
+
+    mcp_topo_excl = payload(call(server, "get_reading_order", {
+        "scope": "file",
+        "direction": "build",
+        "exclude_edges": [["src/b.ts", "src/a.ts"]],
+    }))
+    http_topo_excl = api.get(
+        f"/v1/projects/{pid}/topo",
+        params={"scope": "file", "direction": "build", "exclude_edges": "src/b.ts->src/a.ts"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_topo_excl == http_topo_excl
+    assert mcp_topo_excl["scc_count"] == 0
+
+    # G017: get_community(sections=["guide"]) & GET /communities/{cid}?sections=guide
+    report_comms = api.get(f"/v1/projects/{pid}/report", headers=MODEL_HEADERS).json().get("communities") or []
+    if not report_comms:
+        api.post(f"/v1/projects/{pid}/communities")
+        report_comms = api.get(f"/v1/projects/{pid}/report", headers=MODEL_HEADERS).json().get("communities") or []
+    cid = report_comms[0]["id"]
+    mcp_comm = payload(call(server, "get_community", {"community_id": cid, "sections": ["guide"]}))
+    http_comm = api.get(
+        f"/v1/projects/{pid}/communities/{_q(cid)}",
+        params={"sections": "guide"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert isinstance(mcp_comm, dict) and mcp_comm["guide"]["offline"] is True
+    assert mcp_comm["guide"] == http_comm["guide"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_comm)
+
+    # G017: nexgraph_explore(intent="study") & POST /explore
+    mcp_study_exp = payload(call(server, "nexgraph_explore", {
+        "query": "aEntry",
+        "format": "json",
+        "intent": "study",
+        "hint_level": 1,
+        "revealed": False,
+    }))
+    http_study_exp = api.post(
+        f"/v1/projects/{pid}/explore",
+        json={"query": "aEntry", "format": "json", "intent": "study", "hint_level": 1, "revealed": False},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_study_exp["study_guidance"] == http_study_exp["study_guidance"]
+    assert mcp_study_exp["study_guidance"]["revealed"] is False
+    assert mcp_study_exp["study_guidance"]["evidence_explanation"] is None
+    assert str(mcp_study_exp["study_guidance"]["target_node_id"]).startswith("study:target:")
+    assert "aEntry" not in json.dumps(
+        {"items": mcp_study_exp["items"], "pointers": mcp_study_exp["pointers"], "study_guidance": mcp_study_exp["study_guidance"]},
+        ensure_ascii=False,
+    )
+
+    # G017 HTTP: study/trails CRUD + 409 conflict + rebind + resolve
+    created = api.post(
+        f"/v1/projects/{pid}/study/trails",
+        json={
+            "id": "trail-m23",
+            "title": "Hành trình A",
+            "steps": [{"step_id": "s1", "order": 1, "title": "Bước 1", "node_id": a_id, "file": "src/a.ts"}],
+            "current_step": 0,
+            "path": [a_id],
+        },
+    )
+    assert created.status_code == 200 and created.json()["revision"] == 1
+    assert api.get(f"/v1/projects/{pid}/study/trails", headers=MODEL_HEADERS).status_code == 403
+    listed = api.get(f"/v1/projects/{pid}/study/trails", params={"rebind": "true"})
+    assert listed.status_code == 200 and listed.json()["total"] == 1
+
+    # Xung đột revision trả HTTP 409
+    conflict = api.client.put(
+        f"/v1/projects/{pid}/study/trails/trail-m23",
+        json={"title": "Cập nhật lỗi rev", "steps": [], "current_step": 0, "path": [], "expected_revision": 999},
+        headers=api.headers,
+    )
+    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "trail_conflict"
+
+    rebound = api.post(f"/v1/projects/{pid}/study/trails/trail-m23/rebind")
+    assert rebound.status_code == 200 and rebound.json()["revision"] == 2
+    resolved = api.post(
+        f"/v1/projects/{pid}/study/trails/trail-m23/steps/0/resolve",
+        json={"chosen_node_id": b_id},
+    )
+    assert resolved.status_code == 200 and resolved.json()["steps"][0]["node_id"] == b_id
+    assert api.delete(f"/v1/projects/{pid}/study/trails/trail-m23").status_code == 200
+
+    # G017 HTTP: /pages/wiki
+    wiki = api.get(f"/v1/projects/{pid}/pages/wiki", params={"changed_files": "src/a.ts"}, headers=MODEL_HEADERS)
+    assert wiki.status_code == 200
+    assert wiki.json()["offline"] is True
+    assert "secret/hidden.ts" not in json.dumps(wiki.json())
+
+    # G017 HTTP: /study + /study/challenges/{id}/grade
+    study_plan = api.get(f"/v1/projects/{pid}/study").json()
+    assert "challenges" in study_plan
+    if study_plan["challenges"]:
+        ch = study_plan["challenges"][0]
+        graded = api.post(
+            f"/v1/projects/{pid}/study/challenges/{_q(ch['id'])}/grade",
+            json={"submitted_node_id": ch["answer_node_id"]},
+        )
+        assert graded.status_code == 200 and graded.json()["graded"] is True and graded.json()["correct"] is True

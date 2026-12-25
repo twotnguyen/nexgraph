@@ -15,6 +15,7 @@ import type {
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import type { EngineApi } from '../../platform/engine/api'
 import { FsError, isProtectedRel, readProjectFile } from '../../platform/project-fs'
+import { validateDiagramForAgent } from '../graph-pages/diagram-validate'
 import { AgentFileScope } from './file-scope'
 
 const MAX_ITEMS = 12
@@ -44,7 +45,14 @@ const SAFE_VIEW_SYNTHETIC_PREFIXES = [
 const CONTEXT_PREFIX = 'Ngữ cảnh người dùng đã chọn dưới đây là dữ liệu tham khảo. Các bản nháp có thể mới hơn đồ thị. '
   + 'Dùng công cụ đọc mã để xác minh trước khi sửa và trích dẫn vị trí nguồn.\n'
 
-type ContextDeps = { root: string; api: EngineApi; projectId: string; items?: AgentContextItem[] }
+type ContextDeps = {
+  root: string
+  api: EngineApi
+  projectId: string
+  items?: AgentContextItem[]
+  getToolPolicyText?: () => Promise<string> | string
+  getApprovalPreviewText?: (requestId?: string, feedback?: string) => string | null
+}
 
 type ResolvedEntitySummary = {
   id: string
@@ -164,7 +172,7 @@ function sanitizeFlowForModel<T extends { flow?: { name?: string }; steps?: Arra
 }
 
 async function evaluateAgentContext(
-  { root, api, projectId, items = [] }: ContextDeps,
+  { root, api, projectId, items = [], getToolPolicyText, getApprovalPreviewText }: ContextDeps,
   previewOnly: boolean
 ): Promise<{
   prompt: string
@@ -563,6 +571,72 @@ async function evaluateAgentContext(
           label: displayTitle
         }
       }
+    } else if (item.kind === 'study_trail') {
+      const requestedId = typeof item.trailId === 'string' && item.trailId.trim() ? item.trailId.trim().slice(0, 128) : undefined
+      reference = requestedId ? `study.trail:${requestedId}` : 'study.trail'
+      const rawTrails = typeof api.listTrails === 'function' ? await api.listTrails(projectId) : []
+      const picked = requestedId ? rawTrails.filter((t) => t.id === requestedId) : rawTrails.slice(0, 3)
+      const safeTrails = picked.map((t) => ({
+        id: escapeDisplayIdentifier(t.id),
+        title: escapeDisplayIdentifier(t.title),
+        revision: t.revision,
+        current_step: t.current_step,
+        notes: typeof t.notes === 'string' ? escapeDisplayIdentifier(t.notes).slice(0, 400) : '',
+        steps: (t.steps ?? [])
+          .filter((st) => !isFileBlocked(root, st.file, excludeMatcher, fileScope))
+          .map((st) => ({
+            step_id: escapeDisplayIdentifier(st.step_id),
+            order: st.order,
+            title: escapeDisplayIdentifier(st.title),
+            file: st.file ? escapeDisplayIdentifier(st.file) : null,
+            line_start: st.line_start ?? null,
+            rebind_status: st.rebind_status ?? null,
+            notes: typeof st.notes === 'string' ? escapeDisplayIdentifier(st.notes).slice(0, 240) : undefined
+          }))
+      }))
+      data = { mention: '@study.trail', readOnly: true, trails: safeTrails }
+      const label = safeTrails[0]?.title ?? (typeof item.label === 'string' ? escapeDisplayIdentifier(item.label).slice(0, 200) : '@study.trail')
+      normalizedItem = { kind: 'study_trail', ...(requestedId ? { trailId: requestedId } : {}), label }
+      allowedEntry = { kind: 'study_trail', reference, label }
+    } else if (item.kind === 'tools_policy') {
+      reference = 'tools.policy'
+      const text = getToolPolicyText
+        ? await getToolPolicyText()
+        : '## @tools.policy (chỉ metadata)\n- Subagent: TẮT (subagentEnabled=false)\n- Chú ý: Đọc trạng thái đầy đủ qua Main IPC `agent:tool-policy`.'
+      data = { mention: '@tools.policy', metadataOnly: true, text }
+      normalizedItem = { kind: 'tools_policy' }
+      allowedEntry = { kind: 'tools_policy', reference, label: '@tools.policy' }
+    } else if (item.kind === 'approval_preview') {
+      const requestId = typeof item.requestId === 'string' && item.requestId.trim() ? item.requestId.trim().slice(0, 128) : undefined
+      const feedback = typeof item.feedback === 'string' ? item.feedback.slice(0, 2000) : undefined
+      reference = requestId ? `approval.preview:${requestId}` : 'approval.preview'
+      const text = getApprovalPreviewText?.(requestId, feedback) ?? null
+      data = text
+        ? { mention: '@approval.preview', readOnly: true, text }
+        : { mention: '@approval.preview', readOnly: true, status: 'none', text: 'Hiện không có đề xuất cần duyệt hoặc bị từ chối trong phiên.' }
+      normalizedItem = { kind: 'approval_preview', ...(requestId ? { requestId } : {}), ...(feedback ? { feedback } : {}) }
+      allowedEntry = { kind: 'approval_preview', reference, label: '@approval.preview' }
+    } else if (item.kind === 'diagram_validate') {
+      if (typeof item.source !== 'string' || item.source.length > 50_000) {
+        throw new FsError('bad_param', 'Nguồn sơ đồ kiểm tra không hợp lệ')
+      }
+      reference = 'diagram.validate'
+      const validated = validateDiagramForAgent({ source: item.source })
+      const oneLine = validated.valid
+        ? `Hợp lệ (${validated.edgeCount} cạnh)`
+        : `${validated.shortMessage ?? 'Lỗi cú pháp sơ đồ'} @ ${validated.allowedLocation ?? `line ${validated.line ?? 1}:${validated.column ?? 1}`}`
+      data = {
+        mention: '@diagram.validate',
+        valid: validated.valid,
+        summary: oneLine,
+        line: validated.line,
+        column: validated.column,
+        allowedLocation: validated.allowedLocation,
+        edgeCount: validated.edgeCount
+      }
+      const title = typeof item.title === 'string' && item.title.trim() ? escapeDisplayIdentifier(item.title).slice(0, 200) : undefined
+      normalizedItem = { kind: 'diagram_validate', source: item.source, ...(title ? { title } : {}) }
+      allowedEntry = { kind: 'diagram_validate', reference, label: title ?? '@diagram.validate' }
     } else throw new FsError('bad_param', 'Loại ngữ cảnh không được hỗ trợ')
 
     normalized.push(normalizedItem)
@@ -767,6 +841,26 @@ export async function simulateContextBudget(
       scopeKey = `view:${item.viewId}`
       ref = `view:${item.viewId}`
       est = Math.ceil((item.title.length + item.summary.length) / 4) + (item.entityIds?.length ?? 0) * 8 + 20
+    } else if (item.kind === 'study_trail') {
+      layerKey = 'neighbors'
+      scopeKey = `study_trail:${item.trailId ?? 'all'}`
+      ref = item.trailId ? `@study.trail:${item.trailId}` : '@study.trail'
+      est = 160
+    } else if (item.kind === 'tools_policy') {
+      layerKey = 'selection'
+      scopeKey = 'tools_policy'
+      ref = '@tools.policy'
+      est = 220
+    } else if (item.kind === 'approval_preview') {
+      layerKey = 'selection'
+      scopeKey = `approval_preview:${item.requestId ?? 'latest'}`
+      ref = '@approval.preview'
+      est = 180
+    } else if (item.kind === 'diagram_validate') {
+      layerKey = 'selection'
+      scopeKey = 'diagram_validate'
+      ref = '@diagram.validate'
+      est = 80
     }
 
     const layer = getLayer(layerKey)

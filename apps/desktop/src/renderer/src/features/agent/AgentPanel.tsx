@@ -97,6 +97,9 @@ function ProjectAgentPanel(props: AgentPanelProps) {
             work={c.work}
             busy={c.busy || c.checking}
             mode={c.mode}
+            policyReport={c.policyReport}
+            onLoadPolicy={window.nexgraph.agent.toolPolicy ? c.loadToolPolicy : undefined}
+            onToggleWorkspaceTrust={window.nexgraph.agent.setWorkspaceTrust ? c.toggleWorkspaceTrust : undefined}
             onSuggest={(suggestion) => {
               c.setText(suggestion)
               c.setView('chat')
@@ -146,8 +149,10 @@ function ProjectAgentPanel(props: AgentPanelProps) {
 
         <AgentApprovalCard
           approvals={c.approvals}
+          rejectedApprovals={c.rejectedApprovals}
           disabled={c.changingMode}
           onDecide={c.decide}
+          onReopen={window.nexgraph.agent.reopenApproval ? c.reopenApproval : undefined}
           onInspect={onInspect}
         />
 

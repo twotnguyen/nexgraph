@@ -11,7 +11,7 @@ from nexgraph_engine.analysis.arch.builder import (
 )
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project, resolve_git_commit
 from nexgraph_engine.analysis.arch.evidence import edge_evidence
-from nexgraph_engine.analysis.arch.map import build_community_view
+from nexgraph_engine.analysis.arch.map import build_community_guide, build_community_view
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.query.contracts import evidence_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
@@ -102,17 +102,31 @@ def community_detail(
     request: Request,
     limit: int = Query(200, ge=1, le=2000),
     include_boundary: bool = Query(False),
+    sections: str | None = Query(None),
 ) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        keep_file = source.allows if source else None
+        want_guide = bool(sections and "guide" in {s.strip().lower() for s in sections.split(",") if s.strip()})
         try:
             payload = build_community_view(
                 store.conn,
                 cid,
                 limit=limit,
                 include_boundary=include_boundary,
-                keep_file=source.allows if source else None,
+                keep_file=keep_file,
             )
+            if want_guide:
+                payload = {
+                    **payload,
+                    "guide": build_community_guide(
+                        store.conn,
+                        cid,
+                        root=info.path,
+                        limit=limit,
+                        keep_file=keep_file,
+                    ),
+                }
         except UnknownBlock as exc:
             raise ApiError(404, "unknown_block", f"Không có cộng đồng {cid}") from exc
         return model_payload(request, store, info, payload)

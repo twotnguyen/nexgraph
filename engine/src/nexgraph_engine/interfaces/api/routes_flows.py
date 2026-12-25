@@ -130,7 +130,7 @@ def get_tour(project_id: str, request: Request, lang: str = Query("vi")) -> dict
     except ValueError as exc:
         raise ApiError(400, "bad_param", str(exc)) from exc
     with open_store(request, project_id) as (store, info):
-        payload = build_tour(store, lang=tour_lang)
+        payload = build_tour(store, lang=tour_lang, root=info.path)
         if not for_model(request):
             return payload
         # `ModelGraph.filter` từ chối cả payload khi một bước bị bỏ (luồng có lỗ hổng); tour thì bỏ bước đó là đủ.

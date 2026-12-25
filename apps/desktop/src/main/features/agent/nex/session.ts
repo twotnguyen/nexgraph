@@ -4,12 +4,12 @@ import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { FileContent } from '@nexgraph/contracts/api'
 import type {
-  AgentExecutionPolicy, ApprovalDecision, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest
+  AgentExecutionPolicy, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest
 } from '@nexgraph/contracts/agent-types'
 import {
   FsError, readProjectFile as readProjectContent, readProjectFileBytes, resolveInside, writeProjectFile
 } from '../../../platform/project-fs'
-import { needsExplicitApproval, toProjectRelative, type ApprovalGate } from '../approval'
+import { needsExplicitApproval, sanitizeApprovalFeedback, toProjectRelative, type ApprovalDecisionResult, type ApprovalGate } from '../approval'
 import type { CheckpointStore } from '../checkpoints'
 import { captureWorkspaceSnapshot } from '../process-tools'
 import type { ProviderFailure } from '../session'
@@ -51,6 +51,8 @@ export type NexSessionOptions = {
   gate?: Pick<ApprovalGate, 'request' | 'checkCommand'>
   /** Chế độ Hỏi/Lập kế hoạch: chỉ đọc, không hỏi duyệt ghi/lệnh. */
   isEdit?: () => boolean
+  /** Trạng thái Workspace Trust (`K07`): chỉ để giải thích/đối chiếu; tăng tin cậy KHÔNG bao giờ bỏ qua cổng duyệt ở chế độ Sửa. */
+  isTrustedWorkspace?: () => boolean
   /** Chính sách duyệt sửa tệp (`review` hỏi từng tệp, `auto` tự duyệt tệp an toàn ngoài danh sách ALWAYS_ASK). */
   getPolicy?: () => AgentExecutionPolicy
   /** Dự phòng cho unit test truyền gate rút gọn không có `checkCommand`. */
@@ -388,6 +390,8 @@ export class NexSession implements AgentSession {
   private pendingCommandCheckpoint: { finishCommand: CheckpointStore['finishCommand'] } | null = null
   /** Các tác vụ ghi CRLF + checkpoint đang chạy bất đồng bộ: phải chờ xong trước khi `prompt()` hoàn tất. */
   private pendingCheckpoints = new Set<Promise<void>>()
+  /** K05: Chống tái sử dụng requestId đã được xử lý (duyệt, từ chối, huỷ) trong cùng phiên. */
+  private settledPermissionIds = new Set<string>()
 
   constructor(private readonly o: NexSessionOptions) {
     this.currentModel = { ...o.model }
@@ -1129,6 +1133,13 @@ export class NexSession implements AgentSession {
     const sessionId = asString(data.sessionID)
     if (!this.ocId || sessionId !== this.ocId) return
     const requestId = asString(data.id)
+    if (requestId && this.settledPermissionIds.has(requestId)) {
+      try {
+        await this.o.client.replyPermission(sessionId, requestId, 'reject', 'Yêu cầu duyệt này đã được xử lý và không thể dùng lại.')
+      } catch { /* phiên đã đóng */ }
+      return
+    }
+    if (requestId) this.settledPermissionIds.add(requestId)
     const action = asString(data.action)
     const resources = Array.isArray(data.resources) ? data.resources.map(asString) : []
     const metadata = isObject(data.metadata) ? data.metadata : {}
@@ -1167,7 +1178,19 @@ export class NexSession implements AgentSession {
       unshown = 'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không sửa tệp, không chạy lệnh. Hãy đề xuất thay đổi bằng lời.'
     }
 
-    let decision: ApprovalDecision = { allow: false, reason: unshown }
+    let decision: ApprovalDecisionResult = { allow: false, reason: unshown }
+    const handleRejection = (result: ApprovalDecisionResult): string | undefined => {
+      if (result.allow) return undefined
+      const feedback = typeof result.feedback === 'string' ? sanitizeApprovalFeedback(result.feedback) : ''
+      if (feedback) return feedback
+      if (result.reason === USER_DECLINED) {
+        this.rejected = true
+        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
+        return undefined
+      }
+      const abortedDecision = this.aborted || this.orphanExecutions > 0 || result.reason === 'Đã dừng'
+      return !abortedDecision && result.reason ? result.reason : undefined
+    }
 
     if (shellCommand !== null) {
       // H-01: Mọi lệnh shell PHẢI đi qua `gate.checkCommand(...)` để tôn trọng `allowCommands` (mặc định TẮT).
@@ -1198,6 +1221,9 @@ export class NexSession implements AgentSession {
       } else {
         decision = { allow: false, reason: COMMANDS_DISABLED_REASON }
       }
+      if (decision.allow && this.o.isEdit?.() === false) {
+        decision = { allow: false, reason: 'Chế độ hiện tại chỉ cho phép đọc.' }
+      }
       if (decision.allow) {
         const checkpoints = this.o.getCheckpoints?.()
         if (checkpoints?.beginCommand && checkpoints.finishCommand && !this.pendingCommandCheckpoint) {
@@ -1207,10 +1233,6 @@ export class NexSession implements AgentSession {
             this.pendingCommandCheckpoint = { finishCommand: checkpoints.finishCommand.bind(checkpoints) }
           } catch { /* bỏ qua checkpoint lệnh nếu vượt giới hạn hoặc có tệp chưa lưu */ }
         }
-      }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
       }
     } else if (rememberRequest) {
       if (this.o.gate) {
@@ -1227,11 +1249,11 @@ export class NexSession implements AgentSession {
       } else {
         decision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt ghi bộ nhớ dự án.' }
       }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
+      if (decision.allow && this.o.isEdit?.() === false) {
+        decision = { allow: false, reason: 'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không ghi vào bộ nhớ dự án (nexgraph_remember).' }
       }
     } else if (fileEntries.length > 0) {
+      // K07: Tăng Workspace Trust không bao giờ bỏ qua cổng duyệt ở chế độ Sửa; chỉ policy='auto' do người dùng bật mới tự duyệt tệp nguồn ngoài ALWAYS_ASK.
       const autoApprove = this.o.getPolicy?.() === 'auto' && fileEntries.every(({ request }) => !needsExplicitApproval(request.path))
       if (autoApprove) {
         decision = { allow: true }
@@ -1250,13 +1272,16 @@ export class NexSession implements AgentSession {
       } else {
         decision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt cho thao tác này.' }
       }
+      if (decision.allow && this.o.isEdit?.() === false) {
+        decision = { allow: false, reason: 'Chế độ hiện tại chỉ cho phép đọc. Không thể ghi tệp.' }
+      }
       if (decision.allow) {
         for (const { request, fingerprint } of fileEntries) {
           try {
             // H-02: kiểm tra lại `resolveInside` ngay trước khi cho ghi (chặn symlink/bảo vệ đổi giữa chừng).
             resolveInside(this.o.root, request.path)
             this.o.assertEditable?.(request.path)
-            // SEC-05 / H-05: chống TOCTOU — xác minh SHA-256 + mtime tệp không đổi từ lúc dựng bản xem trước.
+            // SEC-05 / H-05 / K05: chống TOCTOU — xác minh SHA-256 + mtime tệp không đổi từ lúc dựng bản xem trước.
             const latest = this.captureEditFingerprint(request.path)
             if (
               !latest
@@ -1290,10 +1315,6 @@ export class NexSession implements AgentSession {
         if (fixups.size > 0) this.crlfFixupsByCall.set(callKey, fixups)
         if (edits.size > 0) this.pendingEditsByCall.set(callKey, edits)
       }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
-      }
     } else if (webRequest && this.o.gate) {
       this.waitingPermission++
       this.clearIdleTimer()
@@ -1305,16 +1326,9 @@ export class NexSession implements AgentSession {
         this.waitingPermission = Math.max(0, this.waitingPermission - 1)
         this.armIdleTimer()
       }
-      if (!decision.allow && decision.reason === USER_DECLINED) {
-        this.rejected = true
-        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
-      }
     }
 
-    const abortedDecision = this.aborted || this.orphanExecutions > 0 || (!decision.allow && decision.reason === 'Đã dừng')
-    const message = !decision.allow && !abortedDecision && decision.reason && decision.reason !== USER_DECLINED
-      ? decision.reason
-      : undefined
+    const message = handleRejection(decision)
     try { await this.o.client.replyPermission(sessionId, requestId, decision.allow ? 'once' : 'reject', message) } catch { /* phiên đã đóng */ }
   }
 

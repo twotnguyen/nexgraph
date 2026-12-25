@@ -110,6 +110,12 @@ if (mode === 'never-ready') {
       ['/v1/projects/p1/architecture/edge-evidence', ['GET']],
       ['/v1/projects/p1/database/dfd', ['GET']],
       ['/v1/projects/p%201/database/dfd', ['GET']],
+      ['/v1/projects/p1/study/trails', ['GET', 'POST']],
+      ['/v1/projects/p1/study/trails/t1', ['PUT', 'DELETE']],
+      ['/v1/projects/p1/study/trails/t1/steps/0/resolve', ['POST']],
+      ['/v1/projects/p1/study/trails/t1/rebind', ['POST']],
+      ['/v1/projects/p1/study/challenges/ch-1/grade', ['POST']],
+      ['/v1/projects/p1/pages/wiki', ['GET']],
     ])
     const allowedMethods = ECHO_ROUTES.get(url.pathname)
     if (allowedMethods) {

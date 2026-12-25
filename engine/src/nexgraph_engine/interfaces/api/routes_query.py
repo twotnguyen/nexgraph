@@ -29,6 +29,9 @@ class PathsBody(BaseModel):
     node_ids: list[str] = Field(min_length=2, max_length=10)
     max_hops: int = Field(4, ge=1, le=6)
     directed: bool = True
+    alternatives: int = Field(1, ge=1, le=5)
+    relations: list[str] | str | None = None
+    direction: Literal["out", "in", "both"] | None = None
 
 
 class ContextBody(BaseModel):
@@ -52,6 +55,9 @@ class ContextBody(BaseModel):
     selection_items: list[dict[str, Any]] | None = None
     history_tokens: int | None = Field(None, ge=0)
     tool_output_tokens: int | None = Field(None, ge=0)
+    intent: Literal["study"] | None = None
+    hint_level: int = Field(1, ge=1, le=3)
+    revealed: bool = False
 
 
 class ExploreBody(BaseModel):
@@ -63,6 +69,9 @@ class ExploreBody(BaseModel):
     mode: Literal["keyword", "semantic", "hybrid", "entity", "topic", "text"] = "keyword"
     group_by: Literal["flow", "community"] | None = None
     ui_anchors: list[dict[str, Any]] | None = None
+    intent: Literal["study"] | None = None
+    hint_level: int = Field(1, ge=1, le=3)
+    revealed: bool = False
 
 
 class AffectedBody(BaseModel):
@@ -108,14 +117,27 @@ def ai_source_scope(project_id: str, request: Request) -> dict:
 @router.post("/paths")
 def paths(project_id: str, request: Request, body: PathsBody) -> dict:
     with open_store(request, project_id) as (store, info):
-        if for_model(request):
-            model = ModelGraph(store, info.path)
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if source is not None:
+            model = ModelGraph(store, info.path, source=source)
             if not all(model.allows_node(node_id) for node_id in body.node_ids):
                 raise protected_source()
         try:
-            return model_payload(request, store, info, find_paths(store, body.node_ids, body.max_hops, body.directed))
+            payload = find_paths(
+                store,
+                body.node_ids,
+                body.max_hops,
+                body.directed,
+                relations=body.relations,
+                direction=body.direction,
+                alternatives=body.alternatives,
+                source=source,
+            )
+            return model_payload(request, store, info, payload)
         except KeyError as exc:
             raise ApiError(404, "unknown_node", f"Không có nút {exc.args[0]}") from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
 
 
 def _parse_json_or_str(raw: str | None) -> str | dict[str, Any] | None:
@@ -270,12 +292,16 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                 session_id=body.session_id,
                 include_blast_radius=body.include_blast_radius,
                 use_rwr=body.use_rwr,
+                source=source,
                 sources_dir=sources_root(request.app.state.services.data_dir, project_id),
                 redact_documents=for_model(request),
                 mode=body.mode,
                 data_dir=request.app.state.services.data_dir,
                 ui_anchors=body.ui_anchors,
                 group_by=body.group_by,
+                intent=body.intent,
+                hint_level=body.hint_level,
+                revealed=body.revealed,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
@@ -294,6 +320,7 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
 @router.post("/explore")
 def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
     with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         try:
             result = explore(
                 store,
@@ -302,12 +329,16 @@ def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
                 budget=body.budget,
                 session_id=body.session_id,
                 include_blast_radius=body.include_blast_radius,
+                source=source,
                 sources_dir=sources_root(request.app.state.services.data_dir, project_id),
                 redact_documents=for_model(request),
                 mode=body.mode,
                 data_dir=request.app.state.services.data_dir,
                 ui_anchors=body.ui_anchors,
                 group_by=body.group_by,
+                intent=body.intent,
+                hint_level=body.hint_level,
+                revealed=body.revealed,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
@@ -423,22 +454,81 @@ def search_ast(project_id: str, request: Request, body: AstSearchBody) -> dict:
             raise ApiError(503, "ast_grep_unavailable", str(exc)) from exc
 
 
+def _parse_csv_or_json_list(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        parsed = json.loads(text)
+        if not isinstance(parsed, list):
+            raise ValueError("Danh sách query phải là mảng JSON")
+        return [str(item) for item in parsed]
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _parse_exclude_edges_param(raw: str | None) -> list[Any] | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        parsed = json.loads(text)
+        if not isinstance(parsed, list):
+            raise ValueError("exclude_edges phải là mảng JSON")
+        return parsed
+    out: list[Any] = []
+    for item in text.split(","):
+        piece = item.strip()
+        if not piece:
+            continue
+        if "->" in piece:
+            src, dst = piece.split("->", 1)
+            out.append([src.strip(), dst.strip()])
+        elif "|" in piece:
+            src, dst = piece.split("|", 1)
+            out.append([src.strip(), dst.strip()])
+        else:
+            out.append(piece)
+    return out
+
+
 @router.get("/topo")
+@router.get("/topo-order")
 def topo(project_id: str, request: Request,
          order: str = Query("execution", pattern="^(execution|build)$"),
+         direction: Annotated[TopoOrder | None, Query()] = None,
          limit: int = Query(200, ge=1, le=2000),
-         scope: str = Query("file", pattern="^(file|symbol)$"),
+         scope: str = Query("file", pattern="^(file|module|symbol)$"),
          include_tests: bool = Query(False),
+         exclude_type_only: bool = Query(False),
+         exclude_edges: str | None = Query(None),
+         relations: str | None = Query(None),
          goal: Annotated[TopoGoal | None, Query()] = None,
          flow_id: Annotated[int | None, Query(ge=1)] = None) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         try:
+            parsed_edges = _parse_exclude_edges_param(exclude_edges)
+            parsed_relations = _parse_csv_or_json_list(relations)
             payload = topo_json(
-                store, order=cast(TopoOrder, order), limit=limit, scope=cast(TopoScope, scope),
-                include_tests=include_tests, source=source, goal=goal, flow_id=flow_id,
+                store,
+                order=cast(TopoOrder, order),
+                direction=direction,
+                limit=limit,
+                scope=cast(TopoScope, scope),
+                include_tests=include_tests,
+                source=source,
+                root=info.path,
+                goal=goal,
+                flow_id=flow_id,
+                exclude_type_only=exclude_type_only,
+                exclude_edges=parsed_edges,
+                relations=parsed_relations,
             )
-        except ValueError as exc:
+        except (ValueError, json.JSONDecodeError) as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         return model_payload(request, store, info, payload)
 

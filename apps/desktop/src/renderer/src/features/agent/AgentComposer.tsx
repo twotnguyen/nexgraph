@@ -13,15 +13,19 @@ import {
   connectionLabel,
   contextLabel,
   errorMessage,
+  extractMermaidDiagrams,
   fileReference,
+  filterSpecialMentions,
   readImageFiles,
   resetViewSummaryConfirmed,
   slashCommands,
+  specialMentions,
   VIEW_ENTITY_PREVIEW_MAX,
   type AgentPreviewRequest,
   type ComposerDraft,
   type FileContext,
   type ImageAttachment,
+  type MentionCommandItem,
   type QueuedPrompt
 } from './agentPanelModel'
 import { completionToken, filterSlashCommands, imageError } from './composer'
@@ -272,24 +276,50 @@ export function AgentComposer({
   }, [completion?.kind, projectFiles, fileListError, projectId])
 
   const commandRows = completion?.kind === 'command' ? filterSlashCommands(slashCommands(), completion.query) : []
+  const specialRows = completion?.kind === 'mention' ? filterSpecialMentions(specialMentions(), completion.query) : []
   const fileRows = completion?.kind === 'mention' ? rankFiles(projectFiles ?? [], completion.query).slice(0, 50).map((row) => row.item) : []
-  const completionCount = completion?.kind === 'command' ? commandRows.length : fileRows.length
+  const mentionRows: ({ type: 'special'; item: MentionCommandItem } | { type: 'file'; file: string })[] = completion?.kind === 'mention'
+    ? [...specialRows.map((item) => ({ type: 'special' as const, item })), ...fileRows.map((file) => ({ type: 'file' as const, file }))]
+    : []
+  const completionCount = completion?.kind === 'command' ? commandRows.length : mentionRows.length
   const selectedCompletion = completionCount ? completionIndex % completionCount : 0
 
   const acceptCompletion = (index: number) => {
     if (!completion) return
+    const next = text.slice(0, completion.start) + text.slice(completion.end)
     if (completion.kind === 'command') {
       const command = commandRows[index]
       if (!command || !onExecuteSlash(command.name, false)) return
     } else {
-      const file = fileRows[index]
-      if (!file) return
-      if (!attachments.some((item) => item.kind === 'file' && item.file === file)) {
-        if (attachments.length >= 12) { onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')); return }
-        onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, { kind: 'file', file }]))
+      const picked = mentionRows[index]
+      if (!picked) return
+      if (picked.type === 'special') {
+        let newItem: AgentContextItem
+        if (picked.item.kind === 'study_trail') {
+          newItem = { kind: 'study_trail', label: '@study.trail' }
+        } else if (picked.item.kind === 'tools_policy') {
+          newItem = { kind: 'tools_policy' }
+        } else {
+          const firstDiagram = extractMermaidDiagrams(next)[0]
+          newItem = {
+            kind: 'diagram_validate',
+            source: firstDiagram ? firstDiagram.mermaid : '',
+            title: firstDiagram ? firstDiagram.title : '@diagram.validate'
+          }
+        }
+        const alreadyAttached = attachments.some((item) => item.kind === newItem.kind && contextLabel(item) === contextLabel(newItem))
+        if (!alreadyAttached) {
+          if (attachments.length >= 12) { onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')); return }
+          onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, newItem]))
+        }
+      } else {
+        const file = picked.file
+        if (!attachments.some((item) => item.kind === 'file' && item.file === file)) {
+          if (attachments.length >= 12) { onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')); return }
+          onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, { kind: 'file', file }]))
+        }
       }
     }
-    const next = text.slice(0, completion.start) + text.slice(completion.end)
     onTextChange(next, completion.start)
     setDismissedCompletion('')
     requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(completion.start, completion.start) })
@@ -405,12 +435,20 @@ export function AgentComposer({
                   <span>{command.detail}</span>
                 </button>
               ))
-              : fileRows.map((file, index) => (
-                <button type="button" role="option" aria-selected={index === selectedCompletion} id={`agent-completion-${index}`} key={file} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptCompletion(index)}>
-                  <FileTypeIcon name={file} />
-                  <b>{file.slice(file.lastIndexOf('/') + 1)}</b>
-                  <span>{file.slice(0, file.lastIndexOf('/') + 1)}</span>
-                </button>
+              : mentionRows.map((row, index) => (
+                row.type === 'special' ? (
+                  <button type="button" role="option" aria-selected={index === selectedCompletion} id={`agent-completion-${index}`} key={`special:${row.item.name}`} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptCompletion(index)}>
+                    <Icon name={row.item.kind === 'tools_policy' ? 'shield' : 'spark'} size={14} />
+                    <b>@{row.item.name}</b>
+                    <span>{row.item.detail}</span>
+                  </button>
+                ) : (
+                  <button type="button" role="option" aria-selected={index === selectedCompletion} id={`agent-completion-${index}`} key={row.file} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptCompletion(index)}>
+                    <FileTypeIcon name={row.file} />
+                    <b>{row.file.slice(row.file.lastIndexOf('/') + 1)}</b>
+                    <span>{row.file.slice(0, row.file.lastIndexOf('/') + 1)}</span>
+                  </button>
+                )
               ))}
             {!completionCount && (
               <div className="agent-completion-empty">

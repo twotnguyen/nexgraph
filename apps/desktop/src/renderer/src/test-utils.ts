@@ -437,6 +437,49 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         understood_pct: input.status === 'da_hieu' ? 100 : 0,
         updated_at: 1_700_000_000_000
       })),
+      listTrails: vi.fn(async () => []),
+      saveTrail: vi.fn(async (pid: string, trail: { id?: string; title: string; steps: unknown[]; current_step: number; path: string[]; notes?: string }) => ({
+        id: trail.id ?? 'trail-1',
+        project_id: pid,
+        title: trail.title,
+        steps: trail.steps as never[],
+        current_step: trail.current_step,
+        path: trail.path,
+        notes: trail.notes ?? '',
+        revision: 1,
+        updated_at: 1_700_000_000_000,
+        user_edited_at: 1_700_000_000_000
+      })),
+      deleteTrail: vi.fn(async () => {}),
+      resolveTrailStep: vi.fn(async (pid: string, trailId: string) => ({
+        id: trailId,
+        project_id: pid,
+        title: trailId,
+        steps: [],
+        current_step: 0,
+        path: [],
+        revision: 2,
+        updated_at: 1_700_000_000_000,
+        user_edited_at: 1_700_000_000_000
+      })),
+      rebindTrail: vi.fn(async (pid: string, trailId: string) => ({
+        id: trailId,
+        project_id: pid,
+        title: trailId,
+        steps: [],
+        current_step: 0,
+        path: [],
+        revision: 2,
+        updated_at: 1_700_000_000_000,
+        user_edited_at: 1_700_000_000_000
+      })),
+      gradeChallenge: vi.fn(async (_pid: string, challengeId: string) => ({
+        challenge_id: challengeId,
+        status: 'graded',
+        graded: true,
+        correct: false,
+        reason: null
+      })),
       ...over.study
     },
     graphPages: {
@@ -462,6 +505,12 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         allowedLocation: input.source.trim() ? null : 'line 1:1',
         edgeCount: 0,
         nodeIds: []
+      })),
+      localWiki: vi.fn(async () => ({
+        offline: true,
+        pages: [],
+        stale_pages: [],
+        glossary: []
       })),
       onNodeSelected: vi.fn(() => () => {}),
       ...over.graphPages
@@ -848,7 +897,30 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       selectModel: vi.fn(async () => {}), ...over.nex
     },
     agent: { prompt: vi.fn(async () => {}), abort: vi.fn(async () => {}), setMode: vi.fn(async () => {}), getMode: vi.fn(async () => 'ask' as const),
-      approve: vi.fn(async () => {}), close: vi.fn(async () => {}),
+      approve: vi.fn(async () => {}),
+      reopenApproval: vi.fn(async () => null),
+      toolPolicy: vi.fn(async () => ({
+        mode: 'ask' as const,
+        workspaceTrust: { trusted: false, level: 'restricted' as const, normalizedPath: '/demo', note: 'Workspace chưa tin cậy' },
+        subagentEnabled: false as const,
+        tools: [],
+        sources: [],
+        summary: { allow: 0, readOnly: 0, ask: 0, blocked: 0 },
+        metadataOnly: true as const
+      })),
+      getWorkspaceTrust: vi.fn(async () => ({
+        trusted: false,
+        level: 'restricted' as const,
+        normalizedPath: '/demo',
+        source: 'default_restricted' as const
+      })),
+      setWorkspaceTrust: vi.fn(async (_pid: string, trusted: boolean) => ({
+        trusted,
+        level: trusted ? ('trusted' as const) : ('restricted' as const),
+        normalizedPath: '/demo',
+        source: trusted ? ('explicit_workspace' as const) : ('default_restricted' as const)
+      })),
+      close: vi.fn(async () => {}),
       snapshot: vi.fn(async () => emptyAgentSnapshot()), listSessions: vi.fn(async () => []),
       newSession: vi.fn(async () => emptyAgentSnapshot()), switchSession: vi.fn(async () => emptyAgentSnapshot()),
       renameSession: vi.fn(async () => {}), deleteSession: vi.fn(async () => {}),

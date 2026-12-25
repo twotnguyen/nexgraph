@@ -51,6 +51,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   const [communityFilter, setCommunityFilter] = useState<number | null>(null)
   const [diffOverlayOn, setDiffOverlayOn] = useState(true)
   const [cycles, setCycles] = useState<ImportCycles | null>(null)
+  const [cyclesError, setCyclesError] = useState<Message | null>(null)
   const [stats, setStats] = useState<GraphStats | null>(null)
   const [statsError, setStatsError] = useState<Message | null>(null)
   const [showCycles, setShowCycles] = useState(false)
@@ -85,6 +86,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
     void projectId
     setCrumbs([{ id: null }])
     setCycles(null)
+    setCyclesError(null)
     setStats(null)
     setStatsError(null)
     setShowCycles(false)
@@ -96,8 +98,20 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
     void revision
     void retry
     let alive = true
+    setCyclesError(null)
     setStatsError(null)
-    window.nexgraph.graph.cycles(projectId, 20).then((c) => alive && setCycles(c)).catch(() => {})
+    window.nexgraph.graph
+      .cycles(projectId, { limit: 20, includeDetails: true })
+      .then((c) => {
+        if (!alive) return
+        setCycles(c)
+        setCyclesError(null)
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        setCycles(null)
+        setCyclesError(errorMsg(e))
+      })
     const statsCall = window.nexgraph.graph.stats?.(projectId)
     if (statsCall) {
       statsCall
@@ -340,6 +354,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           />}
       <p role="status" className="map-status muted">
         {vi.map.status(data.totals.nodes, data.totals.files)}{data.truncated ? ` · ${vi.map.truncated}` : ''}
+        {cyclesError ? ` · ${tr('Không đọc được vòng phụ thuộc: {err}', { err: msgText(cyclesError) })}` : ''}
         {statsError ? ` · ${tr('Không đọc được danh sách điểm mù: {err}', { err: msgText(statsError) })}` : ''}
       </p>
       {data.nodes.length > 0 && !unsupported && (

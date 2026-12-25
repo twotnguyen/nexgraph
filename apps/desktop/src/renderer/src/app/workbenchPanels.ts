@@ -171,10 +171,24 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
   },
   {
     id: 'tour', title: () => vi.activity.tour, icon: TourIcon, command: 'tour.toggle', group: 'inspect',
-    render: (ctx) => h('div', { className: 'ws-tools-body' }, h(TourPanel, {
-      projectId: ctx.projectId, revision: ctx.revision, projectName: ctx.projectName,
-      onOpenFlow: ctx.openFlow, onOpenNode: ctx.openNodeId, onOpenArch: ctx.openArch
-    }))
+    render: (ctx) => {
+      const study = window.nexgraph.study
+      const listTrails = study?.listTrails
+      const saveTrail = study?.saveTrail
+      const deleteTrail = study?.deleteTrail
+      const resolveTrailStep = study?.resolveTrailStep
+      const rebindTrail = study?.rebindTrail
+      return h('div', { className: 'ws-tools-body' }, h(TourPanel, {
+        projectId: ctx.projectId, revision: ctx.revision, projectName: ctx.projectName,
+        onOpenFlow: ctx.openFlow, onOpenNode: ctx.openNodeId, onOpenArch: ctx.openArch,
+        onOpenCode: (file, line, endLine) => ctx.openCode(file, line, endLine),
+        ...(listTrails ? { onLoadTrails: (pid: string, opts?: { rebind?: boolean }) => listTrails(pid, opts) } : {}),
+        ...(saveTrail ? { onSaveTrail: (pid: string, trail: Parameters<typeof saveTrail>[1]) => saveTrail(pid, trail) } : {}),
+        ...(deleteTrail ? { onDeleteTrail: (pid: string, trailId: string) => deleteTrail(pid, trailId) } : {}),
+        ...(resolveTrailStep ? { onResolveTrailStep: (pid: string, trailId: string, stepIndex: number, nodeId: string) => resolveTrailStep(pid, trailId, stepIndex, nodeId) } : {}),
+        ...(rebindTrail ? { onRebindTrail: (pid: string, trailId: string) => rebindTrail(pid, trailId) } : {})
+      }))
+    }
   },
   {
     id: 'diagnostics', title: () => tr('Lỗi trong dự án'), icon: h(Icon, { name: 'report', size: 20 }), command: 'editor.diagnostics', group: 'run',

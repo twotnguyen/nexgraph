@@ -1,8 +1,13 @@
 .approval {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 100%;
   animation: approval-in .2s cubic-bezier(.22, .9, .25, 1) backwards;
 }
 .approval-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -11,6 +16,7 @@
 .approval-head p {
   flex: 1;
   min-width: 0;
+  margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -24,8 +30,67 @@
   font-size: 11px;
   white-space: nowrap;
 }
+.approval-meta {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.approval-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.approval-warning {
+  flex: none;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--amber, #d97706) 45%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--amber, #d97706) 10%, transparent);
+  color: var(--color-text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.approval-escaped {
+  display: block;
+  margin-top: 4px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--color-bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.approval-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: auto;
+}
+.approval-diff {
+  min-height: 110px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.approval-hunks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 6px;
+  font-size: 10.5px;
+}
 .approval-actions {
   display: flex;
+  flex: none;
   flex-wrap: nowrap;
   gap: 6px;
 }
@@ -37,9 +102,42 @@
   font-size: 12px;
   white-space: nowrap;
 }
+.approval-feedback-form {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+}
+.approval-feedback-form textarea {
+  width: 100%;
+  min-height: 52px;
+  max-height: 100px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+.approval-rejected {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--color-error-red) 35%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-error-red) 8%, transparent);
+  font-size: 11.5px;
+}
 .approval-command pre {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   padding: 10px;
+  max-height: 180px;
+  overflow-y: auto;
   border: 1px solid var(--color-border);
   border-radius: 5px;
   background: var(--color-bg);
@@ -47,7 +145,7 @@
   overflow-wrap: anywhere;
   font-size: 12px;
 }
-.approval-command dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 0 0 12px; font-size: 11px; }
+.approval-command dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 0 0 8px; font-size: 11px; }
 .approval-command dt { color: var(--color-muted); }
 .approval-command dd { margin: 0; overflow-wrap: anywhere; }
 .approval-command code { font-family: var(--font-mono); }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { StudyNavigationState, StudyPlanData } from '@nexgraph/contracts/m4-views'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useRef, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -588,5 +588,212 @@ describe('StudyView', () => {
     view.rerender(<WorkspaceStudyHarness pid="p2" showStudy />)
     expect(screen.getByRole('tab', { name: /Lộ trình & Quiz/ })).toHaveAttribute('aria-selected', 'true')
     expect(screen.queryByRole('region', { name: /Bài học theo chức năng/ })).not.toBeInTheDocument()
+  })
+
+  it('G017 H04: thử thách săn hành vi che tên symbol khỏi text/tooltip/aria-label/hint1, mở gợi ý từng mức và tạm ngừng chấm khi đổi revision', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onAskNex = vi.fn()
+    const dataWithChallenges = {
+      ...sampleStudy(),
+      source_revision: 'rev:1:abc',
+      challenges: [
+        {
+          id: 'ch-route-1',
+          evidence_kind: 'route' as const,
+          title: 'Săn hành vi từ Route / Endpoint',
+          prompt: 'Thành phần nào xử lý trực tiếp route HTTP `POST /checkout`?',
+          tooltip: 'Thử thách hành vi (route) — xác định thành phần xử lý qua bằng chứng',
+          aria_label: 'Săn hành vi từ Route / Endpoint: Route POST /checkout',
+          evidence_clue: 'Route POST /checkout',
+          hints: [
+            { level: 1, text: 'Gợi ý hành vi (route): Route `POST /checkout`' },
+            { level: 2, text: 'Tìm function trong `src/routes/`.' },
+            { level: 3, text: 'Mở `src/routes/checkout.ts` quanh dòng 42.' }
+          ],
+          choices: [
+            { node_id: 'src/routes/checkout.ts::secretChargeHandler#function', blind_label: 'Ứng viên A', clue: 'Ứng viên A · function tại `src/routes/` (dòng 42)' },
+            { node_id: 'src/routes/health.ts::ping#function', blind_label: 'Ứng viên B', clue: 'Ứng viên B · function tại `src/routes/` (dòng 5)' }
+          ],
+          answer_node_id: 'src/routes/checkout.ts::secretChargeHandler#function',
+          answer_label: 'secretChargeHandler',
+          answer_file: 'src/routes/checkout.ts',
+          answer_line: 42,
+          explanation: '`secretChargeHandler` xử lý route POST /checkout.',
+          source_revision: 'rev:1:abc',
+          has_sufficient_evidence: true
+        }
+      ]
+    }
+
+    const view = render(
+      <StudyView
+        projectId="p1"
+        data={dataWithChallenges}
+        currentSourceRevision="rev:1:abc"
+        onOpenCode={onOpenCode}
+        onAskNex={onAskNex}
+      />
+    )
+
+    await user.click(screen.getByRole('tab', { name: /Thử thách/ }))
+    const region = screen.getByRole('region', { name: 'Thử thách săn hành vi' })
+
+    // Trước khi mở đáp án: tên symbol đáp án `secretChargeHandler` KHÔNG được xuất hiện ở text, title hay aria-label!
+    expect(region.textContent).not.toContain('secretChargeHandler')
+    const allAttrs = Array.from(region.querySelectorAll('[title], [aria-label]'))
+      .flatMap((el) => [el.getAttribute('title') ?? '', el.getAttribute('aria-label') ?? ''])
+      .join(' ')
+    expect(allAttrs).not.toContain('secretChargeHandler')
+    expect(within(region).getByText('Gợi ý hành vi (route): Route `POST /checkout`')).toBeInTheDocument()
+
+    // Mở gợi ý mức 3 & hỏi Nex gợi ý không lộ đáp án
+    await user.click(within(region).getByRole('button', { name: 'Gợi ý mức 3' }))
+    expect(within(region).getByText(/src\/routes\/checkout\.ts/)).toBeInTheDocument()
+    await user.click(within(region).getByRole('button', { name: 'Hỏi Nex gợi ý' }))
+    expect(onAskNex).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: expect.objectContaining({ intent: 'study', challengeId: 'ch-route-1', hintLevel: 3 }),
+        summary: expect.not.stringContaining('secretChargeHandler')
+      })
+    )
+
+    // Chọn đúng ứng viên theo ID và kiểm tra đáp án + mở mã nguồn
+    await user.click(within(region).getByRole('radio', { name: 'Ứng viên A' }))
+    await user.click(within(region).getByRole('button', { name: 'Kiểm tra đáp án' }))
+    expect(within(region).getByText(/Chính xác!/)).toBeInTheDocument()
+    expect(within(region).getByText('secretChargeHandler')).toBeInTheDocument()
+    await user.click(within(region).getByRole('button', { name: /checkout\.ts/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/routes/checkout.ts', 42)
+
+    // Khi source revision thay đổi -> tạm ngừng tự chấm, không tính sai
+    view.rerender(
+      <StudyView
+        projectId="p1"
+        data={dataWithChallenges}
+        currentSourceRevision="rev:2:new"
+        onOpenCode={onOpenCode}
+        onAskNex={onAskNex}
+      />
+    )
+    expect(within(region).getByText(/tạm ngừng tự chấm/)).toBeInTheDocument()
+    expect(within(region).getByRole('button', { name: 'Kiểm tra đáp án' })).toBeDisabled()
+  })
+
+  it('Wave 3: không nuốt lỗi khi recall, export, pin hoặc gradeChallenge reject', async () => {
+    const user = userEvent.setup()
+    const loadNotes = vi.fn(async () => {
+      throw new Error('recall failed')
+    })
+    const onExport = vi.fn(async () => {
+      throw new Error('export failed')
+    })
+    const onPinReport = vi.fn(async () => {
+      throw new Error('pin failed')
+    })
+    const onGradeChallenge = vi.fn(async () => {
+      throw new Error('grade failed')
+    })
+
+    const dataWithChallenge = {
+      ...sampleStudy(),
+      challenges: [
+        {
+          id: 'ch-1',
+          evidence_kind: 'route' as const,
+          title: 'Route challenge',
+          prompt: 'Ai xử lý /pay?',
+          tooltip: 'tooltip',
+          aria_label: 'Route challenge',
+          evidence_clue: 'POST /pay',
+          hints: [{ level: 1, text: 'Hint 1' }],
+          choices: [{ node_id: 'n1', blind_label: 'Ứng viên A', clue: 'clue' }],
+          answer_node_id: 'n1',
+          has_sufficient_evidence: true
+        }
+      ]
+    }
+
+    render(
+      <StudyView
+        projectId="p1"
+        data={dataWithChallenge}
+        loadNotes={loadNotes}
+        onExport={onExport}
+        onPinReport={onPinReport}
+        onGradeChallenge={onGradeChallenge}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    // recall reject -> hiện role="alert" trong thẻ ghi chú
+    expect(await screen.findByRole('alert')).toHaveTextContent('recall failed')
+
+    // export reject -> hiện lỗi qua notice
+    await user.click(screen.getByRole('button', { name: /Xuất/ }))
+    await user.click(screen.getByRole('menuitem', { name: /Markdown/i }))
+    expect(await screen.findByText('export failed')).toBeInTheDocument()
+
+    // pin reject -> hiện lỗi qua notice
+    await user.click(screen.getByRole('button', { name: /Ghim vào Báo cáo/i }))
+    expect(await screen.findByText('pin failed')).toBeInTheDocument()
+
+    // gradeChallenge reject -> hiện lỗi qua notice
+    await user.click(screen.getByRole('tab', { name: /Thử thách/ }))
+    await user.click(screen.getByRole('radio', { name: 'Ứng viên A' }))
+    await user.click(screen.getByRole('button', { name: 'Kiểm tra đáp án' }))
+    expect(await screen.findByText('grade failed')).toBeInTheDocument()
+  })
+
+  it('G017 H04: truyền currentRevision + lang vào onGradeChallenge và báo onDataLoaded khi tải xong', async () => {
+    const user = userEvent.setup()
+    const onDataLoaded = vi.fn()
+    const onGradeChallenge = vi.fn(async () => ({
+      graded: true,
+      correct: true,
+      reason: null
+    }))
+
+    const loadedData: StudyPlanData = {
+      ...sampleStudy(),
+      source_revision: 'rev-server-42',
+      challenges: [
+        {
+          id: 'ch-rev',
+          evidence_kind: 'route',
+          title: 'Route check',
+          prompt: 'Ai xử lý /orders?',
+          tooltip: 'tooltip',
+          aria_label: 'Route check',
+          evidence_clue: 'GET /orders',
+          hints: [{ level: 1, text: 'Hint 1' }],
+          choices: [{ node_id: 'n-orders', blind_label: 'Ứng viên A', clue: 'clue' }],
+          answer_node_id: 'n-orders',
+          source_revision: 'rev-server-42',
+          has_sufficient_evidence: true
+        }
+      ]
+    }
+
+    render(
+      <StudyView
+        projectId="p1"
+        loadStudy={vi.fn(async () => loadedData)}
+        currentSourceRevision="rev-server-42"
+        onDataLoaded={onDataLoaded}
+        onGradeChallenge={onGradeChallenge}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(onDataLoaded).toHaveBeenCalledWith(loadedData))
+    await user.click(screen.getByRole('tab', { name: /Thử thách/ }))
+    await user.click(screen.getByRole('radio', { name: 'Ứng viên A' }))
+    await user.click(screen.getByRole('button', { name: 'Kiểm tra đáp án' }))
+
+    expect(onGradeChallenge).toHaveBeenCalledWith('ch-rev', 'n-orders', {
+      currentRevision: 'rev-server-42',
+      lang: 'vi'
+    })
   })
 })

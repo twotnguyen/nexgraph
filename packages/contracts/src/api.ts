@@ -3,14 +3,14 @@ import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration
 import type { DetectedAgent } from './runtime-agents'
 import type { SemanticSearchMode, SemanticSearchStatus } from './semantic-search-types'
 import type {
-  AgentActivityTimeline, AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, ContextBudgetBreakdown, CustomProvider, ModelInfo, ProviderInfo,
+  AgentActivityTimeline, AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AiConsentTarget, ApprovalRequest, AuthEventView, AuthPromptView, ContextBudgetBreakdown, CustomProvider, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
-  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView, SessionArtifactReadResult
+  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView, SessionArtifactReadResult, ToolPolicyMetadataView, WorkspaceTrustStatus
 } from './agent-types'
 import type {
   AffectedOptions, AffectedResult, AiSettings,
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, ArchViewOptions, AskOptions, AskResult, CallersOptions, CallersResult, Changes, Citation, CloneOptions, CodeSlice,
-  CommunityViewResult, ContextRequestOptions, DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  CommunityViewResult, ContextRequestOptions, CycleOptions, DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImpactOfOptions, ImplementationsResult, ImportCycles,
   IndexStartResult, PathsOptions, ProjectMap, DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
   NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
@@ -25,9 +25,9 @@ import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } f
 import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from './graph-types'
 import type {
   AstSearchOptions, AstSearchResult, ModelRoutingView, NarrativeOptions, NarrativeResult, NarrativeTarget,
-  ProjectAiSettings, SemanticEstimate, SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderResult
+  ProjectAiSettings, SemanticEstimate, SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderOptions, TopoOrderResult
 } from './graph-types'
-import type { DiagramValidateInput, DiagramValidateResult, GraphPagesStatus, GraphPageSelection, PinDiagramRequest, PinDiagramResult } from './graph-pages'
+import type { DiagramValidateInput, DiagramValidateResult, GraphPagesStatus, GraphPageSelection, LocalWikiData, PinDiagramRequest, PinDiagramResult } from './graph-pages'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from './view-shell'
 import type {
   DbAccessFlowDetail,
@@ -52,8 +52,11 @@ import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, Project
 import type { C4Level, C4ModelData, InfraConfigData, PatternCompareData, TechStackData } from './m2-views'
 import type {
   GitHistoryData,
+  GradeChallengeResult,
   ReportBundleExportFormat,
   ReportBundleExportResult,
+  SavedTrail,
+  SaveTrailPayload,
   StudyPlanData,
   StudyProgressInput,
   StudyProgressResult
@@ -293,9 +296,9 @@ export interface NexGraphApi {
     locate(projectId: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }>
     context(projectId: string, question: string, budget?: number, opts?: ContextRequestOptions): Promise<ContextPack>
     map(projectId: string, opts?: { parent?: string; detail?: number }): Promise<ProjectMap>
-    cycles(projectId: string, limit?: number): Promise<ImportCycles>
+    cycles(projectId: string, opts?: number | CycleOptions): Promise<ImportCycles>
     /** Thứ tự đọc topo hai chiều (W3.1); `limit` mặc định 200, engine kẹp 1..2000. */
-    topoOrder(projectId: string, order: TopoOrderDirection, limit?: number, opts?: { goal?: ReadingOrderGoal; flow_id?: number }): Promise<TopoOrderResult>
+    topoOrder(projectId: string, order: TopoOrderDirection, limit?: number, opts?: TopoOrderOptions): Promise<TopoOrderResult>
     /** Chuỗi bằng chứng và phương pháp phân giải cho từng cạnh giữa hai nút (`C12`). */
     edgeEvidence(projectId: string, opts: { sourceId: string; targetId: string; line?: number }): Promise<EdgeEvidenceDetail>
     /** Tìm kiếm cấu trúc AST chỉ đọc (W4.1); kết quả đã lọc qua SourcePolicy phía engine. */
@@ -322,6 +325,17 @@ export interface NexGraphApi {
   study?: {
     get(projectId: string, lang?: 'vi' | 'en'): Promise<StudyPlanData>
     updateProgress(projectId: string, input: StudyProgressInput): Promise<StudyProgressResult>
+    listTrails?(projectId: string, opts?: { rebind?: boolean }): Promise<SavedTrail[]>
+    saveTrail?(projectId: string, trail: SaveTrailPayload): Promise<SavedTrail>
+    deleteTrail?(projectId: string, trailId: string): Promise<void>
+    resolveTrailStep?(projectId: string, trailId: string, stepIndex: number, nodeId: string): Promise<SavedTrail>
+    rebindTrail?(projectId: string, trailId: string): Promise<SavedTrail>
+    gradeChallenge?(
+      projectId: string,
+      challengeId: string,
+      submittedNodeId: string,
+      opts?: { currentRevision?: string; lang?: 'vi' | 'en' }
+    ): Promise<GradeChallengeResult>
   }
   /** So sánh biến động kiến trúc giữa hai commit/snapshot (W2.5) và so sánh mô hình phát triển (M2). */
   arch: {
@@ -360,6 +374,8 @@ export interface NexGraphApi {
     pinDiagram?(projectId: string, req: PinDiagramRequest): Promise<PinDiagramResult>
     /** Xác minh cú pháp & giới hạn sơ đồ Mermaid chuẩn 1 dòng (`@diagram.validate`, G019). */
     validateDiagram?(projectId: string, input: DiagramValidateInput): Promise<DiagramValidateResult>
+    /** G017 H03: sinh dữ liệu wiki cục bộ 4 trang theo cộng đồng (offline). */
+    localWiki?(projectId: string, opts?: { changedFiles?: string[]; lang?: 'vi' | 'en' }): Promise<LocalWikiData>
     /** Nút được chọn trong trang nhúng; trả về hàm huỷ đăng ký. */
     onNodeSelected(cb: (selection: GraphPageSelection) => void): () => void
   }
@@ -644,7 +660,15 @@ export interface NexGraphApi {
     getDisabledTools?(projectId: string): Promise<string[]>
     /** Mọi tool NexGraph cho trợ lý. */
     toolNames?(): Promise<string[]>
-    approve(projectId: string, id: string, allow: boolean): Promise<void>
+    approve(projectId: string, id: string, allow: boolean, feedback?: string): Promise<void>
+    /** G021: mở lại một đề xuất bị từ chối trong phiên hiện tại. */
+    reopenApproval?(projectId: string, rejectedRequestId: string): Promise<ApprovalRequest | null>
+    /** G021: xem ma trận quyền công cụ hiệu lực (@tools.policy, chỉ metadata). */
+    toolPolicy?(projectId: string): Promise<ToolPolicyMetadataView>
+    /** G021: trạng thái Workspace Trust của thư mục dự án hiện tại. */
+    getWorkspaceTrust?(projectId: string): Promise<WorkspaceTrustStatus>
+    /** G021: cập nhật Workspace Trust của thư mục dự án (không bao giờ tự động bỏ cổng duyệt). */
+    setWorkspaceTrust?(projectId: string, trusted: boolean): Promise<WorkspaceTrustStatus>
     /** Rời dự án: từ chối yêu cầu đang chờ, huỷ phiên. */
     close(projectId: string): Promise<void>
     snapshot(projectId: string): Promise<AgentSessionSnapshot>

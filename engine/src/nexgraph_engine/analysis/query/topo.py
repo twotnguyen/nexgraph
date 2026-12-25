@@ -14,18 +14,20 @@ from __future__ import annotations
 import heapq
 import posixpath
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any, Literal
 
+from nexgraph_engine.analysis.arch.cycles import is_type_only_edge
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.core.ids import EXTERNAL_FILE, file_node_id
-from nexgraph_engine.core.schema.enums import NodeKind
+from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.indexing.index.discovery import is_test_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Node
 
 TopoOrder = Literal["execution", "build"]
-TopoScope = Literal["file", "symbol"]
+TopoScope = Literal["file", "module", "symbol"]
 TopoGoal = Literal["learn", "debug", "modify"]
 
 # Loại nút ký hiệu (fallback của scope=file và scope=symbol tường minh).
@@ -125,6 +127,61 @@ def _is_doc_path(rel: str | None) -> bool:
     return posixpath.splitext(parts[-1])[1] in (".md", ".markdown", ".rst")
 
 
+def _module_bucket(rel: str) -> str:
+    parent = posixpath.dirname(rel)
+    return parent if parent else rel
+
+
+def _module_candidates(
+    store: GraphStore,
+    include_tests: bool,
+    source: SourcePolicy | None,
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[dict[str, Node], dict[str, str]]:
+    """Dựng các nút cấp module từ nút `module`/`package` hoặc gộp từ tệp hợp lệ; trả `(by_id, file_to_mod)`."""
+    explicit_mods = [
+        n for n in store.all_nodes({NodeKind.MODULE, NodeKind.PACKAGE})
+        if _is_allowed_file(n.file, source, keep_file)
+        and (include_tests or (not n.is_test and not (n.file and is_test_path(n.file))))
+    ]
+    file_nodes = [
+        n for n in store.all_nodes({NodeKind.FILE})
+        if _is_allowed_file(n.file, source, keep_file)
+        and (include_tests or (not n.is_test and not (n.file and is_test_path(n.file))))
+    ]
+    by_id: dict[str, Node] = {}
+    file_to_mod: dict[str, str] = {}
+    if not file_nodes and explicit_mods:
+        by_id = {n.id: n for n in explicit_mods}
+        file_to_mod = {n.file: n.id for n in explicit_mods if n.file}
+        return by_id, file_to_mod
+
+    source_files: list[str] = []
+    if file_nodes:
+        source_files = sorted({n.file for n in file_nodes if n.file})
+    else:
+        sym_nodes = [
+            n for n in store.all_nodes(set(_SYMBOL_KINDS))
+            if _is_allowed_file(n.file, source, keep_file)
+            and (include_tests or (not n.is_test and not (n.file and is_test_path(n.file))))
+        ]
+        source_files = sorted({n.file for n in sym_nodes if n.file})
+
+    for rel in source_files:
+        mod_name = _module_bucket(rel)
+        mod_id = f"mod:{mod_name}"
+        file_to_mod[rel] = mod_id
+        if mod_id not in by_id:
+            by_id[mod_id] = Node(
+                id=mod_id,
+                kind=NodeKind.MODULE,
+                label=mod_name,
+                qualified_name=mod_name,
+                file=mod_name if "/" not in rel else None,
+            )
+    return by_id, file_to_mod
+
+
 def _candidate_nodes(
     store: GraphStore,
     scope: TopoScope,
@@ -134,6 +191,9 @@ def _candidate_nodes(
     keep_file: Callable[[str], bool] | None = None,
     goal: TopoGoal | None = None,
 ) -> dict[str, Node]:
+    if scope == "module":
+        by_id, _ = _module_candidates(store, include_tests, source, keep_file)
+        return by_id
     if scope == "file":
         nodes = list(store.all_nodes({NodeKind.FILE}))
         if not nodes:
@@ -414,18 +474,128 @@ def _score_node_for_goal(
     return round(score, 2), rationale, step_kind
 
 
-def _dependency_edges(store: GraphStore, by_id: dict[str, Node]) -> dict[str, set[str]]:
+def _resolve_relations(relations: Iterable[str] | str | None) -> tuple[str, ...]:
+    if relations is None:
+        return _DEPENDENCY_TYPES
+    if isinstance(relations, str):
+        raw = [p.strip() for p in relations.split(",") if p.strip()]
+        if not raw:
+            return _DEPENDENCY_TYPES
+    else:
+        raw = [str(p).strip() for p in relations if str(p).strip()]
+        if not raw:
+            return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for tok in raw:
+        try:
+            et = EdgeType(tok.upper())
+        except ValueError as exc:
+            raise ValueError(f"Loại quan hệ không hợp lệ: {tok}") from exc
+        if et.value not in seen:
+            seen.add(et.value)
+            out.append(et.value)
+    return tuple(out)
+
+
+def _parse_exclusions(exclude_edges: Iterable[Any] | None) -> tuple[set[int], set[tuple[str, str]]]:
+    excluded_ids: set[int] = set()
+    excluded_pairs: set[tuple[str, str]] = set()
+    if exclude_edges is None:
+        return excluded_ids, excluded_pairs
+    for item in exclude_edges:
+        if isinstance(item, int) and not isinstance(item, bool):
+            excluded_ids.add(item)
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            excluded_pairs.add((str(item[0]), str(item[1])))
+        elif isinstance(item, dict):
+            raw_id = item.get("edge_id") if item.get("edge_id") is not None else item.get("id")
+            if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                excluded_ids.add(raw_id)
+            src = item.get("source")
+            dst = item.get("target")
+            if isinstance(src, str) and isinstance(dst, str):
+                excluded_pairs.add((src, dst))
+    return excluded_ids, excluded_pairs
+
+
+def _is_type_only_edge(
+    etype: str,
+    subtype: str | None,
+    rationale: str | None,
+    *,
+    source_file: str | None = None,
+    line: int | None = None,
+    root: Path | None = None,
+    source: SourcePolicy | None = None,
+    line_cache: dict[str, list[str] | None] | None = None,
+) -> bool:
+    return is_type_only_edge(
+        etype,
+        subtype,
+        rationale,
+        source_file=source_file,
+        line=line,
+        root=root,
+        source=source,
+        line_cache=line_cache,
+    )
+
+
+def _dependency_edges(
+    store: GraphStore,
+    by_id: dict[str, Node],
+    *,
+    edge_types: tuple[str, ...] = _DEPENDENCY_TYPES,
+    exclude_type_only: bool = False,
+    exclude_edges: Iterable[Any] | None = None,
+    file_to_bucket: dict[str, str] | None = None,
+    source: SourcePolicy | None = None,
+    root: Path | None = None,
+) -> dict[str, set[str]]:
     succ_sets: dict[str, set[str]] = {nid: set() for nid in by_id}
-    if not by_id:
+    if not by_id or not edge_types:
         return succ_sets
-    marks = ",".join("?" * len(_DEPENDENCY_TYPES))
-    for src, dst in store.conn.execute(
-            "SELECT DISTINCT ns.id_nut, nd.id_nut FROM canh c"
-            " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
-            f" WHERE c.loai_canh IN ({marks})", _DEPENDENCY_TYPES):
+    excluded_ids, excluded_pairs = _parse_exclusions(exclude_edges)
+    effective_root = root or (source.root if source is not None else None)
+    line_cache: dict[str, list[str] | None] = {}
+    marks = ",".join("?" * len(edge_types))
+    for eid, src, dst, src_file, dst_file, etype, subtype, rationale, ev_line in store.conn.execute(
+        "SELECT c.ma_canh, ns.id_nut, nd.id_nut, ts.duong_dan_tuong_doi, td.duong_dan_tuong_doi,"
+        " c.loai_canh, c.loai_con, c.giai_thich, c.dong_bang_chung"
+        " FROM canh c"
+        " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+        " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+        " LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        f" WHERE c.loai_canh IN ({marks})",
+        edge_types,
+    ):
+        if int(eid) in excluded_ids:
+            continue
+        if exclude_type_only and _is_type_only_edge(
+            str(etype),
+            subtype,
+            rationale,
+            source_file=str(src_file) if src_file else None,
+            line=int(ev_line) if ev_line is not None else None,
+            root=effective_root,
+            source=source,
+            line_cache=line_cache,
+        ):
+            continue
+        s_raw, d_raw = str(src), str(dst)
+        if (s_raw, d_raw) in excluded_pairs:
+            continue
+        if src_file and dst_file and (str(src_file), str(dst_file)) in excluded_pairs:
+            continue
+        s_key = s_raw if s_raw in by_id else (file_to_bucket.get(str(src_file), "") if file_to_bucket and src_file else "")
+        d_key = d_raw if d_raw in by_id else (file_to_bucket.get(str(dst_file), "") if file_to_bucket and dst_file else "")
+        if not s_key or not d_key or (s_key, d_key) in excluded_pairs:
+            continue
         # Vòng tự tham chiếu một nút không tạo SCC chu trình (size>=2) theo hợp đồng.
-        if src in by_id and dst in by_id and src != dst:
-            succ_sets[src].add(dst)
+        if s_key in by_id and d_key in by_id and s_key != d_key:
+            succ_sets[s_key].add(d_key)
     return succ_sets
 
 
@@ -476,25 +646,32 @@ def topo_json(
     store: GraphStore,
     *,
     order: TopoOrder = "execution",
+    direction: TopoOrder | None = None,
     limit: int = 200,
     scope: TopoScope = "file",
     include_tests: bool = False,
     source: SourcePolicy | None = None,
+    root: Path | None = None,
     goal: TopoGoal | None = None,
     flow_id: int | None = None,
     keep_file: Callable[[str], bool] | None = None,
+    exclude_type_only: bool = False,
+    exclude_edges: Iterable[Any] | None = None,
+    relations: Iterable[str] | str | None = None,
 ) -> dict[str, Any]:
-    """Thứ tự đọc tất định: `{order, items, total, truncated, scc_count}`.
+    """Thứ tự đọc tất định: `{order, direction, scope, items, total, truncated, scc_count, sccs}`.
 
     `scope="file"` chỉ lấy nút tệp (`loai_nut='file'`); không có nút tệp nào thì tự
-    động rơi về nút ký hiệu. `source` (khi có) loại nút thuộc nguồn bị chính sách loại.
-    Khi truyền `goal` (`learn` | `debug` | `modify`) hoặc `flow_id`, xếp hạng tất định
-    theo mục tiêu đọc kèm `score` và `rationale` với tie-breaker `existing_order -> file -> id`.
+    động rơi về nút ký hiệu. `scope="module"` gom theo module/thư mục nhưng vẫn giữ nút cô lập.
+    `direction` (nếu truyền) là bí danh tường minh của `order` (`execution` | `build`).
     """
+    effective_order = direction if direction is not None else order
+    if effective_order not in ("execution", "build"):
+        raise ValueError(f"order phải là execution|build: {effective_order!r}")
     if order not in ("execution", "build"):
         raise ValueError(f"order phải là execution|build: {order!r}")
-    if scope not in ("file", "symbol"):
-        raise ValueError(f"scope phải là file|symbol: {scope!r}")
+    if scope not in ("file", "module", "symbol"):
+        raise ValueError(f"scope phải là file|module|symbol: {scope!r}")
     if limit < 1:
         raise ValueError(f"limit phải >= 1: {limit}")
     if goal is not None and goal not in ("learn", "debug", "modify"):
@@ -502,21 +679,37 @@ def topo_json(
     if flow_id is not None and flow_id < 1:
         raise ValueError(f"flow_id phải >= 1: {flow_id}")
 
-    by_id = _candidate_nodes(
-        store,
-        scope,
-        include_tests,
-        source,
-        keep_file=keep_file,
-        goal=goal,
-    )
+    edge_types = _resolve_relations(relations)
+    file_to_bucket: dict[str, str] | None = None
+    if scope == "module":
+        by_id, file_to_bucket = _module_candidates(store, include_tests, source, keep_file)
+    else:
+        by_id = _candidate_nodes(
+            store,
+            scope,
+            include_tests,
+            source,
+            keep_file=keep_file,
+            goal=goal,
+        )
     flow_step_pos: dict[str, int] = {}
     if flow_id is not None:
         by_id, flow_step_pos = _filter_by_flow(store, by_id, flow_id, scope, source, keep_file)
 
     flat, depth_by_node, comp_of, comp_members = _execution_sequence(
-        by_id, _dependency_edges(store, by_id))
-    sequence = flat if order == "execution" else flat[::-1]
+        by_id,
+        _dependency_edges(
+            store,
+            by_id,
+            edge_types=edge_types,
+            exclude_type_only=exclude_type_only,
+            exclude_edges=exclude_edges,
+            file_to_bucket=file_to_bucket,
+            source=source,
+            root=root,
+        ),
+    )
+    sequence = flat if effective_order == "execution" else flat[::-1]
     existing_order = {nid: idx for idx, nid in enumerate(sequence)}
 
     cyclic_keys = {
@@ -524,13 +717,24 @@ def topo_json(
         for nid in by_id if len(comp_members[comp_of[nid]]) >= 2
     }
     scc_ids: dict[tuple[str, ...], int] = {}
+    for nid in sequence:
+        key = cyclic_keys.get(nid)
+        if key is not None and key not in scc_ids:
+            scc_ids[key] = len(scc_ids)
+    sccs_meta = [
+        {
+            "scc_id": sid,
+            "nodes": list(key),
+            "size": len(key),
+            "depth": depth_by_node[key[0]],
+        }
+        for key, sid in sorted(scc_ids.items(), key=lambda kv: kv[1])
+    ]
 
     if goal is None and flow_id is None:
         items = []
         for nid in sequence[:limit]:
             key = cyclic_keys.get(nid)
-            if key is not None and key not in scc_ids:
-                scc_ids[key] = len(scc_ids)
             node = by_id[nid]
             items.append({
                 "id": nid, "label": node.label, "kind": node.kind.value, "file": node.file,
@@ -538,8 +742,16 @@ def topo_json(
                 "scc_id": scc_ids.get(key) if key is not None else None,
             })
         total = len(by_id)
-        return {"order": order, "items": items, "total": total, "truncated": total > limit,
-                "scc_count": len(set(cyclic_keys.values()))}
+        return {
+            "order": effective_order,
+            "direction": effective_order,
+            "scope": scope,
+            "items": items,
+            "total": total,
+            "truncated": total > limit,
+            "scc_count": len(sccs_meta),
+            "sccs": sccs_meta,
+        }
 
     signals = _collect_goal_signals(store, source, keep_file)
     scored: dict[str, tuple[float, str, str]] = {
@@ -565,8 +777,6 @@ def topo_json(
     items = []
     for nid in ranked_ids[:limit]:
         key = cyclic_keys.get(nid)
-        if key is not None and key not in scc_ids:
-            scc_ids[key] = len(scc_ids)
         node = by_id[nid]
         score_val, rationale, step_kind = scored[nid]
         items.append({
@@ -584,11 +794,14 @@ def topo_json(
         })
     total = len(by_id)
     return {
-        "order": order,
+        "order": effective_order,
+        "direction": effective_order,
+        "scope": scope,
         "goal": goal,
         "flow_id": flow_id,
         "items": items,
         "total": total,
         "truncated": total > limit,
-        "scc_count": len(set(cyclic_keys.values())),
+        "scc_count": len(sccs_meta),
+        "sccs": sccs_meta,
     }

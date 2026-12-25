@@ -74,18 +74,98 @@ export function WorkbenchHistory({ work, busy, onPicked }: { work: AgentWorkbenc
   </section>
 }
 
-export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { projectId: string; work: AgentWorkbench; busy: boolean; mode: AgentMode | null; onSuggest?: (text: string) => void }) {
+export type PolicyEffectView = 'blocked' | 'read_only' | 'ask' | 'allow'
+
+export interface PolicyLayerStepView {
+  layer: 'profile' | 'project_policy' | 'workspace_trust' | 'runtime'
+  decision: PolicyEffectView | 'inherit'
+  reason: string
+}
+
+export interface ToolPolicyEntryView {
+  tool: string
+  category: string
+  effect: PolicyEffectView
+  source: string
+  publicReason: string
+  chain: PolicyLayerStepView[]
+}
+
+export interface SourcePolicyEntryView {
+  id: string
+  kind: string
+  name: string
+  origin: string
+  effect: PolicyEffectView
+  loaded: boolean
+  sharedDataScope: string
+  publicReason: string
+  chain: PolicyLayerStepView[]
+}
+
+export interface ToolPolicyMetadataView {
+  mode: AgentMode
+  workspaceTrust: {
+    trusted: boolean
+    level: 'restricted' | 'trusted'
+    normalizedPath: string
+    note: string
+  }
+  subagentEnabled: false
+  tools: ToolPolicyEntryView[]
+  sources: SourcePolicyEntryView[]
+  summary: {
+    allow: number
+    readOnly: number
+    ask: number
+    blocked: number
+  }
+  metadataOnly: true
+}
+
+const EFFECT_LABELS: Record<PolicyEffectView, () => string> = {
+  blocked: () => tr('Bị chặn'),
+  read_only: () => tr('Chỉ đọc'),
+  ask: () => tr('Cần duyệt'),
+  allow: () => tr('Cho phép')
+}
+
+export function WorkbenchSettings({
+  projectId,
+  work,
+  busy,
+  mode,
+  onSuggest,
+  policyReport,
+  onLoadPolicy,
+  onToggleWorkspaceTrust
+}: {
+  projectId: string
+  work: AgentWorkbench
+  busy: boolean
+  mode: AgentMode | null
+  onSuggest?: (text: string) => void
+  policyReport?: ToolPolicyMetadataView | null
+  onLoadPolicy?: () => Promise<ToolPolicyMetadataView>
+  onToggleWorkspaceTrust?: (trusted: boolean) => Promise<void>
+}) {
   const [commands, setCommands] = useState<ProjectCommands | null>(null)
   const [localError, setLocalError] = useState<Message | null>(null)
   const [commandsLoading, setCommandsLoading] = useState(false)
+  const [loadedPolicy, setLoadedPolicy] = useState<ToolPolicyMetadataView | null>(null)
+  const [policyLoading, setPolicyLoading] = useState(false)
   const commandRead = useRef(0)
+  const policyRead = useRef(0)
   useEffect(() => {
     void projectId
     commandRead.current++
+    policyRead.current++
     setCommands(null); setLocalError(''); setCommandsLoading(false)
-    return () => { commandRead.current++ }
+    setLoadedPolicy(null); setPolicyLoading(false)
+    return () => { commandRead.current++; policyRead.current++ }
   }, [projectId])
   const locked = busy || work.pending || work.loading
+  const activePolicy = policyReport ?? loadedPolicy
   const loadCommands = async () => {
     const read = ++commandRead.current
     setCommandsLoading(true); setLocalError('')
@@ -95,6 +175,17 @@ export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { 
     } catch (e) {
       if (read === commandRead.current) setLocalError(errorMsg(e))
     } finally { if (read === commandRead.current) setCommandsLoading(false) }
+  }
+  const inspectPolicy = async () => {
+    if (!onLoadPolicy) return
+    const read = ++policyRead.current
+    setPolicyLoading(true); setLocalError('')
+    try {
+      const result = await onLoadPolicy()
+      if (read === policyRead.current) setLoadedPolicy(result)
+    } catch (e) {
+      if (read === policyRead.current) setLocalError(errorMsg(e))
+    } finally { if (read === policyRead.current) setPolicyLoading(false) }
   }
   return <section className="agent-subpanel" aria-label={tr('Quyền và giới hạn AI')}>
     <label>{tr('Thực thi')}<select disabled={locked || mode !== 'edit'} value={work.execution.policy} onChange={(event) => {
@@ -120,6 +211,69 @@ export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { 
     <p className="muted small">{tr('Hỏi và Lập kế hoạch luôn chỉ đọc. Quyền chạy lệnh không được bật lại tự động khi mở ứng dụng.')}</p>
     <button type="button" disabled={locked || commandsLoading} onClick={() => void loadCommands()}>{commandsLoading ? tr('Đang nhận diện lệnh…') : tr('Nhận diện lệnh dự án')}</button>
     {commands && <div className="agent-command-suggestions">{commands.commands.map((command) => <button type="button" key={command.id} disabled={locked} title={`${command.executable} ${command.args.join(' ')}`} onClick={() => onSuggest?.(tr('Hãy chạy {command} và phân tích kết quả. Nếu thất bại, tìm nguyên nhân và đề xuất hoặc thực hiện sửa phù hợp với chế độ hiện tại.', { command: `${command.executable} ${command.args.join(' ')}` }))}>{command.label}</button>)}{commands.warnings.map((warning) => <p className="muted small" key={warning}>{warning}</p>)}</div>}
+    {(onLoadPolicy || activePolicy) && (
+      <div className="agent-policy-panel" aria-label={tr('Quyền và nguồn')}>
+        {onLoadPolicy && (
+          <button type="button" disabled={locked || policyLoading} onClick={() => void inspectPolicy()}>
+            {policyLoading ? tr('Đang đọc bảng quyền…') : tr('Xem quyền và nguồn')}
+          </button>
+        )}
+        {activePolicy && (
+          <div className="agent-policy-details">
+            <p className="muted small">
+              {tr('Workspace Trust: {level} · {note}', {
+                level: activePolicy.workspaceTrust.trusted ? tr('Tin cậy') : tr('Hạn chế'),
+                note: activePolicy.workspaceTrust.note
+              })}
+            </p>
+            {onToggleWorkspaceTrust && (
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  setLocalError('')
+                  void onToggleWorkspaceTrust(!activePolicy.workspaceTrust.trusted)
+                    .then(() => inspectPolicy())
+                    .catch((err) => { setLocalError(errorMsg(err)) })
+                }}
+              >
+                {activePolicy.workspaceTrust.trusted ? tr('Đặt lại workspace hạn chế') : tr('Tin cậy workspace này')}
+              </button>
+            )}
+            <p className="muted small">
+              {tr('Subagent: TẮT · Chỉ đọc {readOnly} · Cần duyệt {ask} · Bị chặn {blocked}', {
+                readOnly: activePolicy.summary.readOnly,
+                ask: activePolicy.summary.ask,
+                blocked: activePolicy.summary.blocked
+              })}
+            </p>
+            <details>
+              <summary>{tr('Công cụ ({count})', { count: activePolicy.tools.length })}</summary>
+              <ul>
+                {activePolicy.tools.map((item) => (
+                  <li key={item.tool}>
+                    <strong>{item.tool}</strong> · <span>{EFFECT_LABELS[item.effect]()}</span> · <small>{item.source}</small>
+                    <div className="muted small">{item.publicReason}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+            <details>
+              <summary>{tr('Nguồn tác động ({count})', { count: activePolicy.sources.length })}</summary>
+              <ul>
+                {activePolicy.sources.map((src) => (
+                  <li key={src.id}>
+                    <strong>{src.name}</strong> · <span>{EFFECT_LABELS[src.effect]()}</span> · <small>{src.origin}</small> · <small>{src.loaded ? tr('Đã nạp') : tr('Không nạp')}</small>
+                    <div className="muted small">{src.publicReason}</div>
+                    <div className="muted small">{tr('Dữ liệu chia sẻ: {scope}', { scope: src.sharedDataScope })}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </div>
+        )}
+      </div>
+    )}
     {localError && <p role="alert" className="error">{msgText(localError)}</p>}
   </section>
 }

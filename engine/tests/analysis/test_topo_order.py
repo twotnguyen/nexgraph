@@ -397,3 +397,135 @@ def test_a02_learn_penalizes_private_and_dunder_helpers_below_main_and_public_ap
         assert rank[n_pub_fn] < rank[n_cls_priv]
     finally:
         conn.close()
+
+
+def test_b06_g014_scc_condensation_build_vs_execution_and_module_scope(tmp_path):
+    """B06: fixture A->B, B->C, C->A (type_only), A->D, D->C, E cô lập — co SCC, bỏ type_only cho build/execution & scope=module."""
+    conn = open_graph_db(tmp_path / "b06.db")
+    store = GraphStore(conn)
+    try:
+        store.init_project("b06", False, project_id=PROJECT_ID)
+        files = ["mod_a/a.py", "mod_b/b.py", "mod_c/c.py", "mod_d/d.py", "mod_e/e.py"]
+        run = store.begin_run(files_total=len(files))
+        for i, rel in enumerate(files):
+            store.add_file(run, FileRec(rel, "python", 10, 1, f"{i:064x}"))
+        store.add_nodes([
+            Node(file_node_id(rel), NodeKind.FILE, rel.rsplit("/", 1)[-1], rel, file=rel) for rel in files
+        ])
+        a, b, c, d, e = (file_node_id(rel) for rel in files)
+        store.insert_edges([
+            Edge(a, b, EdgeType.IMPORTS, subtype="runtime", line=1),
+            Edge(b, c, EdgeType.IMPORTS, subtype="runtime", line=2),
+            Edge(c, a, EdgeType.IMPORTS, subtype="type_only", line=3),
+            Edge(a, d, EdgeType.IMPORTS, subtype="runtime", line=4),
+            Edge(d, c, EdgeType.IMPORTS, subtype="runtime", line=5),
+        ])
+        store.set_run_state(run, "hoan_tat", files_done=len(files), files_total=len(files))
+        store.commit()
+
+        # 1. Có C->A type_only: A,B,C,D tạo 1 SCC (không mất E, cùng depth=0, không sinh thứ tự giả bên trong SCC)
+        with_cycle = topo_json(store, order="execution")
+        assert with_cycle["scc_count"] == 1
+        assert with_cycle["total"] == 5
+        assert e in _ids(with_cycle)
+        assert with_cycle["sccs"] == [{"scc_id": 0, "nodes": [a, b, c, d], "size": 4, "depth": 0}]
+        assert all(it["depth"] == 0 for it in with_cycle["items"])
+
+        # 2. Bỏ cạnh type_only -> hết SCC; build đặt C trước B, D và B, D trước A; execution đảo hướng, giữ nguyên depth
+        build = topo_json(store, direction="build", exclude_type_only=True)
+        assert build["order"] == "build" and build["direction"] == "build"
+        assert build["scc_count"] == 0
+        build_pos = {it["id"]: idx for idx, it in enumerate(build["items"])}
+        assert e in build_pos
+        assert build_pos[c] < build_pos[b] < build_pos[a]
+        assert build_pos[c] < build_pos[d] < build_pos[a]
+
+        exe = topo_json(store, direction="execution", exclude_type_only=True)
+        assert _ids(exe) == list(reversed(_ids(build)))
+        depth_exe = {it["id"]: it["depth"] for it in exe["items"]}
+        depth_build = {it["id"]: it["depth"] for it in build["items"]}
+        assert depth_exe == depth_build == {a: 0, b: 1, d: 1, c: 2, e: 0}
+
+        # 3. scope="module": gom theo thư mục module, giữ nguyên E cô lập
+        mod_build = topo_json(store, scope="module", direction="build", exclude_type_only=True)
+        assert mod_build["scope"] == "module"
+        assert mod_build["total"] == 5
+        mod_pos = {it["id"]: idx for idx, it in enumerate(mod_build["items"])}
+        assert "mod:mod_e" in mod_pos
+        assert mod_pos["mod:mod_c"] < mod_pos["mod:mod_b"] < mod_pos["mod:mod_a"]
+        assert mod_pos["mod:mod_c"] < mod_pos["mod:mod_d"] < mod_pos["mod:mod_a"]
+    finally:
+        conn.close()
+
+
+def test_g014_ts_import_type_and_exclude_edges_in_topo_http_and_mcp(api, tmp_path, index_project):
+    """G014: topo_json(exclude_type_only=True) cắt được TS import type (`imports.gid`); /topo & get_reading_order hỗ trợ exclude_edges."""
+    import sys
+    from pathlib import Path
+
+    iface_dir = str(Path(__file__).resolve().parents[1] / "interfaces")
+    if iface_dir not in sys.path:
+        sys.path.insert(0, iface_dir)
+    from nexgraph_engine.interfaces.mcp.server import build_server
+    from support import call, payload
+
+    root = tmp_path / "ts_topo_proj"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "A.ts").write_text(
+        "import { bVal } from './B';\nexport interface AType { id: string; }\nexport function aFn() { return bVal(); }\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "B.ts").write_text(
+        "import { cVal } from './C';\nexport function bVal() { return cVal(); }\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "C.ts").write_text(
+        "import type { AType } from './A';\nexport function cVal() { return 1; }\nexport function useA(x: AType) { return x.id; }\n",
+        encoding="utf-8",
+    )
+
+    store, _, _ = index_project(root)
+    with_cycle = topo_json(store, scope="file", direction="build", root=root)
+    assert with_cycle["scc_count"] == 1
+
+    cut_type = topo_json(store, scope="file", direction="build", exclude_type_only=True, root=root)
+    assert cut_type["scc_count"] == 0
+    pos = {it["file"]: idx for idx, it in enumerate(cut_type["items"])}
+    assert pos["src/C.ts"] < pos["src/B.ts"] < pos["src/A.ts"]
+
+    # Cắt mô phỏng qua exclude_edges trực tiếp
+    cut_manual = topo_json(
+        store,
+        scope="file",
+        direction="build",
+        exclude_edges=[["src/C.ts", "src/A.ts"]],
+        root=root,
+    )
+    assert cut_manual["scc_count"] == 0
+    assert _ids(cut_manual) == _ids(cut_type)
+
+    # Kiểm qua HTTP /topo và MCP get_reading_order
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    http_type = api.get(
+        f"/v1/projects/{pid}/topo",
+        params={"scope": "file", "direction": "build", "exclude_type_only": "true"},
+    )
+    assert http_type.status_code == 200 and http_type.json()["scc_count"] == 0
+
+    http_excl = api.get(
+        f"/v1/projects/{pid}/topo",
+        params={"scope": "file", "direction": "build", "exclude_edges": "src/C.ts->src/A.ts"},
+    )
+    assert http_excl.status_code == 200 and http_excl.json()["scc_count"] == 0
+
+    srv = build_server(root, tmp_path / "appdata_ts_topo")
+    mcp_excl = payload(call(srv, "get_reading_order", {
+        "scope": "file",
+        "direction": "build",
+        "exclude_edges": [["src/C.ts", "src/A.ts"]],
+    }))
+    assert mcp_excl["scc_count"] == 0
+    mcp_pos = {it["file"]: idx for idx, it in enumerate(mcp_excl["items"])}
+    assert mcp_pos["src/C.ts"] < mcp_pos["src/B.ts"] < mcp_pos["src/A.ts"]

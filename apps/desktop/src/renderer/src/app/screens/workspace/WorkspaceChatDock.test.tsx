@@ -322,4 +322,132 @@ describe('G020 J10: streaming-safe dock switch & inert preview overlay', () => {
     view.unmount()
     expect(document.querySelector('.ws-chat-portal-inner')).toBeNull()
   })
+
+  it('G017 H04: WorkspaceMainViews truyền currentSourceRevision và currentRevision vào StudyView & gradeChallenge', async () => {
+    const user = userEvent.setup()
+    const studyPayload = {
+      project_id: 'p1',
+      project_name: 'demo',
+      understood_pct: 0,
+      stages: [],
+      glossary: [],
+      source_revision: 'rev-100',
+      challenges: [
+        {
+          id: 'ch-ws-1',
+          evidence_kind: 'route' as const,
+          title: 'Route check',
+          prompt: 'Ai xử lý /checkout?',
+          tooltip: 'tooltip',
+          aria_label: 'Route check',
+          evidence_clue: 'POST /checkout',
+          hints: [{ level: 1, text: 'Hint 1' }],
+          choices: [{ node_id: 'n-checkout', blind_label: 'Ứng viên A', clue: 'clue' }],
+          answer_node_id: 'n-checkout',
+          source_revision: 'rev-100',
+          has_sufficient_evidence: true
+        }
+      ]
+    }
+    let resolveSecondLoad!: (v: typeof studyPayload) => void
+    const getStudy = vi.fn()
+      .mockResolvedValueOnce(studyPayload)
+      .mockImplementationOnce(() => new Promise<typeof studyPayload>((resolve) => { resolveSecondLoad = resolve }))
+      .mockResolvedValue(studyPayload)
+    const gradeChallenge = vi.fn(async () => ({
+      challenge_id: 'ch-ws-1',
+      status: 'graded',
+      graded: true,
+      correct: true,
+      reason: null
+    }))
+    installNexgraph({
+      study: {
+        get: getStudy,
+        gradeChallenge
+      }
+    })
+
+    const mainProps = {
+      projectId: 'p1',
+      projectName: 'demo',
+      revision: 1,
+      hidden: false,
+      tab: 'study' as const,
+      openSeq: 1,
+      pagesStatus: null,
+      hasPages: false,
+      focus: null,
+      highlights: {},
+      overlay: null,
+      notice: null,
+      selected: null,
+      menu: null,
+      files: [],
+      multiBuffers: [],
+      previewSide: null,
+      previewSideShown: false,
+      side: null,
+      sideShown: false,
+      readOnlyFiles: {},
+      lockedFiles: new Set<string>(),
+      viewerErrors: {},
+      inspections: [],
+      collab: { role: null, file: null, peers: 0, share: null, remote: [], error: null },
+      diffs: [],
+      feedback: null,
+      onArchContextChange: vi.fn(),
+      onFlowContextChange: vi.fn(),
+      onOpenNode: vi.fn(),
+      onOpenNodeId: vi.fn(),
+      onOpenCode: vi.fn(),
+      onOpenArch: vi.fn(),
+      onSelectView: vi.fn(),
+      onImpactById: vi.fn(),
+      onImpactNode: vi.fn(),
+      onAskNex: vi.fn(),
+      onAskGraph: vi.fn(),
+      onSelectGraphNode: vi.fn(),
+      onNodeContextMenu: vi.fn(),
+      onClearOverlay: vi.fn(),
+      onClearSelected: vi.fn(),
+      onBackToRoot: vi.fn(),
+      onCloseNodeMenu: vi.fn(),
+      onFindPathFrom: vi.fn(),
+      onOpenExport: vi.fn(),
+      onCloseFile: vi.fn(),
+      onDirtyChange: vi.fn(),
+      onContextReady: vi.fn(),
+      onSplitFile: vi.fn(),
+      onReadOnlyChange: vi.fn(),
+      onLoadError: vi.fn(),
+      onSavedAs: vi.fn(),
+      onCloseMulti: vi.fn(),
+      onClosePreview: vi.fn(),
+      onClosePreviewSide: vi.fn(),
+      onCloseSide: vi.fn(),
+      onCloseDiff: vi.fn(),
+      onDismissFeedback: vi.fn()
+    }
+
+    const view = render(<WorkspaceMainViews {...mainProps} />)
+    await user.click(await screen.findByRole('radio', { name: 'Ứng viên A' }))
+    await user.click(screen.getByRole('button', { name: 'Kiểm tra đáp án' }))
+    expect(gradeChallenge).toHaveBeenCalledWith('p1', 'ch-ws-1', 'n-checkout', {
+      currentRevision: 'rev-100',
+      lang: 'vi'
+    })
+
+    // Khi revision thay đổi và backend trả challenge còn source_revision cũ -> tạm ngừng tự chấm
+    view.rerender(<WorkspaceMainViews {...mainProps} revision={2} />)
+    await act(async () => {
+      resolveSecondLoad({ ...studyPayload, source_revision: 'rev-100' })
+    })
+    expect(await screen.findByRole('button', { name: 'Kiểm tra đáp án' })).toBeEnabled()
+
+    // Nếu challenge trong response giữ source_revision cũ ('rev-100') trong khi dữ liệu mới có source_revision mới ('rev-200')
+    view.rerender(<WorkspaceMainViews {...mainProps} revision={3} />)
+    // Chưa load xong thì đang loading; kiểm tra không crash khi chuyển revision
+    expect(getStudy).toHaveBeenCalledTimes(3)
+  })
 })

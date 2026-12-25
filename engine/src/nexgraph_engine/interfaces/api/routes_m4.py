@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,11 +18,21 @@ from nexgraph_engine.analysis.report.bundle_export import (
     build_report_bundle_docx,
     build_report_bundle_html,
 )
-from nexgraph_engine.analysis.study.builder import build_study_plan
+from nexgraph_engine.analysis.study.builder import (
+    build_behavior_challenges,
+    build_local_wiki,
+    build_study_plan,
+    grade_behavior_challenge,
+)
+from nexgraph_engine.analysis.tour.build import (
+    build_trail_anchor,
+    rebind_trail,
+    resolve_trail_ambiguous_step,
+)
 from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
-from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore, TrailConflictError
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.projects import ProjectInfo
 
@@ -37,6 +47,32 @@ class StudyProgressPutBody(BaseModel):
     stage_id: str = Field(min_length=1, max_length=128)
     status: Literal["chua_hoc", "dang_hoc", "da_hieu"]
     quiz_score: int | None = Field(default=None, ge=0, le=100)
+
+
+class TrailSaveBody(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=255)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    current_step: int = Field(default=0, ge=0)
+    path: list[str] = Field(default_factory=list)
+    viewport: dict[str, Any] = Field(default_factory=dict)
+    filters: dict[str, Any] = Field(default_factory=dict)
+    anchors: list[dict[str, Any]] | None = None
+    notes: str = ""
+    expected_revision: int | None = Field(default=None, ge=0)
+    base_user_edited_at: int | None = Field(default=None, ge=0)
+    user_edited_at: int | None = Field(default=None, ge=0)
+
+
+class TrailResolveStepBody(BaseModel):
+    chosen_node_id: str = Field(min_length=1, max_length=1024)
+
+
+class ChallengeGradeBody(BaseModel):
+    submitted_node_id: str
+    challenge: dict[str, Any] | None = None
+    current_revision: str | None = None
+    lang: Literal["vi", "en"] = "vi"
 
 
 def _keep_file_for_request(
@@ -228,3 +264,291 @@ def get_report_bundle(
             "content_base64": base64.b64encode(docx_bytes).decode("ascii"),
             "pins_count": len(pins),
         }
+
+
+def _enrich_trail_payload(
+    store: GraphStore,
+    root: Path,
+    body: TrailSaveBody,
+    *,
+    trail_id: str | None = None,
+) -> dict[str, Any]:
+    steps: list[dict[str, Any]] = []
+    raw_anchors = list(body.anchors) if body.anchors is not None else []
+    anchors: list[dict[str, Any]] = []
+    for idx, raw_step in enumerate(body.steps):
+        step = dict(raw_step)
+        if not step.get("step_id"):
+            step["step_id"] = f"step-{idx + 1}"
+        existing_anchor = step.get("anchor")
+        anchor: dict[str, Any] = dict(existing_anchor) if isinstance(existing_anchor, dict) else {}
+        node_id = step.get("node_id") or anchor.get("node_id")
+        needs_enrich = (
+            not anchor
+            or not anchor.get("content_digest")
+            or not anchor.get("kind")
+            or not anchor.get("name")
+            or not anchor.get("file")
+        )
+        enriched = False
+        if needs_enrich and isinstance(node_id, str) and node_id.strip():
+            built = build_trail_anchor(store, node_id.strip(), root=root)
+            if built is not None:
+                for key, val in built.items():
+                    if anchor.get(key) in (None, "") and val is not None:
+                        anchor[key] = val
+                step["anchor"] = anchor
+                enriched = True
+                for skey, bkey in (
+                    ("node_id", "node_id"),
+                    ("file", "file"),
+                    ("kind", "kind"),
+                    ("name", "name"),
+                    ("line_start", "line_start"),
+                    ("line_end", "line_end"),
+                ):
+                    if step.get(skey) in (None, "") and built.get(bkey) is not None:
+                        step[skey] = built[bkey]
+        if isinstance(step.get("anchor"), dict) and (body.anchors is None or enriched):
+            anchors.append(dict(step["anchor"]))
+        elif idx < len(raw_anchors) and isinstance(raw_anchors[idx], dict):
+            anchors.append(dict(raw_anchors[idx]))
+        elif isinstance(step.get("anchor"), dict):
+            anchors.append(dict(step["anchor"]))
+        steps.append(step)
+    if len(raw_anchors) > len(steps):
+        anchors.extend(dict(a) for a in raw_anchors[len(steps):] if isinstance(a, dict))
+
+    payload: dict[str, Any] = {
+        "title": body.title,
+        "steps": steps,
+        "current_step": body.current_step,
+        "path": list(body.path),
+        "viewport": dict(body.viewport),
+        "filters": dict(body.filters),
+        "anchors": anchors,
+        "notes": body.notes,
+    }
+    effective_id = trail_id or body.id
+    if effective_id is not None:
+        payload["id"] = effective_id
+    if body.user_edited_at is not None:
+        payload["user_edited_at"] = body.user_edited_at
+    return payload
+
+
+@router.get("/study/trails")
+def list_study_trails(
+    project_id: str,
+    request: Request,
+    rebind: bool = Query(False),
+) -> dict[str, Any]:
+    """Liệt kê lộ trình học (`lo_trinh_hoc`) của dự án, tuỳ chọn rebind theo đồ thị hiện tại."""
+    if for_model(request):
+        raise protected_source()
+    try:
+        with _open_prefs(request, project_id, read_only=True) as prefs:
+            items = prefs.list_trails(project_id) if prefs is not None else []
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+    if rebind and items:
+        with open_store(request, project_id) as (store, info):
+            items = [rebind_trail(store, item, root=info.path, save=False) for item in items]
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/study/trails")
+def create_study_trail(
+    project_id: str,
+    body: TrailSaveBody,
+    request: Request,
+) -> dict[str, Any]:
+    """Tạo mới hoặc lưu lộ trình học vào `lo_trinh_hoc`."""
+    if for_model(request):
+        raise protected_source()
+    with open_store(request, project_id) as (store, info):
+        payload = _enrich_trail_payload(store, info.path, body)
+    try:
+        with _open_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            return prefs.save_trail(
+                project_id,
+                payload,
+                expected_revision=body.expected_revision,
+                base_user_edited_at=body.base_user_edited_at,
+                is_user_edit=True,
+            )
+    except TrailConflictError as exc:
+        raise ApiError(409, "trail_conflict", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+@router.put("/study/trails/{trail_id}")
+def update_study_trail(
+    project_id: str,
+    trail_id: str,
+    body: TrailSaveBody,
+    request: Request,
+) -> dict[str, Any]:
+    """Cập nhật lộ trình học trong `lo_trinh_hoc` có kiểm soát xung đột (HTTP 409)."""
+    if for_model(request):
+        raise protected_source()
+    with open_store(request, project_id) as (store, info):
+        payload = _enrich_trail_payload(store, info.path, body, trail_id=trail_id)
+    try:
+        with _open_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            return prefs.save_trail(
+                project_id,
+                payload,
+                expected_revision=body.expected_revision,
+                base_user_edited_at=body.base_user_edited_at,
+                is_user_edit=True,
+            )
+    except TrailConflictError as exc:
+        raise ApiError(409, "trail_conflict", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+@router.delete("/study/trails/{trail_id}")
+def delete_study_trail(
+    project_id: str,
+    trail_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Xoá một lộ trình học khỏi `lo_trinh_hoc`."""
+    if for_model(request):
+        raise protected_source()
+    try:
+        with _open_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            deleted = prefs.delete_trail(project_id, trail_id)
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+    if not deleted:
+        raise ApiError(404, "unknown_trail", f"Không tìm thấy lộ trình {trail_id}")
+    return {"deleted": True, "id": trail_id}
+
+
+@router.post("/study/trails/{trail_id}/steps/{step_index}/resolve")
+def resolve_study_trail_step(
+    project_id: str,
+    trail_id: str,
+    step_index: int,
+    body: TrailResolveStepBody,
+    request: Request,
+) -> dict[str, Any]:
+    """Người dùng chọn nút đích cho bước lộ trình có trạng thái `ambiguous`."""
+    if for_model(request):
+        raise protected_source()
+    with open_store(request, project_id) as (store, info):
+        try:
+            with _open_prefs(request, project_id, read_only=False) as prefs:
+                assert prefs is not None
+                existing = prefs.get_trail(project_id, trail_id)
+                if existing is None:
+                    raise ApiError(404, "unknown_trail", f"Không tìm thấy lộ trình {trail_id}")
+                return resolve_trail_ambiguous_step(
+                    store,
+                    existing,
+                    step_index,
+                    body.chosen_node_id,
+                    root=info.path,
+                    app_prefs=prefs,
+                    project_id=project_id,
+                )
+        except TrailConflictError as exc:
+            raise ApiError(409, "trail_conflict", str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+@router.post("/study/trails/{trail_id}/rebind")
+def rebind_study_trail(
+    project_id: str,
+    trail_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Gắn lại neo của lộ trình theo đồ thị hiện tại (giữ nguyên tiêu đề/ghi chú người dùng)."""
+    if for_model(request):
+        raise protected_source()
+    with open_store(request, project_id) as (store, info):
+        try:
+            with _open_prefs(request, project_id, read_only=False) as prefs:
+                assert prefs is not None
+                existing = prefs.get_trail(project_id, trail_id)
+                if existing is None:
+                    raise ApiError(404, "unknown_trail", f"Không tìm thấy lộ trình {trail_id}")
+                return rebind_trail(
+                    store,
+                    existing,
+                    root=info.path,
+                    app_prefs=prefs,
+                    project_id=project_id,
+                    save=True,
+                )
+        except TrailConflictError as exc:
+            raise ApiError(409, "trail_conflict", str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+@router.get("/pages/wiki")
+def get_pages_wiki(
+    project_id: str,
+    request: Request,
+    changed_files: Annotated[list[str] | None, Query()] = None,
+    lang: Literal["vi", "en"] = Query("vi"),
+) -> dict[str, Any]:
+    """Sinh wiki cục bộ 4 trang tự động kèm đánh dấu trang cũ theo `changed_files`."""
+    normalized_changed: set[str] | None = None
+    if changed_files is not None:
+        normalized_changed = {
+            part.strip()
+            for entry in changed_files
+            for part in entry.split(",")
+            if part.strip()
+        }
+    with open_store(request, project_id) as (store, info):
+        keep = _keep_file_for_request(request, store, info)
+        try:
+            payload = build_local_wiki(
+                store,
+                info.path,
+                keep_file=keep,
+                changed_files=normalized_changed,
+                lang=lang,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, payload)
+
+
+@router.post("/study/challenges/{challenge_id}/grade")
+def post_grade_challenge(
+    project_id: str,
+    challenge_id: str,
+    body: ChallengeGradeBody,
+    request: Request,
+) -> dict[str, Any]:
+    """Chấm thử thách săn hành vi theo ID nút (tự dừng chấm khi revision/tệp đổi hoặc thiếu bằng chứng)."""
+    with open_store(request, project_id) as (store, info):
+        keep = _keep_file_for_request(request, store, info)
+        challenge = body.challenge
+        if challenge is None:
+            challenges = build_behavior_challenges(store, info.path, keep_file=keep, lang=body.lang)
+            challenge = next((c for c in challenges if c.get("id") == challenge_id), None)
+            if challenge is None:
+                raise ApiError(404, "unknown_challenge", f"Không tìm thấy thử thách {challenge_id}")
+        result = grade_behavior_challenge(
+            store,
+            info.path,
+            challenge,
+            body.submitted_node_id,
+            current_revision=body.current_revision,
+            keep_file=keep,
+        )
+        return model_payload(request, store, info, result)

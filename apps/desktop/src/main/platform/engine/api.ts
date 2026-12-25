@@ -6,9 +6,10 @@ import type {
   DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
   SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
-  AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
-  VerificationReport, VerifyLspDiagnostic
+  AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderOptions, TopoOrderResult,
+  CycleOptions, VerificationReport, VerifyLspDiagnostic
 } from '@nexgraph/contracts/graph-types'
+import type { LocalWikiData } from '@nexgraph/contracts/graph-pages'
 import type {
   AnswerRating, Lessons, MemoryAddOptions, MemoryAddResult, MemoryDeleteResult, MemoryItem, MemoryKind, MemoryPatch,
   MemoryQuery, MemoryRecall
@@ -67,6 +68,10 @@ import type {
 } from '@nexgraph/contracts/m3-screens'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem, ViewConfidence, ViewEvidenceItem } from '@nexgraph/contracts/view-shell'
 import type {
+  BehaviorChallenge,
+  GradeChallengeResult,
+  SavedTrail,
+  SaveTrailPayload,
   StudyGlossaryEntry,
   StudyPlanData,
   StudyProgressInput,
@@ -477,7 +482,10 @@ export class EngineApi {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/paths`, {
       node_ids: nodeIds,
       ...(o?.maxHops !== undefined ? { max_hops: o.maxHops } : {}),
-      ...(o?.directed !== undefined ? { directed: o.directed } : {})
+      ...(o?.directed !== undefined ? { directed: o.directed } : {}),
+      ...(o?.alternatives !== undefined ? { alternatives: o.alternatives } : {}),
+      ...(o?.relations !== undefined ? { relations: o.relations } : {}),
+      ...(o?.direction !== undefined ? { direction: o.direction } : {})
     })
   }
   impactOf(pid: string, nodeId?: string, opts?: ImpactOfOptions): Promise<NodeImpact> {
@@ -634,18 +642,38 @@ export class EngineApi {
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/map${q ? `?${q}` : ''}`)
   }
-  cycles(pid: string, limit?: number): Promise<ImportCycles> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/cycles${limit != null ? `?limit=${limit}` : ''}`)
+  cycles(pid: string, opts?: number | CycleOptions): Promise<ImportCycles> {
+    const normalized: CycleOptions = typeof opts === 'number' ? { limit: opts } : (opts ?? {})
+    const params = new URLSearchParams()
+    if (normalized.limit != null) params.set('limit', String(normalized.limit))
+    if (normalized.scope) params.set('scope', normalized.scope)
+    if (normalized.relations !== undefined) {
+      params.set('relations', Array.isArray(normalized.relations) ? normalized.relations.join(',') : normalized.relations)
+    }
+    if (normalized.excludeEdges?.length) {
+      params.set('exclude_edges', JSON.stringify(normalized.excludeEdges))
+    }
+    if (normalized.includeDetails !== undefined) params.set('include_details', String(Boolean(normalized.includeDetails)))
+    if (normalized.partialScan !== undefined) params.set('partial_scan', String(Boolean(normalized.partialScan)))
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/cycles${q ? `?${q}` : ''}`)
   }
   topoOrder(
     pid: string,
     order: TopoOrderDirection,
     limit = 200,
-    opts?: { goal?: ReadingOrderGoal; flow_id?: number }
+    opts?: TopoOrderOptions
   ): Promise<TopoOrderResult> {
     const params = new URLSearchParams({ order, limit: String(limit) })
     if (opts?.goal) params.set('goal', opts.goal)
     if (opts?.flow_id !== undefined) params.set('flow_id', String(opts.flow_id))
+    if (opts?.scope) params.set('scope', opts.scope)
+    if (opts?.direction) params.set('direction', opts.direction)
+    if (opts?.excludeTypeOnly !== undefined) params.set('exclude_type_only', String(Boolean(opts.excludeTypeOnly)))
+    if (opts?.excludeEdges?.length) params.set('exclude_edges', JSON.stringify(opts.excludeEdges))
+    if (opts?.relations !== undefined) {
+      params.set('relations', Array.isArray(opts.relations) ? opts.relations.join(',') : opts.relations)
+    }
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/topo?${params}`)
   }
   astSearch(pid: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult> {
@@ -1053,6 +1081,89 @@ export class EngineApi {
       AbortSignal.timeout(15_000)
     )
     return normalizeStudyProgressPayload(raw, input)
+  }
+  async listTrails(pid: string, opts?: { rebind?: boolean }): Promise<SavedTrail[]> {
+    const params = new URLSearchParams()
+    if (opts?.rebind) params.set('rebind', 'true')
+    const q = params.toString()
+    const raw = await this.request<{ items?: SavedTrail[] }>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/study/trails${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(20_000)
+    )
+    return Array.isArray(raw.items) ? raw.items : []
+  }
+  saveTrail(pid: string, trail: SaveTrailPayload): Promise<SavedTrail> {
+    if (trail.id) {
+      return this.request(
+        'PUT',
+        `/v1/projects/${encodeURIComponent(pid)}/study/trails/${encodeURIComponent(trail.id)}`,
+        trail,
+        AbortSignal.timeout(15_000)
+      )
+    }
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/study/trails`,
+      trail,
+      AbortSignal.timeout(15_000)
+    )
+  }
+  async deleteTrail(pid: string, trailId: string): Promise<void> {
+    await this.request(
+      'DELETE',
+      `/v1/projects/${encodeURIComponent(pid)}/study/trails/${encodeURIComponent(trailId)}`,
+      undefined,
+      AbortSignal.timeout(15_000)
+    )
+  }
+  resolveTrailStep(pid: string, trailId: string, stepIndex: number, nodeId: string): Promise<SavedTrail> {
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/study/trails/${encodeURIComponent(trailId)}/steps/${stepIndex}/resolve`,
+      { chosen_node_id: nodeId },
+      AbortSignal.timeout(15_000)
+    )
+  }
+  rebindTrail(pid: string, trailId: string): Promise<SavedTrail> {
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/study/trails/${encodeURIComponent(trailId)}/rebind`,
+      undefined,
+      AbortSignal.timeout(20_000)
+    )
+  }
+  gradeChallenge(
+    pid: string,
+    challengeId: string,
+    submittedNodeId: string,
+    opts?: { currentRevision?: string; lang?: 'vi' | 'en' }
+  ): Promise<GradeChallengeResult> {
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/study/challenges/${encodeURIComponent(challengeId)}/grade`,
+      {
+        submitted_node_id: submittedNodeId,
+        ...(opts?.currentRevision ? { current_revision: opts.currentRevision } : {}),
+        ...(opts?.lang ? { lang: opts.lang } : {})
+      },
+      AbortSignal.timeout(20_000)
+    )
+  }
+  localWiki(pid: string, opts?: { changedFiles?: string[]; lang?: 'vi' | 'en' }): Promise<LocalWikiData> {
+    const params = new URLSearchParams()
+    if (opts?.lang) params.set('lang', opts.lang)
+    for (const f of opts?.changedFiles ?? []) {
+      if (f.trim()) params.append('changed_files', f.trim())
+    }
+    const q = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/pages/wiki${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
   }
   getReportBundle(
     pid: string,
@@ -1671,6 +1782,7 @@ function normalizeStudyPlanPayload(raw: Record<string, unknown>): StudyPlanData 
 
   const featureLessons = normalizeFeatureLessonsPayload(raw.feature_lessons)
   const lessons = normalizeFeatureLessonsPayload(raw.lessons)
+  const challenges = Array.isArray(raw.challenges) ? (raw.challenges as BehaviorChallenge[]) : undefined
 
   return {
     project_id: typeof raw.project_id === 'string' ? raw.project_id : undefined,
@@ -1682,6 +1794,8 @@ function normalizeStudyPlanPayload(raw: Record<string, unknown>): StudyPlanData 
     glossary,
     ...(featureLessons ? { feature_lessons: featureLessons } : {}),
     ...(lessons ? { lessons } : {}),
+    ...(challenges ? { challenges } : {}),
+    ...(typeof raw.source_revision === 'string' ? { source_revision: raw.source_revision } : {}),
     confidence: (raw.confidence as ViewConfidence | undefined) ?? 'EXTRACTED',
     evidence: normalizeEvidence(raw.evidence)
   }

@@ -7,7 +7,7 @@ import type {
 export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 import {
   createEmptyActivityTimeline, normalizeConsentTarget, sameConsentTarget, type AgentActivityEventInput, type AgentActivityTimeline,
-  type AgentEvent, type AgentMode, type AiConsentTarget,
+  type AgentEvent, type AgentMode, type AiConsentTarget, type ApprovalRequest,
   type AgentExecutionSettings, type AgentExecutionPolicy, type AgentUsage, type AgentToolRun, type AgentContextUsage,
   type AgentTask, type AgentSessionInfo, type AgentSessionSnapshot, type AgentPromptOptions,
   type AgentCheckpointInfo, type AgentRollbackResult
@@ -16,7 +16,7 @@ import { FsError, resolveInside } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
 import { refreshCitationHashes, snapCitationsToSymbols, verifyCitations, verifySymbolRanges } from './citations'
 import type { EngineApi } from '../../platform/engine/api'
-import { createApprovalGate, toProjectRelative, type ApprovalGate } from './approval'
+import { commitApprovedWrite, createApprovalGate, formatApprovalPreviewForNex, toProjectRelative, type ApprovalGate } from './approval'
 import { previewWrite, toolsFor } from './tool-profiles'
 import { modeInstruction } from './skill'
 import { SessionStore, type SessionScope, type StoredSession } from './session-store'
@@ -122,6 +122,7 @@ export type AgentDeps = {
   emit(projectId: string, e: AgentEvent): void
   createSession?: (spec: SessionSpec) => Promise<AgentSession>
   editorState?(projectId: string): { file: string; dirty: boolean }[]
+  getToolPolicyText?(projectId: string): Promise<string> | string
 }
 
 const missingRuntime = (): Promise<AgentSession> =>
@@ -166,6 +167,7 @@ type Entry = {
   /** Lỗi provider do app phát hiện ở lượt đang chạy (cửa sổ ngữ cảnh, HTTP 4xx) — chính xác hơn chuỗi thô của SDK. */
   providerFailure?: ProviderFailure
   failed?: boolean
+  pendingApprovals?: Map<string, ApprovalRequest>
 }
 
 function selectedModel(accounts: AgentAccounts): Model | undefined {
@@ -353,9 +355,97 @@ export class AgentService {
     if (mode !== 'edit' && entry?.busy && entry.execution?.allowCommands) void this.abort(projectId)
   }
 
-  approve(projectId: string, id: string, allow: boolean): void {
+  approve(projectId: string, id: string, allow: boolean, feedback?: string): void {
     const entry = this.entries.get(projectId)
-    if (entry && !this.discardIfStale(projectId, entry)) entry.gate.resolve(id, allow)
+    if (entry && !this.discardIfStale(projectId, entry)) entry.gate.resolve(id, allow, feedback)
+  }
+  reopenApproval(projectId: string, rejectedRequestId: string): ApprovalRequest | null {
+    const entry = this.entries.get(projectId)
+    if (!entry || this.discardIfStale(projectId, entry)) return null
+    let reopened: ApprovalRequest | null = null
+    reopened = entry.gate.reopen?.(rejectedRequestId, async (decision, approved) => {
+      try {
+        if (!decision.allow) {
+          if (
+            decision.reason &&
+            decision.reason !== 'Người dùng từ chối thao tác này' &&
+            decision.reason !== 'Đã dừng' &&
+            decision.reason !== 'Đã đổi chế độ' &&
+            decision.reason !== 'Đã đóng dự án' &&
+            decision.reason !== 'Đã đổi hội thoại'
+          ) {
+            this.deps.emit(projectId, { type: 'write_conflict', message: decision.reason })
+          }
+          return
+        }
+        if (approved) {
+          if (this.getMode(projectId) !== 'edit') {
+            this.deps.emit(projectId, { type: 'write_conflict', message: 'Chế độ hiện tại chỉ cho phép đọc. Không thể ghi tệp.' })
+            return
+          }
+          this.assertEditable(projectId, approved.path, entry.stored.scope.root)
+          const res = await commitApprovedWrite(entry.stored.scope.root, entry.gate, approved, { sessionId: entry.stored.record.id })
+          if (res.ok) {
+            void this.refreshGraph(projectId)
+          } else {
+            this.deps.emit(projectId, { type: 'write_conflict', message: res.reason })
+          }
+          return
+        }
+        this.deps.emit(projectId, {
+          type: 'write_conflict',
+          message: 'Đề xuất không phải thao tác sửa tệp đã kết thúc ở lượt trước; hãy gửi lại yêu cầu để Nex thực thi.'
+        })
+      } catch (error) {
+        this.deps.emit(projectId, {
+          type: 'write_conflict',
+          message: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }) ?? null
+    if (!reopened) return null
+    entry.pendingApprovals ??= new Map()
+    entry.pendingApprovals.set(reopened.id, reopened)
+    this.recordActivity(entry, {
+      sessionId: entry.stored.record.id,
+      turnId: entry.task?.id ?? entry.stored.record.id,
+      kind: 'approval',
+      approvalId: reopened.id,
+      approvalPath: 'path' in reopened && typeof reopened.path === 'string' ? reopened.path : undefined,
+      toolName: reopened.tool,
+      timestamp: Date.now()
+    })
+    this.deps.emit(projectId, { type: 'approval', request: reopened })
+    return reopened
+  }
+  previewApprovalForContext(projectId: string, requestId?: string, feedback?: string): string | null {
+    const entry = this.entries.get(projectId)
+    if (!entry) return null
+    const rejected = entry.gate.getRejectedProposals?.() ?? []
+    const matchedRejected = requestId
+      ? rejected.find((r) => r.request.id === requestId)
+      : rejected.at(-1)
+    if (matchedRejected) {
+      return formatApprovalPreviewForNex(matchedRejected.request, {
+        sessionId: matchedRejected.binding.sessionId,
+        status: 'rejected',
+        feedback: feedback ?? matchedRejected.feedback,
+        reason: matchedRejected.reason,
+        fileVersion: matchedRejected.binding.fileVersion
+      })
+    }
+    const pendingList = [...(entry.pendingApprovals?.values() ?? [])]
+    const matchedPending = requestId
+      ? pendingList.find((r) => r.id === requestId)
+      : pendingList.at(-1)
+    if (!matchedPending) return null
+    const binding = entry.gate.getBinding?.(matchedPending.id)
+    return formatApprovalPreviewForNex(matchedPending, {
+      sessionId: entry.stored.record.id,
+      status: 'pending',
+      feedback,
+      fileVersion: binding?.fileVersion
+    })
   }
   pending(projectId: string): number { return this.entries.get(projectId)?.gate.pending() ?? 0 }
 
@@ -819,7 +909,15 @@ export class AgentService {
         status: 'running'
       })
       try {
-        const context = await prepareAgentContext({ root: entry.stored.scope.root, api: this.deps.api, projectId, items: options?.context ?? [] })
+        const getToolPolicyText = this.deps.getToolPolicyText
+        const context = await prepareAgentContext({
+          root: entry.stored.scope.root,
+          api: this.deps.api,
+          projectId,
+          items: options?.context ?? [],
+          ...(getToolPolicyText ? { getToolPolicyText: () => getToolPolicyText(projectId) } : {}),
+          getApprovalPreviewText: (requestId, feedback) => this.previewApprovalForContext(projectId, requestId, feedback)
+        })
         this.assertTaskCurrent(projectId, entry)
         const promptStartedAt = Date.now()
         const beforeMessages = entry.stored.manager.messageCount()
@@ -1076,13 +1174,15 @@ export class AgentService {
     const entry = {
       target: recipient.target, isCurrent: recipient.isCurrent, busy: false, text: '', stopped: false,
       dispatchBlocked: false, stored, closeController, taskUsage: emptyUsage(), tools: new Map(), pricing: recipient.pricing, windowKnown: recipient.windowKnown, context: null,
-      excludePatterns: excludesLoaded.patterns, excludePatternsFailed: excludesLoaded.failed
+      excludePatterns: excludesLoaded.patterns, excludePatternsFailed: excludesLoaded.failed,
+      pendingApprovals: new Map<string, ApprovalRequest>()
     } as Entry
     entry.gate = createApprovalGate({
-      root, getMode: () => this.getMode(projectId),
+      root, sessionId: stored.record.id, getMode: () => this.getMode(projectId),
       getPolicy: () => entry.execution?.policy ?? 'review', canRunCommands: () => !!entry.execution?.allowCommands && !entry.stopped,
       ask: (request) => {
         this.assertTaskCurrent(projectId, entry)
+        entry.pendingApprovals?.set(request.id, request)
         if (entry.task) { entry.task.status = 'waiting_approval'; this.persistTask(projectId, entry) }
         this.recordActivity(entry, {
           sessionId: entry.stored.record.id,
@@ -1096,6 +1196,7 @@ export class AgentService {
         emit({ type: 'approval', request })
       },
       closed: (approvalId) => {
+        entry.pendingApprovals?.delete(approvalId)
         emit({ type: 'approval_closed', id: approvalId })
         this.recordActivity(entry, {
           sessionId: entry.stored.record.id,

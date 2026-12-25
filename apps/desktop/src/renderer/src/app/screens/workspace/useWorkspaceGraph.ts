@@ -246,14 +246,44 @@ export function useWorkspaceGraph({
     setOverlay(null)
     setNotice(msg('Đang tìm đường nối…'))
     try {
-      const isDefault = maxHops === 4 && directed === true
-      const r = isDefault
-        ? await window.nexgraph.graph.paths(projectId, [from.id, to.id])
-        : await window.nexgraph.graph.paths(projectId, [from.id, to.id], { maxHops, directed })
+      const r = await window.nexgraph.graph.paths(projectId, [from.id, to.id], {
+        maxHops,
+        directed,
+        alternatives: 5
+      })
       if (request !== graphRequest.current) return
+      // Gộp đủ nút và cạnh từ mọi đường thay thế khi có nhiều đường (G014 B04).
+      const altList = Array.isArray(r.paths) && r.paths.length > 0
+        ? r.paths
+        : Array.isArray(r.alternatives) && r.alternatives.length > 0
+          ? r.alternatives
+          : null
+      const nodeMap = new Map<string, GraphNode>()
+      for (const n of r.nodes ?? []) nodeMap.set(n.id, n)
+      const edgeMap = new Map<string, GraphEdge>()
+      const addEdge = (e: GraphEdge) => {
+        const key = e.id != null ? String(e.id) : `${e.source}->${e.target}:${e.type}`
+        if (!edgeMap.has(key)) edgeMap.set(key, e)
+      }
+      for (const e of r.edges ?? []) addEdge(e)
+      if (altList) {
+        for (const alt of altList) {
+          for (const n of alt.nodes ?? []) {
+            if (!nodeMap.has(n.id)) nodeMap.set(n.id, n)
+          }
+          for (const e of alt.edges ?? []) addEdge(e)
+        }
+      }
+      const allNodes = [...nodeMap.values()]
+      const allEdges = [...edgeMap.values()]
+      const pathCount = altList ? altList.length : (r.unconnected.length === 0 && allEdges.length > 0 ? 1 : 0)
       // Không nối được: chỉ tô hai nút, không vẽ mũi tên (spec gốc §5.8).
-      setOverlay({ nodes: r.nodes, edges: r.unconnected.length ? [] : r.edges })
-      setNotice(r.unconnected.length ? pathNoLink() : pathFound(r.edges.length, r.confidence ?? null))
+      setOverlay({ nodes: allNodes, edges: r.unconnected.length ? [] : allEdges })
+      setNotice(
+        r.unconnected.length
+          ? pathNoLink()
+          : pathFound(allEdges.length, r.confidence ?? null, pathCount > 1 ? pathCount : undefined)
+      )
     } catch (e) {
       if (request === graphRequest.current) {
         setFeedback(errorMsg(e))

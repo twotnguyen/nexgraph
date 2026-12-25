@@ -1,15 +1,21 @@
-"""Chuyến tham quan tất định (F7) & bước tour theo chức năng/mục tiêu (H01): sinh tại lúc gọi, không lưu, không AI."""
+"""Chuyến tham quan tất định (F7), bước tour theo chức năng/mục tiêu (H01) & neo lộ trình bền vững (H02)."""
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import re
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+from nexgraph_engine.analysis.flows.query import flow_json, trace_from_json
 from nexgraph_engine.analysis.query.contracts import node_json
+from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
 from nexgraph_engine.core.schema.enums import NodeKind
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 MAX_STEPS = 10
@@ -550,6 +556,7 @@ def build_feature_tour(
     goal: str | None = None,
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
+    root: Path | None = None,
 ) -> dict[str, Any]:
     """Dựng các bước tour tạm thời theo chức năng (`entry -> calls -> data -> tests`) kèm neo dòng chính xác."""
     if lang not in ("vi", "en"):
@@ -576,6 +583,13 @@ def build_feature_tour(
     resolved_fid = feature_id or (
         f"flow:{resolved_flow_id}" if resolved_flow_id is not None else f"entry:{pk_to_node[code_pks[0]].id}"
     )
+    entry_id_for_signals = pk_to_node[code_pks[0]].id if resolved_flow_id is None else None
+    step_signals, bound_signals, _, _ = _collect_tour_flow_signals(
+        store,
+        flow_id=resolved_flow_id,
+        entry_node_id=entry_id_for_signals,
+        root=root,
+    )
     steps: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for phase, pk in phased_pks:
@@ -588,7 +602,9 @@ def build_feature_tour(
         step_num = len(steps) + 1
         file_rel = str(n_obj.file)
         purpose = _purpose_text(phase, n_obj.label, file_rel, en)
-        steps.append({
+        branch_cond = _step_branch_condition(store, pk, flow_step=step_signals.get(n_obj.id))
+        stop_bound = _step_stop_boundary(store, pk, flow_boundaries=bound_signals.get(n_obj.id))
+        step_dict: dict[str, Any] = {
             "order": step_num,
             "step": step_num,
             "kind": phase,
@@ -614,7 +630,12 @@ def build_feature_tour(
                 "line_start": line_start,
                 "line_end": line_end,
             },
-        })
+        }
+        if branch_cond is not None:
+            step_dict["branch_condition"] = branch_cond
+        if stop_bound is not None:
+            step_dict["stop_boundary"] = stop_bound
+        steps.append(step_dict)
         if len(steps) >= MAX_STEPS:
             break
 
@@ -626,6 +647,628 @@ def build_feature_tour(
     }
 
 
+def _branch_from_flow_step(flow_step: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(flow_step, dict):
+        return None
+    guard_expr = flow_step.get("guard_expression")
+    guards = list(flow_step.get("guards") or [])
+    early_exits = list(flow_step.get("early_exits") or [])
+    ctrl = flow_step.get("control_label")
+    if not (guards or guard_expr or early_exits or ctrl):
+        return None
+    first_guard = (guards or early_exits or [None])[0]
+    line = (first_guard.get("line") if isinstance(first_guard, dict) else None) or flow_step.get("line")
+    control_label = str(ctrl) if ctrl else (f"if ({guard_expr})" if guard_expr else "branch")
+    out: dict[str, Any] = {
+        "control_label": control_label,
+        "edge_type": str(flow_step.get("edge_type") or "CALLS"),
+        "line": int(line) if line is not None else None,
+    }
+    if guard_expr:
+        out["guard_expression"] = str(guard_expr)
+    if guards:
+        out["guards"] = guards
+    if early_exits:
+        out["early_exits"] = early_exits
+    return out
+
+
+def _boundary_from_flow_entry(b: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "reason": str(b["reason"]),
+        "ref_name": b.get("target_label") or b.get("ref_name"),
+        "ref_type": b.get("ref_type") or "CALLS",
+        "line": int(b["line"]) if b.get("line") is not None else None,
+    }
+
+
+def _collect_tour_flow_signals(
+    store: GraphStore,
+    *,
+    flow_id: int | None = None,
+    entry_node_id: str | None = None,
+    root: Path | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Lấy thông tin guard (G011) và stop boundary (G006) từ `flow_json` / `trace_from_json`."""
+    try:
+        if flow_id is not None:
+            data = flow_json(store, flow_id, root=root, include_guards=True, include_boundaries=True)
+        elif entry_node_id is not None:
+            data = trace_from_json(store, entry_node_id, root=root, include_guards=True, include_boundaries=True)
+        else:
+            return {}, {}, [], []
+    except ApiError:
+        return {}, {}, [], []
+
+    flow_steps = list(data.get("steps") or [])
+    step_by_nid: dict[str, dict[str, Any]] = {}
+    for fs in flow_steps:
+        nid = (fs.get("node") or {}).get("id")
+        if not isinstance(nid, str) or not nid:
+            continue
+        prev = step_by_nid.get(nid)
+        has_guards = bool(fs.get("guards") or fs.get("guard_expression") or fs.get("early_exits"))
+        prev_has_guards = bool(prev and (prev.get("guards") or prev.get("guard_expression") or prev.get("early_exits")))
+        if prev is None or (has_guards and not prev_has_guards):
+            step_by_nid[nid] = fs
+
+    raw_bounds = list(data.get("boundaries") or [])
+    non_terminal = [b for b in raw_bounds if b.get("reason") != "terminal_return"]
+    bounds_by_nid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for b in non_terminal:
+        nid = b.get("node_id")
+        if isinstance(nid, str) and nid:
+            bounds_by_nid[nid].append(b)
+
+    return step_by_nid, bounds_by_nid, flow_steps, non_terminal
+
+
+def _step_branch_condition(
+    store: GraphStore,
+    node_pk: int,
+    *,
+    flow_step: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Đọc nhãn điều kiện (G011) từ flow/call_sites hoặc cột `nhan_dieu_khien` trên cạnh."""
+    from_flow = _branch_from_flow_step(flow_step)
+    if from_flow is not None:
+        return from_flow
+    row = store.conn.execute(
+        "SELECT nhan_dieu_khien, loai_canh, dong_bang_chung FROM canh"
+        " WHERE (ma_nut_dich = ? OR ma_nut_nguon = ?) AND nhan_dieu_khien IS NOT NULL"
+        " ORDER BY ma_nut_dich = ? DESC, dong_bang_chung ASC LIMIT 1",
+        (node_pk, node_pk, node_pk),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "control_label": str(row[0]),
+        "edge_type": str(row[1]),
+        "line": int(row[2]) if row[2] is not None else None,
+    }
+
+
+def _step_stop_boundary(
+    store: GraphStore,
+    node_pk: int,
+    *,
+    flow_boundaries: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Đọc điểm dừng biên (G006) từ tham chiếu chưa phân giải, biên luồng hoặc cạnh ngoài/động."""
+    row = store.conn.execute(
+        "SELECT ten_tham_chieu, loai_tham_chieu, dong FROM tham_chieu_chua_phan_giai"
+        " WHERE ma_nut_nguon = ? AND trang_thai = 'that_bai' ORDER BY dong ASC, ma_tc ASC LIMIT 1",
+        (node_pk,),
+    ).fetchone()
+    if row is not None:
+        return {
+            "reason": "unresolved_reference",
+            "ref_name": str(row[0]),
+            "ref_type": str(row[1]),
+            "line": int(row[2]),
+        }
+    non_terminal = [b for b in (flow_boundaries or []) if b.get("reason") != "terminal_return"]
+    if non_terminal:
+        return _boundary_from_flow_entry(non_terminal[0])
+    ext_row = store.conn.execute(
+        "SELECT c.loai_canh, c.loai_con, c.dong_bang_chung, nd.nhan, nd.id_nut, td.duong_dan_tuong_doi"
+        " FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE c.ma_nut_nguon = ?"
+        " AND (c.loai_con IN ('graphify.indirect_call', 'indirect_call', 'dispatches_to')"
+        "      OR td.duong_dan_tuong_doi = ? OR nd.id_nut LIKE '__ext__::%')"
+        " ORDER BY c.dong_bang_chung ASC, c.ma_canh ASC LIMIT 1",
+        (node_pk, EXTERNAL_FILE),
+    ).fetchone()
+    if ext_row is not None:
+        is_ext = ext_row[5] == EXTERNAL_FILE or str(ext_row[4]).startswith("__ext__::")
+        return {
+            "reason": "external_library" if is_ext else "dynamic_call",
+            "ref_name": str(ext_row[3]),
+            "ref_type": str(ext_row[0]),
+            "line": int(ext_row[2]) if ext_row[2] is not None else None,
+        }
+    return None
+
+
+def compute_graph_revision(store: GraphStore) -> str:
+    """Tính mã phiên bản tất định cho trạng thái hiện tại của `graph.db` (thay đổi mỗi lần rebuild)."""
+    run = store.last_completed_run()
+    run_id = int(run[0]) if run else 0
+    commit_sha = str(run[1] or "") if run else ""
+    files = store.conn.execute(
+        "SELECT duong_dan_tuong_doi, ma_bam FROM tep ORDER BY duong_dan_tuong_doi"
+    ).fetchall()
+    h = hashlib.sha256()
+    h.update(f"{run_id}:{commit_sha}\n".encode())
+    for rel, sha in files:
+        h.update(f"{rel}:{sha}\n".encode())
+    return f"rev:{run_id}:{h.hexdigest()[:16]}"
+
+
+def _read_span_digest(
+    root: Path | None,
+    rel_file: str | None,
+    line_start: int | None,
+    line_end: int | None,
+    *,
+    kind: str,
+    name: str,
+    signature: str | None,
+) -> str:
+    if root is not None and rel_file and rel_file != EXTERNAL_FILE and line_start and line_start >= 1:
+        try:
+            _, raw_bytes = read_contained_bytes(Path(root), rel_file, max_bytes=1_048_576)
+            lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+            start_i = max(0, int(line_start) - 1)
+            end_i = min(len(lines), int(line_end or line_start))
+            if start_i < len(lines) and end_i > start_i:
+                normalized = "\n".join(ln.strip() for ln in lines[start_i:end_i] if ln.strip())
+                if normalized:
+                    return hashlib.sha256(f"{kind}:{name}\n{normalized}".encode()).hexdigest()[:24]
+        except (OSError, UnsafeProjectPathError, FileTooLargeError):
+            pass
+    fallback = f"{kind}:{name}:{(signature or '').strip()}"
+    return hashlib.sha256(fallback.encode("utf-8")).hexdigest()[:24]
+
+
+def _classify_node_scope(
+    store: GraphStore,
+    node_pk: int,
+    kind: str,
+    qualified_name: str,
+    rel_file: str | None,
+    *,
+    files_with_parse_errors: set[str],
+) -> tuple[str, str | None]:
+    """Phân loại phạm vi (`module` | `class_member` | `local` | `unknown`) và nút bao chứa."""
+    if not rel_file or rel_file == EXTERNAL_FILE or rel_file in files_with_parse_errors:
+        return "unknown", None
+    if kind == NodeKind.VARIABLE.value:
+        parent_row = store.conn.execute(
+            "SELECT p.id_nut, p.loai_nut FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
+            " WHERE c.ma_nut_dich = ? AND c.loai_canh IN ('DEFINES', 'CONTAINS')"
+            " ORDER BY c.ma_canh ASC LIMIT 1",
+            (node_pk,),
+        ).fetchone()
+        return "local", (str(parent_row[0]) if parent_row else None)
+
+    parent_row = store.conn.execute(
+        "SELECT p.id_nut, p.loai_nut FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
+        " WHERE c.ma_nut_dich = ? AND c.loai_canh IN ('DEFINES', 'CONTAINS')"
+        " ORDER BY p.loai_nut IN ('function', 'method') DESC, c.ma_canh ASC LIMIT 1",
+        (node_pk,),
+    ).fetchone()
+    if parent_row is not None:
+        parent_id, parent_kind = str(parent_row[0]), str(parent_row[1])
+        if parent_kind in (NodeKind.FUNCTION.value, NodeKind.METHOD.value, NodeKind.TEST.value):
+            return "local", parent_id
+        if parent_kind in (NodeKind.CLASS.value, NodeKind.MIXIN.value, NodeKind.EXTENSION.value, NodeKind.WIDGET.value, NodeKind.SCREEN.value):
+            return "class_member", parent_id
+        return "module", parent_id
+
+    tail = (qualified_name or "").split("::", 1)[-1]
+    if "<locals>" in tail:
+        return "local", None
+    return "module", None
+
+
+def _files_with_parse_errors(store: GraphStore) -> set[str]:
+    rows = store.conn.execute(
+        "SELECT DISTINCT t.duong_dan_tuong_doi FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+        " WHERE l.loai IN ('parse_partial', 'parse_unusable', 'read', 'extract')"
+    ).fetchall()
+    return {str(r[0]) for r in rows if r[0]}
+
+
+def build_trail_anchor(
+    store: GraphStore,
+    node_id: str,
+    *,
+    root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Tạo neo ổn định `(file, kind, name, content_digest, scope)` độc lập với PK số của DB."""
+    node = store.get_node(node_id)
+    if node is None:
+        return None
+    pk = store.pk_of(node_id)
+    err_files = _files_with_parse_errors(store)
+    scope, enclosing = _classify_node_scope(
+        store, pk, node.kind.value, node.qualified_name, node.file, files_with_parse_errors=err_files
+    )
+    digest = _read_span_digest(
+        root,
+        node.file,
+        node.line_start,
+        node.line_end,
+        kind=node.kind.value,
+        name=node.label,
+        signature=node.signature,
+    )
+    return {
+        "node_id": node.id,
+        "file": None if node.file == EXTERNAL_FILE else node.file,
+        "kind": node.kind.value,
+        "name": node.label,
+        "content_digest": digest,
+        "scope": scope,
+        "enclosing": enclosing,
+        "line_start": node.line_start,
+        "line_end": node.line_end,
+        "revision": compute_graph_revision(store),
+    }
+
+
+def _step_anchor(step: dict[str, Any]) -> dict[str, Any]:
+    raw_anchor = step.get("anchor")
+    anchor = dict(raw_anchor) if isinstance(raw_anchor, dict) else {}
+    for key in ("node_id", "file", "kind", "name", "content_digest", "scope", "enclosing", "line_start", "line_end", "revision"):
+        if key not in anchor and key in step:
+            anchor[key] = step[key]
+    return anchor
+
+
+def _rebind_single_step(
+    store: GraphStore,
+    raw_step: dict[str, Any],
+    *,
+    current_rev: str,
+    err_files: set[str],
+    root: Path | None,
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    step = dict(raw_step)
+    anchor = _step_anchor(step)
+    node_id = anchor.get("node_id")
+    file_rel = anchor.get("file")
+    kind = str(anchor.get("kind") or "")
+    name = str(anchor.get("name") or "")
+    digest = str(anchor.get("content_digest") or "")
+    anchor_scope = str(anchor.get("scope") or "module")
+    anchor_enclosing = anchor.get("enclosing")
+    anchor_rev = anchor.get("revision")
+
+    if file_rel and not _allowed_tour_file(str(file_rel), keep_file):
+        step.update({"node_id": None, "rebind_status": "missing", "candidates": [], "rebind_reason": "source_policy"})
+        return step, anchor
+
+    if anchor_rev and anchor_rev == current_rev and isinstance(node_id, str) and node_id:
+        existing = store.get_node(node_id)
+        if (
+            existing is not None
+            and _allowed_tour_file(existing.file, keep_file)
+            and existing.file not in err_files
+            and anchor_scope != "unknown"
+        ):
+            new_anchor = {
+                **anchor,
+                "node_id": existing.id,
+                "file": existing.file,
+                "line_start": existing.line_start,
+                "line_end": existing.line_end,
+                "revision": current_rev,
+            }
+            step.update({
+                "node_id": existing.id,
+                "file": existing.file,
+                "line_start": existing.line_start,
+                "line_end": existing.line_end,
+                "rebind_status": "bound",
+                "candidates": [],
+                "rebind_reason": None,
+                "anchor": new_anchor,
+            })
+            return step, new_anchor
+
+    if anchor_scope == "unknown" or (file_rel and str(file_rel) in err_files):
+        step.update({
+            "node_id": None,
+            "rebind_status": "missing",
+            "candidates": [],
+            "rebind_reason": "unknown_syntax_coverage",
+        })
+        return step, anchor
+
+    sql = (
+        "SELECT n.ma_nut, n.id_nut, n.loai_nut, n.nhan, n.ten_day_du, n.dong_bat_dau, n.dong_ket_thuc,"
+        " n.chu_ky, t.duong_dan_tuong_doi AS file"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE (n.nhan = ? OR n.nhan = ?)"
+    )
+    params: list[Any] = [name, f"{name}()"]
+    if kind:
+        sql += " AND n.loai_nut = ?"
+        params.append(kind)
+    sql += " ORDER BY t.duong_dan_tuong_doi ASC, n.dong_bat_dau ASC, n.id_nut ASC"
+    rows = store.conn.execute(sql, params).fetchall()
+
+    all_candidates: list[dict[str, Any]] = []
+    for r in rows:
+        c_file = str(r["file"])
+        if not _allowed_tour_file(c_file, keep_file):
+            continue
+        c_pk = int(r["ma_nut"])
+        c_kind = str(r["loai_nut"])
+        c_name = str(r["nhan"])
+        c_scope, c_enclosing = _classify_node_scope(
+            store, c_pk, c_kind, str(r["ten_day_du"]), c_file, files_with_parse_errors=err_files
+        )
+        if c_scope == "unknown":
+            continue
+        if anchor_scope == "local":
+            if c_scope != "local" or (file_rel and c_file != file_rel):
+                continue
+            if anchor_enclosing and c_enclosing and c_enclosing != anchor_enclosing:
+                continue
+            if not anchor_enclosing:
+                continue
+        elif c_scope == "local":
+            continue
+
+        c_digest = _read_span_digest(
+            root,
+            c_file,
+            r["dong_bat_dau"],
+            r["dong_ket_thuc"],
+            kind=c_kind,
+            name=c_name,
+            signature=r["chu_ky"],
+        )
+        all_candidates.append({
+            "node_id": str(r["id_nut"]),
+            "label": c_name,
+            "file": c_file,
+            "kind": c_kind,
+            "line_start": r["dong_bat_dau"],
+            "line_end": r["dong_ket_thuc"],
+            "scope": c_scope,
+            "enclosing": c_enclosing,
+            "content_digest": c_digest,
+        })
+
+    same_file_matches = [
+        c for c in all_candidates
+        if (not file_rel or c["file"] == file_rel)
+        and (not digest or c["content_digest"] == digest)
+    ]
+
+    if same_file_matches:
+        matched = same_file_matches
+    elif anchor_scope != "local":
+        digest_matches = [c for c in all_candidates if digest and c["content_digest"] == digest]
+        if digest_matches:
+            matched = digest_matches
+        elif len(all_candidates) >= 2 and not any(file_rel and c["file"] == file_rel for c in all_candidates):
+            matched = all_candidates
+        else:
+            matched = []
+    else:
+        matched = []
+
+    if len(matched) == 1:
+        winner = matched[0]
+        new_anchor = {
+            **anchor,
+            "node_id": winner["node_id"],
+            "file": winner["file"],
+            "kind": winner["kind"],
+            "name": winner["label"],
+            "content_digest": winner["content_digest"],
+            "scope": winner["scope"],
+            "enclosing": winner["enclosing"],
+            "line_start": winner["line_start"],
+            "line_end": winner["line_end"],
+            "revision": current_rev,
+        }
+        step.update({
+            "node_id": winner["node_id"],
+            "file": winner["file"],
+            "line_start": winner["line_start"],
+            "line_end": winner["line_end"],
+            "rebind_status": "rebound",
+            "candidates": [],
+            "rebind_reason": None,
+            "anchor": new_anchor,
+        })
+        return step, new_anchor
+    if len(matched) >= 2:
+        step.update({
+            "node_id": None,
+            "rebind_status": "ambiguous",
+            "candidates": matched,
+            "rebind_reason": "multiple_candidates",
+        })
+        return step, anchor
+
+    fail_reason = "fail_closed_local_scope" if anchor_scope == "local" else "not_found"
+    step.update({
+        "node_id": None,
+        "rebind_status": "missing",
+        "candidates": [],
+        "rebind_reason": fail_reason,
+    })
+    return step, anchor
+
+
+def rebind_trail(
+    store: GraphStore,
+    trail: dict[str, Any],
+    *,
+    root: Path | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+    app_prefs: AppPrefsStore | None = None,
+    project_id: str | None = None,
+    save: bool = False,
+) -> dict[str, Any]:
+    """Gắn lại các bước của lộ trình đã lưu sau khi `graph.db` được rebuild.
+
+    - Ưu tiên `node_id` khớp ở cùng `revision`.
+    - Khi revision đổi: so `(file, kind, name, content_digest)`; hỗ trợ đổi tên tệp khi `content_digest` duy nhất.
+    - Chỉ gắn lại khi duy nhất (`unique`); >= 2 ứng viên giữ trạng thái `ambiguous` để người dùng chọn.
+    - Fail-closed cho phạm vi `local` và `unknown` (không đoán nối sang ký hiệu cục bộ trùng tên khi thiếu độ phủ).
+    - Không bao giờ ghi đè `title` / `notes` do người dùng vừa chỉnh sửa (`is_user_edit=False`).
+    """
+    current_rev = compute_graph_revision(store)
+    err_files = _files_with_parse_errors(store)
+
+    rebound_steps: list[dict[str, Any]] = []
+    rebound_anchors: list[dict[str, Any]] = []
+
+    for raw_step in trail.get("steps") or []:
+        step, anchor = _rebind_single_step(
+            store,
+            raw_step,
+            current_rev=current_rev,
+            err_files=err_files,
+            root=root,
+            keep_file=keep_file,
+        )
+        rebound_steps.append(step)
+        rebound_anchors.append(anchor)
+
+    ambiguous_count = sum(1 for s in rebound_steps if s.get("rebind_status") == "ambiguous")
+    missing_count = sum(1 for s in rebound_steps if s.get("rebind_status") == "missing")
+    result_trail = {
+        **trail,
+        "steps": rebound_steps,
+        "anchors": rebound_anchors,
+        "needs_resolution": (ambiguous_count + missing_count) > 0,
+        "ambiguous_count": ambiguous_count,
+        "missing_count": missing_count,
+        "graph_revision": current_rev,
+    }
+    if save and app_prefs is not None and project_id:
+        saved = app_prefs.save_trail(
+            project_id,
+            result_trail,
+            base_user_edited_at=trail.get("user_edited_at"),
+            is_user_edit=False,
+        )
+        result_trail = {
+            **saved,
+            "needs_resolution": (ambiguous_count + missing_count) > 0,
+            "ambiguous_count": ambiguous_count,
+            "missing_count": missing_count,
+            "graph_revision": current_rev,
+        }
+    return result_trail
+
+
+def resolve_trail_ambiguous_step(
+    store: GraphStore,
+    trail: dict[str, Any],
+    step_index: int,
+    chosen_node_id: str,
+    *,
+    root: Path | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+    app_prefs: AppPrefsStore | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    """Người dùng chọn đích cho bước `ambiguous`, cập nhật neo và lưu `lo_trinh_hoc`."""
+    steps = [dict(s) for s in (trail.get("steps") or [])]
+    if not 0 <= step_index < len(steps):
+        raise ValueError(f"step_index không hợp lệ: {step_index}")
+    node = store.get_node(chosen_node_id)
+    if node is None or not _allowed_tour_file(node.file, keep_file):
+        raise ValueError(f"Nút được chọn không tồn tại hoặc bị chặn bởi SourcePolicy: {chosen_node_id}")
+    new_anchor = build_trail_anchor(store, chosen_node_id, root=root)
+    assert new_anchor is not None
+    steps[step_index].update({
+        "node_id": node.id,
+        "file": node.file,
+        "line_start": node.line_start,
+        "line_end": node.line_end,
+        "rebind_status": "bound",
+        "candidates": [],
+        "rebind_reason": None,
+        "anchor": new_anchor,
+    })
+    anchors = [_step_anchor(s) for s in steps]
+    updated = {
+        **trail,
+        "steps": steps,
+        "anchors": anchors,
+        "current_step": step_index,
+    }
+    if app_prefs is not None and project_id:
+        return app_prefs.save_trail(project_id, updated, is_user_edit=True)
+    return updated
+
+
+def _enrich_tour_step_signals(
+    store: GraphStore,
+    step: dict[str, Any],
+    *,
+    root: Path | None,
+    flow_cache: dict[int, tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]],
+) -> dict[str, Any]:
+    node = step.get("node")
+    nid = str(node["id"]) if isinstance(node, dict) and node.get("id") else None
+    pk: int | None = None
+    if nid is not None:
+        try:
+            pk = store.pk_of(nid)
+        except KeyError:
+            pk = None
+
+    flow_id = step.get("flow_id")
+    branch_cond: dict[str, Any] | None = None
+    stop_bound: dict[str, Any] | None = None
+
+    if isinstance(flow_id, int):
+        if flow_id not in flow_cache:
+            flow_cache[flow_id] = _collect_tour_flow_signals(store, flow_id=flow_id, root=root)
+        step_by_nid, bounds_by_nid, flow_steps, non_terminal = flow_cache[flow_id]
+        if pk is not None:
+            branch_cond = _step_branch_condition(store, pk, flow_step=step_by_nid.get(nid or ""))
+            stop_bound = _step_stop_boundary(store, pk, flow_boundaries=bounds_by_nid.get(nid or ""))
+        if branch_cond is None:
+            for fs in flow_steps:
+                cand = _branch_from_flow_step(fs)
+                if cand is not None and (cand.get("guards") or cand.get("guard_expression")):
+                    branch_cond = cand
+                    break
+            if branch_cond is None:
+                for fs in flow_steps:
+                    cand = _branch_from_flow_step(fs)
+                    if cand is not None:
+                        branch_cond = cand
+                        break
+        if stop_bound is None and non_terminal:
+            stop_bound = _boundary_from_flow_entry(non_terminal[0])
+    elif pk is not None:
+        branch_cond = _step_branch_condition(store, pk)
+        stop_bound = _step_stop_boundary(store, pk)
+
+    enriched = dict(step)
+    if branch_cond is not None:
+        enriched["branch_condition"] = branch_cond
+    if stop_bound is not None:
+        enriched["stop_boundary"] = stop_bound
+    return enriched
+
+
 def build_tour(
     store: GraphStore,
     lang: str = "vi",
@@ -634,6 +1277,7 @@ def build_tour(
     flow_id: int | None = None,
     goal: str | None = None,
     keep_file: Callable[[str], bool] | None = None,
+    root: Path | None = None,
 ) -> dict:
     """`lang="vi"` (mặc định, hành vi cũ) hoặc `"en"` cho toàn bộ title/body của tour."""
     if lang not in ("vi", "en"):
@@ -646,6 +1290,7 @@ def build_tour(
             goal=goal,
             keep_file=keep_file,
             lang=lang,
+            root=root,
         )
     en = lang == "en"
     steps = [*_entry_and_flows(store, en), *_communities(store, en), *_hubs(store, en), *_tests(store, en)]
@@ -655,4 +1300,10 @@ def build_tour(
             if not (isinstance(s.get("node"), dict) and s["node"].get("file") and not keep_file(str(s["node"]["file"])))
         ]
     steps = steps[:MAX_STEPS]
-    return {"steps": [{"order": i, **s} for i, s in enumerate(steps, start=1)]}
+    flow_cache: dict[int, tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]] = {}
+    return {
+        "steps": [
+            {"order": i, **_enrich_tour_step_signals(store, s, root=root, flow_cache=flow_cache)}
+            for i, s in enumerate(steps, start=1)
+        ]
+    }

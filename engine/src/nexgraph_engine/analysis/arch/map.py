@@ -5,11 +5,16 @@ Id nút dùng dạng id khối của thẻ Kiến trúc (`dir:<path>`, `file:<pa
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import heapq
+import json
 import posixpath
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from nexgraph_engine.analysis.arch.builder import (
@@ -17,6 +22,7 @@ from nexgraph_engine.analysis.arch.builder import (
     compute_edge_set_hash,
     get_snapshot_cache,
 )
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
 from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE, EXTERNAL_LABEL
 
 MAX_EDGES = 5000
@@ -365,4 +371,435 @@ def paginate_neighbors_result(
         "hidden_count": hidden_count,
         "truncated": bool(hood.get("truncated")) or has_more,
         "total": total,
+    }
+
+
+_ADR_DOC_RE = re.compile(r"(?:^|/)(?:adr|decision|arch|design|readme)[-_a-z0-9]*\.", re.IGNORECASE)
+_EXPORT_KINDS = frozenset({
+    "class", "function", "method", "route", "screen", "widget", "table", "enum", "mixin", "extension"
+})
+
+
+def _slugify_community(label: str, cid: int) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (label or "").lower()).strip("-")
+    return f"{slug}-com-{cid}" if slug else f"com-{cid}"
+
+
+def _detect_changed_files_from_disk(
+    conn: sqlite3.Connection,
+    root: Path,
+    candidate_files: set[str],
+) -> set[str]:
+    if not candidate_files:
+        return set()
+    sorted_files = sorted(candidate_files)
+    expected: dict[str, str] = {}
+    for start in range(0, len(sorted_files), 400):
+        chunk = sorted_files[start:start + 400]
+        marks = ",".join("?" * len(chunk))
+        for rel, sha in conn.execute(
+            f"SELECT duong_dan_tuong_doi, ma_bam FROM tep WHERE duong_dan_tuong_doi IN ({marks})",
+            chunk,
+        ):
+            expected[str(rel)] = str(sha)
+
+    changed: set[str] = set()
+    for rel in sorted_files:
+        sha = expected.get(rel)
+        if not sha:
+            continue
+        try:
+            _, data = read_contained_bytes(Path(root), rel, max_bytes=2 * 1024 * 1024)
+        except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
+            changed.add(rel)
+            continue
+        if hashlib.sha256(data).hexdigest() != sha:
+            changed.add(rel)
+    return changed
+
+
+def _collect_community_adrs(
+    conn: sqlite3.Connection,
+    allowed_nodes: list[dict[str, Any]],
+    allowed_node_ids: set[str],
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[list[dict[str, Any]], set[str]]:
+    adrs: list[dict[str, Any]] = []
+    adr_files: set[str] = set()
+    try:
+        ky_uc_rows = conn.execute(
+            "SELECT id, loai, noi_dung, node_ids_json, tao_luc, nguon, trang_thai"
+            " FROM ky_uc WHERE loai IN ('decision', 'lesson', 'incident')"
+            " AND trang_thai <> 'het_hieu_luc' ORDER BY tao_luc DESC, id DESC LIMIT 100"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        ky_uc_rows = []
+
+    node_file_lookup: dict[str, str | None] = {}
+    if ky_uc_rows:
+        all_ref_ids: set[str] = set()
+        for kr in ky_uc_rows:
+            with contextlib.suppress(ValueError):
+                all_ref_ids.update(str(x) for x in json.loads(kr["node_ids_json"] or "[]"))
+        if all_ref_ids:
+            ref_list = sorted(all_ref_ids)
+            for start in range(0, len(ref_list), 400):
+                chunk = ref_list[start:start + 400]
+                marks = ",".join("?" * len(chunk))
+                for nid, rel in conn.execute(
+                    f"SELECT n.id_nut, t.duong_dan_tuong_doi FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+                    f" WHERE n.id_nut IN ({marks})",
+                    chunk,
+                ):
+                    node_file_lookup[str(nid)] = str(rel) if rel else None
+
+    for kr in ky_uc_rows:
+        try:
+            ref_ids = [str(x) for x in json.loads(kr["node_ids_json"] or "[]")]
+        except ValueError:
+            ref_ids = []
+        if not any(nid in allowed_node_ids for nid in ref_ids):
+            continue
+        if keep_file is not None and any(
+            (rf := node_file_lookup.get(nid)) is not None and rf != EXTERNAL_FILE and not keep_file(rf)
+            for nid in ref_ids
+        ):
+            continue
+        adrs.append({
+            "id": f"ky_uc:{kr['id']}",
+            "kind": str(kr["loai"]),
+            "title": str(kr["noi_dung"]).splitlines()[0][:140],
+            "content": str(kr["noi_dung"]),
+            "source": str(kr["nguon"]),
+            "status": str(kr["trang_thai"]),
+            "node_ids": [nid for nid in ref_ids if nid in allowed_node_ids],
+            "file": next((node_file_lookup.get(nid) for nid in ref_ids if node_file_lookup.get(nid)), None),
+        })
+
+    for m in allowed_nodes:
+        if m["kind"] == "document" and m["file"] and _ADR_DOC_RE.search(m["file"]):
+            adr_files.add(m["file"])
+            adrs.append({
+                "id": m["id"],
+                "kind": "document",
+                "title": m["label"],
+                "content": m["doc"] or m["file"],
+                "source": "doc",
+                "status": "hieu_luc",
+                "node_ids": [m["id"]],
+                "file": m["file"],
+            })
+    return adrs, adr_files
+
+
+def _collect_community_blind_spots(
+    conn: sqlite3.Connection,
+    allowed_nodes: list[dict[str, Any]],
+    allowed_pks: set[int],
+    parse_errors_by_file: dict[str, list[dict[str, Any]]],
+    keep_file: Callable[[str], bool] | None,
+) -> list[dict[str, Any]]:
+    blind_spots: list[dict[str, Any]] = []
+    for f in sorted(parse_errors_by_file):
+        blind_spots.extend(parse_errors_by_file[f])
+
+    if not allowed_pks:
+        return blind_spots
+
+    pk_list = sorted(allowed_pks)
+    for start in range(0, len(pk_list), 400):
+        chunk = pk_list[start:start + 400]
+        marks = ",".join("?" * len(chunk))
+        for ref_name, ref_type, dong, rel in conn.execute(
+            f"SELECT r.ten_tham_chieu, r.loai_tham_chieu, r.dong, t.duong_dan_tuong_doi"
+            f" FROM tham_chieu_chua_phan_giai r"
+            f" JOIN nut n ON n.ma_nut = r.ma_nut_nguon"
+            f" LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+            f" WHERE r.ma_nut_nguon IN ({marks}) AND r.trang_thai = 'that_bai'"
+            f" ORDER BY t.duong_dan_tuong_doi, r.dong, r.ma_tc LIMIT 25",
+            chunk,
+        ):
+            if rel and keep_file is not None and not keep_file(str(rel)):
+                continue
+            blind_spots.append({
+                "kind": "unresolved_ref",
+                "file": str(rel) if rel else None,
+                "line": int(dong),
+                "ref_name": str(ref_name),
+                "ref_type": str(ref_type),
+            })
+
+    tested_pks: set[int] = set()
+    for start in range(0, len(pk_list), 400):
+        chunk = pk_list[start:start + 400]
+        marks = ",".join("?" * len(chunk))
+        for (npk,) in conn.execute(
+            f"SELECT DISTINCT ma_nut_nguon FROM canh WHERE ma_nut_nguon IN ({marks}) AND loai_canh = 'TESTED_BY'",
+            chunk,
+        ):
+            tested_pks.add(int(npk))
+    for m in allowed_nodes:
+        if len(blind_spots) >= 40:
+            break
+        if not m["is_test"] and m["kind"] in ("function", "method", "class") and m["pk"] not in tested_pks:
+            blind_spots.append({
+                "kind": "untested_symbol",
+                "node_id": m["id"],
+                "label": m["label"],
+                "file": m["file"],
+                "line": m["line_start"] or 1,
+            })
+    return blind_spots
+
+
+def _collect_community_links(
+    boundary: dict[str, Any],
+    member_files: set[str],
+    adr_files: set[str],
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    out_by_comm: dict[str, dict[str, Any]] = {}
+    dep_files: set[str] = set(member_files) | adr_files
+    for edge in boundary.get("outgoing") or []:
+        tfile = edge.get("target_file")
+        if tfile and tfile != EXTERNAL_FILE and (keep_file is None or keep_file(str(tfile))):
+            dep_files.add(str(tfile))
+        tcid = edge.get("target_community")
+        if not tcid:
+            continue
+        tlabel = str(edge.get("target_community_label") or tcid)
+        tcid_num = int(str(tcid).removeprefix("com:")) if str(tcid).removeprefix("com:").isdigit() else 0
+        bucket = out_by_comm.setdefault(str(tcid), {
+            "target_id": str(tcid),
+            "target_label": tlabel,
+            "target_slug": _slugify_community(tlabel, tcid_num),
+            "edge_count": 0,
+            "files": set(),
+            "wikilink": f"[[{tcid}|{tlabel}]]",
+        })
+        bucket["edge_count"] += int(edge.get("count") or 1)
+        if tfile:
+            bucket["files"].add(str(tfile))
+
+    in_by_comm: dict[str, dict[str, Any]] = {}
+    for edge in boundary.get("incoming") or []:
+        scid = edge.get("source_community")
+        if not scid:
+            continue
+        slabel = str(edge.get("source_community_label") or scid)
+        scid_num = int(str(scid).removeprefix("com:")) if str(scid).removeprefix("com:").isdigit() else 0
+        bucket = in_by_comm.setdefault(str(scid), {
+            "source_id": str(scid),
+            "source_label": slabel,
+            "source_slug": _slugify_community(slabel, scid_num),
+            "edge_count": 0,
+            "files": set(),
+            "wikilink": f"[[{scid}|{slabel}]]",
+        })
+        bucket["edge_count"] += int(edge.get("count") or 1)
+        if edge.get("source_file"):
+            bucket["files"].add(str(edge["source_file"]))
+
+    wikilinks = sorted(
+        ({**v, "files": sorted(v["files"])} for v in out_by_comm.values()),
+        key=lambda item: (-item["edge_count"], item["target_id"]),
+    )
+    backlinks = sorted(
+        ({**v, "files": sorted(v["files"])} for v in in_by_comm.values()),
+        key=lambda item: (-item["edge_count"], item["source_id"]),
+    )
+    return wikilinks, backlinks, sorted(dep_files)
+
+
+def build_community_guide(
+    conn: sqlite3.Connection,
+    community_id: int | str,
+    *,
+    root: Path | None = None,
+    limit: int = 200,
+    keep_file: Callable[[str], bool] | None = None,
+    changed_files: set[str] | None = None,
+    lang: str = "vi",
+) -> dict[str, Any]:
+    """Dựng trang hướng dẫn / wiki cục bộ cho một cụm cộng đồng hoàn toàn offline (`get_community(sections='guide')`, H03)."""
+    cv = build_community_view(
+        conn,
+        community_id,
+        limit=limit,
+        include_boundary=True,
+        keep_file=keep_file,
+    )
+    en = lang == "en"
+    comm = cv["community"]
+    cid_str = str(comm["id"])
+    cid = int(cid_str[4:]) if cid_str.startswith("com:") else int(cid_str)
+    label = str(comm["label"])
+    slug = _slugify_community(label, cid)
+
+    comm_row = conn.execute(
+        "SELECT mo_ta, nguon_mo_ta FROM khoi_kien_truc WHERE ma_khoi = ?",
+        (cid,),
+    ).fetchone()
+    stored_desc = str(comm_row[0]).strip() if comm_row and comm_row[0] else ""
+
+    member_rows = conn.execute(
+        "SELECT n.ma_nut, n.id_nut, n.loai_nut, n.nhan, n.ten_day_du, n.dong_bat_dau, n.dong_ket_thuc,"
+        " n.la_kiem_thu, n.chu_ky, n.tai_lieu, t.duong_dan_tuong_doi AS rel_path"
+        " FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE n.ma_khoi = ? ORDER BY t.duong_dan_tuong_doi, n.dong_bat_dau, n.id_nut",
+        (cid,),
+    ).fetchall()
+
+    allowed_nodes: list[dict[str, Any]] = []
+    allowed_pks: set[int] = set()
+    allowed_node_ids: set[str] = set()
+    member_files: set[str] = set()
+    for r in member_rows:
+        rel = r["rel_path"]
+        if rel is not None and rel != EXTERNAL_FILE and keep_file is not None and not keep_file(str(rel)):
+            continue
+        rel_str = str(rel) if rel and rel != EXTERNAL_FILE else None
+        if rel_str:
+            member_files.add(rel_str)
+        pk = int(r["ma_nut"])
+        nid = str(r["id_nut"])
+        allowed_pks.add(pk)
+        allowed_node_ids.add(nid)
+        allowed_nodes.append({
+            "pk": pk,
+            "id": nid,
+            "kind": str(r["loai_nut"]),
+            "label": str(r["nhan"]),
+            "qualified_name": str(r["ten_day_du"]),
+            "file": rel_str,
+            "line_start": r["dong_bat_dau"],
+            "line_end": r["dong_ket_thuc"],
+            "is_test": bool(r["la_kiem_thu"]),
+            "signature": r["chu_ky"],
+            "doc": str(r["tai_lieu"]).strip() if r["tai_lieu"] else None,
+        })
+
+    parse_errors_by_file: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if member_files:
+        sorted_mf = sorted(member_files)
+        for start in range(0, len(sorted_mf), 400):
+            chunk = sorted_mf[start:start + 400]
+            marks = ",".join("?" * len(chunk))
+            for rel, err_kind, detail in conn.execute(
+                f"SELECT t.duong_dan_tuong_doi, l.loai, l.chi_tiet"
+                f" FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+                f" WHERE t.duong_dan_tuong_doi IN ({marks}) ORDER BY l.ma_loi",
+                chunk,
+            ):
+                parse_errors_by_file[str(rel)].append({
+                    "kind": "parse_error",
+                    "file": str(rel),
+                    "error_kind": str(err_kind),
+                    "detail": str(detail or ""),
+                })
+
+    rep_degree = {str(r["file"]): int(r["degree"]) for r in cv.get("representatives") or []}
+    snap = get_snapshot_cache(conn)
+    files_out = [
+        {
+            "path": f,
+            "symbols": int(snap.symbols.get(f, 0)),
+            "degree": rep_degree.get(f, 0),
+            "has_parse_error": f in parse_errors_by_file,
+        }
+        for f in sorted(member_files)
+    ]
+
+    exports = [
+        {
+            "id": m["id"],
+            "label": m["label"],
+            "kind": m["kind"],
+            "file": m["file"],
+            "line_start": m["line_start"] or 1,
+            "line_end": m["line_end"] or (m["line_start"] or 1),
+            "signature": m["signature"],
+        }
+        for m in allowed_nodes
+        if not m["is_test"]
+        and m["file"]
+        and m["kind"] in _EXPORT_KINDS
+        and not (m["label"].startswith("_") and m["kind"] != "route")
+    ][:60]
+
+    adrs, adr_files = _collect_community_adrs(conn, allowed_nodes, allowed_node_ids, keep_file)
+    blind_spots = _collect_community_blind_spots(conn, allowed_nodes, allowed_pks, parse_errors_by_file, keep_file)
+    boundary = cv.get("boundary") or {
+        "incoming": [], "outgoing": [], "incoming_count": 0, "outgoing_count": 0, "neighbor_communities": []
+    }
+    wikilinks, backlinks, depends_on_files = _collect_community_links(boundary, member_files, adr_files, keep_file)
+
+    normalized_changed: set[str] = set()
+    if changed_files is not None:
+        normalized_changed = {
+            str(p).replace("\\", "/").lstrip("./")
+            for p in changed_files
+            if p and (keep_file is None or keep_file(str(p).replace("\\", "/").lstrip("./")))
+        }
+    elif root is not None:
+        normalized_changed = _detect_changed_files_from_disk(conn, root, set(depends_on_files))
+
+    stale_files = sorted(f for f in depends_on_files if f in normalized_changed)
+    is_stale = len(stale_files) > 0
+
+    top_files_str = ", ".join(str(f["path"]) for f in files_out[:3]) or (label if en else "chưa có tệp")
+    if stored_desc:
+        synopsis = stored_desc
+    elif en:
+        synopsis = (
+            f"Community `{label}` spans {len(files_out)} file(s), {len(exports)} public export(s), "
+            f"{len(wikilinks)} outgoing community link(s), and {len(backlinks)} backlink(s). "
+            f"Key files: {top_files_str}."
+        )
+    else:
+        synopsis = (
+            f"Cụm `{label}` gồm {len(files_out)} tệp, {len(exports)} export công khai, "
+            f"{len(wikilinks)} liên kết đi và {len(backlinks)} backlink. "
+            f"Tệp trung tâm: {top_files_str}."
+        )
+
+    goal_views = {
+        "learn": {
+            "title": "Reading order" if en else "Thứ tự đọc để nắm phân hệ",
+            "steps": [e["id"] for e in exports[:5]] or [f["path"] for f in files_out[:5]],
+        },
+        "debug": {
+            "title": "Hotspots & blind spots" if en else "Điểm mù và luồng gọi ra biên",
+            "steps": [b.get("file") or b.get("node_id") for b in blind_spots[:5] if b.get("file") or b.get("node_id")],
+        },
+        "modify": {
+            "title": "Impact & backlink callers" if en else "Phụ thuộc ngược trước khi sửa",
+            "steps": [bl["source_id"] for bl in backlinks[:5]],
+        },
+    }
+
+    return {
+        "community": {**comm, "slug": slug},
+        "offline": True,
+        "synopsis": synopsis,
+        "files": files_out,
+        "exports": exports,
+        "dependencies": {
+            "incoming": boundary.get("incoming") or [],
+            "outgoing": boundary.get("outgoing") or [],
+            "neighbor_communities": boundary.get("neighbor_communities") or [],
+            "incoming_count": int(boundary.get("incoming_count") or 0),
+            "outgoing_count": int(boundary.get("outgoing_count") or 0),
+        },
+        "adrs": adrs,
+        "blind_spots": blind_spots,
+        "wikilinks": wikilinks,
+        "backlinks": backlinks,
+        "depends_on_files": depends_on_files,
+        "stale": is_stale,
+        "stale_files": stale_files,
+        "goal_views": goal_views,
+        "representatives": cv.get("representatives") or [],
+        "nodes": cv.get("nodes") or [],
+        "truncated": bool(cv.get("truncated")),
     }

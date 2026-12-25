@@ -4,12 +4,60 @@ import { createElement, useCallback, useEffect, useMemo, useRef, useState } from
 import type { GraphPageSelection, GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import { GRAPH_PAGE_LOCALE_CHANNEL, GRAPH_PAGE_THEME_CHANNEL, canOpenPageSource, communityPageUrl, graphPageUrl, wikiPageUrl } from '@nexgraph/contracts/graph-pages'
 import { tr, vi } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
 import { useLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import './graph-pages.css'
 
 type Mode = 'graph' | 'tree' | 'callflow' | 'wiki' | 'nex'
+type WikiViewSubMode = 'html' | 'guide'
+export type LocalWikiGoal = 'learn' | 'debug' | 'modify'
+
+export interface LocalWikiPage {
+  community: {
+    id: string
+    label: string
+    slug?: string
+    size: number
+    cohesion: number
+    file_count: number
+  }
+  offline: boolean
+  synopsis: string
+  files: Array<{ path: string; symbols: number; degree: number; has_parse_error?: boolean }>
+  exports: Array<{ id: string; label: string; kind: string; file: string; line_start: number; line_end?: number; signature?: string | null }>
+  dependencies: {
+    incoming: Array<Record<string, unknown>>
+    outgoing: Array<Record<string, unknown>>
+    neighbor_communities?: Array<{ id: string; label: string; edge_count: number }>
+    incoming_count: number
+    outgoing_count: number
+  }
+  adrs: Array<{ id: string; kind: string; title: string; content: string; file?: string | null }>
+  blind_spots: Array<{ kind: string; file?: string | null; line?: number; ref_name?: string; label?: string; detail?: string }>
+  wikilinks: Array<{ target_id: string; target_label: string; edge_count: number }>
+  backlinks: Array<{ source_id: string; source_label: string; edge_count: number }>
+  depends_on_files?: string[]
+  stale: boolean
+  stale_files?: string[]
+  goal_views?: Record<LocalWikiGoal, { title: string; steps: string[] }>
+}
+
+export interface LocalWikiData {
+  offline: boolean
+  project_name?: string
+  lang?: string
+  pages: LocalWikiPage[]
+  stale_pages?: string[]
+  glossary?: Array<{ term: string; kind: string; definition: string; file?: string | null; line?: number | null }>
+}
+
+interface LocalWikiBridge {
+  graphPages?: {
+    localWiki?: (projectId: string) => Promise<LocalWikiData>
+  }
+}
 
 /** Nhãn ngắn của trang wiki từ đường dẫn tương đối (`<tên>-wiki/<tệp>.html`). */
 const wikiLabel = (file: string): string => file.split('/').pop()?.replace(/\.html$/, '') ?? file
@@ -23,8 +71,12 @@ interface Props {
   status: GraphPagesStatus
   /** Tăng khi đồ thị được cập nhật: dựng lại khung nhúng để đọc tệp mới. */
   revision: number
+  /** Dữ liệu wiki cục bộ theo cụm (ngoại tuyến, H03). */
+  localWiki?: LocalWikiData | null
+  loadLocalWiki?: (projectId: string) => Promise<LocalWikiData>
   /** NG-ACT-1: mở tệp:dòng bằng lệnh mở tệp hiện có của app. */
   onOpenCode?: (file: string, line: number) => void
+  onOpenNode?: (nodeId: string) => void
   /** NG-ACT-1: mở màn ảnh hưởng hiện có cho node. */
   onImpact?: (id: string) => void
   /** NG-ACT-1: điền câu hỏi kèm ngữ cảnh nút vào ô chat của agent (không tự gửi). */
@@ -42,7 +94,17 @@ const askText = (selection: GraphPageSelection): string => selection.memberCount
     ? tr('Giải thích nút "{label}" ({source}) trong đồ thị này.', { label: selection.label, source: selection.sourceLocation })
     : tr('Giải thích nút "{label}" trong đồ thị này.', { label: selection.label })
 
-export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpact, onAsk }: Props) {
+export function GraphPagesView({
+  projectId,
+  status,
+  revision,
+  localWiki: injectedLocalWiki,
+  loadLocalWiki,
+  onOpenCode,
+  onOpenNode,
+  onImpact,
+  onAsk
+}: Props) {
   const theme = useTheme()
   // Nhãn chế độ đọc qua `vi` (Proxy không tự phát lại): subscribe locale để đổi ngôn ngữ là đổi nhãn ngay.
   const locale = useLocale()
@@ -53,8 +115,61 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   const [frameError, setFrameError] = useState<Message | null>(null)
   // NG-ACT-3: đang xem đồ thị thành viên của một cộng đồng (null = trang tổng).
   const [community, setCommunity] = useState<{ id: number; name: string } | null>(null)
+  const [fetchedLocalWiki, setFetchedLocalWiki] = useState<LocalWikiData | null>(injectedLocalWiki ?? null)
+  const [localWikiError, setLocalWikiError] = useState<Message | null>(null)
+  const [selectedWikiCommunityId, setSelectedWikiCommunityId] = useState<string>('')
+  const [wikiGoal, setWikiGoal] = useState<LocalWikiGoal>('learn')
+  const [showWikiGlossary, setShowWikiGlossary] = useState(false)
+
+  useEffect(() => {
+    void projectId
+    setSelectedWikiCommunityId('')
+    setWikiGoal('learn')
+    setShowWikiGlossary(false)
+  }, [projectId])
+
+  useEffect(() => {
+    void revision
+    if (injectedLocalWiki !== undefined) {
+      setFetchedLocalWiki(injectedLocalWiki)
+      setLocalWikiError(null)
+      return
+    }
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as LocalWikiBridge | undefined) : undefined
+    const loader = loadLocalWiki ?? bridge?.graphPages?.localWiki
+    if (!loader) {
+      setFetchedLocalWiki(null)
+      setLocalWikiError(null)
+      return
+    }
+    let alive = true
+    setLocalWikiError(null)
+    void loader(projectId)
+      .then((res) => {
+        if (!alive) return
+        setFetchedLocalWiki(res)
+        setLocalWikiError(null)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setFetchedLocalWiki(null)
+        setLocalWikiError(errorMsg(err))
+      })
+    return () => { alive = false }
+  }, [projectId, revision, injectedLocalWiki, loadLocalWiki])
+
+  const localWikiData = injectedLocalWiki !== undefined ? injectedLocalWiki : fetchedLocalWiki
+  const localWikiPages = localWikiData?.pages ?? []
+  const hasLocalWiki = localWikiPages.length > 0
 
   const wikiFiles = status.wiki ?? []
+  const hasAnyWiki = wikiFiles.length > 0 || hasLocalWiki
+  const [wikiSubMode, setWikiSubMode] = useState<WikiViewSubMode>(wikiFiles.length > 0 ? 'html' : 'guide')
+  useEffect(() => {
+    if (wikiFiles.length === 0 && hasLocalWiki) setWikiSubMode('guide')
+    else if (wikiFiles.length > 0 && !hasLocalWiki) setWikiSubMode('html')
+  }, [wikiFiles.length, hasLocalWiki])
+
   const nexFiles = status.nexDiagrams ?? []
   const modes = useMemo(() => {
     void locale
@@ -66,20 +181,22 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   }, [status.graph, status.tree, status.callflow, locale])
 
   const [page, setPage] = useState<Mode>(
-    modes[0]?.id ?? (wikiFiles.length > 0 ? 'wiki' : nexFiles.length > 0 ? 'nex' : 'graph')
+    modes[0]?.id ?? (hasAnyWiki ? 'wiki' : nexFiles.length > 0 ? 'nex' : 'graph')
   )
   const [wikiFile, setWikiFile] = useState<string>(wikiFiles[0] ?? '')
   const [nexFile, setNexFile] = useState<string>(nexFiles[0] ?? '')
   const active = modes.find((item) => item.id === page) ?? modes[0]
   const currentWikiFile = wikiFiles.includes(wikiFile) ? wikiFile : wikiFiles[0] ?? ''
   const currentNexFile = nexFiles.includes(nexFile) ? nexFile : nexFiles[0] ?? ''
-  const isWiki = page === 'wiki' && wikiFiles.length > 0
+  const isWiki = page === 'wiki' && hasAnyWiki
   const isNex = page === 'nex' && nexFiles.length > 0
+  const activeWikiPage =
+    localWikiPages.find((p) => p.community.id === selectedWikiCommunityId) ?? localWikiPages[0] ?? null
 
   // Đồ thị cập nhật hoặc đổi dự án: trang cũ có thể không còn — quay về chế độ còn tệp.
   useEffect(() => {
     if (page === 'wiki') {
-      if (wikiFiles.length === 0) {
+      if (!hasAnyWiki) {
         if (modes[0]) setPage(modes[0].id)
         else if (nexFiles.length > 0) setPage('nex')
       }
@@ -88,16 +205,16 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
     if (page === 'nex') {
       if (nexFiles.length === 0) {
         if (modes[0]) setPage(modes[0].id)
-        else if (wikiFiles.length > 0) setPage('wiki')
+        else if (hasAnyWiki) setPage('wiki')
       }
       return
     }
     if (!modes.some((item) => item.id === page)) {
       if (modes[0]) setPage(modes[0].id)
-      else if (wikiFiles.length > 0) setPage('wiki')
+      else if (hasAnyWiki) setPage('wiki')
       else if (nexFiles.length > 0) setPage('nex')
     }
-  }, [modes, page, wikiFiles.length, nexFiles.length])
+  }, [modes, page, hasAnyWiki, nexFiles.length])
   useEffect(() => {
     void page
     void currentWikiFile
@@ -183,9 +300,13 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
 
   if (!active && !isWiki && !isNex) {
     // F3: chưa có bộ trang hoàn chỉnh nhưng lần dựng trước thất bại — báo chưa sẵn sàng thay vì trang trống.
-    return status.stale
-      ? <div className="graph-pages"><p role="status" className="stale-banner">{vi.workspace.pagesStale}</p></div>
-      : null
+    if (!status.stale && !localWikiError) return null
+    return (
+      <div className="graph-pages">
+        {status.stale && <p role="status" className="stale-banner">{vi.workspace.pagesStale}</p>}
+        {localWikiError && <p role="alert" className="stale-banner">{msgText(localWikiError)}</p>}
+      </div>
+    )
   }
   return (
     <div className="graph-pages" ref={rootRef}>
@@ -196,7 +317,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
             {item.label}
           </button>
         ))}
-        {wikiFiles.length > 0 && (
+        {hasAnyWiki && (
           <button type="button" role="tab" aria-selected={isWiki}
             className={`graph-pages-mode${isWiki ? ' active' : ''}`} onClick={() => setPage('wiki')}>
             {vi.workspace.pagesWiki}
@@ -215,15 +336,51 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
       </div>
       {status.stale && <p role="status" className="stale-banner">{vi.workspace.pagesStale}</p>}
       {frameError && <p role="alert" className="stale-banner">{msgText(frameError)}</p>}
+      {localWikiError && <p role="alert" className="stale-banner">{msgText(localWikiError)}</p>}
       {isWiki && (
         <div className="graph-pages-wiki-bar">
-          <label>{vi.workspace.pagesWikiPage}
-            <select aria-label={vi.workspace.pagesWikiPage} value={currentWikiFile} onChange={(e) => setWikiFile(e.target.value)}>
-              {wikiFiles.map((file) => (
-                <option key={file} value={file}>{wikiLabel(file)}</option>
-              ))}
-            </select>
-          </label>
+          {wikiFiles.length > 0 && (
+            <label>{vi.workspace.pagesWikiPage}
+              <select aria-label={vi.workspace.pagesWikiPage} value={currentWikiFile} onChange={(e) => {
+                setWikiSubMode('html')
+                setWikiFile(e.target.value)
+              }}>
+                {wikiFiles.map((file) => (
+                  <option key={file} value={file}>{wikiLabel(file)}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {hasLocalWiki && (
+            <>
+              <label>{tr('Cụm wiki (ngoại tuyến)')}
+                <select
+                  aria-label={tr('Cụm wiki')}
+                  value={activeWikiPage?.community.id ?? ''}
+                  onChange={(e) => {
+                    setSelectedWikiCommunityId(e.target.value)
+                    setWikiSubMode('guide')
+                  }}
+                >
+                  {localWikiPages.map((wp) => (
+                    <option key={wp.community.id} value={wp.community.id}>
+                      {wp.community.label}{wp.stale ? ` (${tr('Cũ')})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {wikiFiles.length > 0 && (
+                <button
+                  type="button"
+                  className="graph-pages-back"
+                  aria-pressed={wikiSubMode === 'guide'}
+                  onClick={() => setWikiSubMode((m) => (m === 'guide' ? 'html' : 'guide'))}
+                >
+                  {wikiSubMode === 'guide' ? tr('Xem trang HTML') : tr('Xem hướng dẫn cụm')}
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
       {isNex && (
@@ -246,7 +403,183 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
         </div>
       )}
       <div className="graph-pages-body">
-        {createElement('webview', {
+        {isWiki && wikiSubMode === 'guide' && activeWikiPage ? (
+          <section className="graph-pages-local-wiki" aria-label={tr('Wiki cục bộ theo cụm')} style={{ padding: 14, overflow: 'auto', height: '100%' }}>
+            <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+              <div>
+                <h3 style={{ margin: 0 }}>{activeWikiPage.community.label}</h3>
+                <span className="muted small">
+                  {tr('{files} tệp · {exports} exports · Ngoại tuyến (không LLM)', {
+                    files: activeWikiPage.files.length,
+                    exports: activeWikiPage.exports.length
+                  })}
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} role="group" aria-label={tr('Góc nhìn wiki theo mục tiêu')}>
+                {([
+                  { id: 'learn' as const, label: tr('Học') },
+                  { id: 'debug' as const, label: tr('Tìm lỗi') },
+                  { id: 'modify' as const, label: tr('Sửa mã') }
+                ]).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`graph-pages-action${wikiGoal === g.id ? ' active' : ''}`}
+                    aria-pressed={wikiGoal === g.id}
+                    onClick={() => setWikiGoal(g.id)}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+                {(localWikiData?.glossary?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="graph-pages-action"
+                    aria-pressed={showWikiGlossary}
+                    onClick={() => setShowWikiGlossary((v) => !v)}
+                  >
+                    {tr('Chú giải tùy chọn')}
+                  </button>
+                )}
+              </div>
+            </header>
+
+            {activeWikiPage.stale && (
+              <p role="status" className="stale-banner">
+                {tr('Trang cũ (stale): phụ thuộc tệp đã thay đổi ({files})', {
+                  files: (activeWikiPage.stale_files ?? []).join(', ')
+                })}
+              </p>
+            )}
+
+            <p>{activeWikiPage.synopsis}</p>
+
+            {activeWikiPage.goal_views?.[wikiGoal] && (
+              <div className="graph-pages-wiki-section">
+                <h4>{activeWikiPage.goal_views[wikiGoal].title}</h4>
+                <ul>
+                  {activeWikiPage.goal_views[wikiGoal].steps.map((st) => (
+                    <li key={`${wikiGoal}:${st}`} className="mono small">{st}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="graph-pages-wiki-section">
+              <h4>{tr('Tệp thành viên ({n})', { n: activeWikiPage.files.length })}</h4>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {activeWikiPage.files.map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    className="graph-pages-action mono"
+                    onClick={() => onOpenCode?.(f.path, 1)}
+                  >
+                    {f.path} ({f.symbols})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {activeWikiPage.exports.length > 0 && (
+              <div className="graph-pages-wiki-section">
+                <h4>{tr('Exports ({n})', { n: activeWikiPage.exports.length })}</h4>
+                <ul>
+                  {activeWikiPage.exports.map((ex) => (
+                    <li key={ex.id}>
+                      <button
+                        type="button"
+                        className="graph-pages-action mono"
+                        onClick={() => onOpenCode ? onOpenCode(ex.file, ex.line_start) : onOpenNode?.(ex.id)}
+                      >
+                        {ex.label} · {ex.kind} ({ex.file}:{ex.line_start})
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {activeWikiPage.adrs.length > 0 && (
+              <div className="graph-pages-wiki-section">
+                <h4>{tr('Quyết định kiến trúc & ADR ({n})', { n: activeWikiPage.adrs.length })}</h4>
+                <ul>
+                  {activeWikiPage.adrs.map((adr) => (
+                    <li key={adr.id}>
+                      <strong>{adr.title}</strong> — <span className="muted small">{adr.content}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {activeWikiPage.blind_spots.length > 0 && (
+              <div className="graph-pages-wiki-section">
+                <h4>{tr('Vùng mù ({n})', { n: activeWikiPage.blind_spots.length })}</h4>
+                <ul>
+                  {activeWikiPage.blind_spots.map((bs) => (
+                    <li key={`${bs.kind}:${bs.file ?? ''}:${bs.line ?? 0}:${bs.ref_name ?? bs.label ?? ''}`} className="small">
+                      [{bs.kind}] {bs.ref_name ?? bs.label ?? bs.detail ?? ''} {bs.file ? `(${bs.file}${bs.line ? `:${bs.line}` : ''})` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="graph-pages-wiki-section">
+              <h4>{tr('Liên kết đi (Wikilinks: {n})', { n: activeWikiPage.wikilinks.length })}</h4>
+              {activeWikiPage.wikilinks.length === 0 ? (
+                <p className="muted small">{tr('Không có liên kết đi tới cụm khác.')}</p>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {activeWikiPage.wikilinks.map((wl) => (
+                    <button
+                      key={wl.target_id}
+                      type="button"
+                      className="graph-pages-action"
+                      onClick={() => setSelectedWikiCommunityId(wl.target_id)}
+                    >
+                      [[{wl.target_label}]] ({wl.edge_count})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="graph-pages-wiki-section">
+              <h4>{tr('Liên kết ngược (Backlinks: {n})', { n: activeWikiPage.backlinks.length })}</h4>
+              {activeWikiPage.backlinks.length === 0 ? (
+                <p className="muted small">{tr('Chưa có cụm khác trỏ về cụm này.')}</p>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {activeWikiPage.backlinks.map((bl) => (
+                    <button
+                      key={bl.source_id}
+                      type="button"
+                      className="graph-pages-action"
+                      onClick={() => setSelectedWikiCommunityId(bl.source_id)}
+                    >
+                      ← {bl.source_label} ({bl.edge_count})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {showWikiGlossary && (localWikiData?.glossary?.length ?? 0) > 0 && (
+              <div className="graph-pages-wiki-section">
+                <h4>{tr('Chú giải thuật ngữ')}</h4>
+                <ul>
+                  {(localWikiData?.glossary ?? []).map((g, idx) => (
+                    <li key={`${g.term}-${idx}`} className="small">
+                      <strong>{g.term}</strong> ({g.kind}): {g.definition}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        ) : createElement('webview', {
           key: `${isNex ? `nex:${currentNexFile}` : isWiki ? `wiki:${currentWikiFile}` : active?.id ?? page}:${community?.id ?? ''}:${revision}`,
           ref: (element: FrameElement | null) => { frameRef.current = element },
           className: 'graph-pages-frame',
