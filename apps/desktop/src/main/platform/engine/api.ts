@@ -52,6 +52,7 @@ import type {
 import type {
   AstRuleDefinition,
   AstRuleScanResult,
+  C4ProjectionMode,
   CouplingReport,
   DiagramDiffResult,
   DiagramInputFormat,
@@ -60,13 +61,19 @@ import type {
   DiagramPlanSuggestion,
   DiagnosticOrigin,
   DiagnosticSeverity,
+  FlowMotifsComparisonResult,
   HyperedgeLayerData,
+  InfraDeploymentView,
   NodeHideSimulationResult,
   RoleGraphDirection,
   RoleMetricKind,
   RoleMetricsReport,
   RoleProjectionUnit,
   StoryFilmstripData,
+  TaintSimulationResult,
+  TaintSliceDirection,
+  TaintSliceResult,
+  TaintTraceResult,
   UnifiedDiagnosticsResult
 } from '@nexgraph/contracts/m3-analysis'
 import type {
@@ -339,7 +346,9 @@ export class EngineApi {
   architecture(
     pid: string,
     parentOrOpts?: string | (Omit<ArchViewOptions, 'view'> & {
-      view?: ArchViewOptions['view'] | 'story'
+      view?: ArchViewOptions['view'] | 'story' | 'deployment'
+      projection?: C4ProjectionMode
+      level?: C4Level
       sections?: string[] | string
       scope?: string
       lang?: 'vi' | 'en'
@@ -349,6 +358,8 @@ export class EngineApi {
     const p = new URLSearchParams()
     if (opts?.parent) p.set('parent', opts.parent)
     if (opts?.view) p.set('view', opts.view)
+    if (opts?.projection) p.set('projection', opts.projection)
+    if (opts?.level) p.set('level', opts.level)
     if (opts?.focus) p.set('focus', opts.focus)
     if (opts?.sections !== undefined) {
       const sec = Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections
@@ -545,6 +556,7 @@ export class EngineApi {
     if (q.limit !== undefined) p.set('limit', String(q.limit))
     if (q.cursor) p.set('cursor', q.cursor)
     if (q.cross_check !== undefined) p.set('cross_check', String(Boolean(q.cross_check)))
+    if (q.view) p.set('view', q.view)
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/neighbors?${p}`)
   }
   code(pid: string, file: string, start?: number, end?: number): Promise<CodeSlice> {
@@ -558,8 +570,10 @@ export class EngineApi {
     if (o?.limit !== undefined) params.set('limit', String(o.limit))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/explain?${params}`)
   }
-  section(pid: string, nodeId: string): Promise<DocSection> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/section?${new URLSearchParams({ node: nodeId })}`)
+  section(pid: string, nodeId: string, opts?: { includeContributions?: boolean }): Promise<DocSection> {
+    const params = new URLSearchParams({ node: nodeId })
+    if (opts?.includeContributions) params.set('include_contributions', 'true')
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/section?${params}`)
   }
   /** Công cụ ngoài có trên máy (ffmpeg, faster-whisper, git, gh, yt-dlp). */
   tools(): Promise<Record<string, boolean>> {
@@ -651,7 +665,16 @@ export class EngineApi {
   async flow(
     pid: string,
     flowId: number,
-    opts?: { view?: 'bfs' | 'code_order' | 'cross_service'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean }
+    opts?: {
+      view?: 'bfs' | 'code_order' | 'cross_service' | 'motifs' | 'runtime_diff'
+      include_boundaries?: boolean
+      depth?: number
+      include_guards?: boolean
+      include_effects?: boolean
+      includeRuntime?: boolean
+      runId?: string
+      compare?: number
+    }
   ): Promise<FlowDetail> {
     if (typeof flowId !== 'number' || !Number.isSafeInteger(flowId) || flowId < 1) {
       throw new EngineApiError(400, 'bad_param', 'flow_id không hợp lệ')
@@ -662,8 +685,36 @@ export class EngineApi {
     if (opts?.depth !== undefined) params.set('depth', String(opts.depth))
     if (opts?.include_guards !== undefined) params.set('include_guards', String(opts.include_guards))
     if (opts?.include_effects !== undefined) params.set('include_effects', String(opts.include_effects))
+    if (opts?.includeRuntime !== undefined) params.set('include_runtime', String(Boolean(opts.includeRuntime)))
+    if (opts?.runId) params.set('run_id', opts.runId)
+    if (opts?.compare !== undefined) params.set('compare', String(opts.compare))
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/${flowId}${q ? `?${q}` : ''}`)
+  }
+  async flowMotifs(
+    pid: string,
+    opts: { flowAId: number; flowBId?: number; hideUtility?: boolean; hideTest?: boolean; minLength?: number }
+  ): Promise<FlowMotifsComparisonResult> {
+    if (typeof opts.flowAId !== 'number' || !Number.isSafeInteger(opts.flowAId) || opts.flowAId < 1) {
+      throw new EngineApiError(400, 'bad_param', 'flowAId không hợp lệ')
+    }
+    const params = new URLSearchParams()
+    if (opts.flowBId !== undefined) {
+      if (!Number.isSafeInteger(opts.flowBId) || opts.flowBId < 1) {
+        throw new EngineApiError(400, 'bad_param', 'flowBId không hợp lệ')
+      }
+      params.set('compare', String(opts.flowBId))
+    }
+    if (opts.hideUtility !== undefined) params.set('exclude_utilities', String(Boolean(opts.hideUtility)))
+    if (opts.hideTest !== undefined) params.set('exclude_tests', String(Boolean(opts.hideTest)))
+    if (opts.minLength !== undefined) params.set('min_length', String(opts.minLength))
+    const q = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/flows/${opts.flowAId}/motifs${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
   }
   getFlowsCrossService(pid: string): Promise<CrossServiceTraceView> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/cross-service`, undefined, AbortSignal.timeout(30_000))
@@ -679,6 +730,9 @@ export class EngineApi {
       depth?: number
       includeGuards?: boolean
       includeEffects?: boolean
+      includeRuntime?: boolean
+      runId?: string
+      compare?: number
     }
   ): Promise<unknown> {
     const params = new URLSearchParams()
@@ -690,6 +744,9 @@ export class EngineApi {
     if (opts?.depth !== undefined) params.set('depth', String(opts.depth))
     if (opts?.includeGuards !== undefined) params.set('include_guards', String(Boolean(opts.includeGuards)))
     if (opts?.includeEffects !== undefined) params.set('include_effects', String(Boolean(opts.includeEffects)))
+    if (opts?.includeRuntime !== undefined) params.set('include_runtime', String(Boolean(opts.includeRuntime)))
+    if (opts?.runId) params.set('run_id', opts.runId)
+    if (opts?.compare !== undefined) params.set('compare', String(opts.compare))
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/trace${q ? `?${q}` : ''}`, undefined, AbortSignal.timeout(30_000))
   }
@@ -898,6 +955,8 @@ export class EngineApi {
     if (q.q) params.set('q', q.q)
     if (q.includeHistory === true) params.set('include_history', 'true')
     if (q.limit !== undefined) params.set('limit', String(q.limit))
+    if (q.as_of !== undefined && q.as_of !== null) params.set('as_of', String(q.as_of))
+    if (q.known_at !== undefined && q.known_at !== null) params.set('known_at', String(q.known_at))
     if (q.scope) params.set('scope', q.scope)
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/memory?${params}`)
   }
@@ -1109,32 +1168,64 @@ export class EngineApi {
       AbortSignal.timeout(30_000)
     )
   }
-  // ----- C4, Tech Stack, Hạ tầng & So sánh mô hình (M2) -----
-  async getC4(pid: string, level?: C4Level, lang?: 'vi' | 'en'): Promise<C4ModelData> {
+  // ----- C4, Tech Stack, Hạ tầng & So sánh mô hình (M2 & M3 G027) -----
+  async getC4(
+    pid: string,
+    levelOrOpts?: C4Level | { level?: C4Level; lang?: 'vi' | 'en'; projection?: C4ProjectionMode },
+    lang?: 'vi' | 'en'
+  ): Promise<C4ModelData> {
+    const opts = typeof levelOrOpts === 'object' && levelOrOpts !== null ? levelOrOpts : { level: levelOrOpts, lang }
+    const params = new URLSearchParams()
+    if (opts.lang) params.set('lang', opts.lang)
+    if (opts.projection) params.set('projection', opts.projection)
+    if (opts.level && opts.projection) params.set('level', opts.level)
+    const qs = params.toString()
     const raw = await this.request<Record<string, unknown>>(
       'GET',
-      `/v1/projects/${encodeURIComponent(pid)}/c4${langQuery(lang)}`,
+      `/v1/projects/${encodeURIComponent(pid)}/c4${qs ? `?${qs}` : ''}`,
       undefined,
       AbortSignal.timeout(30_000)
     )
-    return normalizeC4Payload(raw, level)
+    return normalizeC4Payload(raw, opts.level)
   }
-  async getTechStack(pid: string, lang?: 'vi' | 'en'): Promise<TechStackData> {
+  async getTechStack(
+    pid: string,
+    langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string }
+  ): Promise<TechStackData> {
+    const opts = typeof langOrOpts === 'string' ? { lang: langOrOpts } : (langOrOpts ?? {})
+    const params = new URLSearchParams()
+    if (opts.lang) params.set('lang', opts.lang)
+    if (opts.sections !== undefined) {
+      const sec = Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections
+      if (sec.trim()) params.set('sections', sec.trim())
+    }
+    const qs = params.toString()
     const raw = await this.request<Record<string, unknown>>(
       'GET',
-      `/v1/projects/${encodeURIComponent(pid)}/stack${langQuery(lang)}`,
+      `/v1/projects/${encodeURIComponent(pid)}/stack${qs ? `?${qs}` : ''}`,
       undefined,
       AbortSignal.timeout(30_000)
     )
     return normalizeTechStackPayload(raw)
   }
-  async getInfraConfig(pid: string, lang?: 'vi' | 'en'): Promise<InfraConfigData> {
+  async getInfraConfig(
+    pid: string,
+    langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; view?: 'config' | 'deployment' }
+  ): Promise<InfraConfigData & Partial<Omit<InfraDeploymentView, 'security_note'>>> {
+    const opts = typeof langOrOpts === 'string' ? { lang: langOrOpts } : (langOrOpts ?? {})
+    const params = new URLSearchParams()
+    if (opts.lang) params.set('lang', opts.lang)
+    if (opts.view) params.set('view', opts.view)
+    const qs = params.toString()
     const raw = await this.request<Record<string, unknown>>(
       'GET',
-      `/v1/projects/${encodeURIComponent(pid)}/infra${langQuery(lang)}`,
+      `/v1/projects/${encodeURIComponent(pid)}/infra${qs ? `?${qs}` : ''}`,
       undefined,
       AbortSignal.timeout(30_000)
     )
+    if (opts.view === 'deployment') {
+      return raw as unknown as InfraConfigData & Partial<Omit<InfraDeploymentView, 'security_note'>>
+    }
     return normalizeInfraPayload(raw)
   }
   getPatternCompare(pid: string, lang?: 'vi' | 'en'): Promise<PatternCompareData> {
@@ -1785,6 +1876,61 @@ export class EngineApi {
     }
   ): Promise<SemanticExplorePageResult<TItem>> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/query`, body, AbortSignal.timeout(20_000))
+  }
+  // ----- M3.2-int: Taint Trace / Slice / Simulate (G028) -----
+  taintTrace(
+    pid: string,
+    body: {
+      sources: string[]
+      sinks: string[]
+      sanitizers?: string[]
+      scope?: 'project' | 'file' | 'function'
+      files?: string[] | null
+      entry?: string | null
+      max_depth?: number
+      max_paths?: number
+      max_iterations?: number
+      text_overrides?: Record<string, string> | null
+    }
+  ): Promise<TaintTraceResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/taint/trace`, body, AbortSignal.timeout(30_000))
+  }
+  taintSlice(
+    pid: string,
+    body: {
+      file: string
+      line: number
+      col?: number | null
+      direction: TaintSliceDirection
+      anchor_binding?: string | null
+      text_override?: string | null
+    }
+  ): Promise<TaintSliceResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/taint/slice`, body, AbortSignal.timeout(30_000))
+  }
+  taintSimulate(
+    pid: string,
+    body: {
+      sources: string[]
+      sinks: string[]
+      sanitizers?: string[]
+      rules: Array<{
+        id: string
+        function_name: string
+        signature?: string | null
+        clears_property_paths?: string[] | null
+        enabled: boolean
+      }>
+      scope?: 'project' | 'file' | 'function'
+      files?: string[] | null
+      entry?: string | null
+      max_depth?: number
+      max_paths?: number
+      max_iterations?: number
+      text_overrides?: Record<string, string> | null
+    }
+  ): Promise<TaintSimulationResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/taint/simulate`, body, AbortSignal.timeout(30_000))
   }
 }
 

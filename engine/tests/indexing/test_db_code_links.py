@@ -163,3 +163,55 @@ def test_anchored_accessor_has_higher_confidence_than_bare_identifier(tmp_path: 
     scores = {r["nhan"]: r["diem_tin_cay"] for r in rows}
     assert scores["a"] >= 0.8
     assert scores.get("b", 0.5) <= 0.5
+
+
+def test_g026_e04_config_orm_linker_preserves_schema_boundaries_and_skips_ambiguous_bare_tables(
+    tmp_path: Path, index_project
+):
+    """E04: `config_orm_linker` phân biệt hai schema trùng tên `orders`, không đoán bừa khi chưa rõ schema."""
+    from nexgraph_engine.indexing.cross_layer.config_orm_linker import link_config_and_orm
+
+    root = tmp_path / "dual_schema"
+    (root / "db").mkdir(parents=True)
+    (root / "src").mkdir(parents=True)
+    (root / "db" / "schema.sql").write_text(
+        'CREATE TABLE "public"."orders" ("id" TEXT PRIMARY KEY);\n'
+        'CREATE TABLE "billing"."orders" ("id" TEXT PRIMARY KEY);\n',
+        encoding="utf-8",
+    )
+    (root / "src" / "repo.ts").write_text(
+        "@Entity({ name: 'orders', schema: 'billing' })\n"
+        "export class BillingOrderEntity {}\n\n"
+        "export class OrderQueries {\n"
+        "  async explicitBilling(conn: any) {\n"
+        '    return conn.query("SELECT id FROM billing.orders");\n'
+        "  }\n"
+        "  async ambiguousBare(conn: any) {\n"
+        '    return conn.query("SELECT id FROM orders");\n'
+        "  }\n"
+        "  async dynamicSql(conn: any, tbl: string) {\n"
+        "    return conn.query(`SELECT id FROM ${tbl}`);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    store, res, _ = index_project(root)
+    assert res.state == "hoan_tat"
+
+    # Chạy lại riêng `link_config_and_orm` (xóa cạnh DB trước để tránh đụng `uq_canh` từ `code_links`).
+    store.conn.execute("DELETE FROM canh WHERE loai_canh IN ('REFERENCES', 'USES_TYPE')")
+    link_config_and_orm(store, root, ["src/repo.ts"])
+
+    rows = store.conn.execute(
+        "SELECT ns.nhan AS src, nd.ten_day_du AS dst, c.loai_con AS subtype"
+        " FROM canh c"
+        " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+        " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " WHERE c.loai_con IN ('orm.entity_table', 'orm.query_table')"
+    ).fetchall()
+    linked = {(r["src"], r["dst"], r["subtype"]) for r in rows}
+    assert ("BillingOrderEntity", "billing.orders", "orm.entity_table") in linked
+    assert ("explicitBilling", "billing.orders", "orm.query_table") in linked
+    # Không tự mặc định sang `public.orders` hoặc `billing.orders` cho câu lệnh bare `FROM orders` mơ hồ.
+    assert not any(src == "ambiguousBare" for src, _, _ in linked)
+    assert not any(src == "dynamicSql" for src, _, _ in linked)

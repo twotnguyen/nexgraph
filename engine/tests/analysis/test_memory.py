@@ -484,3 +484,83 @@ def test_recall_scope_investigation_readonly_source_policy_and_project_isolation
         )
         assert empty_res["investigations"] == []
         assert not (empty_data_dir / "app.db").exists()
+
+
+def test_h08_lessons_pre_filters_sources_dedupes_copies_and_keeps_contested_sides(tmp_path):
+    """H08 Bước 05: lọc SourcePolicy trước khi gộp & phân cụm, không nhân đôi bản sao/ADR muộn, giữ hai phía tranh chấp."""
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+    root = tmp_path / "h08_repo"
+    (root / "src").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "secret").mkdir()
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (root / "src" / "pay.py").write_text("def pay():\n    return 1\n", encoding="utf-8")
+    (root / "secret" / "vault.py").write_text("def vault():\n    return 2\n", encoding="utf-8")
+    same_adr = "# ADR-01\nUse idempotency key for `pay`\n"
+    (root / "docs" / "adr1.md").write_text(same_adr, encoding="utf-8")
+    (root / "docs" / "adr1_copy.md").write_text(same_adr, encoding="utf-8")
+
+    same_hash = "c" * 64
+    db = tmp_path / "graph.db"
+    conn = open_graph_db(db)
+    try:
+        store = GraphStore(conn)
+        store.init_project("h08_repo", has_git=False)
+        run_id = store.begin_run(files_total=4, kind="day_du")
+        store.add_file(run_id, FileRec("src/pay.py", "python", 25, 1, "a" * 64))
+        store.add_file(run_id, FileRec("secret/vault.py", "python", 25, 1, "b" * 64))
+        store.add_file(run_id, FileRec("docs/adr1.md", "markdown", len(same_adr), 1, same_hash))
+        store.add_file(run_id, FileRec("docs/adr1_copy.md", "markdown", len(same_adr), 2, same_hash))
+        pay_nid = "src/pay.py::pay#function"
+        vault_nid = "secret/vault.py::vault#function"
+        d1_nid = "docs/adr1.md::ADR-01#document"
+        d1_copy_nid = "docs/adr1_copy.md::ADR-01#document"
+        store.add_nodes([
+            Node(pay_nid, NodeKind.FUNCTION, "pay", "pay", file="src/pay.py", line_start=1, line_end=2),
+            Node(vault_nid, NodeKind.FUNCTION, "vault", "vault", file="secret/vault.py", line_start=1, line_end=2),
+            Node(d1_nid, NodeKind.DOCUMENT, "ADR-01", "ADR-01", file="docs/adr1.md", line_start=1, line_end=2),
+            Node(d1_copy_nid, NodeKind.DOCUMENT, "ADR-01", "ADR-01", file="docs/adr1_copy.md", line_start=1, line_end=2),
+        ])
+        cid = store.add_community("Payments", 0.9, ["src/pay.py"])
+        conn.execute("UPDATE nut SET ma_khoi = ? WHERE id_nut = ?", (cid, pay_nid))
+        store.add_edges([Edge(source=d1_nid, target=pay_nid, type=EdgeType.DOCUMENTS, line=2)])
+        store.set_run_state(run_id, "hoan_tat", files_done=4, files_total=4)
+        store.commit()
+
+        edges_before = conn.execute("SELECT count(*) FROM canh").fetchone()[0]
+
+        # Đánh giá trên bản gốc và bản sao giống hệt (ADR nhập muộn) + đánh giá vào nguồn bị loại (.gitignore)
+        rate(conn, "ADR-01 quy định gì?", "Dùng idempotency key", "huu_ich", [d1_nid], now=at(2))
+        rate(conn, "ADR-01 quy định gì?", "Dùng idempotency key", "huu_ich", [d1_copy_nid], now=at(1))
+        rate(conn, "pay xử lý lỗi sao?", "Retry 3 lần", "huu_ich", [pay_nid], now=at(2))
+        rate(conn, "pay có lưu cache không?", "Không lưu", "ngo_cut", [pay_nid], now=at(1))
+        rate(conn, "vault chứa key nào?", "Key bí mật", "huu_ich", [vault_nid], now=at(0))
+        conn.commit()
+
+        policy = SourcePolicy(root)
+        out = lessons(conn, now=NOW, source=policy)
+        # Nguồn bị loại (secret/vault.py) bị lọc TRƯỚC khi gộp -> không xuất hiện ở counts, labels hay by_community
+        assert vault_nid not in out["labels"]
+        assert out["counts"]["useful"] == 2  # adr1 (1 sau khử trùng bản sao) + pay (1), vault bị loại
+        assert out["counts"]["dead_end"] == 1
+        # Hai bản sao cùng hash (adr1 & adr1_copy) không nhân đôi n
+        adr_entry = next(e for e in out["tentative"] if e["node"] == d1_nid)
+        assert adr_entry["n"] == 1
+        assert d1_copy_nid not in [e["node"] for e in out["tentative"] + out["preferred"]]
+        # Hai nhận xét trái nhau trên pay giữ cả hai phía ở contested và evidence, không sửa cạnh mã
+        assert [e["node"] for e in out["contested"]] == [pay_nid]
+        assert out["contested"][0]["pos"] == 1 and out["contested"][0]["neg"] == 1
+        assert "Payments" in out["by_community"]
+        assert pay_nid in out["evidence"]
+        assert conn.execute("SELECT count(*) FROM canh").fetchone()[0] == edges_before
+
+        # recall(scope='lessons') trả đúng tập đã lọc qua SourcePolicy
+        rec = recall(conn, scope="lessons", now=NOW, source=policy)
+        assert rec["scope"] == "lessons"
+        assert vault_nid not in rec["lessons"]["labels"]
+    finally:
+        conn.close()

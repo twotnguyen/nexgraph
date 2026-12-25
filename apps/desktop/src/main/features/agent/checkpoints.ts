@@ -1,9 +1,44 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { AgentMode, SessionRewindResult } from '@nexgraph/contracts/agent-types'
 import type { FileContent, FileRevision } from '@nexgraph/contracts/api'
 import { deleteProjectFile, FsError, readProjectFile, writeProjectFile } from '../../platform/project-fs'
+import { UserError } from '../../platform/user-error'
 import type { WritePreview } from './approval'
+
+/**
+ * Ràng buộc bảo mật cứng (K01):
+ * - Khôi phục tệp mã nguồn chỉ được phép ở chế độ Sửa (`edit`) và PHẢI qua cổng duyệt riêng (`approved === true`).
+ * - Chế độ Hỏi (`ask`) và Kế hoạch (`plan`) luôn chỉ đọc trên tệp workspace; tua lại hội thoại (`session/rewind`) tách cứng khỏi đĩa.
+ */
+export function assertCodeRollbackAllowed(opts: { mode: AgentMode; approved: boolean }): void {
+  if (opts.mode !== 'edit') {
+    throw new UserError(
+      'forbidden',
+      'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không hoàn tác tệp workspace. Tua lại hội thoại tách cứng khỏi tệp trên đĩa.'
+    )
+  }
+  if (opts.approved !== true) {
+    throw new UserError(
+      'forbidden',
+      'Khôi phục tệp mã nguồn từ checkpoint cần xác nhận riêng qua cổng duyệt.'
+    )
+  }
+}
+
+export function buildConversationOnlyRewindResult(
+  sessionId: string,
+  targetMessageId: string,
+  note = 'Tua lại hội thoại chỉ thao tác lịch sử phiên; tệp workspace trên đĩa không thay đổi.'
+): SessionRewindResult {
+  return {
+    sessionId,
+    targetMessageId,
+    workspaceFilesModified: false,
+    note
+  }
+}
 
 export type CheckpointFile = {
   id: string
@@ -175,6 +210,11 @@ export class CheckpointStore {
       this.save()
       return changed
     })
+  }
+
+  async rollbackWithApproval(opts: { mode: AgentMode; approved: boolean }): Promise<RollbackResult> {
+    assertCodeRollbackAllowed(opts)
+    return this.rollback()
   }
 
   rollback(): Promise<RollbackResult> {

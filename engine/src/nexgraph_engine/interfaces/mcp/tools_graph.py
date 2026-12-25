@@ -39,9 +39,13 @@ from nexgraph_engine.analysis.arch.metrics_m3 import (
 )
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
+from nexgraph_engine.analysis.c4.builder import build_c4
+from nexgraph_engine.analysis.db.crud_matrix import get_crud_matrix
+from nexgraph_engine.analysis.db.service import ProtectedTableError, get_table_usage
+from nexgraph_engine.analysis.diagnostics.traceback import investigate_traceback
 from nexgraph_engine.analysis.diagnostics.unify import unify_diagnostics
 from nexgraph_engine.analysis.export.diagram_ir import build_architecture_story
-from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_flow_data, trace_from_json
+from nexgraph_engine.analysis.flows.query import FlowView, flow_json, list_flows_json, trace_flow_data, trace_from_json
 from nexgraph_engine.analysis.flows.twin import build_semantic_twin
 from nexgraph_engine.analysis.history.hotspots import build_git_history
 from nexgraph_engine.analysis.impact.analyze import (
@@ -50,6 +54,7 @@ from nexgraph_engine.analysis.impact.analyze import (
     tests_for_with_fallback,
 )
 from nexgraph_engine.analysis.impact.signature import incompatible_calls_for_pks
+from nexgraph_engine.analysis.infra.scanner import build_deployment_view
 from nexgraph_engine.analysis.overview.profile import build_overview
 from nexgraph_engine.analysis.prs.gh import GhError
 from nexgraph_engine.analysis.prs.listing import list_prs_json, triage_json
@@ -86,12 +91,16 @@ from nexgraph_engine.analysis.routes.catalog import (
 from nexgraph_engine.analysis.screens.builder import list_screens as list_screens_view
 from nexgraph_engine.analysis.stack.analyzer import build_tech_stack
 from nexgraph_engine.analysis.study.builder import build_feature_lessons
+from nexgraph_engine.analysis.taint.cfg import slice_taint
+from nexgraph_engine.analysis.taint.simulate import simulate_taint
+from nexgraph_engine.analysis.taint.summary import trace_taint as trace_taint_flow
 from nexgraph_engine.analysis.tour.build import build_feature_tour
 from nexgraph_engine.analysis.verify.runner import run_verify
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.paths import UnsafeProjectPathError
 from nexgraph_engine.core.schema.db import open_graph_db
-from nexgraph_engine.core.schema.enums import EdgeType
+from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.interfaces.mcp.runtime import (
     READ_ONLY,
     WRITES_MEMORY,
@@ -99,6 +108,7 @@ from nexgraph_engine.interfaces.mcp.runtime import (
     community_json,
     offload,
 )
+from nexgraph_engine.storage.store.db_store import DbStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 logger = logging.getLogger(__name__)
@@ -307,11 +317,15 @@ def _trace_flow_by_id(
     *,
     include_http: bool = True,
     root: Any = None,
-    view: Literal["bfs", "code_order"] = "bfs",
+    view: FlowView = "bfs",
     include_boundaries: bool = False,
     source: SourcePolicy | None = None,
     include_guards: bool = False,
     include_effects: bool = False,
+    include_runtime: bool = False,
+    run_id: str | None = None,
+    run_ids: list[str] | None = None,
+    compare: int | None = None,
 ) -> dict:
     if include_http:
         return flow_json(
@@ -323,6 +337,10 @@ def _trace_flow_by_id(
             source=source,
             include_guards=include_guards,
             include_effects=include_effects,
+            include_runtime=include_runtime,
+            run_id=run_id,
+            run_ids=run_ids,
+            compare=compare,
         )
     row = store.conn.execute(
         "SELECT ma_luong, ten, loai_vao, mo_ta_vao, ma_nut_vao FROM luong WHERE ma_luong = ?",
@@ -341,6 +359,10 @@ def _trace_flow_by_id(
         source=source,
         include_guards=include_guards,
         include_effects=include_effects,
+        include_runtime=include_runtime,
+        run_id=run_id,
+        run_ids=run_ids,
+        compare=compare,
     )
     traced["flow"] = {
         **traced["flow"],
@@ -805,6 +827,128 @@ def _run_impl_neighbors_sync(
     return rt.run_sync("get_neighbors", impl_body, (node,))
 
 
+def _database_neighbors_table_payload(
+    s: GraphStore,
+    rt: McpRuntime,
+    policy: SourcePolicy,
+    model: ModelGraph,
+    node: str,
+    table_id: str,
+    *,
+    depth: int,
+    fetch_limit: int,
+) -> dict:
+    try:
+        usage = get_table_usage(s, rt.root, table_id, keep_file=policy.allows)
+    except ProtectedTableError as exc:
+        raise protected_source() from exc
+    if usage is None:
+        raise ApiError(404, "unknown_node", f"Không có nút {node}")
+    tbl_node_id = usage["table"].get("node_id")
+    hood = (
+        neighbors_json(s, tbl_node_id, {EdgeType.REFERENCES}, "in", depth, fetch_limit, source=policy)
+        if tbl_node_id
+        else {"nodes": [], "edges": [], "truncated": False, "total": 0}
+    )
+    return model.filter({**hood, "view": "database", "tables": [usage["table"]], "usage": usage})
+
+
+def _database_neighbors_code_payload(
+    s: GraphStore,
+    rt: McpRuntime,
+    policy: SourcePolicy,
+    model: ModelGraph,
+    node: str,
+    found: Any,
+    snap: Any,
+    *,
+    depth: int,
+    fetch_limit: int,
+) -> dict:
+    raw_hood = neighbors_json(s, node, {EdgeType.REFERENCES}, "out", depth, fetch_limit, source=policy)
+    table_nodes = [
+        n for n in (raw_hood.get("nodes") or [])
+        if n.get("id") == node or n.get("kind") == NodeKind.TABLE.value
+    ]
+    kept_ids = {n["id"] for n in table_nodes if n.get("id")}
+    table_edges = [
+        e for e in (raw_hood.get("edges") or [])
+        if e.get("source") in kept_ids and e.get("target") in kept_ids
+    ]
+    group: Literal["file", "block", "function"] = "file" if found.kind == NodeKind.FILE else "function"
+    matrix = get_crud_matrix(s, rt.root, keep_file=policy.allows, group=group)
+    target_row_id = f"file:{found.file}" if found.kind == NodeKind.FILE and found.file else node
+    row_obj = next((r for r in (matrix.get("rows") or []) if r.get("id") == target_row_id), None)
+    row_cells = dict(row_obj.get("cells") or {}) if row_obj else {}
+    touched_ids = set(row_cells) | {
+        f"db:{t.full_name}"
+        for t in snap.tables
+        if t.node_id in kept_ids and (t.file is None or policy.allows(t.file))
+    }
+    touched_tables = [t for t in (matrix.get("tables") or []) if t.get("id") in touched_ids]
+    for tbl in touched_tables:
+        tnid = tbl.get("node_id")
+        if tnid and tnid not in kept_ids:
+            tnode = s.get_node(tnid)
+            if tnode is not None and (tnode.file is None or policy.allows(tnode.file)):
+                table_nodes.append(node_json(tnode))
+                kept_ids.add(tnid)
+    payload: dict[str, Any] = {
+        "nodes": table_nodes,
+        "edges": table_edges,
+        "truncated": bool(raw_hood.get("truncated")),
+        "total": len(table_nodes),
+        "view": "database",
+        "tables": touched_tables,
+        "crud": row_cells,
+    }
+    if matrix.get("ddl_warnings"):
+        payload["ddl_warnings"] = matrix["ddl_warnings"]
+    if matrix.get("unresolved_dynamic_count"):
+        payload["unresolved_dynamic_count"] = matrix["unresolved_dynamic_count"]
+    return model.filter(payload)
+
+
+def _run_database_neighbors_sync(
+    rt: McpRuntime,
+    node: str,
+    token_budget: int,
+    depth: int,
+    page_limit: int,
+    cursor: str | None,
+) -> dict:
+    def db_body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
+        model = ModelGraph(s, rt.root, source=policy)
+        fetch_limit = 2000 if cursor is not None else page_limit
+        snap = DbStore(s.conn).load_snapshot()
+        found = None if node.startswith("db:") else s.get_node(node)
+        if found is None and not node.startswith("db:"):
+            raise ApiError(404, "unknown_node", f"Không có nút {node}")
+        if found is not None and not model.allows_node(node):
+            raise protected_source()
+        if node.startswith("db:") or (found is not None and found.kind == NodeKind.TABLE):
+            table_id = node
+            if found is not None and found.kind == NodeKind.TABLE:
+                matched = next((t for t in snap.tables if t.node_id == found.id), None)
+                if matched is None:
+                    raise ApiError(404, "unknown_node", f"Không có bảng cho nút {node}")
+                table_id = f"db:{matched.full_name}"
+            filtered = _database_neighbors_table_payload(
+                s, rt, policy, model, node, table_id, depth=depth, fetch_limit=fetch_limit,
+            )
+        else:
+            assert found is not None
+            filtered = _database_neighbors_code_payload(
+                s, rt, policy, model, node, found, snap, depth=depth, fetch_limit=fetch_limit,
+            )
+        paged = _paginate_neighbors_or_raise(filtered, cursor=cursor, limit=page_limit)
+        return _trim_neighbors_to_budget(paged, node, int(token_budget))
+
+    check_ids = () if node.startswith("db:") else (node,)
+    return rt.run_sync("get_neighbors", db_body, check_ids)
+
+
 def _run_get_neighbors_sync(
     rt: McpRuntime,
     raw: str | None,
@@ -817,8 +961,11 @@ def _run_get_neighbors_sync(
     limit: int,
     project_path: str | None,
     cursor: str | None = None,
+    view: Literal["database"] | None = None,
 ) -> str | dict:
-    if relations is None and cursor is None:
+    if view is not None and view != "database":
+        raise ToolError(f"Chế độ xem get_neighbors không hợp lệ: {view}")
+    if relations is None and cursor is None and view is None:
         text = rt.vendor_text("get_neighbors", {
             "label": raw, "relation_filter": relation_filter, "token_budget": token_budget,
         }, project_path)
@@ -830,6 +977,8 @@ def _run_get_neighbors_sync(
         raise ToolError("Cần label hoặc node_id")
     node: str = raw
     page_limit = max(1, min(limit, 2000))
+    if view == "database":
+        return _run_database_neighbors_sync(rt, node, token_budget, max(1, min(depth, 3)), page_limit, cursor)
     rel_list = (
         [p.strip().lower() for p in relations.split(",") if p.strip()]
         if isinstance(relations, str)
@@ -907,13 +1056,15 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                             relations: list[str] | str | None = None,
                             direction: Literal["in", "out", "both"] = "both", depth: int = 1,
                             limit: int = 200, project_path: str | None = None,
-                            cursor: str | None = None) -> str | dict:
+                            cursor: str | None = None,
+                            view: Literal["database"] | None = None) -> str | dict:
         """Get all direct neighbors of a node with edge details.
 
-        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;
-        `relations`: lọc theo tên quan hệ mở rộng (`"implementations"` để đối chiếu ứng viên triển khai
-        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `cursor`: con trỏ phân trang (`"off:<n>"`)
-        báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).
+        `label`/`node_id`/`id`: nhãn hoặc id nút (hoặc `db:<table_name>` khi `view="database"`).
+        `relation_filter`: lọc theo loại quan hệ; `relations`: lọc theo tên quan hệ mở rộng
+        (`"implementations"` để đối chiếu ứng viên triển khai kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`).
+        `view="database"`: truy vấn ngữ cảnh bảng DB/CRUD và cạnh `REFERENCES` hai chiều (bỏ qua `vendor_text`).
+        `cursor`: con trỏ phân trang (`"off:<n>"`) báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).
         `token_budget`: ngân sách token đầu ra.
         `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.
         """
@@ -921,7 +1072,7 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload(
             "get_neighbors",
             lambda: _run_get_neighbors_sync(
-                rt, raw, relation_filter, token_budget, types, relations, direction, depth, limit, project_path, cursor
+                rt, raw, relation_filter, token_budget, types, relations, direction, depth, limit, project_path, cursor, view
             ),
         )
 
@@ -1026,10 +1177,43 @@ def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         include_scip: bool = True,
         include_stale: bool = True,
         limit: int = 200,
+        view: Literal["unified", "traceback"] | None = None,
+        traceback_text: str | None = None,
+        selected_candidates: dict[str, str] | dict[int, str] | None = None,
     ) -> dict:
-        """Hợp nhất chẩn đoán từ nhiều nguồn (SCIP, Parser, AST rules) kèm độ mới và lọc `SourcePolicy`."""
+        """Hợp nhất chẩn đoán từ nhiều nguồn (SCIP, Parser, AST rules) kèm độ mới và lọc `SourcePolicy`.
+        Đặt `view="traceback"` kèm `traceback_text` để điều tra dấu vết lỗi runtime: phân giải khung gọi,
+        đối chiếu ứng viên đa hình và kiểm tra bằng chứng AST/chẩn đoán (G029)."""
+        if view not in (None, "unified", "traceback"):
+            raise ToolError(f"Chế độ xem get_diagnostics không hợp lệ: {view}")
+        if view == "traceback" and (not traceback_text or not traceback_text.strip()):
+            raise ToolError("Cần truyền traceback_text khi view='traceback'")
+
         def body(s: GraphStore) -> dict:
             policy = SourcePolicy(rt.root, s.last_exclude())
+            if view == "traceback":
+                assert traceback_text is not None
+                parsed_candidates: dict[int, str] | None = None
+                if selected_candidates is not None:
+                    try:
+                        parsed_candidates = {int(k): str(v) for k, v in selected_candidates.items()}
+                    except (TypeError, ValueError) as exc:
+                        raise ToolError(f"selected_candidates không hợp lệ: {exc}") from exc
+                try:
+                    res = investigate_traceback(
+                        s,
+                        rt.root,
+                        traceback_text,
+                        source_policy=policy,
+                        selected_candidates=parsed_candidates,
+                        include_ast_rules=include_ast_rules,
+                    )
+                except PermissionError as exc:
+                    raise protected_source() from exc
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
+                return ModelGraph(s, rt.root, source=policy).filter(res)
+
             req_sources = _parse_csv_list(sources)
             req_severities = _parse_csv_list(severities)
             try:
@@ -1496,18 +1680,101 @@ def _run_shortest_path_sync(
     return rt.run_sync("shortest_path", body, (source, target))
 
 
+def _arch_deployment_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    req_sections: list[str],
+    parent: str | None,
+    scope: CouplingScope,
+    lang: Literal["vi", "en"],
+) -> dict:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    base = build_deployment_view(s, rt.root, keep_file=policy.allows, lang=lang)
+    payload = _attach_arch_sections(
+        base,
+        sections=req_sections,
+        store=s,
+        root=rt.root,
+        parent=parent,
+        scope=scope,
+        policy=policy,
+    )
+    return ModelGraph(s, rt.root, source=policy).filter(payload)
+
+
+def _arch_c4_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    req_sections: list[str],
+    parent: str | None,
+    scope: CouplingScope,
+    lang: Literal["vi", "en"],
+    projection: Literal["structure", "sequence", "deployment"] | None,
+    level: Literal["context", "container", "component"],
+) -> dict:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    try:
+        base = build_c4(
+            s,
+            rt.root,
+            keep_file=policy.allows,
+            lang=lang,
+            projection=projection,
+            level=level,
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    payload = _attach_arch_sections(
+        base,
+        sections=req_sections,
+        store=s,
+        root=rt.root,
+        parent=parent,
+        scope=scope,
+        policy=policy,
+    )
+    return ModelGraph(s, rt.root, source=policy).filter(payload)
+
+
 async def _run_get_architecture(
     rt: McpRuntime,
     parent: str | None,
-    view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "story"],
+    view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "deployment", "story"],
     focus: str | None,
     sections: list[str] | str | None,
     scope: CouplingScope,
     lang: Literal["vi", "en"],
+    projection: Literal["structure", "sequence", "deployment"] | None = None,
+    level: Literal["context", "container", "component"] = "container",
 ) -> dict:
-    if view != "features" and view != "story" and view not in ARCH_VIEWS:
+    if view not in ("features", "story", "deployment") and view not in ARCH_VIEWS:
         raise ToolError(f"Chế độ xem kiến trúc không hợp lệ: {view}")
+    if projection is not None and view != "c4":
+        raise ToolError("Tham số projection chỉ dùng cùng view='c4'")
     req_sections = _parse_arch_sections(sections)
+    if view == "deployment":
+        return await rt.run(
+            "get_architecture",
+            lambda s: _arch_deployment_body(
+                s, rt, req_sections=req_sections, parent=parent, scope=scope, lang=lang,
+            ),
+        )
+    if view == "c4" and (projection is not None or level != "container"):
+        return await rt.run(
+            "get_architecture",
+            lambda s: _arch_c4_body(
+                s,
+                rt,
+                req_sections=req_sections,
+                parent=parent,
+                scope=scope,
+                lang=lang,
+                projection=projection,
+                level=level,
+            ),
+        )
     if view == "story":
         def story_body(s: GraphStore) -> dict:
             policy = SourcePolicy(rt.root, s.last_exclude())
@@ -1609,16 +1876,19 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture(
         parent: str | None = None,
-        view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "story"] = "blocks",
+        view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "deployment", "story"] = "blocks",
         focus: str | None = None,
         sections: list[str] | str | None = None,
         scope: CouplingScope = "module",
         lang: Literal["vi", "en"] = "vi",
+        projection: Literal["structure", "sequence", "deployment"] | None = None,
+        level: Literal["context", "container", "component"] = "container",
     ) -> dict:
         """Bản đồ kiến trúc: mặc định `view="blocks"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).
-        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus`, `view="features"` (danh sách `feature_groups`),
-        `view="story"` (kể chuyện kiến trúc kèm bước đi bộ), và `sections` (`"coupling"`, `"hyperedges"`) đã lọc qua `SourcePolicy`."""
-        return await _run_get_architecture(rt, parent, view, focus, sections, scope, lang)
+        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection="structure"|"sequence"|"deployment"`,
+        `level="context"|"container"|"component"` hoặc `focus`), `view="deployment"` (hạ tầng/mạng/CI-CD),
+        `view="features"` (`feature_groups`), `view="story"`, và `sections` (`"coupling"`, `"hyperedges"`) đã lọc qua `SourcePolicy`."""
+        return await _run_get_architecture(rt, parent, view, focus, sections, scope, lang, projection, level)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_evidence(
@@ -1892,6 +2162,238 @@ def _run_god_nodes_sync(
     return rt.run_sync("god_nodes", m3_body)
 
 
+async def _run_trace_flow(
+    rt: McpRuntime,
+    *,
+    flow_id: int | None,
+    entry: str | None,
+    include_http: bool,
+    view: FlowView,
+    include_boundaries: bool,
+    include_guards: bool,
+    include_effects: bool,
+    include_runtime: bool,
+    run_id: list[str] | str | None,
+    compare: int | None,
+) -> dict:
+    req_run_ids = _parse_csv_list(run_id)
+    single_run_id = req_run_ids[0] if req_run_ids and len(req_run_ids) == 1 else None
+    if view in ("cross_service", "motifs", "runtime_diff"):
+        if flow_id is not None and entry is not None:
+            raise ToolError("Chỉ truyền tối đa một trong hai tham số: flow_id hoặc entry")
+
+        def special_body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            model = ModelGraph(s, rt.root, source=policy)
+            if entry is not None and not model.allows_node(entry):
+                raise protected_source()
+            res = trace_flow_data(
+                s,
+                flow_id=flow_id,
+                entry=entry,
+                include_http=include_http,
+                root=rt.root,
+                view=view,
+                include_boundaries=include_boundaries,
+                source=policy,
+                include_guards=include_guards,
+                include_effects=include_effects,
+                include_runtime=include_runtime,
+                run_id=single_run_id,
+                run_ids=req_run_ids,
+                compare=compare,
+            )
+            return model.filter(res)
+
+        check_ids = (entry,) if entry is not None else ()
+        return await rt.run("trace_flow", special_body, check_ids)
+
+    if (flow_id is None and entry is None) or (flow_id is not None and entry is not None):
+        raise ToolError("Phải cung cấp đúng một trong hai tham số: flow_id hoặc entry")
+    if flow_id is not None:
+        def by_id_body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            res = _trace_flow_by_id(
+                s,
+                flow_id,
+                include_http=include_http,
+                root=rt.root,
+                view=view,
+                include_boundaries=include_boundaries,
+                source=policy,
+                include_guards=include_guards,
+                include_effects=include_effects,
+                include_runtime=include_runtime,
+                run_id=single_run_id,
+                run_ids=req_run_ids,
+                compare=compare,
+            )
+            return ModelGraph(s, rt.root, source=policy).filter(res)
+
+        return await rt.run("trace_flow", by_id_body)
+    assert entry is not None
+
+    def by_entry_body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
+        model = ModelGraph(s, rt.root, source=policy)
+        if not model.allows_node(entry):
+            raise protected_source()
+        res = trace_from_json(
+            s,
+            entry,
+            include_http=include_http,
+            root=rt.root,
+            view=view,
+            include_boundaries=include_boundaries,
+            source=policy,
+            include_guards=include_guards,
+            include_effects=include_effects,
+            include_runtime=include_runtime,
+            run_id=single_run_id,
+            run_ids=req_run_ids,
+            compare=compare,
+        )
+        return model.filter(res)
+
+    return await rt.run("trace_flow", by_entry_body, (entry,))
+
+
+def _run_trace_taint_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    sources: list[str] | str | None,
+    sinks: list[str] | str | None,
+    sanitizers: list[str] | str | None,
+    mode: Literal["trace", "slice", "simulate"],
+    scope: Literal["project", "file", "function"],
+    files: list[str] | str | None,
+    entry: str | None,
+    file: str | None,
+    line: int | None,
+    col: int | None,
+    direction: Literal["backward", "forward", "both"],
+    anchor_binding: str | None,
+    rules: list[dict[str, Any]] | None,
+    max_depth: int,
+    max_paths: int,
+    max_iterations: int,
+) -> dict:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    model = ModelGraph(s, rt.root, source=policy)
+    if entry is not None and ("::" in entry or "#" in entry) and not model.allows_node(entry):
+        raise protected_source()
+    file_list = _parse_csv_list(files)
+    try:
+        if mode == "slice":
+            if not file or line is None:
+                raise ToolError("mode='slice' yêu cầu cả file và line")
+            res = slice_taint(
+                s,
+                rt.root,
+                file=file,
+                line=line,
+                col=col,
+                direction=direction,
+                anchor_binding=anchor_binding,
+                source_policy=policy,
+            )
+            return model.filter(res)
+
+        req_sources = _parse_csv_list(sources) or []
+        req_sinks = _parse_csv_list(sinks) or []
+        req_sanitizers = _parse_csv_list(sanitizers) or []
+        clamped_depth = max(1, min(int(max_depth), 32))
+        clamped_paths = max(1, min(int(max_paths), 500))
+        clamped_iter = max(4, min(int(max_iterations), 500))
+        if mode == "simulate":
+            res = simulate_taint(
+                s,
+                rt.root,
+                sources=req_sources,
+                sinks=req_sinks,
+                sanitizers=req_sanitizers,
+                rules=rules or [],
+                scope=scope,
+                files=file_list,
+                entry=entry,
+                max_depth=clamped_depth,
+                max_paths=clamped_paths,
+                max_iterations=clamped_iter,
+                source_policy=policy,
+            )
+            return model.filter(res)
+
+        res = trace_taint_flow(
+            s,
+            rt.root,
+            sources=req_sources,
+            sinks=req_sinks,
+            sanitizers=req_sanitizers,
+            scope=scope,
+            files=file_list,
+            entry=entry,
+            max_depth=clamped_depth,
+            max_paths=clamped_paths,
+            max_iterations=clamped_iter,
+            source_policy=policy,
+        )
+        return model.filter(res)
+    except PermissionError as exc:
+        raise protected_source() from exc
+    except FileNotFoundError as exc:
+        raise ApiError(404, "file_not_found", str(exc)) from exc
+    except (ValueError, UnsafeProjectPathError) as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _register_taint_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def trace_taint(
+        sources: list[str] | str | None = None,
+        sinks: list[str] | str | None = None,
+        sanitizers: list[str] | str | None = None,
+        mode: Literal["trace", "slice", "simulate"] = "trace",
+        scope: Literal["project", "file", "function"] = "project",
+        files: list[str] | str | None = None,
+        entry: str | None = None,
+        file: str | None = None,
+        line: int | None = None,
+        col: int | None = None,
+        direction: Literal["backward", "forward", "both"] = "both",
+        anchor_binding: str | None = None,
+        rules: list[dict[str, Any]] | None = None,
+        max_depth: int = 8,
+        max_paths: int = 50,
+        max_iterations: int = 64,
+    ) -> dict:
+        """Truy vết dòng dữ liệu `source -> sink` liên hàm (`mode="trace"`), cắt CFG hai chiều quanh neo `file:line` (`mode="slice"`),
+        hoặc mô phỏng what-if quy tắc làm sạch tạm thời không sửa đĩa/CSDL (`mode="simulate"`). Luôn tôn trọng `SourcePolicy`."""
+        return await rt.run(
+            "trace_taint",
+            lambda s: _run_trace_taint_body(
+                s,
+                rt,
+                sources=sources,
+                sinks=sinks,
+                sanitizers=sanitizers,
+                mode=mode,
+                scope=scope,
+                files=files,
+                entry=entry,
+                file=file,
+                line=line,
+                col=col,
+                direction=direction,
+                anchor_binding=anchor_binding,
+                rules=rules,
+                max_depth=max_depth,
+                max_paths=max_paths,
+                max_iterations=max_iterations,
+            ),
+        )
+
+
 def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def god_nodes(
@@ -2004,81 +2506,33 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         flow_id: int | None = None,
         entry: str | None = None,
         include_http: bool = True,
-        view: Literal["bfs", "code_order", "cross_service"] = "bfs",
+        view: FlowView = "bfs",
         include_boundaries: bool = False,
         include_guards: bool = False,
         include_effects: bool = False,
+        include_runtime: bool = False,
+        run_id: list[str] | str | None = None,
+        compare: int | None = None,
     ) -> dict:
         """Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.
         `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.
-        `view="code_order"` trả thêm danh sách `call_sites` theo thứ tự mã; `view="cross_service"` liên kết kênh giữa nhiều dịch vụ/tầng;
-        `include_boundaries=True` gắn lý do dừng biên; `include_guards=True` gắn chuỗi điều kiện nhánh/thoát sớm và nhóm song song; `include_effects=True` gắn tác dụng phụ I/O/HTTP."""
-        if view == "cross_service":
-            if flow_id is not None and entry is not None:
-                raise ToolError("Chỉ truyền tối đa một trong hai tham số: flow_id hoặc entry")
-
-            def cross_body(s: GraphStore) -> dict:
-                policy = SourcePolicy(rt.root, s.last_exclude())
-                model = ModelGraph(s, rt.root, source=policy)
-                if entry is not None and not model.allows_node(entry):
-                    raise protected_source()
-                res = trace_flow_data(
-                    s,
-                    flow_id=flow_id,
-                    entry=entry,
-                    include_http=include_http,
-                    root=rt.root,
-                    view="cross_service",
-                    include_boundaries=include_boundaries,
-                    source=policy,
-                    include_guards=include_guards,
-                    include_effects=include_effects,
-                )
-                return model.filter(res)
-
-            check_ids = (entry,) if entry is not None else ()
-            return await rt.run("trace_flow", cross_body, check_ids)
-
-        if (flow_id is None and entry is None) or (flow_id is not None and entry is not None):
-            raise ToolError("Phải cung cấp đúng một trong hai tham số: flow_id hoặc entry")
-        if flow_id is not None:
-            def by_id_body(s: GraphStore) -> dict:
-                policy = SourcePolicy(rt.root, s.last_exclude())
-                res = _trace_flow_by_id(
-                    s,
-                    flow_id,
-                    include_http=include_http,
-                    root=rt.root,
-                    view=view,
-                    include_boundaries=include_boundaries,
-                    source=policy,
-                    include_guards=include_guards,
-                    include_effects=include_effects,
-                )
-                return ModelGraph(s, rt.root, source=policy).filter(res)
-
-            return await rt.run("trace_flow", by_id_body)
-        assert entry is not None
-
-        def by_entry_body(s: GraphStore) -> dict:
-            policy = SourcePolicy(rt.root, s.last_exclude())
-            model = ModelGraph(s, rt.root, source=policy)
-            if not model.allows_node(entry):
-                raise protected_source()
-            res = trace_from_json(
-                s,
-                entry,
-                include_http=include_http,
-                root=rt.root,
-                view=view,
-                include_boundaries=include_boundaries,
-                source=policy,
-                include_guards=include_guards,
-                include_effects=include_effects,
-            )
-            return model.filter(res)
-
-        return await rt.run("trace_flow", by_entry_body, (entry,))
+        `view="code_order"` trả thêm `call_sites`; `view="cross_service"` liên kết kênh giữa dịch vụ/tầng;
+        `view="motifs"` tìm và so sánh motif luồng (`compare` là `flow_id` đối chiếu);
+        `view="runtime_diff"` đối chiếu đồ thị tĩnh với trace runtime (`run_id` một hoặc nhiều run).
+        `include_runtime=True` đính kèm độ phủ/tần suất runtime lên bước luồng; `include_boundaries`/`include_guards`/`include_effects` gắn biên, điều kiện rẽ nhánh và tác dụng phụ."""
+        return await _run_trace_flow(
+            rt,
+            flow_id=flow_id,
+            entry=entry,
+            include_http=include_http,
+            view=view,
+            include_boundaries=include_boundaries,
+            include_guards=include_guards,
+            include_effects=include_effects,
+            include_runtime=include_runtime,
+            run_id=run_id,
+            compare=compare,
+        )
 
 
 def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
@@ -2158,8 +2612,12 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
 def _register_stack_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
-    async def tech_stack(lang: Literal["vi", "en"] = "vi") -> dict:
-        """Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar."""
+    async def tech_stack(
+        lang: Literal["vi", "en"] = "vi",
+        sections: list[str] | str | None = None,
+    ) -> dict:
+        """Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.
+        Hỗ trợ `sections=['usage', 'deprecations']` để xem nơi gọi chi tiết theo gói và dấu hiệu API lỗi thời."""
         def work() -> dict:
             try:
                 conn = open_graph_db(rt.graph_db, read_only=True)
@@ -2175,9 +2633,12 @@ def _register_stack_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     rt.root,
                     keep_file=policy.allows,
                     lang=lang,
+                    sections=sections,
                 )
                 rt.guard_state["consulted"] = True
-                return result
+                return ModelGraph(store, rt.root, source=policy).filter(result)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
             except ApiError as exc:
                 raise ToolError(exc.message) from exc
             finally:
@@ -2290,10 +2751,13 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
     @mcp.tool(annotations=READ_ONLY)
     async def recall(query: str | None = None, node_id: str | None = None, limit: int = 20,
-                     include_history: bool = False, scope: str | None = None) -> dict:
-        """Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) hoặc sổ điều tra (`scope="investigation"|"all"`) theo nút và/hoặc từ khoá.
-        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại
-        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`."""
+                     include_history: bool = False, scope: str | None = None,
+                     as_of: int | float | str | None = None,
+                     known_at: int | float | str | None = None) -> dict:
+        """Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời), sổ điều tra (`scope="investigation"`),
+        ghi chú neo chia sẻ (`scope="annotations"`, chỉ `shared=1` và lọc `SourcePolicy`), bài học (`scope="lessons"`) hoặc tất cả (`scope="all"`).
+        Hỗ trợ truy vấn hai trục thời gian nửa mở bằng `as_of` (`valid_at`) và `known_at` (mặc định chỉ trả bản đang hiệu lực/cần rà lại;
+        `include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`."""
         def body(s: GraphStore) -> dict:
             policy = SourcePolicy(rt.root, s.last_exclude())
             try:
@@ -2308,6 +2772,9 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     data_dir=rt.data_dir,
                     project_id=s.project_id() or rt.project_id(),
                     source=policy,
+                    include_private=False,
+                    as_of=as_of,
+                    known_at=known_at,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
@@ -2382,6 +2849,7 @@ def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_path_and_arch_tools(mcp, rt)
     _register_verify_and_delta_tools(mcp, rt)
     _register_summary_and_flow_tools(mcp, rt)
+    _register_taint_tools(mcp, rt)
     _register_route_tools(mcp, rt)
     _register_stack_tools(mcp, rt)
     _register_screen_tools(mcp, rt)

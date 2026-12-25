@@ -105,6 +105,29 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     diagramIr() { return { id: 'ir-1', kind: 'architecture', nodes: [], edges: [], node_budget: 20, edge_budget: 35, truncated: false } }
     diagramPlan(_pid: string, req: Record<string, unknown>) { return { kind: req.kind ?? 'architecture', title: 'Plan', intent: req.intent ?? '', node_ids: [], coverage_pct: 100, warnings: [] } }
     diagramDiff() { return { format: 'mermaid', revision: null, summary: { match: 0, reversed: 0, missing: 0, extra: 0, ambiguous: 0 }, items: [] } }
+    taintTrace() { return { verdict: 'NO_FLOW', scope: 'project', paths: [], gaps: [], budget: { max_depth: 8, max_paths: 50, exhausted: false }, simulated: false } }
+    taintSlice(_pid: string, req: Record<string, unknown>) { return { anchor: { file: req.file, line: req.line, col: null, binding_name: null, scope_id: null }, direction: req.direction ?? 'both', included_lines: [], excluded_lines: [], definitions: [], usages: [], control_conditions: [], partial_cfg: false, missing_reason: null } }
+    taintSimulate() { return { simulated: true, baseline_verdict: 'NO_FLOW', simulated_verdict: 'NO_FLOW', applied_rules: [], baseline_path_ids: [], remaining_paths: [], eliminated_path_ids: [], gaps: [], disclaimer: 'Giả định mô phỏng tạm' } }
+    flowMotifs(_pid: string, opts: Record<string, unknown>) { return { flow_a_id: opts.flowAId, flow_b_id: opts.flowBId ?? opts.flowAId, flow_a_name: 'a', flow_b_name: 'b', steps_a: [], steps_b: [], shared_subsequences: [], first_divergence: null, divergences: [], truncated: false, limits: { max_steps: 200, max_pairs: 50 } } }
+    neighbors() { return { nodes: [], edges: [], truncated: false } }
+    section() { return { node: null, file: 'a.ts', start: 1, end: 1, text: '', truncated: false, stale: false, contributions: [] } }
+    getC4(_pid: string, opts?: unknown) { return { project_name: 'demo', levels: { context: { nodes: [], edges: [] }, container: { nodes: [], edges: [] }, component: { nodes: [], edges: [] } }, opts } }
+    getTechStack(_pid: string, opts?: unknown) { return { manifests: [], dependencies: [], stats: {}, opts } }
+    getInfraConfig(_pid: string, opts?: unknown) {
+      if (opts && typeof opts === 'object' && (opts as Record<string, unknown>).view === 'deployment') {
+        return {
+          artifacts: [],
+          helm_links: [],
+          env_refs: [
+            { key: 'SECRET_KEY', source_file: '.env', line: 1, source_kind: 'dotenv', defined_in_example: false, value_redacted: true },
+            { key: 'PORT', source_file: '.env.example', line: 1, source_kind: 'env_example', defined_in_example: true, value_redacted: true }
+          ],
+          entry_traces: [],
+          security_note: 'No .env values'
+        }
+      }
+      return { containers: [], pipelines: [], env_vars: [], stats: {} }
+    }
   }
   return { ...actual, EngineApi: FakeEngineApi }
 })
@@ -906,6 +929,136 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
           { kind: 'session_usage', reference: 'session.usage' },
           { kind: 'context_compaction', reference: 'context.compaction' },
           { kind: 'diagram_plan', reference: 'diagram.plan' }
+        ]
+      }
+    })
+  })
+
+  it('chặn tham số xấu và kiểm ranh giới bảo mật cho kênh M3.2-int (taint, memory annotations, debug runtime-trace/traceback, c4/infra/stack, agent G034 & @session.delivery)', async () => {
+    const frame = {}
+    const appEvent = { sender: { mainFrame: frame }, senderFrame: frame }
+    const invokeAs = (event: unknown, channel: string, ...args: unknown[]) => h.handlers.get(channel)!(event, ...args)
+
+    // 1. Taint (G028)
+    expect(await invokeAs({}, 'graph:taint-trace', 'p1', { sources: ['req.body'], sinks: ['db.query'] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'graph:taint-trace', 'nope', { sources: ['req.body'], sinks: ['db.query'] }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'graph:taint-slice', 'p1', { file: '../escape.ts', line: 1, direction: 'backward' }))
+      .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'graph:taint-slice', 'p1', { file: '.env', line: 1, direction: 'backward' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_source' } })
+    expect(await invokeAs(appEvent, 'graph:taint-slice', 'p1', { file: 'secret/hidden.ts', line: 1, direction: 'backward' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_source' } })
+    expect(await invokeAs(appEvent, 'graph:taint-trace', 'p1', { sources: ['req.body'], sinks: ['db.query'] }))
+      .toMatchObject({ ok: true, data: { verdict: 'NO_FLOW' } })
+    expect(await invokeAs(appEvent, 'graph:taint-slice', 'p1', { file: 'a.ts', line: 1, direction: 'both' }))
+      .toMatchObject({ ok: true, data: { direction: 'both' } })
+    expect(await invokeAs(appEvent, 'graph:taint-simulate', 'p1', {
+      sources: ['req.body'],
+      sinks: ['db.query'],
+      rules: [{ id: 'r1', function_name: 'clean', enabled: true }]
+    })).toMatchObject({ ok: true, data: { simulated: true } })
+
+    // 2. Flow motifs, neighbors(view=database), section(includeContributions)
+    expect(await invokeAs(appEvent, 'graph:flow-motifs', 'p1', { flowAId: 0 }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:flow-motifs', 'p1', { flowAId: 1, flowBId: 2, hideTest: true }))
+      .toMatchObject({ ok: true, data: { flow_a_id: 1, flow_b_id: 2 } })
+    expect(await invokeAs(appEvent, 'graph:neighbors', 'p1', { node: 'n1', view: 'evil' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:neighbors', 'p1', { node: 'n1', view: 'database' }))
+      .toMatchObject({ ok: true, data: { nodes: [] } })
+    expect(await invokeAs(appEvent, 'graph:section', 'p1', 'doc-1', { includeContributions: true }))
+      .toMatchObject({ ok: true, data: { contributions: [] } })
+
+    // 3. Memory annotations & sources contributions (G030)
+    expect(await invokeAs({}, 'memory:annotations:list', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'memory:annotations:list', '../nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'memory:annotations:create', 'p1', { rel_path: '../escape.ts', line: 1, body: 'note' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'memory:annotations:create', 'p1', { rel_path: '/abs/secret.ts', line: 1, body: 'note' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'memory:annotations:create', 'p1', { rel_path: 'a.ts', line: 0, body: 'note' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'memory:annotations:create', 'p1', { rel_path: 'a.ts', line: 1, body: 'note', shared: 'yes' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'memory:annotations:rebind', 'p1', { annotationId: 'ann-1', targetLine: 0 }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'sources:contributions', 'p1', { name: '../secret' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'memory:recall', 'p1', { scope: 'annotations', as_of: -5 }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'memory:recall', 'p1', { scope: 'lessons', as_of: 100, known_at: 200 }))
+      .toMatchObject({ ok: true, data: { memories: [] } })
+
+    // 4. Debug runtime trace & traceback (G029)
+    expect(await invokeAs({}, 'debug:runtime-trace-runs', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'debug:runtime-trace-runs', '../nope'))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'debug:runtime-trace-preview', 'nope', { filePath: 'trace.json' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'debug:runtime-trace-import', 'p1', { run_id: 'r1', file_path: 'trace.json', opt_in: false }))
+      .toMatchObject({ ok: false, error: { code: 'opt_in_required' } })
+    expect(await invokeAs(appEvent, 'debug:runtime-trace-preview', 'p1', { filePath: '../trace.json' }))
+      .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'debug:runtime-trace-preview', 'p1', { filePath: '.env' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'debug:traceback-investigate', 'p1', {
+      rawTraceback: 'Traceback:\n  File "a.py", line 1',
+      selectedCandidates: { 0: '../outside.py' }
+    })).toMatchObject({ ok: false, error: { code: 'outside_project' } })
+
+    // 5. C4 / Infra / Stack M3.2 extensions (G027)
+    expect(await invokeAs(appEvent, 'c4:get', 'p1', { projection: 'invalid' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'c4:get', 'p1', { projection: 'deployment', level: 'container', lang: 'vi' }))
+      .toMatchObject({ ok: true })
+    expect(await invokeAs(appEvent, 'infra:get', 'p1', { view: 'invalid' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'infra:get', 'p1', { view: 'deployment', lang: 'vi' }))
+      .toMatchObject({
+        ok: true,
+        data: {
+          env_refs: [expect.objectContaining({ key: 'PORT', source_file: '.env.example', value_redacted: true })]
+        }
+      })
+    expect(await invokeAs(appEvent, 'stack:get', 'p1', { sections: ['usage', 'deprecations'], lang: 'vi' }))
+      .toMatchObject({ ok: true })
+
+    // 6. Agent G034 (fork/rewind/delivery) & @session.delivery / @session.branch_preview
+    expect(await invokeAs({}, 'agent:preview-branch', 'p1', { sessionId: 's1' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:preview-branch', 'nope', { sessionId: 's1' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:preview-branch', 'p1', { sessionId: 's1', forkPolicy: 'bogus' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'agent:fork-session-options', 'nope', { sessionId: 's1' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:fork-session-options', 'p1', { sessionId: 's1', forkPolicy: 'bogus' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'agent:rewind-session', 'p1', 'msg-1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_owner' } })
+    expect(await invokeAs(appEvent, 'agent:enqueue-delivery', 'p1', { kind: 'steer', text: 'hi' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_owner' } })
+    expect(await invokeAs(appEvent, 'agent:delivery-state', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:delivery-state', 'p1'))
+      .toMatchObject({ ok: true, data: { items: [] } })
+
+    const m32Ctx = await invokeAs(appEvent, 'agent:preview-context', 'p1', [
+      { kind: 'session_delivery' },
+      { kind: 'branch_preview' }
+    ])
+    expect(m32Ctx).toMatchObject({
+      ok: true,
+      data: {
+        allowed: [
+          { kind: 'session_delivery', reference: 'session.delivery' },
+          { kind: 'branch_preview', reference: 'session.branch_preview' }
         ]
       }
     })

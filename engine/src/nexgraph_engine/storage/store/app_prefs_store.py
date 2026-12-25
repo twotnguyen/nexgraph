@@ -1,7 +1,10 @@
-"""Kho lưu trữ cá nhân trên `app.db` v7: tuỳ chọn thẻ (`tuy_chon_the`), báo cáo ghim (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`), lộ trình học (`lo_trinh_hoc`) và sổ điều tra (`so_dieu_tra`)."""
+"""Kho lưu trữ cá nhân trên `app.db` v8: tuỳ chọn thẻ (`tuy_chon_the`), báo cáo ghim (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`), lộ trình học (`lo_trinh_hoc`), sổ điều tra (`so_dieu_tra`) và ghi chú neo (`ghi_chu_neo`)."""
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import PurePosixPath
+import re
 import sqlite3
 import time
 import uuid
@@ -21,6 +24,12 @@ MAX_INVESTIGATION_ID = 128
 MAX_INVESTIGATION_TITLE = 255
 MAX_INVESTIGATION_SESSION_ID = 128
 MAX_INVESTIGATION_REVISIONS = 200
+MAX_ANNOTATION_ID = 128
+MAX_ANNOTATION_REL_PATH = 1024
+MAX_ANNOTATION_BODY = 8000
+ANNOTATION_AUTHORS = ("user", "nex_pinned")
+ANNOTATION_REBIND_STATUSES = ("bound", "ambiguous", "unbound")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 INVESTIGATION_ROLES = ("supporting", "contradicting", "unknown")
 INVESTIGATION_STATUSES = ("open", "inconclusive", "resolved", "verified", "closed")
 _DB_INVESTIGATION_STATUS_MAP = {
@@ -999,6 +1008,223 @@ class AppPrefsStore:
             return False
         cur = self.conn.execute(
             "DELETE FROM so_dieu_tra WHERE id = ? AND project_id = ?",
+            (clean_id, pid),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    # --- Ghi chú neo dòng bền vững (`ghi_chu_neo`, G030 H06) ---------------------------
+    @staticmethod
+    def _validate_annotation_rel_path(value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("rel_path phải là chuỗi")
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) > MAX_ANNOTATION_REL_PATH:
+            raise ValueError(f"rel_path phải dài 1 đến {MAX_ANNOTATION_REL_PATH} ký tự")
+        if cleaned.startswith("/") or "\\" in cleaned or "\x00" in cleaned:
+            raise ValueError("rel_path phải là đường dẫn tương đối POSIX")
+        parts = PurePosixPath(cleaned).parts
+        if ".." in parts:
+            raise ValueError("rel_path không được chứa '..'")
+        return cleaned
+
+    @staticmethod
+    def _validate_annotation_digest(value: object, *, line_text: object = None) -> str:
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValueError("content_digest phải là chuỗi hex 64 ký tự")
+            cleaned = value.strip().lower()
+            if not _HEX64_RE.match(cleaned):
+                raise ValueError("content_digest phải là SHA-256 hex 64 ký tự thường")
+            return cleaned
+        if isinstance(line_text, str):
+            return hashlib.sha256(line_text.strip().encode("utf-8")).hexdigest()
+        raise ValueError("Cần content_digest hoặc line_text")
+
+    @staticmethod
+    def _validate_annotation_shared(value: object, *, default: bool = False) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        raise ValueError("shared phải là boolean hoặc 0/1")
+
+    @staticmethod
+    def _annotation_from_row(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "id": str(row[0]),
+            "project_id": str(row[1]),
+            "rel_path": str(row[2]),
+            "line": int(row[3]),
+            "node_id": str(row[4]) if row[4] is not None else None,
+            "content_digest": str(row[5]),
+            "body": str(row[6]),
+            "shared": bool(int(row[7])),
+            "rebind_status": str(row[8]),
+            "author": str(row[9]),
+            "created_at": int(row[10]),
+            "updated_at": int(row[11]),
+        }
+
+    def list_annotations(
+        self,
+        project_id: str,
+        *,
+        rel_path: str | None = None,
+        node_id: str | None = None,
+        shared_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "ghi_chu_neo"):
+            return []
+        clauses = ["project_id = ?"]
+        params: list[Any] = [pid]
+        if rel_path is not None and rel_path.strip():
+            clauses.append("rel_path = ?")
+            params.append(self._validate_annotation_rel_path(rel_path))
+        if node_id is not None and node_id.strip():
+            clauses.append("node_id = ?")
+            params.append(node_id.strip())
+        if shared_only:
+            clauses.append("shared = 1")
+        sql = (
+            "SELECT id, project_id, rel_path, line, node_id, content_digest, body,"
+            " shared, rebind_status, author, created_at, updated_at"
+            f" FROM ghi_chu_neo WHERE {' AND '.join(clauses)}"
+            " ORDER BY rel_path ASC, line ASC, created_at ASC, id ASC"
+        )
+        return [self._annotation_from_row(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def get_annotation(self, project_id: str, annotation_id: str) -> dict[str, Any] | None:
+        pid = _validate_project_id(project_id)
+        clean_id = _validate_non_empty_text(annotation_id, "annotation_id", MAX_ANNOTATION_ID)
+        if not _has_table(self.conn, "ghi_chu_neo"):
+            return None
+        row = self.conn.execute(
+            "SELECT id, project_id, rel_path, line, node_id, content_digest, body,"
+            " shared, rebind_status, author, created_at, updated_at"
+            " FROM ghi_chu_neo WHERE id = ? AND project_id = ?",
+            (clean_id, pid),
+        ).fetchone()
+        return self._annotation_from_row(row) if row is not None else None
+
+    def save_annotation(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        pid = _validate_project_id(project_id)
+        if not isinstance(payload, dict):
+            raise ValueError("Payload ghi chú neo phải là object")
+        raw_id = payload.get("id")
+        clean_id = (
+            _validate_non_empty_text(raw_id, "annotation_id", MAX_ANNOTATION_ID)
+            if raw_id is not None
+            else f"ann-{uuid.uuid4().hex[:12]}"
+        )
+        rel_path = self._validate_annotation_rel_path(payload.get("rel_path"))
+        line_val = payload.get("line")
+        if isinstance(line_val, bool) or not isinstance(line_val, int) or line_val < 1:
+            raise ValueError("line phải là số nguyên >= 1")
+        raw_node_id = payload.get("node_id")
+        node_id: str | None = None
+        if raw_node_id is not None:
+            if not isinstance(raw_node_id, str):
+                raise ValueError("node_id phải là chuỗi hoặc None")
+            node_id = raw_node_id.strip() or None
+        digest = self._validate_annotation_digest(payload.get("content_digest"), line_text=payload.get("line_text"))
+        body = _validate_non_empty_text(payload.get("body"), "body", MAX_ANNOTATION_BODY)
+        shared = self._validate_annotation_shared(payload.get("shared"), default=False)
+        rebind_status = str(payload.get("rebind_status") or "bound").strip()
+        if rebind_status not in ANNOTATION_REBIND_STATUSES:
+            raise ValueError(f"rebind_status không hợp lệ: {rebind_status!r}")
+        author = str(payload.get("author") or "user").strip()
+        if author not in ANNOTATION_AUTHORS:
+            raise ValueError(f"author không hợp lệ: {author!r}")
+
+        row = self.conn.execute(
+            "SELECT id, project_id, created_at FROM ghi_chu_neo WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        now_ms = _now_ms()
+        if row is not None:
+            if str(row[1]) != pid:
+                raise ValueError(f"Ghi chú neo {clean_id!r} thuộc về dự án khác")
+            created_at = int(row[2])
+            self.conn.execute(
+                "UPDATE ghi_chu_neo SET rel_path = ?, line = ?, node_id = ?, content_digest = ?,"
+                " body = ?, shared = ?, rebind_status = ?, author = ?, updated_at = ?"
+                " WHERE id = ? AND project_id = ?",
+                (rel_path, line_val, node_id, digest, body, int(shared), rebind_status, author, now_ms, clean_id, pid),
+            )
+        else:
+            created_at = now_ms
+            self.conn.execute(
+                "INSERT INTO ghi_chu_neo"
+                " (id, project_id, rel_path, line, node_id, content_digest, body,"
+                "  shared, rebind_status, author, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (clean_id, pid, rel_path, line_val, node_id, digest, body, int(shared),
+                 rebind_status, author, created_at, now_ms),
+            )
+        self.conn.commit()
+        return self._annotation_from_row(
+            (clean_id, pid, rel_path, line_val, node_id, digest, body, int(shared),
+             rebind_status, author, created_at, now_ms)
+        )
+
+    def update_annotation(self, project_id: str, annotation_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        pid = _validate_project_id(project_id)
+        clean_id = _validate_non_empty_text(annotation_id, "annotation_id", MAX_ANNOTATION_ID)
+        existing = self.get_annotation(pid, clean_id)
+        if existing is None:
+            return None
+        if not isinstance(patch, dict):
+            raise ValueError("Patch ghi chú neo phải là object")
+        merged = dict(existing)
+        if "rel_path" in patch and patch["rel_path"] is not None:
+            merged["rel_path"] = patch["rel_path"]
+        if "line" in patch and patch["line"] is not None:
+            merged["line"] = patch["line"]
+        if "node_id" in patch:
+            merged["node_id"] = patch["node_id"]
+        if "content_digest" in patch and patch["content_digest"] is not None:
+            merged["content_digest"] = patch["content_digest"]
+        elif "line_text" in patch and patch["line_text"] is not None:
+            merged["content_digest"] = None
+            merged["line_text"] = patch["line_text"]
+        if "body" in patch and patch["body"] is not None:
+            merged["body"] = patch["body"]
+        if "shared" in patch and patch["shared"] is not None:
+            merged["shared"] = patch["shared"]
+        if "rebind_status" in patch and patch["rebind_status"] is not None:
+            merged["rebind_status"] = patch["rebind_status"]
+        return self.save_annotation(pid, merged)
+
+    def update_annotation_rebind(
+        self,
+        project_id: str,
+        annotation_id: str,
+        *,
+        line: int,
+        node_id: str | None,
+        rebind_status: str,
+        content_digest: str | None = None,
+    ) -> dict[str, Any] | None:
+        patch: dict[str, Any] = {
+            "line": line,
+            "node_id": node_id,
+            "rebind_status": rebind_status,
+        }
+        if content_digest is not None:
+            patch["content_digest"] = content_digest
+        return self.update_annotation(project_id, annotation_id, patch)
+
+    def delete_annotation(self, project_id: str, annotation_id: str) -> bool:
+        pid = _validate_project_id(project_id)
+        clean_id = _validate_non_empty_text(annotation_id, "annotation_id", MAX_ANNOTATION_ID)
+        if not _has_table(self.conn, "ghi_chu_neo"):
+            return False
+        cur = self.conn.execute(
+            "DELETE FROM ghi_chu_neo WHERE id = ? AND project_id = ?",
             (clean_id, pid),
         )
         self.conn.commit()

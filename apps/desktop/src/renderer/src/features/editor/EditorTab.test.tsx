@@ -15,6 +15,8 @@ const setLanguage = vi.hoisted(() => vi.fn())
 const created = vi.hoisted(() => vi.fn())
 const cursorPosition = vi.hoisted(() => ({ line: 1, column: 1 }))
 const selectionChanged = vi.hoisted(() => ({ fire: () => {} }))
+const collectionSet = vi.hoisted(() => vi.fn(() => ['dec-1']))
+const collectionClear = vi.hoisted(() => vi.fn())
 // jsdom không chạy Monaco: thay bằng một <textarea> có cùng giao diện EditorHandle.
 vi.mock('./monaco', () => ({
   languageFor: (f: string) => (f.endsWith('.dart') ? 'dart' : 'plaintext'),
@@ -27,6 +29,7 @@ vi.mock('./monaco', () => ({
     el.appendChild(ta)
     return {
       getValue: () => ta.value,
+      getLineCount: () => ta.value.split('\n').length,
       getSelection: () => ta.selectionEnd > ta.selectionStart ? {
         text: ta.value.slice(ta.selectionStart, ta.selectionEnd),
         start: ta.value.slice(0, ta.selectionStart).split('\n').length,
@@ -43,12 +46,14 @@ vi.mock('./monaco', () => ({
       setReadOnly: (v: boolean) => { ta.readOnly = v },
       getLanguage: () => opts.language,
       setLanguage,
+      createDecorationsCollection: () => ({ set: collectionSet, clear: collectionClear }),
       dispose: () => ta.remove()
     }
   }
 }))
 
 import { EditorTab, type EditorContextGetter } from './EditorTab'
+import { clearActiveTaintSlice } from './taintSliceDecoration'
 import { setEditorPrefs } from '../../shared/lib/editorPrefs'
 import { setLocale } from '../../shared/lib/locale'
 import { listBookmarks, toggleBookmark } from './bookmarks'
@@ -91,6 +96,9 @@ function pending<T>() {
 beforeEach(() => {
   setLocale('vi')
   localStorage.clear()
+  clearActiveTaintSlice()
+  collectionSet.mockClear()
+  collectionClear.mockClear()
   setEditorPrefs({ breadcrumbs: true })
   document.body.innerHTML = '<div id="status-bar-right"></div>'
   cursorPosition.line = 1
@@ -738,5 +746,129 @@ describe('EditorTab hoàn tác tệp (PR #49)', () => {
     expect(ta.value).toBe(before)
     expect(await screen.findByRole('alert')).toHaveTextContent('Không thể khôi phục tệp từ đĩa.')
     expect(onDirtyChange).toHaveBeenLastCalledWith('lib/a.dart', true)
+  })
+})
+
+describe('EditorTab taint slice decoration (G028)', () => {
+  it('áp decoration lên Monaco chính khi nhận nexgraph:taint-slice đúng file và dọn khi tắt/đổi tệp', async () => {
+    installNexgraph({
+      fs: {
+        read: vi.fn(async () => content({ text: 'line1\nline2\nline3\nline4\n' }))
+      }
+    })
+    const { rerender } = render(
+      <EditorTab projectId="p1" file="src/handler.ts" line={1} onClose={vi.fn()} onDirtyChange={vi.fn()} />
+    )
+    await box()
+    await screen.findByText('CRLF')
+    collectionClear.mockClear()
+    collectionSet.mockClear()
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('nexgraph:taint-slice', {
+          detail: {
+            projectId: 'p1',
+            enabled: true,
+            slice: {
+              anchor: { file: 'src/handler.ts', line: 3, col: null, binding_name: 'userInput', scope_id: null },
+              direction: 'backward',
+              included_lines: [1, 3],
+              excluded_lines: [2, 4],
+              definitions: [],
+              usages: [],
+              control_conditions: [{ line: 2, condition: 'if (isAdmin)' }],
+              partial_cfg: false,
+              missing_reason: null
+            }
+          }
+        })
+      )
+    })
+
+    await waitFor(() => expect(collectionSet).toHaveBeenCalledTimes(1))
+    const applied = (collectionSet.mock.calls[0] as unknown[])[0] as Array<{ options: { className?: string } }>
+    const classNames = applied.map((item) => item.options.className)
+    expect(classNames).toContain('taint-slice-included')
+    expect(classNames).toContain('taint-slice-anchor')
+    expect(classNames).toContain('taint-slice-condition')
+    expect(classNames).toContain('taint-slice-dimmed')
+
+    // Tắt slice -> dọn sạch decoration.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('nexgraph:taint-slice', {
+          detail: { projectId: 'p1', enabled: false, slice: null }
+        })
+      )
+    })
+    await waitFor(() => expect(collectionClear).toHaveBeenCalled())
+
+    // Bật lại rồi đổi sang tệp khác -> dọn decoration cũ và không áp nhầm sang tệp mới.
+    collectionClear.mockClear()
+    collectionSet.mockClear()
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('nexgraph:taint-slice', {
+          detail: {
+            projectId: 'p1',
+            enabled: true,
+            slice: {
+              anchor: { file: 'src/handler.ts', line: 3, col: null, binding_name: 'userInput', scope_id: null },
+              direction: 'backward',
+              included_lines: [1, 3],
+              excluded_lines: [2],
+              definitions: [],
+              usages: [],
+              control_conditions: [],
+              partial_cfg: false,
+              missing_reason: null
+            }
+          }
+        })
+      )
+    })
+    await waitFor(() => expect(collectionSet).toHaveBeenCalledTimes(1))
+    collectionSet.mockClear()
+
+    rerender(<EditorTab projectId="p1" file="src/other.ts" line={1} onClose={vi.fn()} onDirtyChange={vi.fn()} />)
+    await box()
+    await waitFor(() => expect(collectionClear).toHaveBeenCalled())
+    expect(collectionSet).not.toHaveBeenCalled()
+  })
+
+  it('áp ngay taint slice đã chạy sẵn từ Luồng khi mở tệp tương ứng sau đó', async () => {
+    window.dispatchEvent(
+      new CustomEvent('nexgraph:taint-slice', {
+        detail: {
+          projectId: 'p1',
+          enabled: true,
+          slice: {
+            anchor: { file: 'src/handler.ts', line: 2, col: null, binding_name: 'q', scope_id: null },
+            direction: 'forward',
+            included_lines: [2, 3],
+            excluded_lines: [1],
+            definitions: [],
+            usages: [],
+            control_conditions: [],
+            partial_cfg: false,
+            missing_reason: null
+          }
+        }
+      })
+    )
+    installNexgraph({
+      fs: {
+        read: vi.fn(async () => content({ text: 'a\nb\nc\n' }))
+      }
+    })
+    const { unmount } = render(
+      <EditorTab projectId="p1" file="src/handler.ts" line={2} onClose={vi.fn()} onDirtyChange={vi.fn()} />
+    )
+    await box()
+    await waitFor(() => expect(collectionSet).toHaveBeenCalledTimes(1))
+    collectionClear.mockClear()
+    unmount()
+    expect(collectionClear).toHaveBeenCalled()
   })
 })

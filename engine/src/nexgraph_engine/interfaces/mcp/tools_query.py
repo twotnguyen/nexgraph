@@ -12,6 +12,7 @@ from nexgraph_engine.analysis.query.context import build_context
 from nexgraph_engine.analysis.query.contracts import node_json, search_json
 from nexgraph_engine.analysis.query.ast_search import ast_search as ast_search_query
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
+from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.section import section_json
 from nexgraph_engine.analysis.query.topo import TopoGoal, TopoOrder, TopoScope, topo_json
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
@@ -20,6 +21,7 @@ from nexgraph_engine.analysis.semantic_search.index import inspect_chunks, vecto
 from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, paginated_search
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+from nexgraph_engine.indexing.docs.holders import section_contributions
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
 from nexgraph_engine.interfaces.mcp.runtime import READ_ONLY, McpRuntime, offload
@@ -429,22 +431,32 @@ def _register_query_and_section(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("query_graph", work)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_section(label: str | None = None, node_id: str | None = None, id: str | None = None,
-                          max_chars: int = 8000, project_path: str | None = None) -> str | dict:
+    async def get_section(
+        label: str | None = None,
+        node_id: str | None = None,
+        id: str | None = None,
+        max_chars: int = 8000,
+        project_path: str | None = None,
+        include_contributions: bool = False,
+    ) -> str | dict:
         """Return the text of a Markdown section (a heading node, with its subsections) or a whole
         Markdown page, read from the source file. Use it instead of opening the .md file after
         query_graph or get_node lands on a heading.
 
         `label`: nhãn heading, id nút, hoặc 'path/file.md::Heading' khi nhiều tệp trùng heading;
         `node_id`/`id` là tên thay thế. `max_chars`: trần ký tự trả về (mặc định 8000).
+        Đặt `include_contributions=True` để bỏ qua `vendor_text` và kèm đóng góp độc quyền/dùng chung & tác động gỡ nguồn (G030 H10).
         Chưa có `.nexgraph/graph.json` → JSON của NexGraph (đã che secret, có cờ stale).
         """
         raw = label or node_id or id
 
         def work() -> str | dict:
-            text = rt.vendor_text("get_section", {"label": raw, "max_chars": max_chars}, project_path)
-            if text is not None:
-                return text
+            if not include_contributions:
+                text = rt.vendor_text("get_section", {"label": raw, "max_chars": max_chars}, project_path)
+                if text is not None:
+                    return text
+            else:
+                rt.check_project_path(project_path)
             if not raw:
                 raise ToolError("Cần label hoặc node_id")
             node: str = raw
@@ -455,10 +467,26 @@ def _register_query_and_section(mcp: FastMCP, rt: McpRuntime) -> None:
                 file_part = node.split("::", 1)[0].removesuffix("#file")
                 if ("/" in file_part or "." in file_part) and not policy.allows(file_part):
                     raise protected_source()
-                return section_json(
+                res = section_json(
                     s, rt.root, node, source=policy,
                     max_chars=clamped_chars, sources_dir=rt.src(s),
                 )
+                if not include_contributions:
+                    return res
+                try:
+                    contrib = section_contributions(
+                        s.conn,
+                        res["node"]["id"],
+                        root=rt.root,
+                        sources_dir=rt.src(s),
+                        policy=policy,
+                    )
+                except PermissionError as exc:
+                    raise protected_source() from exc
+                except KeyError as exc:
+                    raise ToolError(f"Không tìm thấy đóng góp cho nút {res['node']['id']}") from exc
+                res["contributions"] = contrib
+                return ModelGraph(s, rt.root, source=policy).filter(res)
 
             return rt.run_sync("get_section", body)
 

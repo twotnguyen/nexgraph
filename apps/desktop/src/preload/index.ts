@@ -91,7 +91,7 @@ const api: NexGraphApi = {
     changes: (pid, opts) => call('graph:changes', pid, opts),
     report: (pid, lang) => call('graph:report', pid, lang),
     explain: (pid, nodeId, opts) => call('graph:explain', pid, nodeId, opts),
-    section: (pid, nodeId) => call('graph:section', pid, nodeId),
+    section: (pid, nodeId, opts) => call('graph:section', pid, nodeId, opts),
     paths: (pid, nodeIds, opts) => call('graph:paths', pid, nodeIds, opts),
     impactOf: (pid, nodeId, opts) => call('graph:impact-of', pid, nodeId, opts),
     affected: (pid, opts) => call('graph:affected', pid, opts),
@@ -100,6 +100,7 @@ const api: NexGraphApi = {
     recluster: (pid) => call('graph:recluster', pid),
     flows: (pid, opts) => call('graph:flows', pid, opts),
     flow: (pid, flowId, opts) => call('graph:flow', pid, flowId, opts),
+    flowMotifs: (pid, opts) => call('graph:flow-motifs', pid, opts),
     trace: (pid, opts) => call('graph:trace', pid, opts),
     semanticTwin: (pid, opts) => call('graph:semantic-twin', pid, opts),
     symbolProfile: (pid, opts) => call('graph:symbol-profile', pid, opts),
@@ -120,7 +121,10 @@ const api: NexGraphApi = {
     coupling: (pid, opts) => call('graph:coupling', pid, opts),
     hyperedges: (pid, opts) => call('graph:hyperedges', pid, opts),
     archMetricsCancel: (pid) => call('graph:arch-metrics-cancel', pid),
-    archStory: (pid, opts) => call('graph:arch-story', pid, opts)
+    archStory: (pid, opts) => call('graph:arch-story', pid, opts),
+    taintTrace: (pid, opts) => call('graph:taint-trace', pid, opts),
+    taintSlice: (pid, opts) => call('graph:taint-slice', pid, opts),
+    taintSimulate: (pid, opts) => call('graph:taint-simulate', pid, opts)
   },
   report: {
     health: (pid) => call('report:health', pid),
@@ -153,13 +157,13 @@ const api: NexGraphApi = {
     story: (pid, opts) => call('graph:arch-story', pid, opts)
   },
   c4: {
-    get: (pid, level, lang) => call('c4:get', pid, level, lang)
+    get: (pid, levelOrOpts, lang) => call('c4:get', pid, levelOrOpts, lang)
   },
   stack: {
-    get: (pid, lang) => call('stack:get', pid, lang)
+    get: (pid, langOrOpts) => call('stack:get', pid, langOrOpts)
   },
   infra: {
-    get: (pid, lang) => call('infra:get', pid, lang)
+    get: (pid, langOrOpts) => call('infra:get', pid, langOrOpts)
   },
   screens: {
     bundle: (pid, lang) => call('screens:bundle', pid, lang),
@@ -314,6 +318,13 @@ const api: NexGraphApi = {
     modules: () => call('debug:modules'),
     loadedSources: () => call('debug:loaded-sources'),
     stop: () => call('debug:stop'),
+    runtimeTracePick: (pid) => call('debug:runtime-trace-pick', pid),
+    runtimeTracePreview: (pid, opts) => call('debug:runtime-trace-preview', pid, opts),
+    runtimeTraceImport: (pid, req) => call('debug:runtime-trace-import', pid, req),
+    runtimeTraceRuns: (pid) => call('debug:runtime-trace-runs', pid),
+    runtimeTraceDelete: (pid, runId) => call('debug:runtime-trace-delete', pid, runId),
+    runtimeDiff: (pid, opts) => call('debug:runtime-diff', pid, opts),
+    tracebackInvestigate: (pid, opts) => call('debug:traceback-investigate', pid, opts),
     onEvent: (cb) => subscribe('debug:event', cb)
   },
   collab: {
@@ -400,7 +411,15 @@ const api: NexGraphApi = {
     snapshot: (pid) => call('agent:snapshot', pid),
     listSessions: (pid) => call('agent:list-sessions', pid),
     newSession: (pid) => call('agent:new-session', pid),
-    forkSession: (pid, sessionId) => call('agent:fork-session', pid, sessionId),
+    forkSession: (pid, sessionIdOrRequest) => call('agent:fork-session', pid, sessionIdOrRequest),
+    previewBranch: (pid, request) => call('agent:preview-branch', pid, request),
+    forkSessionWithOptions: (pid, request) => call('agent:fork-session-options', pid, request),
+    rewindSession: (pid, targetMessageId, opts) => call('agent:rewind-session', pid, targetMessageId, opts),
+    deliveryState: (pid, sessionId) => call('agent:delivery-state', pid, sessionId),
+    enqueueDelivery: (pid, input) => call('agent:enqueue-delivery', pid, input),
+    withdrawDelivery: (pid, sessionId, itemId) => call('agent:withdraw-delivery', pid, sessionId, itemId),
+    reorderDelivery: (pid, sessionId, orderedQueuedIds) => call('agent:reorder-delivery', pid, sessionId, orderedQueuedIds),
+    reconcileDelivery: (pid, sessionId, serverDeliveredIds, opts) => call('agent:reconcile-delivery', pid, sessionId, serverDeliveredIds, opts),
     switchSession: (pid, sessionId) => call('agent:switch-session', pid, sessionId),
     renameSession: (pid, sessionId, title) => call('agent:rename-session', pid, sessionId, title),
     deleteSession: (pid, sessionId) => call('agent:delete-session', pid, sessionId),
@@ -464,7 +483,9 @@ const api: NexGraphApi = {
     clone: (url, opts) => call('sources:clone', url, opts),
     list: (pid) => call('sources:list', pid),
     add: (pid, url, opts) => call('sources:add', pid, url, opts),
-    remove: (pid, name) => call('sources:remove', pid, name)
+    remove: (pid, name) => call('sources:remove', pid, name),
+    contributions: (pid, sourceOrOpts) => call('sources:contributions', pid, typeof sourceOrOpts === 'string' ? { name: sourceOrOpts } : sourceOrOpts),
+    previewRemove: (pid, sourceOrOpts) => call('sources:preview-remove', pid, typeof sourceOrOpts === 'string' ? { name: sourceOrOpts } : sourceOrOpts)
   },
   indexSources: {
     hasDsn: (pid) => call('index-sources:has-dsn', pid),
@@ -479,7 +500,14 @@ const api: NexGraphApi = {
     update: (pid, id, patch) => call('memory:update', pid, id, patch),
     remove: (pid, id) => call('memory:remove', pid, id),
     rate: (pid, rating) => call('memory:rate', pid, rating),
-    lessons: (pid) => call('memory:lessons', pid)
+    lessons: (pid) => call('memory:lessons', pid),
+    recallBiTemporal: (pid, query) => call('memory:recall-bitemporal', pid, query),
+    annotationsList: (pid, opts) => call('memory:annotations:list', pid, opts),
+    annotationsCreate: (pid, input) => call('memory:annotations:create', pid, input),
+    annotationsUpdate: (pid, annotationId, patch) => call('memory:annotations:update', pid, annotationId, patch),
+    annotationsDelete: (pid, annotationId) => call('memory:annotations:delete', pid, annotationId),
+    annotationsRebind: (pid, input) => call('memory:annotations:rebind', pid, input),
+    annotationsRebindAll: (pid, input) => call('memory:annotations:rebind-all', pid, input)
   },
   globalGraph: {
     list: () => call('global:list'),

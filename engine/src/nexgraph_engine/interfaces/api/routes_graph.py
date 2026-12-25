@@ -6,6 +6,8 @@ from typing import Any, Literal
 from fastapi import APIRouter, Query, Request
 
 from nexgraph_engine.analysis.arch.map import paginate_neighbors_result
+from nexgraph_engine.analysis.db.crud_matrix import get_crud_matrix
+from nexgraph_engine.analysis.db.service import ProtectedTableError, get_table_usage
 from nexgraph_engine.analysis.flows.twin import build_semantic_twin
 from nexgraph_engine.analysis.query.affected import parse_relation_filter
 from nexgraph_engine.analysis.query.context import resolve_symbol_profile
@@ -26,7 +28,7 @@ from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, mode
 from nexgraph_engine.analysis.semantic_search.index import retrieval_health, vectors_db_path
 from nexgraph_engine.analysis.study.builder import build_feature_lessons
 from nexgraph_engine.analysis.tour.build import build_feature_tour
-from nexgraph_engine.core.schema.enums import EdgeType
+from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.indexing.cross_layer.implementation_resolver import (
     find_implementation_candidates,
     implementation_neighbors_payload,
@@ -35,6 +37,7 @@ from nexgraph_engine.indexing.preflight import run_preflight
 from nexgraph_engine.indexing.scip import inspect_scip_node, inspect_scip_stats
 from nexgraph_engine.indexing.sources import sources_root
 from nexgraph_engine.interfaces.api.errors import ApiError, open_graph_readonly
+from nexgraph_engine.storage.store.db_store import DbStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.projects import ProjectInfo
 
@@ -340,6 +343,108 @@ def implementations(
         return model_payload(request, store, info, res)
 
 
+def _database_neighbors_payload(
+    store: GraphStore,
+    root: Any,
+    node: str,
+    *,
+    depth: int,
+    limit: int,
+    cursor: str | None,
+    source: SourcePolicy | None,
+) -> dict[str, Any]:
+    keep = source.allows if source is not None else None
+    fetch_limit = 2000 if cursor is not None else limit
+    snap = DbStore(store.conn).load_snapshot()
+    found = None if node.startswith("db:") else store.get_node(node)
+    if found is None and not node.startswith("db:"):
+        raise ApiError(404, "unknown_node", f"Không có nút {node}")
+    if found is not None and source is not None and not ModelGraph(store, root, source=source).allows_node(node):
+        raise protected_source()
+
+    if node.startswith("db:") or (found is not None and found.kind == NodeKind.TABLE):
+        table_id = node
+        if found is not None and found.kind == NodeKind.TABLE:
+            matched = next((t for t in snap.tables if t.node_id == found.id), None)
+            if matched is None:
+                raise ApiError(404, "unknown_node", f"Không có bảng cho nút {node}")
+            table_id = f"db:{matched.full_name}"
+        try:
+            usage = get_table_usage(store, root, table_id, keep_file=keep)
+        except ProtectedTableError as exc:
+            raise protected_source() from exc
+        if usage is None:
+            raise ApiError(404, "unknown_node", f"Không có nút {node}")
+        tbl_node_id = usage["table"].get("node_id")
+        hood = (
+            neighbors_json(store, tbl_node_id, {EdgeType.REFERENCES}, "in", depth, fetch_limit, source=source)
+            if tbl_node_id
+            else {"nodes": [], "edges": [], "truncated": False, "total": 0}
+        )
+        out: dict[str, Any] = {**hood, "view": "database", "tables": [usage["table"]], "usage": usage}
+        if source is not None:
+            out = ModelGraph(store, root, source=source).filter(out)
+        if cursor is not None:
+            try:
+                out = paginate_neighbors_result(out, cursor=cursor, limit=limit)
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+        return out
+
+    assert found is not None
+    raw_hood = neighbors_json(store, node, {EdgeType.REFERENCES}, "out", depth, fetch_limit, source=source)
+    table_nodes = [
+        n for n in (raw_hood.get("nodes") or [])
+        if n.get("id") == node or n.get("kind") == NodeKind.TABLE.value
+    ]
+    kept_ids = {n["id"] for n in table_nodes if n.get("id")}
+    table_edges = [
+        e for e in (raw_hood.get("edges") or [])
+        if e.get("source") in kept_ids and e.get("target") in kept_ids
+    ]
+    group: Literal["file", "block", "function"] = "file" if found.kind == NodeKind.FILE else "function"
+    matrix = get_crud_matrix(store, root, keep_file=keep, group=group)
+    target_row_id = f"file:{found.file}" if found.kind == NodeKind.FILE and found.file else node
+    row_obj = next((r for r in (matrix.get("rows") or []) if r.get("id") == target_row_id), None)
+    row_cells = dict(row_obj.get("cells") or {}) if row_obj else {}
+
+    touched_ids = set(row_cells) | {
+        f"db:{t.full_name}"
+        for t in snap.tables
+        if t.node_id in kept_ids and (keep is None or t.file is None or keep(t.file))
+    }
+    touched_tables = [t for t in (matrix.get("tables") or []) if t.get("id") in touched_ids]
+    for t in touched_tables:
+        tnid = t.get("node_id")
+        if tnid and tnid not in kept_ids:
+            tnode = store.get_node(tnid)
+            if tnode is not None and (keep is None or tnode.file is None or keep(tnode.file)):
+                table_nodes.append(node_json(tnode))
+                kept_ids.add(tnid)
+
+    payload: dict[str, Any] = {
+        "nodes": table_nodes,
+        "edges": table_edges,
+        "truncated": bool(raw_hood.get("truncated")),
+        "total": len(table_nodes),
+        "view": "database",
+        "tables": touched_tables,
+        "crud": row_cells,
+    }
+    if matrix.get("ddl_warnings"):
+        payload["ddl_warnings"] = matrix["ddl_warnings"]
+    if matrix.get("unresolved_dynamic_count"):
+        payload["unresolved_dynamic_count"] = matrix["unresolved_dynamic_count"]
+    if source is not None:
+        payload = ModelGraph(store, root, source=source).filter(payload)
+    if cursor is not None:
+        try:
+            payload = paginate_neighbors_result(payload, cursor=cursor, limit=limit)
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+    return payload
+
+
 @router.get("/neighbors")
 def neighbors(
     project_id: str,
@@ -352,11 +457,16 @@ def neighbors(
     limit: int = Query(500, ge=1, le=2000),
     cursor: str | None = None,
     cross_check: bool = Query(False),
+    view: Literal["database"] | None = Query(None),
 ) -> dict:
     rel_items = [r.strip().lower() for r in relations.split(",") if r.strip()] if relations else []
     wanted = parse_edge_types(types.split(",")) if types else None
     with open_store(request, project_id) as (store, info):
         source = _model_source(request, store, info)
+        if view == "database":
+            return _database_neighbors_payload(
+                store, info.path, node, depth=depth, limit=limit, cursor=cursor, source=source,
+            )
         if source is not None and not ModelGraph(store, info.path, source=source).allows_node(node):
             raise protected_source()
         if cross_check:

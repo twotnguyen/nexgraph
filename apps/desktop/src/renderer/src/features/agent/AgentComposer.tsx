@@ -1,4 +1,4 @@
-import type { AgentContextItem, AgentContextPreviewResult, AgentMode, AgentSessionUsageDetails, ContextBudgetBreakdown, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentContextPreviewResult, AgentMode, AgentSessionUsageDetails, ContextBudgetBreakdown, DeliveryQueueItem, DeliveryQueueKind, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier, formatSnippetWithPathAnchor, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -70,6 +70,8 @@ export interface AgentComposerProps {
   contextPreviewError?: Message | null
   summaryGateLocked?: boolean
   sessionQueue: QueuedPrompt[]
+  deliveryItems?: DeliveryQueueItem[]
+  steerSupported?: boolean
   editingQueue: { id: number; draft: ComposerDraft } | null
   savedOpen: boolean
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -88,10 +90,14 @@ export interface AgentComposerProps {
   onChangeModel: (key: string) => void
   onPickProfile: (profile: AgentProfile | null, mode: AgentMode) => void
   onSubmit: () => void
+  onSubmitWithKind?: (kind: DeliveryQueueKind) => void
   onStop: () => void
   onExecuteSlash: (name: string, erase?: boolean) => boolean
   onCancelEditQueue: () => void
   onRemoveQueued: (id: number) => void
+  onWithdrawQueued?: (id: number) => void
+  onReorderQueued?: (id: number, target: 'up' | 'down' | number) => void
+  onReconcileDelivery?: (deliveryId: string, deliveredOnServer: boolean) => void
   onEditQueued: (item: QueuedPrompt) => void
   onSendNow: (item: QueuedPrompt) => void
   onPreview?: (request: AgentPreviewRequest) => void
@@ -144,6 +150,8 @@ export function AgentComposer({
   contextPreviewError = null,
   summaryGateLocked = false,
   sessionQueue,
+  deliveryItems = [],
+  steerSupported = false,
   editingQueue,
   savedOpen,
   inputRef,
@@ -162,10 +170,14 @@ export function AgentComposer({
   onChangeModel,
   onPickProfile,
   onSubmit,
+  onSubmitWithKind,
   onStop,
   onExecuteSlash,
   onCancelEditQueue,
   onRemoveQueued,
+  onWithdrawQueued,
+  onReorderQueued,
+  onReconcileDelivery,
   onEditQueued,
   onSendNow,
   onPreview
@@ -419,6 +431,10 @@ export function AgentComposer({
           newItem = { kind: 'session_usage', label: '@session.usage' }
         } else if (picked.item.kind === 'context_compaction') {
           newItem = { kind: 'context_compaction', label: '@context.compaction' }
+        } else if (picked.item.kind === 'session_delivery') {
+          newItem = { kind: 'session_delivery', label: '@session.delivery' }
+        } else if (picked.item.kind === 'branch_preview') {
+          newItem = { kind: 'branch_preview', label: '@session.branch_preview' }
         } else if (picked.item.kind === 'diagram_plan') {
           const cleanIntent = next.trim() || 'Lập kế hoạch sơ đồ kiến trúc và luồng chính'
           newItem = { kind: 'diagram_plan', intent: cleanIntent, title: '@diagram.plan' }
@@ -519,11 +535,31 @@ export function AgentComposer({
     || Boolean(contextPreviewError)
   )
 
+  const uncertainDelivery = deliveryItems.filter((item) => item.status === 'unknown_ack')
+
   return (
     <div className="compose">
+      {uncertainDelivery.length > 0 && (
+        <div className="agent-queue agent-delivery-uncertain" role="status" aria-label={tr('Yêu cầu chưa rõ ACK')}>
+          {uncertainDelivery.map((item) => (
+            <div className="agent-queue-row" key={item.id}>
+              <span>{tr('Chưa rõ ACK (không tự gửi lại): {text}', { text: item.text })}</span>
+              {onReconcileDelivery && (
+                <button
+                  type="button"
+                  disabled={stopping}
+                  onClick={() => onReconcileDelivery(item.id, true)}
+                >
+                  {tr('Xác nhận đã nhận')}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       {sessionQueue.length > 0 && (
         <div className="agent-queue" aria-label={tr('Hàng đợi tin nhắn')}>
-          {sessionQueue.map((item) => (
+          {sessionQueue.map((item, idx) => (
             <div className="agent-queue-row" key={item.id}>
               {editingQueue?.id === item.id ? (
                 <>
@@ -535,6 +571,15 @@ export function AgentComposer({
                 <>
                   {item.images[0] && <img src={item.images[0].dataUrl} alt="" />}
                   <span title={item.text}>{item.text.trim() || (item.images.length ? tr('Hình ảnh') : tr('Ngữ cảnh đính kèm'))}</span>
+                  {onReorderQueued && idx > 0 && (
+                    <button type="button" className="agent-icon-button" aria-label={tr('Đẩy lên trong hàng đợi')} title={tr('Đẩy lên')} disabled={stopping || stagingImages || !!editingQueue} onClick={() => onReorderQueued(item.id, 'up')}>↑</button>
+                  )}
+                  {onReorderQueued && idx < sessionQueue.length - 1 && (
+                    <button type="button" className="agent-icon-button" aria-label={tr('Đẩy xuống trong hàng đợi')} title={tr('Đẩy xuống')} disabled={stopping || stagingImages || !!editingQueue} onClick={() => onReorderQueued(item.id, 'down')}>↓</button>
+                  )}
+                  {onWithdrawQueued && (
+                    <button type="button" className="agent-icon-button" aria-label={tr('Rút tin về ô soạn')} title={tr('Rút về ô soạn')} disabled={stopping || stagingImages || !!editingQueue} onClick={() => onWithdrawQueued(item.id)}>↩</button>
+                  )}
                   <button type="button" className="agent-icon-button" aria-label={tr('Gỡ tin khỏi hàng đợi')} title={tr('Gỡ')} disabled={stopping || stagingImages || !!editingQueue} onClick={() => onRemoveQueued(item.id)}><Icon name="trash" size={13} /></button>
                   <button type="button" className="agent-icon-button" aria-label={tr('Sửa tin trong hàng đợi')} title={tr('Sửa')} disabled={stopping || stagingImages} onClick={() => onEditQueued(item)}><Icon name="pencil" size={13} /></button>
                   <button type="button" title={tr('Dừng trợ lý và gửi ngay tin này')} disabled={stopping || stagingImages || !!editingQueue || checking || workPending || workLoading} onClick={() => onSendNow(item)}>{tr('Gửi ngay')}</button>
@@ -835,6 +880,30 @@ export function AgentComposer({
             <span className="agent-model" title={configured ? `${connectionLabel(cfg)} · ${cfg?.model}` : undefined}>
               {configured ? (cfg?.model === 'auto' ? tr('Tự động') : cfg?.model) : dormant || bootstrapping ? 'Nex' : tr('Chưa chọn model')}
             </span>
+          )}
+          {busy && onSubmitWithKind && (text.trim() || attachments.length > 0 || fileContext || images.length > 0) && !editingQueue && (
+            <>
+              {steerSupported && (
+                <button
+                  type="button"
+                  className="agent-chip"
+                  disabled={composerLocked || stagingImages || summaryGateLocked}
+                  title={tr('Chèn hướng xử lý vào giữa lượt đang chạy')}
+                  onClick={() => onSubmitWithKind('steer')}
+                >
+                  {tr('Chèn hướng')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="agent-chip"
+                disabled={composerLocked || stagingImages || summaryGateLocked}
+                title={tr('Hỏi bên lề mà không đổi mục tiêu lượt hiện tại')}
+                onClick={() => onSubmitWithKind('side_question')}
+              >
+                {tr('Hỏi bên lề')}
+              </button>
+            </>
           )}
           {busy && !text.trim() && !attachments.length && !fileContext && !images.length && !editingQueue ? (
             <button type="button" className="agent-send" aria-label={vi.chat.stop} title={vi.chat.stop} disabled={stopping} onClick={onStop}><span className="agent-stop-square" /></button>

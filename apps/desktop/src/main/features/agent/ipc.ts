@@ -11,6 +11,8 @@ import type {
   AuthEventView,
   AuthPromptView,
   CompactionPreviewResult,
+  DeliveryQueueKind,
+  ForkSessionRequest,
   RuntimeCapabilitiesReport
 } from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
@@ -979,7 +981,159 @@ export function registerAgentIpc(ctx: IpcContext): void {
   agentOn('agent:snapshot', (pid: string) => agent.snapshot(pid))
   agentOn('agent:list-sessions', (pid: string) => agent.listSessions(pid))
   agentOn('agent:new-session', (pid: string) => agent.newSession(pid))
-  agentOn('agent:fork-session', (pid: string, sessionId: string) => agent.forkSession(pid, sessionId))
+  const parseForkRequest = (raw: unknown): ForkSessionRequest => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new AgentError('bad_param', 'Yêu cầu rẽ nhánh hội thoại không hợp lệ')
+    }
+    const rec = raw as Record<string, unknown>
+    const sessionId = assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+    const out: ForkSessionRequest = { sessionId }
+    if (rec.beforeMessageId !== undefined && rec.beforeMessageId !== null && rec.beforeMessageId !== '') {
+      out.beforeMessageId = assertSafeId(rec.beforeMessageId, 'Mã tin nhắn mốc', 128)
+    }
+    if (rec.forkPolicy !== undefined && rec.forkPolicy !== null) {
+      if (rec.forkPolicy !== 'initial' && rec.forkPolicy !== 'asOf') {
+        throw new AgentError('bad_param', 'Chính sách forkPolicy không hợp lệ')
+      }
+      out.forkPolicy = rec.forkPolicy
+    }
+    if (rec.title !== undefined && rec.title !== null) {
+      if (typeof rec.title !== 'string' || rec.title.includes('\0') || rec.title.length > 200) {
+        throw new AgentError('bad_param', 'Tiêu đề nhánh không hợp lệ')
+      }
+      if (rec.title.trim()) out.title = rec.title.trim()
+    }
+    return out
+  }
+  agentOn('agent:fork-session', (pid: string, sessionIdOrRequest: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    if (typeof sessionIdOrRequest === 'string') {
+      return agent.forkSession(safePid, assertSafeId(sessionIdOrRequest, 'Mã hội thoại', 128))
+    }
+    return agent.forkSession(safePid, parseForkRequest(sessionIdOrRequest))
+  })
+  agentOn('agent:preview-branch', async (pid: unknown, rawReq: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return agent.previewBranch(safePid, parseForkRequest(rawReq))
+  })
+  agentOn('agent:fork-session-options', async (pid: unknown, rawReq: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return agent.forkSession(safePid, parseForkRequest(rawReq))
+  })
+  agentOn('agent:rewind-session', async (pid: unknown, targetMessageId: unknown, opts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTargetId = assertSafeId(targetMessageId, 'Mã tin nhắn mục tiêu', 128)
+    let sessionId: string | undefined
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts)) {
+        throw new AgentError('bad_param', 'Tuỳ chọn tua lại hội thoại không hợp lệ')
+      }
+      const rec = opts as Record<string, unknown>
+      if (rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== '') {
+        sessionId = assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+      }
+    }
+    return agent.rewindSession(safePid, safeTargetId, sessionId ? { sessionId } : undefined)
+  }, 'owner')
+  agentOn('agent:delivery-state', async (pid: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = sessionId === undefined || sessionId === null || sessionId === ''
+      ? undefined
+      : assertSafeId(sessionId, 'Mã hội thoại', 128)
+    return agent.getDeliveryState(safePid, safeSessionId)
+  })
+  agentOn('agent:enqueue-delivery', async (pid: unknown, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Yêu cầu hàng đợi điều phối không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    if (
+      rec.kind !== 'send_now' &&
+      rec.kind !== 'steer' &&
+      rec.kind !== 'queue_next' &&
+      rec.kind !== 'side_question'
+    ) {
+      throw new AgentError('bad_param', 'Loại yêu cầu hàng đợi không hợp lệ')
+    }
+    if (typeof rec.text !== 'string' || !rec.text.trim() || rec.text.includes('\0') || rec.text.length > 32_000) {
+      throw new AgentError('bad_param', 'Nội dung yêu cầu hàng đợi không hợp lệ')
+    }
+    const id = rec.id !== undefined && rec.id !== null && rec.id !== '' ? assertSafeId(rec.id, 'Mã mục hàng đợi', 128) : undefined
+    const sessionId = rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== ''
+      ? assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+      : undefined
+    const turnId = rec.turnId === null
+      ? null
+      : (rec.turnId !== undefined ? assertSafeId(rec.turnId, 'Mã lượt', 128) : undefined)
+    let status: 'composing' | 'queued' | undefined
+    if (rec.status !== undefined && rec.status !== null) {
+      if (rec.status !== 'composing' && rec.status !== 'queued') {
+        throw new AgentError('bad_param', 'Trạng thái hàng đợi không hợp lệ')
+      }
+      status = rec.status
+    }
+    return agent.enqueueDelivery(safePid, {
+      ...(id ? { id } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      kind: rec.kind as DeliveryQueueKind,
+      text: rec.text,
+      ...(status ? { status } : {}),
+      ...(turnId !== undefined ? { turnId } : {})
+    })
+  }, 'owner')
+  agentOn('agent:withdraw-delivery', async (pid: unknown, sessionId: unknown, itemId: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return agent.withdrawDelivery(
+      safePid,
+      assertSafeId(sessionId, 'Mã hội thoại', 128),
+      assertSafeId(itemId, 'Mã mục hàng đợi', 128)
+    )
+  }, 'owner')
+  agentOn('agent:reorder-delivery', async (pid: unknown, sessionId: unknown, orderedIds: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = assertSafeId(sessionId, 'Mã hội thoại', 128)
+    if (!Array.isArray(orderedIds) || orderedIds.length > 200) {
+      throw new AgentError('bad_param', 'Danh sách sắp xếp hàng đợi không hợp lệ')
+    }
+    const safeIds = orderedIds.map((id) => assertSafeId(id, 'Mã mục hàng đợi', 128))
+    return agent.reorderDelivery(safePid, safeSessionId, safeIds)
+  }, 'owner')
+  agentOn('agent:reconcile-delivery', async (pid: unknown, sessionId: unknown, serverDeliveredIds: unknown, opts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = assertSafeId(sessionId, 'Mã hội thoại', 128)
+    if (!Array.isArray(serverDeliveredIds) || serverDeliveredIds.length > 500) {
+      throw new AgentError('bad_param', 'Danh sách ID đối chiếu không hợp lệ')
+    }
+    const safeDeliveredIds = serverDeliveredIds.map((id) => assertSafeId(id, 'Mã lượt server', 128))
+    let completeAuthoritativeList: boolean | undefined
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts)) {
+        throw new AgentError('bad_param', 'Tuỳ chọn đối chiếu hàng đợi không hợp lệ')
+      }
+      const rawComplete = (opts as Record<string, unknown>).completeAuthoritativeList
+      if (rawComplete !== undefined) {
+        if (typeof rawComplete !== 'boolean') {
+          throw new AgentError('bad_param', 'completeAuthoritativeList không hợp lệ')
+        }
+        completeAuthoritativeList = rawComplete
+      }
+    }
+    return agent.reconcileDelivery(
+      safePid,
+      safeSessionId,
+      safeDeliveredIds,
+      completeAuthoritativeList !== undefined ? { completeAuthoritativeList } : undefined
+    )
+  }, 'owner')
   agentOn('agent:switch-session', (pid: string, sessionId: string) => agent.switchSession(pid, sessionId))
   agentOn('agent:rename-session', (pid: string, sessionId: string, title: string) => agent.renameSession(pid, sessionId, title))
   agentOn('agent:delete-session', (pid: string, sessionId: string) => agent.deleteSession(pid, sessionId))
@@ -1012,6 +1166,27 @@ export function registerAgentIpc(ctx: IpcContext): void {
         formatSessionUsageForNex(await collectProjectUsageDetails(safePid, sessionId)),
       getContextCompactionText: async (sessionId) =>
         formatCompactionForNex(await runProjectCompaction(safePid, sessionId ? { sessionId } : undefined, false)),
+      getSessionDeliveryText: async (sessionId) => agent.formatDeliveryMention(safePid, sessionId),
+      getBranchPreviewText: async (item) => {
+        const snap = await agent.snapshot(safePid)
+        const targetSessionId = item.sessionId ?? snap.session?.id
+        if (!targetSessionId) {
+          return '## @session.branch_preview\n- Chưa có hội thoại đang hoạt động để xem trước điểm rẽ nhánh.'
+        }
+        const preview = await agent.previewBranch(safePid, {
+          sessionId: targetSessionId,
+          ...(item.beforeMessageId ? { beforeMessageId: item.beforeMessageId } : {}),
+          ...(item.forkPolicy ? { forkPolicy: item.forkPolicy } : {})
+        })
+        return [
+          `## @session.branch_preview (${preview.sessionId})`,
+          `- Chính sách: ${preview.forkPolicy}`,
+          `- Giữ lại: ${preview.keptCount} tin (cuối: ${preview.lastKeptMessageId ?? 'không'})`,
+          `- Bỏ khỏi nhánh: ${preview.droppedCount} tin (đầu: ${preview.firstDroppedMessageId ?? 'không'})`,
+          `- Thiếu history replay: ${preview.missingHistoryReplay ? 'có' : 'không'}`,
+          '- Tệp workspace trên đĩa: không thay đổi (workspaceFilesUntouched=true)'
+        ].join('\n')
+      },
       getDiagramPlanData: async (item) => {
         if (typeof liveApi.diagramPlan === 'function') {
           const planned = await liveApi.diagramPlan(safePid, {

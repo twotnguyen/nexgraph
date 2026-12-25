@@ -23,6 +23,7 @@ from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected
 from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL
 from nexgraph_engine.analysis.semantic_search.index import inspect_chunks, vectors_db_path
 from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, paginated_search
+from nexgraph_engine.indexing.docs.holders import section_contributions
 from nexgraph_engine.indexing.sources import sources_root
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
@@ -519,14 +520,38 @@ def symbol_profile(
 
 
 @router.get("/section")
-def section(project_id: str, request: Request, node: str = Query(...)) -> dict:
+def section(
+    project_id: str,
+    request: Request,
+    node: str = Query(...),
+    include_contributions: bool = Query(False),
+) -> dict:
     with open_store(request, project_id) as (store, info):
         # Đường tới model dùng policy strict: tài liệu tên nhạy cảm bị từ chối như trên main, không miễn theo tên.
         # Đường UI (không phải model) vẫn trả bản đã che.
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
-        return section_json(store, info.path, node, source=source,
-                            transcript_dir=request.app.state.services.registry.app_data_dir / "transcripts" / project_id,
-                            sources_dir=sources_root(request.app.state.services.data_dir, project_id))
+        src_dir = sources_root(request.app.state.services.data_dir, project_id)
+        payload = section_json(
+            store, info.path, node, source=source,
+            transcript_dir=request.app.state.services.registry.app_data_dir / "transcripts" / project_id,
+            sources_dir=src_dir,
+        )
+        if not include_contributions:
+            return payload
+        try:
+            contrib = section_contributions(
+                store.conn,
+                payload["node"]["id"],
+                root=info.path,
+                sources_dir=src_dir,
+                policy=source,
+            )
+        except PermissionError as exc:
+            raise protected_source() from exc
+        except KeyError as exc:
+            raise ApiError(404, "unknown_node", f"Không tìm thấy đóng góp cho nút {payload['node']['id']}") from exc
+        payload["contributions"] = contrib
+        return model_payload(request, store, info, payload)
 
 
 @router.get("/explain")

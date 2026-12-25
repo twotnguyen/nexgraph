@@ -122,6 +122,8 @@ export interface MentionCommandItem {
     | 'runtime.capabilities'
     | 'session.usage'
     | 'context.compaction'
+    | 'session.delivery'
+    | 'session.branch_preview'
     | 'diagram.plan'
   kind:
     | 'study_trail'
@@ -132,6 +134,8 @@ export interface MentionCommandItem {
     | 'runtime_capabilities'
     | 'session_usage'
     | 'context_compaction'
+    | 'session_delivery'
+    | 'branch_preview'
     | 'diagram_plan'
   detail: string
 }
@@ -146,6 +150,8 @@ export function specialMentions(): MentionCommandItem[] {
     { name: 'runtime.capabilities', kind: 'runtime_capabilities', detail: tr('Bảng năng lực runtime OpenCode & quyền công cụ') },
     { name: 'session.usage', kind: 'session_usage', detail: tr('Chi tiết token & chi phí của phiên hiện tại') },
     { name: 'context.compaction', kind: 'context_compaction', detail: tr('Xem trước nén ngữ cảnh sao chép an toàn') },
+    { name: 'session.delivery', kind: 'session_delivery', detail: tr('Trạng thái hàng đợi điều phối yêu cầu của phiên') },
+    { name: 'session.branch_preview', kind: 'branch_preview', detail: tr('Xem trước rẽ nhánh & tua lại hội thoại') },
     { name: 'diagram.plan', kind: 'diagram_plan', detail: tr('Lập kế hoạch chọn loại sơ đồ kiến trúc/luồng') }
   ]
 }
@@ -156,7 +162,7 @@ export function filterSpecialMentions(mentions: readonly MentionCommandItem[], q
   return mentions.filter((item) => item.name.toLowerCase().startsWith(needle))
 }
 
-const DIRECTIVE_MENTION_RE = /(^|[\s(])@(runtime\.capabilities|session\.usage|context\.compaction|diagram\.plan|tools\.policy|study\.trail|diagram\.validate|investigation|playbook\.preview)(?=$|[\s.,;:!?)\]])/g
+const DIRECTIVE_MENTION_RE = /(^|[\s(])@(runtime\.capabilities|session\.usage|context\.compaction|session\.delivery|session\.branch_preview|diagram\.plan|tools\.policy|study\.trail|diagram\.validate|investigation|playbook\.preview)(?=$|[\s.,;:!?)\]])/g
 
 /**
  * Tách các directive `@<tên>` người dùng gõ trực tiếp trong ô chat (ngoài block code)
@@ -224,6 +230,12 @@ export function extractDirectiveMentions(
         break
       case 'context.compaction':
         item = { kind: 'context_compaction', label: '@context.compaction' }
+        break
+      case 'session.delivery':
+        item = { kind: 'session_delivery', label: '@session.delivery' }
+        break
+      case 'session.branch_preview':
+        item = { kind: 'branch_preview', label: '@session.branch_preview' }
         break
       case 'diagram.plan':
         item = { kind: 'diagram_plan', intent: cleaned || 'Lập kế hoạch sơ đồ kiến trúc và luồng chính', title: '@diagram.plan' }
@@ -343,6 +355,8 @@ export const contextLabel = (item: AgentContextItem): string => {
   if (item.kind === 'runtime_capabilities') return escapeDisplayIdentifier(item.label ?? '@runtime.capabilities')
   if (item.kind === 'session_usage') return escapeDisplayIdentifier(item.label ?? '@session.usage')
   if (item.kind === 'context_compaction') return escapeDisplayIdentifier(item.label ?? '@context.compaction')
+  if (item.kind === 'session_delivery') return escapeDisplayIdentifier(item.label ?? '@session.delivery')
+  if (item.kind === 'branch_preview') return escapeDisplayIdentifier(item.label ?? '@session.branch_preview')
   if (item.kind === 'diagram_plan') return escapeDisplayIdentifier(item.title ?? '@diagram.plan')
   if (item.kind === 'study_trail') return escapeDisplayIdentifier(item.label ?? (item.trailId ? `@study.trail:${item.trailId}` : '@study.trail'))
   if (item.kind === 'investigation') return escapeDisplayIdentifier(item.label ?? (item.investigationId ? `@investigation:${item.investigationId}` : '@investigation'))

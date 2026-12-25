@@ -102,6 +102,7 @@ export interface NeighborQuery {
   limit?: number
   cursor?: string | null
   cross_check?: boolean
+  view?: 'database' | string
 }
 
 /** `running`: job tổng quát (clone, ingest…) của `JobManager.start_task`. */
@@ -1558,10 +1559,11 @@ export interface FlowList {
 export interface FlowDetail {
   flow: FlowSummary
   steps: FlowStep[]
-  view?: 'bfs' | 'code_order'
+  view?: 'bfs' | 'code_order' | 'cross_service' | 'motifs' | 'runtime_diff'
   call_sites?: FlowCodeOrderCallSite[]
   revision_mismatch?: boolean
   boundaries?: FlowBoundary[]
+  runtime?: Record<string, unknown>
 }
 
 export interface FlowQuery {

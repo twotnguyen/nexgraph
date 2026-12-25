@@ -1,5 +1,6 @@
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
+import type { C4ProjectionMode } from '@nexgraph/contracts/m3-analysis'
 import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
@@ -464,7 +465,9 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
-          loadC4={(pid, lvl) => window.nexgraph.c4.get(pid, lvl, getLocale())}
+          loadC4={(pid, lvl, proj?: C4ProjectionMode) =>
+            window.nexgraph.c4.get(pid, { level: lvl, lang: getLocale(), ...(proj !== undefined ? { projection: proj } : {}) })
+          }
           onOpenCode={(file, line) => p.onOpenCode(file, line)}
           onOpenNode={p.onOpenNodeId}
           onOpenTab={openTabOrCrossLink}
@@ -480,7 +483,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
-          loadTechStack={(pid) => window.nexgraph.stack.get(pid, getLocale())}
+          loadTechStack={(pid) => window.nexgraph.stack.get(pid, { lang: getLocale(), sections: ['usage', 'deprecations'] })}
           onOpenCode={(file, line) => p.onOpenCode(file, line)}
           onOpenTab={openTabOrCrossLink}
           onAskNex={p.onAskNexView}

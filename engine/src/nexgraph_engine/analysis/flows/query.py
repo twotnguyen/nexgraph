@@ -1232,21 +1232,183 @@ def _summarize_flow_guards_and_effects(
         out["effects"] = eff_items
 
 
+FlowView = Literal["bfs", "code_order", "cross_service", "motifs", "runtime_diff"]
+
+
+def _normalize_run_ids(run_id: str | None, run_ids: list[str] | None) -> list[str] | None:
+    if run_ids is not None:
+        cleaned = [r.strip() for r in run_ids if r and r.strip()]
+        return cleaned or None
+    if run_id is not None and run_id.strip():
+        return [run_id.strip()]
+    return None
+
+
+def _json_safe_run_summary(
+    store: GraphStore,
+    *,
+    run_ids: list[str] | None,
+    source: SourcePolicy | None,
+) -> dict[str, dict[str, Any]]:
+    from nexgraph_engine.analysis.flows.runtime_diff import summarize_call_counts_by_run
+
+    raw = summarize_call_counts_by_run(store, source_policy=source)
+    selected = set(run_ids) if run_ids is not None else None
+    out: dict[str, dict[str, Any]] = {}
+    for rid, info in raw.items():
+        if selected is not None and rid not in selected:
+            continue
+        out[rid] = {
+            "format": info["format"],
+            "signal_type": info["signal_type"],
+            "calls_status": info["calls_status"],
+            "call_counts": [
+                {"source_node_id": src, "target_node_id": dst, "count": cnt}
+                for (src, dst), cnt in sorted(info["call_counts"].items())
+            ],
+            "coverage_lines": info["coverage_lines"],
+            "other_observations": info["other_observations"],
+        }
+    return out
+
+
+def _attach_flow_runtime(
+    out: dict[str, Any],
+    store: GraphStore,
+    *,
+    root: Path | None,
+    flow_id: int | None,
+    run_id: str | None,
+    run_ids: list[str] | None,
+    source: SourcePolicy | None,
+) -> dict[str, Any]:
+    from nexgraph_engine.analysis.flows.runtime_diff import compute_runtime_diff, get_run_observations
+
+    eff_run_ids = _normalize_run_ids(run_id, run_ids)
+    steps = out.get("steps") or []
+    step_node_ids = {s["node"]["id"] for s in steps if isinstance(s.get("node"), dict) and s["node"].get("id")}
+    step_files = {
+        s["node"].get("file")
+        for s in steps
+        if isinstance(s.get("node"), dict) and s["node"].get("file") and s["node"].get("file") != EXTERNAL_FILE
+    }
+    all_obs = get_run_observations(store, run_ids=eff_run_ids, source_policy=source)
+    if step_node_ids or step_files:
+        flow_obs = [
+            obs for obs in all_obs
+            if obs.get("source_node_id") in step_node_ids
+            or obs.get("target_node_id") in step_node_ids
+            or obs.get("file") in step_files
+        ]
+    else:
+        flow_obs = all_obs
+    runs_summary = _json_safe_run_summary(store, run_ids=eff_run_ids, source=source)
+    runtime_block: dict[str, Any] = {
+        "run_ids": sorted(runs_summary) if eff_run_ids is None else eff_run_ids,
+        "observations": flow_obs,
+        "runs": runs_summary,
+    }
+    if root is not None:
+        eff_fid = flow_id if (flow_id is not None and flow_id > 0) else None
+        runtime_block["diff"] = compute_runtime_diff(
+            store,
+            root,
+            run_ids=eff_run_ids,
+            flow_id=eff_fid,
+            source_policy=source,
+        )
+    out["runtime"] = runtime_block
+    return out
+
+
+def _resolve_flow_id_from_entry(store: GraphStore, entry: str) -> int | None:
+    try:
+        epk = store.pk_of(entry)
+    except KeyError as exc:
+        raise ApiError(404, "unknown_node", f"Không có nút {entry}") from exc
+    row = store.conn.execute("SELECT ma_luong FROM luong WHERE ma_nut_vao = ? LIMIT 1", (epk,)).fetchone()
+    return int(row[0]) if row is not None else None
+
+
+def _motifs_flow_json(
+    store: GraphStore,
+    *,
+    flow_id: int | None = None,
+    entry: str | None = None,
+    compare: int | None = None,
+    root: Path | None = None,
+    source: SourcePolicy | None = None,
+) -> dict[str, Any]:
+    from nexgraph_engine.analysis.flows.motifs import compare_flow_motifs, find_shared_motifs_for_flow
+
+    eff_flow_id = flow_id
+    if eff_flow_id is None and entry is not None:
+        eff_flow_id = _resolve_flow_id_from_entry(store, entry)
+    if eff_flow_id is None:
+        raise ApiError(400, "bad_param", "Cần flow_id cho view='motifs'")
+    if compare is not None:
+        if isinstance(compare, bool) or int(compare) < 1:
+            raise ApiError(400, "bad_param", "compare phải là số nguyên >= 1")
+        return compare_flow_motifs(store, eff_flow_id, int(compare), root=root, source=source)
+    return find_shared_motifs_for_flow(store, eff_flow_id, root=root, source=source)
+
+
+def _runtime_diff_flow_json(
+    store: GraphStore,
+    *,
+    root: Path | None = None,
+    source: SourcePolicy | None = None,
+    flow_id: int | None = None,
+    entry: str | None = None,
+    run_id: str | None = None,
+    run_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    from nexgraph_engine.analysis.flows.runtime_diff import compute_runtime_diff
+
+    if root is None:
+        raise ApiError(400, "bad_param", "Cần đường dẫn gốc dự án cho view='runtime_diff'")
+    eff_flow_id = flow_id
+    if eff_flow_id is not None:
+        row = store.conn.execute("SELECT ma_luong FROM luong WHERE ma_luong = ?", (eff_flow_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "unknown_flow", f"Không có luồng {eff_flow_id}")
+    elif entry is not None:
+        eff_flow_id = _resolve_flow_id_from_entry(store, entry)
+    eff_run_ids = _normalize_run_ids(run_id, run_ids)
+    return compute_runtime_diff(
+        store,
+        root,
+        run_ids=eff_run_ids,
+        flow_id=eff_flow_id,
+        source_policy=source,
+    )
+
+
 def flow_json(
     store: GraphStore,
     flow_id: int,
     *,
     root: Path | None = None,
-    view: Literal["bfs", "code_order", "cross_service"] = "bfs",
+    view: FlowView = "bfs",
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
     include_guards: bool = False,
     include_effects: bool = False,
+    include_runtime: bool = False,
+    run_id: str | None = None,
+    run_ids: list[str] | None = None,
+    compare: int | None = None,
 ) -> dict[str, Any]:
-    """Chi tiết một luồng cùng danh sách các bước (hỗ trợ `view='code_order'|'cross_service'`, `include_boundaries`, `depth`, `include_guards`, `include_effects`)."""
+    """Chi tiết một luồng cùng danh sách các bước (hỗ trợ `view='code_order'|'cross_service'|'motifs'|'runtime_diff'`, `include_boundaries`, `depth`, `include_guards`, `include_effects`, `include_runtime`)."""
     if view == "cross_service":
         return cross_service_flow_json(store, root=root, source=source, flow_id=flow_id)
+    if view == "motifs":
+        return _motifs_flow_json(store, flow_id=flow_id, compare=compare, root=root, source=source)
+    if view == "runtime_diff":
+        return _runtime_diff_flow_json(
+            store, root=root, source=source, flow_id=flow_id, run_id=run_id, run_ids=run_ids,
+        )
     _validate_flow_options(view, depth)
     row = store.conn.execute("SELECT * FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
     if not row:
@@ -1265,6 +1427,9 @@ def flow_json(
             source=source,
             include_guards=include_guards,
             include_effects=include_effects,
+            include_runtime=include_runtime,
+            run_id=run_id,
+            run_ids=run_ids,
         )
         traced["flow"] = {
             **traced["flow"],
@@ -1404,6 +1569,10 @@ def flow_json(
             inspector=inspector,
             source=source,
         )
+    if include_runtime or run_id is not None or run_ids is not None:
+        _attach_flow_runtime(
+            out, store, root=root, flow_id=flow_id, run_id=run_id, run_ids=run_ids, source=source,
+        )
     return out
 
 
@@ -1413,16 +1582,26 @@ def trace_from_json(
     *,
     include_http: bool = True,
     root: Path | None = None,
-    view: Literal["bfs", "code_order", "cross_service"] = "bfs",
+    view: FlowView = "bfs",
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
     include_guards: bool = False,
     include_effects: bool = False,
+    include_runtime: bool = False,
+    run_id: str | None = None,
+    run_ids: list[str] | None = None,
+    compare: int | None = None,
 ) -> dict[str, Any]:
     """Lấy chi tiết luồng từ một điểm vào hoặc dựng luồng trực tiếp từ nút bất kỳ."""
     if view == "cross_service":
         return cross_service_flow_json(store, root=root, source=source, entry=node_id)
+    if view == "motifs":
+        return _motifs_flow_json(store, entry=node_id, compare=compare, root=root, source=source)
+    if view == "runtime_diff":
+        return _runtime_diff_flow_json(
+            store, root=root, source=source, entry=node_id, run_id=run_id, run_ids=run_ids,
+        )
     _validate_flow_options(view, depth)
     try:
         node_pk = store.pk_of(node_id)
@@ -1442,6 +1621,10 @@ def trace_from_json(
                 source=source,
                 include_guards=include_guards,
                 include_effects=include_effects,
+                include_runtime=include_runtime,
+                run_id=run_id,
+                run_ids=run_ids,
+                compare=compare,
             )
 
     # 2. Dựng trực tiếp tại chỗ
@@ -1577,6 +1760,10 @@ def trace_from_json(
             inspector=inspector,
             source=source,
         )
+    if include_runtime or run_id is not None or run_ids is not None:
+        _attach_flow_runtime(
+            out, store, root=root, flow_id=None, run_id=run_id, run_ids=run_ids, source=source,
+        )
     return out
 
 
@@ -1612,18 +1799,34 @@ def trace_flow_data(
     entry: str | None = None,
     include_http: bool = True,
     root: Path | None = None,
-    view: Literal["bfs", "code_order", "cross_service"] = "bfs",
+    view: FlowView = "bfs",
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
     include_guards: bool = False,
     include_effects: bool = False,
+    include_runtime: bool = False,
+    run_id: str | None = None,
+    run_ids: list[str] | None = None,
+    compare: int | None = None,
 ) -> dict[str, Any]:
-    """Điểm vào thống nhất cho `M2.1-int` & `M3.1-int` (`trace_flow` MCP/HTTP) hỗ trợ `include_guards`, `include_effects` và `view='cross_service'`."""
+    """Điểm vào thống nhất cho `M2.1-int`, `M3.1-int` & `M3.2-int` (`trace_flow` MCP/HTTP) hỗ trợ `include_guards`, `include_effects`, `include_runtime`, `motifs`, `runtime_diff` và `cross_service`."""
     if view == "cross_service":
         if flow_id is not None and entry is not None:
             raise ApiError(400, "bad_param", "Chỉ truyền tối đa một trong hai: flow_id hoặc entry")
         return cross_service_flow_json(store, root=root, source=source, flow_id=flow_id, entry=entry)
+    if view == "motifs":
+        if flow_id is not None and entry is not None:
+            raise ApiError(400, "bad_param", "Chỉ truyền tối đa một trong hai: flow_id hoặc entry")
+        return _motifs_flow_json(
+            store, flow_id=flow_id, entry=entry, compare=compare, root=root, source=source,
+        )
+    if view == "runtime_diff":
+        if flow_id is not None and entry is not None:
+            raise ApiError(400, "bad_param", "Chỉ truyền tối đa một trong hai: flow_id hoặc entry")
+        return _runtime_diff_flow_json(
+            store, root=root, source=source, flow_id=flow_id, entry=entry, run_id=run_id, run_ids=run_ids,
+        )
     if flow_id is not None:
         return flow_json(
             store,
@@ -1635,6 +1838,10 @@ def trace_flow_data(
             source=source,
             include_guards=include_guards,
             include_effects=include_effects,
+            include_runtime=include_runtime,
+            run_id=run_id,
+            run_ids=run_ids,
+            compare=compare,
         )
     if entry is None:
         raise ApiError(400, "bad_param", "Phải truyền flow_id hoặc entry")
@@ -1649,6 +1856,10 @@ def trace_flow_data(
         source=source,
         include_guards=include_guards,
         include_effects=include_effects,
+        include_runtime=include_runtime,
+        run_id=run_id,
+        run_ids=run_ids,
+        compare=compare,
     )
 
 

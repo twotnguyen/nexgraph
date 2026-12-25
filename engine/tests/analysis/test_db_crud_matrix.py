@@ -121,7 +121,7 @@ def test_matrix_classifies_real_indexed_code_with_evidence_lines(tmp_path: Path,
     create = next(r for r in matrix["rows"] if r["label"] == "create")
     assert create["file"] == "src/order.service.ts" and create["block"] is None
     ref = create["cells"]["db:public.Order"]["refs"][0]
-    assert ref == {"file": "src/order.service.ts", "line": 9, "op": "C"}
+    assert (ref["file"], ref["line"], ref["op"], ref["source"]) == ("src/order.service.ts", 9, "C", "prisma")
     assert create["cells"]["db:public.Order"]["ref_count"] == 1
     # Cột là mọi bảng được phép, kể cả bảng chưa có mã truy cập (`users`).
     assert {t["label"] for t in matrix["tables"]} == {"Order", "product_variants", "categories", "users"}
@@ -440,3 +440,86 @@ def test_f4_delegate_operation_not_attributed_to_explicit_other_table(tmp_path: 
 
 def test_f4_bare_receiver_is_not_a_delegate():
     assert classify_write_ops_for_table("this.client.delete({}), vendor.create({})", "vendor", edge_score=0.5) == ("C",)
+
+
+def test_g026_e04_operation_source_schema_boundary_ddl_warning_dynamic_and_transaction(tmp_path: Path, index_project):
+    """E04: giữ ranh giới schema, cảnh báo DDL hỏng cục bộ, gắn nhãn SQL động, transaction và cột."""
+    schema_sql = """\
+CREATE TABLE public.orders (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL
+);
+CREATE TABL broken_mid (id TEXT PRIMARY KEY);
+CREATE TABLE billing.orders (
+    id TEXT PRIMARY KEY,
+    total INT NOT NULL
+);
+CREATE TABLE public.audit_log (
+    id TEXT PRIMARY KEY,
+    action TEXT NOT NULL
+);
+"""
+    service_ts = """\
+export class CheckoutService {
+  async process(prisma: any, conn: any, tableName: string) {
+    await prisma.$transaction(async (tx: any) => {
+      await tx.order.findMany({ where: { id: '1' } });
+      await conn.query("UPDATE public.orders SET status = 'paid' WHERE id = '1'");
+      await conn.query("INSERT INTO public.audit_log (id, action) VALUES ('a1', 'paid')");
+    });
+    await conn.query("SELECT id, total FROM billing.orders");
+    await conn.query(`SELECT * FROM ${tableName}`);
+  }
+}
+"""
+    store, root = _build(
+        tmp_path,
+        index_project,
+        {"src/checkout.service.ts": service_ts},
+        schema=schema_sql,
+    )
+    matrix = _matrix(store, root)
+    assert matrix["status"] == "ready"
+
+    # 1. DDL hỏng một phần vẫn giữ bảng hợp lệ xung quanh + ghi nhận ddl_warnings.
+    table_full_names = {t["full_name"] for t in matrix["tables"]}
+    assert {"public.orders", "billing.orders", "public.audit_log"} <= table_full_names
+    assert matrix["ddl_warnings"], "Phải có cảnh báo DDL cho câu lệnh hỏng"
+    assert matrix["ddl_warnings"][0]["file"] == "db/001_schema.sql"
+    assert matrix["ddl_warnings"][0]["partial_recovered"] is True
+
+    # 2. Giữ ranh giới schema: `public.orders` vs `billing.orders` không gộp thành một.
+    row = next(r for r in matrix["rows"] if r["label"] == "process")
+    assert set(row["cells"]) == {"db:public.orders", "db:billing.orders", "db:public.audit_log"}
+    pub_cell = row["cells"]["db:public.orders"]
+    bill_cell = row["cells"]["db:billing.orders"]
+    assert pub_cell["ops"] == ["R", "U"]
+    assert bill_cell["ops"] == ["R"]
+
+    # 3. Nguồn thao tác (`source`), cột (`column`), ranh giới transaction và schema_ambiguous.
+    prisma_ref = next(r for r in pub_cell["refs"] if r["line"] == 4)
+    assert prisma_ref["source"] == "prisma"
+    assert prisma_ref["schema_ambiguous"] is True
+    assert prisma_ref["schema_candidates"] == ["billing.orders", "public.orders"]
+    assert prisma_ref["transaction"] is not None
+    assert prisma_ref["transaction"]["kind"] == "transaction"
+    assert prisma_ref["transaction"]["line_start"] == 3
+
+    sql_update_ref = next(r for r in pub_cell["refs"] if r["line"] == 5)
+    assert sql_update_ref["source"] == "sql"
+    assert sql_update_ref["column"] == "status"
+    assert sql_update_ref.get("schema_ambiguous") is None
+    assert sql_update_ref["transaction"] is not None
+
+    bill_ref = next(r for r in bill_cell["refs"] if r["line"] == 8)
+    assert bill_ref["source"] == "sql"
+    assert bill_ref.get("schema_ambiguous") is None
+
+    # 4. SQL động chưa rõ bảng đích được đếm ở `unresolved_dynamic_count` thay vì bịa đọc/ghi.
+    assert matrix["unresolved_dynamic_count"] == 1
+
+    # 5. SourcePolicy: ẩn tệp DDL/mã bị chặn khỏi cảnh báo và SQL động.
+    hidden_ddl = _matrix(store, root, keep_file=lambda p: p != "db/001_schema.sql")
+    assert "ddl_warnings" not in hidden_ddl
+    hidden_code = _matrix(store, root, keep_file=lambda p: p != "src/checkout.service.ts")
+    assert "unresolved_dynamic_count" not in hidden_code

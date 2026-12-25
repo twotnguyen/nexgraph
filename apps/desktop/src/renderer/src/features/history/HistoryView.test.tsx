@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
-import type { ArchDelta } from '@nexgraph/contracts/graph-types'
+import type { ArchDelta, MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { GitHistoryData } from '@nexgraph/contracts/m4-views'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  HistoryView,
   buildHistoryCsv,
   buildHistoryMarkdown,
-  buildHistorySvg
+  buildHistorySvg,
+  diffBiTemporalSnapshots,
+  evaluateBiTemporalMemory,
+  HistoryView,
+  type LessonsWithProvenance
 } from './HistoryView'
 
 function sampleDelta(over: Partial<ArchDelta> = {}): ArchDelta {
@@ -327,5 +330,168 @@ describe('HistoryView', () => {
     expect(buildHistoryMarkdown(data)).toContain('src/billing/webhook.service.ts')
     expect(buildHistoryCsv(data)).toContain('src/billing/webhook.service.ts,14,25,350')
     expect(buildHistorySvg(data)).toContain('<svg')
+  })
+
+  it('G030 H07: hai trục as_of × known_at khớp [(7,8,A),(7,11,B),(3,11,A)] và không đánh dấu sai bản cũ thiếu valid_at', async () => {
+    const day = (n: number) => Math.floor(Date.parse(`2026-12-${String(n).padStart(2, '0')}T00:00:00Z`) / 1000)
+    const decA = {
+      id: 1,
+      kind: 'decision' as const,
+      text: 'Quyết định A (HS256)',
+      node_ids: ['auth#file'],
+      missing_node_ids: [],
+      outcome: null,
+      created_at: day(1),
+      valid_at: day(1),
+      invalid_at: day(5),
+      expired_at: day(10),
+      superseded_by: 2,
+      source: 'nguoi_dung' as const,
+      trang_thai: 'het_hieu_luc' as const
+    }
+    const decB = {
+      id: 2,
+      kind: 'decision' as const,
+      text: 'Quyết định B (EdDSA)',
+      node_ids: ['auth#file'],
+      missing_node_ids: [],
+      outcome: null,
+      created_at: day(10),
+      valid_at: day(5),
+      invalid_at: null,
+      expired_at: null,
+      superseded_by: null,
+      source: 'nguoi_dung' as const,
+      trang_thai: 'hieu_luc' as const
+    }
+    const legacy = {
+      id: 3,
+      kind: 'lesson' as const,
+      text: 'Bài học cũ thiếu valid_at',
+      node_ids: ['legacy#file'],
+      missing_node_ids: [],
+      outcome: null,
+      created_at: day(1),
+      valid_at: null,
+      source: 'nguoi_dung' as const,
+      trang_thai: 'hieu_luc' as const
+    }
+
+    // Kiểm ma trận [(7,8,A), (7,11,B), (3,11,A)]
+    expect(evaluateBiTemporalMemory([decA, decB], day(7), day(8)).map((m) => m.id)).toEqual([1])
+    expect(evaluateBiTemporalMemory([decA, decB], day(7), day(11)).map((m) => m.id)).toEqual([2])
+    expect(evaluateBiTemporalMemory([decA, decB], day(3), day(11)).map((m) => m.id)).toEqual([1])
+    // Bản ghi cũ thiếu valid_at không bị loại sai ở (as_of=7, known_at=8)
+    expect(evaluateBiTemporalMemory([legacy], day(7), day(8)).map((m) => m.id)).toEqual([3])
+
+    const diff = diffBiTemporalSnapshots([decA], [decB])
+    expect(diff.superseded).toHaveLength(1)
+    expect(diff.superseded[0].from.id).toBe(1)
+    expect(diff.superseded[0].to.id).toBe(2)
+
+    const memRecall: MemoryRecall = { memories: [decA, decB, legacy] }
+    const user = userEvent.setup()
+    render(
+      <HistoryView
+        projectId="p1"
+        data={sampleHistory()}
+        initialSubView="memory"
+        memoryData={memRecall}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText('Mốc hiệu lực: Chưa xác định')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Đối chiếu cặp A vs B' }))
+    fireEvent.change(screen.getByLabelText('Mốc A as_of'), { target: { value: '2026-12-07' } })
+    fireEvent.change(screen.getByLabelText('Mốc A known_at'), { target: { value: '2026-12-08' } })
+    fireEvent.change(screen.getByLabelText('Mốc B as_of'), { target: { value: '2026-12-07' } })
+    fireEvent.change(screen.getByLabelText('Mốc B known_at'), { target: { value: '2026-12-11' } })
+
+    const cmpRegion = screen.getByRole('region', { name: 'Đối chiếu hai cặp mốc thời gian A và B' })
+    expect(await within(cmpRegion).findByText(/Quyết định thay thế A → B/)).toBeInTheDocument()
+  })
+
+  it('G030 H08: tab Bài học hiển thị bằng chứng nguồn sau lọc SourcePolicy và giữ tranh chấp', async () => {
+    const lessons: LessonsWithProvenance = {
+      total: 4,
+      min_corroboration: 2,
+      counts: { useful: 2, dead_end: 1, corrected: 1, unmarked: 0 },
+      preferred: [{ node: 'auth#fn', score: 1.9, n: 2, pos: 2, neg: 0, verdict: 'useful' }],
+      tentative: [],
+      contested: [{ node: 'cache#fn', score: 0.1, n: 2, pos: 1, neg: 1, verdict: 'even' }],
+      dead_ends: [{ question: 'Dùng eval?', nodes: ['auth#fn'], date: '2026-12-07' }],
+      corrections: [{ question: 'Cổng?', correction: '9333', date: '2026-12-08' }],
+      labels: { 'auth#fn': 'verifyJwt', 'cache#fn': 'cacheLookup' },
+      independent_sources: 2,
+      evidence: {
+        'auth#fn': [{ question: 'Verify token bằng EdDSA?', date: '2026-12-07', outcome: 'useful' }],
+        'cache#fn': [{ question: 'Nên giữ TTL 60s?', date: '2026-12-08', outcome: 'dead_end' }]
+      }
+    }
+
+    const onCrossLink = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <HistoryView
+        projectId="p1"
+        data={sampleHistory()}
+        initialSubView="lessons"
+        lessonsData={lessons}
+        onOpenCode={vi.fn()}
+        onCrossLink={onCrossLink}
+      />
+    )
+
+    const region = screen.getByRole('region', { name: 'Lớp bài học và bằng chứng nguồn' })
+    const indepLabel = within(region).getByText('Nguồn độc lập (khử trùng hash)')
+    expect(indepLabel.parentElement).toHaveTextContent('2')
+    expect(within(region).getByText(/Đã lọc SourcePolicy/)).toBeInTheDocument()
+    expect(within(region).getByText(/Verify token bằng EdDSA\?/)).toBeInTheDocument()
+    expect(within(region).getByText(/Giữ nguyên các nhận xét trái chiều theo nguồn độc lập/)).toBeInTheDocument()
+
+    await user.click(within(region).getAllByRole('button', { name: 'verifyJwt' })[0])
+    expect(onCrossLink).toHaveBeenCalledWith('graph', { id: 'auth#fn' })
+  })
+
+  it('G030 H07: mở tab Trí nhớ (2 trục) với ô tìm kiếm trống vẫn truyền known_at mặc định, không báo lỗi thiếu query', async () => {
+    const loadMemory = vi.fn(async () => ({
+      memories: [
+        {
+          id: 99,
+          kind: 'decision' as const,
+          text: 'Dùng SQLite WAL mode',
+          node_ids: ['db#file'],
+          missing_node_ids: [],
+          outcome: null,
+          created_at: 1_700_000_000,
+          valid_at: 1_700_000_000,
+          source: 'nguoi_dung' as const,
+          trang_thai: 'hieu_luc' as const
+        }
+      ]
+    }))
+
+    render(
+      <HistoryView
+        projectId="p1"
+        data={sampleHistory()}
+        initialSubView="memory"
+        loadMemory={loadMemory}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText('Dùng SQLite WAL mode')).toBeInTheDocument()
+    expect(loadMemory).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        includeHistory: true,
+        scope: 'memory',
+        known_at: expect.any(Number)
+      })
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

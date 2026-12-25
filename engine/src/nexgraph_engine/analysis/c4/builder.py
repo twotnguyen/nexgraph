@@ -11,13 +11,15 @@ import json
 import os
 import posixpath
 import re
+import sqlite3
 import tomllib
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from nexgraph_engine.analysis.infra.scanner import build_deployment_view, build_infra_config
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
@@ -297,6 +299,7 @@ class _ScannedSignals:
     has_cli_manifest: bool = False
     has_flutter: bool = False
     compose_services: set[str] | None = None
+    has_manifest: bool = False
 
 
 def _extract_package_json_deps(rel: str, text: str, sig: _ScannedSignals) -> None:
@@ -429,8 +432,10 @@ def _scan_root_signals(root: Path, keep_file: Callable[[str], bool] | None) -> _
             for key in _ENV_KEY_RE.findall(text):
                 sig.env_keys.setdefault(key.upper(), []).append(rel)
         elif _COMPOSE_RE.match(name) or name.lower().startswith("dockerfile"):
+            sig.has_manifest = True
             _scan_infra_config_file(rel, name, text, sig)
         else:
+            sig.has_manifest = True
             _extract_manifest_deps(rel, text, sig)
     return sig
 
@@ -785,7 +790,7 @@ def _build_containers(
     ext_services: list[dict[str, Any]],
     *,
     locale: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, list[str]]]:
     dep_keys = set(signals.deps)
     compose = signals.compose_services or set()
     files_by_cont: dict[str, list[str]] = defaultdict(list)
@@ -880,7 +885,7 @@ def _build_containers(
     cont_ids = {c["id"] for c in containers}
     file_to_cont = {f: cid for cid, fs in files_by_cont.items() for f in fs if cid in cont_ids}
     edges = _build_container_edges(cont_ids, file_to_cont, graph, actors, ext_services)
-    return containers, edges
+    return containers, edges, {cid: list(files_by_cont.get(cid, ())) for cid in cont_ids}
 
 
 def _build_components(
@@ -888,7 +893,7 @@ def _build_components(
     graph: dict[str, Any],
     *,
     locale: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, list[str]]]:
     conn = store.conn
     allowed_set = graph["allowed_set"]
 
@@ -909,12 +914,14 @@ def _build_components(
 
     components: list[dict[str, Any]] = []
     file_to_comp: dict[str, str] = {}
+    comp_files_map: dict[str, list[str]] = {}
 
     if comm_files:
         ordered = sorted(comm_files.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:_MAX_COMPONENTS]
         for cid, files in ordered:
             name, desc = comm_meta.get(cid, (f"Block {cid}", None))
             comp_id = f"comp:{cid}"
+            comp_files_map[comp_id] = list(files)
             for f in files:
                 file_to_comp[f] = comp_id
             components.append({
@@ -939,6 +946,7 @@ def _build_components(
             buckets[key].append(f)
         for idx, (key, files) in enumerate(sorted(buckets.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:_MAX_COMPONENTS]):
             comp_id = f"comp:dir_{idx}"
+            comp_files_map[comp_id] = list(files)
             for f in files:
                 file_to_comp[f] = comp_id
             components.append({
@@ -979,7 +987,7 @@ def _build_components(
             "count": total,
             "confidence": "EXTRACTED",
         })
-    return components, edges
+    return components, edges, comp_files_map
 
 
 def export_c4_mermaid(data: dict[str, Any], level: str) -> str:
@@ -1080,14 +1088,251 @@ def export_c4_plantuml(data: dict[str, Any], level: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+_C4_PROJECTIONS = frozenset({"structure", "sequence", "deployment"})
+_C4_LEVELS = frozenset({"context", "container", "component"})
+
+
+def _collect_runtime_observations(
+    store: GraphStore,
+    allowed_set: set[str],
+) -> tuple[set[str], set[str]]:
+    """Thu thập tập nút/tệp thật sự có bằng chứng quan sát lúc chạy (nếu đã nạp vết chạy)."""
+    obs_nodes: set[str] = set()
+    obs_files: set[str] = set()
+    conn = store.conn
+    try:
+        rows = conn.execute(
+            "SELECT q.ma_nut_nguon, q.ma_nut_dich, t.duong_dan_tuong_doi AS rel"
+            " FROM vet_chay_quan_sat q LEFT JOIN tep t ON t.ma_tep = q.ma_tep"
+        ).fetchall()
+        for r in rows:
+            rel = str(r["rel"]) if r["rel"] else None
+            if rel and rel not in allowed_set:
+                continue
+            if rel:
+                obs_files.add(rel)
+            if r["ma_nut_nguon"]:
+                obs_nodes.add(str(r["ma_nut_nguon"]))
+            if r["ma_nut_dich"]:
+                obs_nodes.add(str(r["ma_nut_dich"]))
+    except sqlite3.OperationalError:
+        pass
+
+    for r in conn.execute(
+        "SELECT c.ma_nut_nguon, c.ma_nut_dich, ts.duong_dan_tuong_doi AS sfile, td.duong_dan_tuong_doi AS dfile"
+        " FROM canh c"
+        " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+        " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+        " LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE c.loai_canh = 'RUNTIME_CALLS' OR c.loai_con = 'runtime_trace'"
+    ).fetchall():
+        sf, df = r["sfile"], r["dfile"]
+        if (sf and sf not in allowed_set) or (df and df not in allowed_set):
+            continue
+        if sf:
+            obs_files.add(str(sf))
+        if df:
+            obs_files.add(str(df))
+        obs_nodes.add(str(r["ma_nut_nguon"]))
+        obs_nodes.add(str(r["ma_nut_dich"]))
+    return obs_nodes, obs_files
+
+
+def _collect_file_static_and_flows(
+    store: GraphStore,
+    allowed_set: set[str],
+) -> tuple[dict[str, str], dict[str, list[int]], dict[str, list[str]]]:
+    conn = store.conn
+    static_by_file: dict[str, str] = {}
+    routes_by_file: dict[str, list[str]] = defaultdict(list)
+    for r in conn.execute(
+        "SELECT n.ma_nut, n.loai_nut, t.duong_dan_tuong_doi AS rel"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " ORDER BY CASE n.loai_nut WHEN 'route' THEN 0 WHEN 'class' THEN 1 WHEN 'function' THEN 2 WHEN 'file' THEN 3 ELSE 4 END, n.dong_bat_dau"
+    ).fetchall():
+        rel = str(r["rel"])
+        if rel not in allowed_set:
+            continue
+        nid = str(r["ma_nut"])
+        if rel not in static_by_file:
+            static_by_file[rel] = nid
+        if str(r["loai_nut"]) == NodeKind.ROUTE.value:
+            routes_by_file[rel].append(nid)
+
+    flows_by_file: dict[str, list[int]] = defaultdict(list)
+    for r in conn.execute(
+        "SELECT l.ma_luong, t.duong_dan_tuong_doi AS rel"
+        " FROM luong l JOIN nut n ON n.ma_nut = l.ma_nut_vao JOIN tep t ON t.ma_tep = n.ma_tep"
+    ).fetchall():
+        rel = str(r["rel"])
+        if rel in allowed_set:
+            flows_by_file[rel].append(int(r["ma_luong"]))
+
+    for r in conn.execute(
+        "SELECT b.ma_luong, t.duong_dan_tuong_doi AS rel"
+        " FROM buoc_luong b JOIN nut n ON n.ma_nut = b.ma_nut JOIN tep t ON t.ma_tep = n.ma_tep"
+    ).fetchall():
+        rel = str(r["rel"])
+        if rel in allowed_set and int(r["ma_luong"]) not in flows_by_file[rel]:
+            flows_by_file[rel].append(int(r["ma_luong"]))
+
+    return static_by_file, flows_by_file, routes_by_file
+
+
+def _match_deployment_ids(
+    node: dict[str, Any],
+    node_files: list[str],
+    infra_cfg: dict[str, Any],
+    deploy_view: dict[str, Any],
+) -> list[str]:
+    """Khớp nút C4 với workload/OCI/CI workflow theo ngữ cảnh thư mục, tách biệt namespace trùng tên."""
+    dep_ids: list[str] = []
+    traces = deploy_view.get("entry_traces") or []
+    artifacts = deploy_view.get("artifacts") or []
+    containers = infra_cfg.get("containers") or []
+
+    # Ánh xạ file -> các workload khớp qua build_context (cấm đoán mò khi thiếu build_context)
+    matched_wl: set[tuple[str, str]] = set()
+    for art in artifacts:
+        bctx = str(art.get("build_context") or "").strip("./")
+        wl_name = art.get("workload_name")
+        ns = str(art.get("namespace") or "default")
+        if bctx and bctx != "." and any(f.startswith(f"{bctx}/") or f == bctx for f in node_files):
+            if wl_name:
+                matched_wl.add((ns, str(wl_name)))
+            if art.get("workflow_file"):
+                wf_id = f"ci:{art['workflow_file']}"
+                if wf_id not in dep_ids:
+                    dep_ids.append(wf_id)
+            img_ref = f"oci:{art['image']}:{art['tag']}" if art.get("tag") else f"oci:{art['image']}"
+            if img_ref not in dep_ids:
+                dep_ids.append(img_ref)
+
+    for tr in traces:
+        ns = str(tr.get("namespace") or "default")
+        wl_id = str(tr.get("workload_id") or "")
+        # Kiểm tra entry_node_id hoặc matched_wl có thuộc đúng namespace/workload này không
+        wl_short = wl_id.rsplit(":", 1)[-1] if ":" in wl_id else wl_id
+        if (ns, wl_short) in matched_wl:
+            if wl_id and wl_id not in dep_ids:
+                dep_ids.append(wl_id)
+            if tr.get("workflow_file"):
+                wf_id = f"ci:{tr['workflow_file']}"
+                if wf_id not in dep_ids:
+                    dep_ids.append(wf_id)
+
+    # Nếu chưa có build_context con cụ thể và nút là container root (hoặc db/cache), khớp theo image/file
+    if not dep_ids and node.get("kind") in ("container", "container_db"):
+        n_role = str(node.get("role") or "")
+        n_tech = str(node.get("technology") or "").lower()
+        for ctr in containers:
+            cid = str(ctr.get("id") or "")
+            c_bctx = str(ctr.get("build_context") or "").strip("./")
+            if c_bctx and c_bctx != "." and node_files and not any(f.startswith(f"{c_bctx}/") for f in node_files):
+                continue
+            imgs = " ".join(str(x).lower() for x in (ctr.get("images") or ()))
+            is_db_match = n_role in ("database", "cache") and any(
+                tok in imgs for tok in n_tech.replace(",", " ").split()
+            )
+            is_api_match = n_role == "api" and not c_bctx and str(ctr.get("name") or "") in ("api", "web", "app")
+            if (is_db_match or is_api_match) and cid and cid not in dep_ids:
+                dep_ids.append(cid)
+
+    return dep_ids
+
+
+def _build_projection_data(
+    store: GraphStore,
+    root_path: Path,
+    *,
+    projection: Literal["structure", "sequence", "deployment"],
+    level: Literal["context", "container", "component"],
+    levels_data: dict[str, Any],
+    node_files_map: dict[str, list[str]],
+    graph: dict[str, Any],
+    signals: _ScannedSignals,
+    keep_file: Callable[[str], bool] | None,
+    locale: str,
+) -> dict[str, Any]:
+    allowed_set = graph["allowed_set"]
+    obs_nodes, obs_files = _collect_runtime_observations(store, allowed_set)
+    static_by_file, flows_by_file, routes_by_file = _collect_file_static_and_flows(store, allowed_set)
+
+    infra_cfg: dict[str, Any] = {}
+    deploy_view: dict[str, Any] = {}
+    if projection == "deployment":
+        infra_cfg = build_infra_config(store, root_path, keep_file=keep_file, lang=locale)
+        deploy_view = build_deployment_view(store, root_path, keep_file=keep_file, lang=locale)
+        has_infra_manifest = bool(
+            (infra_cfg.get("containers") or [])
+            or (infra_cfg.get("pipelines") or [])
+            or (infra_cfg.get("oci_artifacts") or [])
+            or signals.has_manifest
+        )
+    else:
+        has_infra_manifest = signals.has_manifest
+
+    missing_manifests = not has_infra_manifest
+    unobserved_runtime = not bool(obs_nodes or obs_files)
+
+    links: list[dict[str, Any]] = []
+    target_nodes = (levels_data.get(level) or {}).get("nodes") or []
+    for node in target_nodes:
+        nid = str(node["id"])
+        n_files = list(node_files_map.get(nid, ()))
+        if not n_files and node.get("file"):
+            n_files = [str(node["file"])]
+        n_files = [f for f in n_files if f in allowed_set]
+
+        static_node_id = next((static_by_file[f] for f in n_files if f in static_by_file), None)
+        flow_ids = sorted({fid for f in n_files for fid in flows_by_file.get(f, ())})
+        route_ids = sorted({rid for f in n_files for rid in routes_by_file.get(f, ())})
+        deployment_ids: list[str] = []
+        if projection == "deployment" and not missing_manifests:
+            deployment_ids = _match_deployment_ids(node, n_files, infra_cfg, deploy_view)
+
+        is_observed = (static_node_id in obs_nodes) or any(f in obs_files for f in n_files)
+        if is_observed:
+            provenance = "observed"
+        elif node.get("confidence") == "EXTRACTED" or deployment_ids or flow_ids or route_ids:
+            provenance = "declared"
+        else:
+            provenance = "inferred"
+
+        links.append({
+            "c4_node_id": nid,
+            "static_node_id": static_node_id,
+            "provenance": provenance,
+            "flow_ids": flow_ids,
+            "deployment_ids": deployment_ids,
+            "route_ids": route_ids,
+        })
+
+    return {
+        "projection": projection,
+        "level": level,
+        "links": links,
+        "unobserved_runtime": unobserved_runtime,
+        "missing_manifests": missing_manifests,
+    }
+
+
 def build_c4(
     store: GraphStore,
     root: Path,
     *,
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
+    projection: Literal["structure", "sequence", "deployment"] | None = None,
+    level: Literal["context", "container", "component"] = "container",
 ) -> dict[str, Any]:
     """Dựng 3 mức sơ đồ kiến trúc C4 (Context, Container, Component) kèm Mermaid và PlantUML."""
+    if projection is not None and projection not in _C4_PROJECTIONS:
+        raise ValueError(f"Chế độ chiếu C4 không hợp lệ: {projection!r}")
+    if level not in _C4_LEVELS:
+        raise ValueError(f"Mức C4 không hợp lệ: {level!r}")
+
     locale = "en" if lang == "en" else "vi"
     root_path = Path(root)
     signals = _scan_root_signals(root_path, keep_file)
@@ -1132,24 +1377,25 @@ def build_c4(
             "confidence": svc["confidence"],
         })
 
-    containers, cont_edges = _build_containers(signals, graph, actors, ext_services, locale=locale)
+    containers, cont_edges, cont_files_map = _build_containers(signals, graph, actors, ext_services, locale=locale)
     # Ở mức Container cũng giữ các actor và dịch vụ ngoài (non-DB) để Rel khớp hoàn chỉnh
     non_db_exts = [s for s in ext_services if not s["is_db"]]
     cont_nodes = [*actors, *containers, *non_db_exts]
 
-    components, comp_edges = _build_components(store, graph, locale=locale)
+    components, comp_edges, comp_files_map = _build_components(store, graph, locale=locale)
 
     for comp in components[:4]:
         if comp.get("file") and len(evidence) < _MAX_EVIDENCE:
             evidence.append({"file": comp["file"], "line": 1, "label": comp["label"]})
 
+    levels_data: dict[str, Any] = {
+        "context": {"nodes": ctx_nodes, "edges": ctx_edges},
+        "container": {"nodes": cont_nodes, "edges": cont_edges},
+        "component": {"nodes": components, "edges": comp_edges},
+    }
     data: dict[str, Any] = {
         "project_name": project_name,
-        "levels": {
-            "context": {"nodes": ctx_nodes, "edges": ctx_edges},
-            "container": {"nodes": cont_nodes, "edges": cont_edges},
-            "component": {"nodes": components, "edges": comp_edges},
-        },
+        "levels": levels_data,
         "stats": {
             "actors": len(actors),
             "external_services": len(ext_services),
@@ -1165,4 +1411,24 @@ def build_c4(
     data["plantuml"] = {
         lvl: export_c4_plantuml(data, lvl) for lvl in ("context", "container", "component")
     }
+    if projection is not None:
+        node_files_map: dict[str, list[str]] = {
+            **cont_files_map,
+            **comp_files_map,
+            "sys:main": list(graph["prod_files"] or graph["allowed_files"]),
+        }
+        data["projection"] = projection
+        data["level"] = level
+        data["projection_data"] = _build_projection_data(
+            store,
+            root_path,
+            projection=projection,
+            level=level,
+            levels_data=levels_data,
+            node_files_map=node_files_map,
+            graph=graph,
+            signals=signals,
+            keep_file=keep_file,
+            locale=locale,
+        )
     return data

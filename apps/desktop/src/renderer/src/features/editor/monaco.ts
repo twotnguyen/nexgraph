@@ -6,6 +6,7 @@ import { MonacoBinding } from 'y-monaco'
 import type { Text as YText } from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
 import type { DebugBreakpoint, LspDocumentSymbol, LspRange, LspWorkspaceEdit } from '@nexgraph/contracts/api'
+import type { TaintDecorationsCollectionLike } from './taintSliceDecoration'
 import 'monaco-editor/editor/contrib/find/browser/findController.js'
 import 'monaco-editor/editor/contrib/comment/browser/comment.js'
 import 'monaco-editor/editor/contrib/folding/browser/folding.js'
@@ -151,6 +152,8 @@ export interface EditorHandle {
   bindCollab?(text: YText, awareness: Awareness): () => void
   /** Chèn văn bản tại con trỏ (thay vùng chọn), một bước undo. */
   insertText?(text: string): void
+  /** Tạo bộ sưu tập decoration riêng trên model Monaco (vd taint slice). */
+  createDecorationsCollection?(): TaintDecorationsCollectionLike
   dispose(): void
 }
 
@@ -546,6 +549,7 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
       editor.executeEdits('nexgraph', [{ range: selection, text, forceMoveMarkers: true }])
       editor.focus()
     },
+    createDecorationsCollection: () => editor.createDecorationsCollection(),
     dispose: () => {
       if (disposed) return
       disposed = true
@@ -564,6 +568,8 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
 }
 
 export interface MirrorHandle {
+  /** Tạo bộ sưu tập decoration riêng trên model Monaco (vd taint slice). */
+  createDecorationsCollection?(): TaintDecorationsCollectionLike
   dispose(): void
   setVim(status: HTMLElement | null): void
   setReadOnly(readOnly: boolean): void
@@ -594,6 +600,8 @@ export function createMirror(el: HTMLElement, path: string, projectId?: string, 
 }
 
 export interface DiffHandle {
+  /** Tạo bộ sưu tập decoration riêng trên model Monaco (vd taint slice). */
+  createDecorationsCollection?(): TaintDecorationsCollectionLike
   dispose(): void
 }
 

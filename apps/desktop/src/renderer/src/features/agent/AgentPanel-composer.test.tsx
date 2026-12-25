@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { installNexgraph } from '../../test-utils'
 import { AgentPanel } from './AgentPanel'
+import { BranchPreviewDialog } from './BranchPreviewDialog'
+import {
+  filterEligibleQueued,
+  markQueueUnknownAck,
+  reorderQueued,
+  resolveDeliveryKind,
+  withdrawQueued
+} from './composer'
+import { useAgentController } from './useAgentController'
 
 vi.mock('../editor/monaco', () => ({ createDiffEditor: () => ({ dispose: vi.fn() }) }))
 
@@ -486,5 +495,356 @@ describe('AgentPanel composer', () => {
     await waitFor(() => {
       expect((input as HTMLTextAreaElement).value).toContain('OkSymbol (src/ok.ts:5)')
     })
+  })
+
+  it('G034 K01: BranchPreviewDialog hiển thị tin cuối giữ, tin đầu bỏ, cảnh báo thiếu history replay và tách cứng khỏi tệp workspace', async () => {
+    const onConfirmFork = vi.fn()
+    const onConfirmRewind = vi.fn()
+    const onChangeForkPolicy = vi.fn()
+    const onExplainWithNex = vi.fn()
+    const onClose = vi.fn()
+    const preview = {
+      sessionId: 'ses-1',
+      beforeMessageId: 'm3',
+      forkPolicy: 'asOf' as const,
+      lastKeptMessageId: 'm2',
+      lastKeptPreview: 'Nội dung M2',
+      firstDroppedMessageId: 'm3',
+      firstDroppedPreview: 'Nội dung M3',
+      keptCount: 2,
+      droppedCount: 1,
+      missingHistoryReplay: true,
+      workspaceFilesUntouched: true as const
+    }
+
+    render(
+      <BranchPreviewDialog
+        open
+        preview={preview}
+        mode="ask"
+        onChangeForkPolicy={onChangeForkPolicy}
+        onConfirmFork={onConfirmFork}
+        onConfirmRewind={onConfirmRewind}
+        onExplainWithNex={onExplainWithNex}
+        onClose={onClose}
+      />
+    )
+
+    const dialog = screen.getByRole('dialog', { name: 'Xem trước rẽ nhánh & tua lại hội thoại' })
+    expect(dialog).toHaveStyle({ position: 'fixed', zIndex: '80', display: 'flex' })
+    expect(dialog.firstElementChild).toHaveStyle({ maxWidth: '560px' })
+    expect(within(dialog).getByText(/Nội dung M2/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Nội dung M3/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('fork sống thiếu history replay')
+    const safety = within(dialog).getByRole('status')
+    expect(safety).toHaveTextContent('Chế độ chỉ đọc (ask)')
+    expect(safety).toHaveStyle({ gap: '6px' })
+    expect(within(dialog).getByRole('group', { name: 'Chính sách dữ liệu phụ khi rẽ nhánh' })).toHaveStyle({ gap: '8px' })
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Khởi tạo sạch \(initial\)/ }))
+    expect(onChangeForkPolicy).toHaveBeenCalledWith('initial')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /Hỏi Nex/ }))
+    expect(onExplainWithNex).toHaveBeenCalledWith(preview)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /Tua lại hội thoại/ }))
+    expect(onConfirmRewind).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo nhánh từ mốc này' }))
+    expect(onConfirmFork).toHaveBeenCalledWith('asOf')
+  })
+
+  it('G034 K02: composer helpers rút Q2 giữ thứ tự, đổi thứ tự, hạ steer khi thiếu hỗ trợ và chặn phát lại unknown_ack', () => {
+    expect(resolveDeliveryKind('steer', false)).toBe('queue_next')
+    expect(resolveDeliveryKind('steer', true)).toBe('steer')
+
+    const q = [
+      { id: 1, sessionId: 's1', text: 'Q2a', deliveryKind: 'queue_next' as const, deliveryStatus: 'queued' as const },
+      { id: 2, sessionId: 's1', text: 'Q2b', deliveryKind: 'queue_next' as const, deliveryStatus: 'queued' as const },
+      { id: 3, sessionId: 's1', text: 'Q2c', deliveryKind: 'queue_next' as const, deliveryStatus: 'queued' as const }
+    ]
+    const withdrawn = withdrawQueued(q, 2)
+    expect(withdrawn?.item.text).toBe('Q2b')
+    expect(withdrawn?.queue.map((x) => x.text)).toEqual(['Q2a', 'Q2c'])
+
+    const reordered = reorderQueued(withdrawn?.queue ?? [], 3, 'up')
+    expect(reordered.map((x) => x.text)).toEqual(['Q2c', 'Q2a'])
+
+    const withLostAck = markQueueUnknownAck(reordered, 3)
+    expect(withLostAck[0]).toMatchObject({ deliveryStatus: 'unknown_ack', ackUncertain: true, autoRetryAllowed: false })
+    expect(filterEligibleQueued(withLostAck, 's1').map((x) => x.id)).toEqual([1])
+    expect(filterEligibleQueued(withLostAck, 's2')).toEqual([])
+  })
+
+  it('G034 K02: useAgentController giữ an toàn mất ACK (autoReplayAllowed: false), side_question và cô lập chuyển phiên', async () => {
+    let rejectPrompt!: (err: Error & { code?: string }) => void
+    const prompt = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((_res, rej) => { rejectPrompt = rej }))
+      .mockResolvedValue(undefined)
+    installNexgraph({
+      ai,
+      agent: {
+        prompt,
+        snapshot: vi.fn(async () => ({
+          session: { id: 'ses-a', title: 'A', createdAt: 1, updatedAt: 1, provider: 'openai', baseUrl: target.baseUrl, model: 'm', messageCount: 0 },
+          messages: [],
+          task: null,
+          mode: 'ask' as const,
+          policy: 'review' as const,
+          execution: { policy: 'review' as const, allowCommands: false },
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }
+        })),
+        listSessions: vi.fn(async () => [
+          { id: 'ses-a', title: 'A', createdAt: 1, updatedAt: 1, provider: 'openai', baseUrl: target.baseUrl, model: 'm', messageCount: 0 }
+        ])
+      }
+    })
+
+    const { result } = renderHook(() =>
+      useAgentController({
+        ...props,
+        hidden: false,
+        lazy: false
+      })
+    )
+    await waitFor(() => expect(result.current.mode).toBe('ask'))
+    await waitFor(() => expect(result.current.work.sessionId).toBe('ses-a'))
+
+    act(() => {
+      result.current.setText('Q1 lệnh gửi đi')
+    })
+    await act(async () => {
+      await result.current.submitWithKind('send_now')
+    })
+    expect(prompt).toHaveBeenCalledTimes(1)
+    expect(result.current.busy).toBe(true)
+
+    // Trong lúc Q1 đang chạy: xếp Q2 và hỏi bên lề Q3
+    act(() => {
+      result.current.setText('Q2 chờ')
+    })
+    await act(async () => {
+      await result.current.submitWithKind('queue_next')
+    })
+    act(() => {
+      result.current.setText('Q3 bên lề')
+    })
+    await act(async () => {
+      await result.current.submitWithKind('side_question')
+    })
+    expect(result.current.sessionQueue.map((item) => item.text)).toEqual(['Q2 chờ', 'Q3 bên lề'])
+
+    // Giả lập đứt kênh trước khi ACK cho Q1 -> đánh dấu unknown_ack, autoRetryAllowed: false, KHÔNG tự gửi lại Q1
+    await act(async () => {
+      rejectPrompt(Object.assign(new Error('network error'), { code: 'ai_unreachable' }))
+    })
+    await waitFor(() => expect(result.current.busy).toBe(false))
+    const dlvQ1 = result.current.deliveryItems.find((item) => item.text === 'Q1 lệnh gửi đi')
+    expect(dlvQ1?.status).toBe('unknown_ack')
+    expect(dlvQ1?.autoRetryAllowed).toBe(false)
+    expect(result.current.autoReplayCount).toBe(0)
+    expect(prompt).toHaveBeenCalledTimes(1)
+  })
+
+  it('G034 K02: useAgentController đồng bộ đủ 5 kênh IPC delivery-queue với Main (deliveryState, enqueueDelivery, steer, withdrawDelivery, reorderDelivery, reconcileDelivery)', async () => {
+    const prompt = vi.fn(() => new Promise<void>(() => {}))
+    const deliveryState = vi.fn(async () => ({
+      sessionId: 'ses-ipc',
+      steerSupported: true,
+      items: [
+        {
+          id: 'dlv-lost',
+          sessionId: 'ses-ipc',
+          turnId: 'turn-lost',
+          kind: 'send_now' as const,
+          status: 'unknown_ack' as const,
+          text: 'Lệnh mất ACK trước đó',
+          createdAt: 1,
+          updatedAt: 1,
+          steerSupported: true,
+          autoRetryAllowed: false as const
+        }
+      ]
+    }))
+    const enqueueDelivery = vi.fn(async (_pid: string, input: { id?: string; sessionId?: string; kind: 'send_now' | 'steer' | 'queue_next' | 'side_question'; text: string; status?: 'composing' | 'queued'; turnId?: string | null }) => ({
+      id: input.id ?? 'dlv-gen',
+      sessionId: input.sessionId ?? 'ses-ipc',
+      turnId: input.turnId ?? null,
+      kind: input.kind,
+      status: input.status ?? ('queued' as const),
+      text: input.text,
+      createdAt: 2,
+      updatedAt: 2,
+      steerSupported: true,
+      autoRetryAllowed: false as const
+    }))
+    const withdrawDelivery = vi.fn(async () => null)
+    const reorderDelivery = vi.fn(async () => [])
+    const reconcileDelivery = vi.fn(async (_pid: string, sid: string, ids: string[]) => ({
+      acknowledged: ids.map((id) => ({
+        id,
+        sessionId: sid,
+        turnId: 'turn-lost',
+        kind: 'send_now' as const,
+        status: 'acknowledged' as const,
+        text: 'Lệnh mất ACK trước đó',
+        createdAt: 1,
+        updatedAt: 3,
+        steerSupported: true,
+        autoRetryAllowed: false as const
+      })),
+      stillUncertain: [],
+      provenAbsent: [],
+      autoReplayCount: 0 as const
+    }))
+
+    installNexgraph({
+      ai,
+      agent: {
+        prompt,
+        deliveryState,
+        enqueueDelivery,
+        withdrawDelivery,
+        reorderDelivery,
+        reconcileDelivery,
+        snapshot: vi.fn(async () => ({
+          session: { id: 'ses-ipc', title: 'IPC', createdAt: 1, updatedAt: 1, provider: 'openai', baseUrl: target.baseUrl, model: 'm', messageCount: 0 },
+          messages: [],
+          task: null,
+          mode: 'ask' as const,
+          policy: 'review' as const,
+          execution: { policy: 'review' as const, allowCommands: false },
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }
+        })),
+        listSessions: vi.fn(async () => [
+          { id: 'ses-ipc', title: 'IPC', createdAt: 1, updatedAt: 1, provider: 'openai', baseUrl: target.baseUrl, model: 'm', messageCount: 0 }
+        ])
+      }
+    })
+
+    const { result } = renderHook(() => useAgentController({ ...props, hidden: false, lazy: false }))
+    await waitFor(() => expect(result.current.mode).toBe('ask'))
+    await waitFor(() => expect(deliveryState).toHaveBeenCalledWith(props.projectId, 'ses-ipc'))
+    await waitFor(() => expect(result.current.steerSupported).toBe(true))
+    expect(result.current.deliveryItems.some((item) => item.id === 'dlv-lost' && item.status === 'unknown_ack')).toBe(true)
+
+    // 1. Gửi Q1 -> enqueueDelivery('send_now')
+    act(() => { result.current.setText('Q1 đang chạy') })
+    await act(async () => { await result.current.submitWithKind('send_now') })
+    expect(enqueueDelivery).toHaveBeenCalledWith(props.projectId, expect.objectContaining({ sessionId: 'ses-ipc', kind: 'send_now', text: 'Q1 đang chạy' }))
+
+    // 2. Steer giữa lượt khi steerSupported === true -> enqueueDelivery('steer') và giữ busy=true
+    act(() => { result.current.setText('Steer hướng') })
+    await act(async () => { await result.current.submitWithKind('steer') })
+    expect(enqueueDelivery).toHaveBeenCalledWith(props.projectId, expect.objectContaining({ sessionId: 'ses-ipc', kind: 'steer', text: 'Steer hướng' }))
+    expect(result.current.busy).toBe(true)
+
+    // 3. Xếp Q2a, Q2b rồi reorderDelivery & withdrawDelivery
+    act(() => { result.current.setText('Q2a') })
+    await act(async () => { await result.current.submitWithKind('queue_next') })
+    act(() => { result.current.setText('Q2b') })
+    await act(async () => { await result.current.submitWithKind('queue_next') })
+    const q2b = result.current.sessionQueue.find((item) => item.text === 'Q2b')
+    expect(q2b).toBeDefined()
+    act(() => { result.current.reorderQueuedItem(q2b?.id ?? -1, 'up') })
+    expect(reorderDelivery).toHaveBeenCalledWith(props.projectId, 'ses-ipc', expect.any(Array))
+
+    const q2a = result.current.sessionQueue.find((item) => item.text === 'Q2a')
+    expect(q2a).toBeDefined()
+    act(() => { result.current.withdrawQueuedItem(q2a?.id ?? -1) })
+    expect(withdrawDelivery).toHaveBeenCalledWith(props.projectId, 'ses-ipc', expect.any(String))
+    expect(result.current.text).toBe('Q2a')
+
+    // 4. Đối chiếu mục mất ACK -> reconcileDelivery
+    await act(async () => { await result.current.reconcileDeliveryItem('dlv-lost', true) })
+    await waitFor(() => expect(reconcileDelivery).toHaveBeenCalledWith(props.projectId, 'ses-ipc', ['dlv-lost'], { completeAuthoritativeList: false }))
+    expect(result.current.deliveryItems.find((item) => item.id === 'dlv-lost')?.status).toBe('acknowledged')
+  })
+
+  it('G034 K02: reconcileDelivery bị reject không chuyển sang acknowledged giả và báo lỗi rõ ràng; fail() đồng bộ deliveryState hoặc báo lỗi nếu thất bại', async () => {
+    let rejectPrompt!: (err: Error & { code?: string }) => void
+    const prompt = vi.fn(() => new Promise<void>((_res, rej) => { rejectPrompt = rej }))
+    const deliveryState = vi.fn()
+      .mockResolvedValueOnce({
+        sessionId: 'ses-reconcile-fail',
+        steerSupported: false,
+        items: [
+          {
+            id: 'dlv-lost',
+            sessionId: 'ses-reconcile-fail',
+            turnId: 'turn-lost',
+            kind: 'send_now' as const,
+            status: 'unknown_ack' as const,
+            text: 'Lệnh mất ACK',
+            createdAt: 1,
+            updatedAt: 1,
+            steerSupported: false,
+            autoRetryAllowed: false as const
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'ses-reconcile-fail',
+        steerSupported: false,
+        items: [
+          {
+            id: 'dlv-from-main',
+            sessionId: 'ses-reconcile-fail',
+            turnId: 'turn-main',
+            kind: 'queue_next' as const,
+            status: 'queued' as const,
+            text: 'Đồng bộ từ Main',
+            createdAt: 2,
+            updatedAt: 2,
+            steerSupported: false,
+            autoRetryAllowed: false as const
+          }
+        ]
+      })
+    const reconcileDelivery = vi.fn().mockRejectedValueOnce(new Error('Không đối chiếu được với máy chủ'))
+
+    installNexgraph({
+      ai,
+      agent: {
+        prompt,
+        deliveryState,
+        reconcileDelivery,
+        snapshot: vi.fn(async () => ({
+          session: { id: 'ses-reconcile-fail', title: 'R', createdAt: 1, updatedAt: 1, provider: 'openai', baseUrl: target.baseUrl, model: 'm', messageCount: 0 },
+          messages: [],
+          task: null,
+          mode: 'ask' as const,
+          policy: 'review' as const,
+          execution: { policy: 'review' as const, allowCommands: false },
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }
+        })),
+        listSessions: vi.fn(async () => [
+          { id: 'ses-reconcile-fail', title: 'R', createdAt: 1, updatedAt: 1, provider: 'openai', baseUrl: target.baseUrl, model: 'm', messageCount: 0 }
+        ])
+      }
+    })
+
+    const { result } = renderHook(() => useAgentController({ ...props, hidden: false, lazy: false }))
+    await waitFor(() => expect(result.current.mode).toBe('ask'))
+    await waitFor(() => expect(result.current.deliveryItems.some((i) => i.id === 'dlv-lost')).toBe(true))
+
+    // reconcileDelivery bị reject -> giữ nguyên unknown_ack, autoRetryAllowed: false, báo lỗi qua error
+    await act(async () => { await result.current.reconcileDeliveryItem('dlv-lost', true) })
+    const lostAfterFail = result.current.deliveryItems.find((i) => i.id === 'dlv-lost')
+    expect(lostAfterFail?.status).toBe('unknown_ack')
+    expect(lostAfterFail?.autoRetryAllowed).toBe(false)
+    expect(result.current.error).toBeTruthy()
+
+    // fail() với ai_unreachable -> đồng bộ thêm items từ deliveryState trả về
+    act(() => { result.current.setText('Gửi thử mất ACK') })
+    await act(async () => { await result.current.submitWithKind('send_now') })
+    await act(async () => {
+      rejectPrompt(Object.assign(new Error('network down'), { code: 'ai_unreachable' }))
+    })
+    await waitFor(() => expect(result.current.busy).toBe(false))
+    await waitFor(() => expect(result.current.deliveryItems.some((i) => i.id === 'dlv-from-main')).toBe(true))
+    const failedQ = result.current.deliveryItems.find((i) => i.text === 'Gửi thử mất ACK')
+    expect(failedQ?.status).toBe('unknown_ack')
+    expect(failedQ?.autoRetryAllowed).toBe(false)
   })
 })

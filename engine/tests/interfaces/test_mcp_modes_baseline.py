@@ -24,7 +24,7 @@ from support import call, payload
 
 SNAPSHOT = Path(__file__).parent / "__snapshots__" / "mcp_tools_cc3323df.json"
 MODES = {"default": {}, "global": {"global_graph": True}, "compact": {"compact_tools": True}}
-COUNTS = {"default": 41, "global": 42, "compact": 1}
+COUNTS = {"default": 42, "global": 43, "compact": 1}
 MODEL_HEADERS = {"X-NexGraph-Audience": "model"}
 
 
@@ -74,7 +74,7 @@ def test_mode_tool_sets_do_not_leak_out_of_scope(indexed_flow):
     compact_srv = build_server(root, app_dir, compact_tools=True)
     compact = {t.name: t for t in _tools(compact_srv)}
 
-    assert (len(default), len(global_), len(compact)) == (41, 42, 1)
+    assert (len(default), len(global_), len(compact)) == (42, 43, 1)
     assert set(compact) == {"nexgraph_explore"}
     assert set(default) - set(global_) == set()
     assert set(global_) - set(default) == {"list_repositories"}
@@ -107,7 +107,7 @@ def test_annotations_read_only_except_remember(indexed_flow):
                 read_only.append(tool.name)
     assert set(writes) == {"remember"}
     assert "remember" in {t.name for t in _tools(build_server(root, app_dir))}
-    assert len(read_only) == sum(COUNTS.values()) - 2  # default 39 đọc + global 40 đọc (thêm list_repositories) + compact 1
+    assert len(read_only) == sum(COUNTS.values()) - 2  # default 41 đọc + global 42 đọc (thêm list_repositories) + compact 1
 
 
 def test_remember_writes_memory_not_project_files(api, indexed_flow):

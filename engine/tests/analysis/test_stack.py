@@ -292,3 +292,94 @@ def test_build_tech_stack_maven_dependency_used_via_group_package(tmp_path: Path
     assert counts["org.springframework.boot:spring-boot-starter-web"] >= 1
     assert counts["org.mapstruct:mapstruct"] >= 1
     assert counts["org.postgresql:postgresql"] == 0
+
+
+def test_build_tech_stack_default_payload_unchanged_without_sections(tmp_path: Path, index_project) -> None:
+    root = tmp_path / "default_compat"
+    _write(root, "package.json", json.dumps({"name": "compat", "dependencies": {"express": "^4.18.0"}}))
+    _write(root, "src/index.ts", "import express from 'express';\nexport const app = express();\n")
+    store, _, _ = index_project(root)
+    res = build_tech_stack(store, root)
+    assert set(res.keys()) == {
+        "manifests",
+        "dependencies",
+        "categories_breakdown",
+        "radar",
+        "stats",
+        "confidence",
+        "evidence",
+    }
+    assert "usage_details" not in res
+    assert "deprecations" not in res
+
+
+def test_build_tech_stack_usage_sections_and_deprecations(tmp_path: Path, index_project) -> None:
+    root = tmp_path / "e06_usage"
+    _write(
+        root,
+        "package.json",
+        json.dumps({
+            "name": "@acme/web",
+            "dependencies": {
+                "pkg-p": "^1.0.0",
+                "pkg-r": "^1.0.0",
+                "pkg-t": "^1.0.0",
+                "moment": "^2.30.1",
+            },
+            "optionalDependencies": {
+                "nose": "",
+            },
+        }),
+    )
+    _write(
+        root,
+        "package-lock.json",
+        json.dumps({
+            "lockfileVersion": 3,
+            "packages": {
+                "node_modules/pkg-p": {"version": "1.0.0"},
+                "node_modules/pkg-q": {"version": "2.1.0"},
+                "node_modules/pkg-r": {"version": "1.2.0"},
+                "node_modules/pkg-t": {"version": "3.0.0"},
+                "node_modules/moment": {"version": "2.30.1"},
+            },
+        }),
+    )
+    # P: direct import; R: re-export via barrel; T: dynamic import; Q: lockfile-only
+    _write(root, "src/direct.ts", "import { p } from 'pkg-p';\nimport moment from 'moment';\nexport const x = [p, moment];\n")
+    _write(root, "src/barrel.ts", "export { rHelper } from 'pkg-r';\n")
+    _write(root, "src/consumer.ts", "import { rHelper } from './barrel';\nexport const y = rHelper();\n")
+    _write(root, "src/dyn.ts", "export async function loadT() {\n  const mod = 'pkg-t';\n  return await import(mod);\n}\n")
+    _write(root, "secret/hidden.ts", "import moment from 'moment';\nexport const hiddenDate = moment();\n")
+
+    # Manifest without version for deprecated `nose`: must NOT emit deprecation notice without version source
+    _write(root, "sub/build.gradle.kts", 'dependencies {\n  implementation("com.example:lib:1.0") {\n    capabilities { requireCapability("com.example:cap") }\n  }\n}\n')
+
+    store, _, _ = index_project(root)
+    res = build_tech_stack(
+        store,
+        root,
+        keep_file=lambda rel: not rel.startswith("secret/"),
+        sections=["usage", "deprecations"],
+    )
+
+    by_name = {u["name"]: u for u in res["usage_details"]}
+    assert by_name["pkg-p"]["usage_kind"] == "direct_import"
+    assert any(s["file"] == "src/direct.ts" for s in by_name["pkg-p"]["import_sites"])
+
+    assert by_name["pkg-q"]["usage_kind"] == "lockfile_only"
+    assert by_name["pkg-q"]["lockfile_only_note"]
+
+    assert by_name["pkg-r"]["usage_kind"] == "re_export"
+    assert by_name["pkg-r"]["reexport_chains"]
+
+    assert by_name["pkg-t"]["usage_kind"] == "dynamic_import"
+    assert any(s["file"] == "src/dyn.ts" for s in by_name["pkg-t"]["import_sites"])
+
+    # Deprecations: moment has version -> reported (and secret/hidden.ts excluded); nose has no version -> omitted
+    dep_pkgs = {d["package_name"] for d in res["deprecations"]}
+    assert "moment" in dep_pkgs
+    assert "nose" not in dep_pkgs
+    moment_notice = next(d for d in res["deprecations"] if d["package_name"] == "moment")
+    assert moment_notice["version_source"]
+    assert all(c["file"] != "secret/hidden.ts" for c in moment_notice["affected_callers"])

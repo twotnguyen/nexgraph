@@ -1,43 +1,48 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import type {
   AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage
 } from './types'
+
 export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
-import {
-  createEmptyActivityTimeline, normalizeConsentTarget, sameConsentTarget, type AgentActivityEventInput, type AgentActivityTimeline,
-  type AgentEvent, type AgentMode, type AiConsentTarget, type ApprovalRequest,
-  type AgentExecutionSettings, type AgentExecutionPolicy, type AgentUsage, type AgentToolRun, type AgentContextUsage,
-  type AgentTask, type AgentSessionInfo, type AgentSessionSnapshot, type AgentPromptOptions,
-  type AgentCheckpointInfo, type AgentRollbackResult
+
+import {type AgentActivityEventInput, type AgentActivityTimeline,
+  type AgentCheckpointInfo, type AgentContextUsage,
+  type AgentEvent, type AgentExecutionPolicy,
+  type AgentExecutionSettings, type AgentMode, type AgentPromptOptions,type AgentRollbackResult,type AgentSessionInfo, type AgentSessionSnapshot,
+  type AgentTask, type AgentToolRun, type AgentUsage, type AiConsentTarget, type ApprovalRequest,
+  type BranchPreviewResult,
+  createEmptyActivityTimeline, type DeliveryQueueItem, type DeliveryQueueKind, type ForkSessionRequest,normalizeConsentTarget,
+  type SessionDeliveryState, type SessionRewindResult, sameConsentTarget
 } from '@nexgraph/contracts/agent-types'
+import type { EngineApi } from '../../platform/engine/api'
 import { FsError, resolveInside } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
+import { type ApprovalGate, commitApprovedWrite, createApprovalGate, formatApprovalPreviewForNex, toProjectRelative } from './approval'
+import { ARTIFACT_THRESHOLD_BYTES, defaultArtifactStore } from './artifacts'
+import { assertCodeRollbackAllowed, buildConversationOnlyRewindResult, CheckpointStore } from './checkpoints'
 import { evaluateCitations, refreshCitationHashes, snapCitationsToSymbols } from './citations'
+import { prepareAgentContext } from './context'
+import { contextTooSmall, smallContextMessage } from './context-window'
+import { formatDeliveryStateForNex, MidTurnSteerTracker, type ReconcileDeliveryResult, SessionDeliveryQueue } from './delivery-queue'
 import {
   applyInvestigationProposalWithApproval,
-  proposeInvestigationUpdate,
   type InvestigationApplyResult,
   type InvestigationProposalOutcome,
   type InvestigationProposalPayload,
   type InvestigationRecord,
-  type InvestigationStoreAdapter
+  type InvestigationStoreAdapter,
+  proposeInvestigationUpdate
 } from './investigation'
-import type { EngineApi } from '../../platform/engine/api'
-import { commitApprovedWrite, createApprovalGate, formatApprovalPreviewForNex, toProjectRelative, type ApprovalGate } from './approval'
-import { previewWrite, toolsFor } from './tool-profiles'
-import { modeInstruction } from './skill'
-import { SessionStore, type SessionScope, type StoredSession } from './session-store'
-import type { NexGraphSessionLog } from './session-log'
-import { addUsage, emptyUsage, messageText, replayHistory, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
-import { TaskExecution } from './process-tools'
-import { CheckpointStore } from './checkpoints'
-import { ARTIFACT_THRESHOLD_BYTES, defaultArtifactStore } from './artifacts'
-import { prepareAgentContext } from './context'
-import { contextTooSmall, smallContextMessage } from './context-window'
-import type { NexProvider } from './nex/config'
 import { NexHttpError } from './nex/client'
+import type { NexProvider } from './nex/config'
+import { TaskExecution } from './process-tools'
+import type { NexGraphSessionLog } from './session-log'
+import { type SessionLineageInfo, type SessionScope, SessionStore, type StoredSession } from './session-store'
+import { addUsage, emptyUsage, messageText, replayHistory, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
+import { modeInstruction } from './skill'
+import { previewWrite, toolsFor } from './tool-profiles'
 
 /** Lỗi có mã kế thừa `UserError` để `toIpcResult` chuyển nguyên về renderer mà tầng platform không cần import `features/`. */
 export class AgentError extends UserError {
@@ -324,6 +329,8 @@ export class AgentService {
   private readonly pendingFork = new Map<string, string>()
   private readonly disposing = new Set<Promise<void>>()
   private readonly store: SessionStore
+  private readonly deliveryQueue = new SessionDeliveryQueue()
+  private readonly steerTracker = new MidTurnSteerTracker()
 
   constructor(private readonly deps: AgentDeps) {
     this.store = new SessionStore(deps.dataDir)
@@ -585,6 +592,40 @@ export class AgentService {
     return this.store.list(this.scope(projectId, root, recipient))
   }
 
+  async listSessionLineage(projectId: string): Promise<SessionLineageInfo[]> {
+    const recipient = await this.recipient()
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    if (!recipient) return []
+    if (!recipient.isCurrent()) throw providerChanged()
+    return this.store.listWithLineage(this.scope(projectId, root, recipient))
+  }
+
+  async previewBranch(projectId: string, request: ForkSessionRequest): Promise<BranchPreviewResult> {
+    if (!request || typeof request.sessionId !== 'string') throw new AgentError('bad_param', 'Thiếu mã hội thoại cần xem trước nhánh')
+    const recipient = await this.recipient()
+    if (!recipient) throw new AgentError('ai_not_configured', 'Chọn mô hình trước khi xem trước nhánh hội thoại')
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    const scope = this.scope(projectId, root, recipient)
+    if (!recipient.isCurrent()) throw providerChanged()
+    if (!this.store.list(scope).some((item) => item.id === request.sessionId)) {
+      throw new AgentError('session_not_found', 'Hội thoại không thuộc tài khoản và dự án đang chọn')
+    }
+    const liveEntry = this.entries.get(projectId)
+    let missingHistoryReplay = false
+    if (liveEntry?.stored.record.id === request.sessionId && liveEntry.stored.record.ocId) {
+      const hasForkOc = Boolean(liveEntry.live && typeof liveEntry.live.forkOcSession === 'function')
+      const replayed = replayHistory(liveEntry.stored, cleanAgentText)
+      if (!hasForkOc || (liveEntry.stored.record.messageCount > 0 && replayed.length === 0)) {
+        missingHistoryReplay = true
+      }
+    }
+    return this.store.previewFork(scope, recipient.model.id, request.sessionId, {
+      beforeMessageId: request.beforeMessageId,
+      forkPolicy: request.forkPolicy ?? 'asOf',
+      missingHistoryReplay
+    })
+  }
+
   async snapshot(projectId: string): Promise<AgentSessionSnapshot> {
     const recipient = await this.recipient()
     const defaults = {
@@ -775,7 +816,10 @@ export class AgentService {
     return this.snapshot(projectId)
   }
 
-  async forkSession(projectId: string, id: string): Promise<AgentSessionSnapshot> {
+  async forkSession(projectId: string, idOrRequest: string | ForkSessionRequest): Promise<AgentSessionSnapshot> {
+    const request: ForkSessionRequest = typeof idOrRequest === 'string' ? { sessionId: idOrRequest } : idOrRequest
+    const id = request.sessionId
+    if (typeof id !== 'string' || !id) throw new AgentError('bad_param', 'Mã hội thoại cần tách nhánh không hợp lệ')
     this.assertIdle(projectId)
     this.forking.add(projectId)
     const initialGeneration = this.generations.get(projectId) ?? 0
@@ -789,7 +833,7 @@ export class AgentService {
       if (!this.store.list(scope).some((item) => item.id === id)) throw new AgentError('session_not_found', 'Hội thoại không thuộc tài khoản và dự án đang chọn')
       const liveEntry = this.entries.get(projectId)
       const forkedOcId = liveEntry?.stored.record.id === id && liveEntry.live?.forkOcSession
-        ? await liveEntry.live.forkOcSession().catch(() => null)
+        ? await liveEntry.live.forkOcSession(request.beforeMessageId).catch(() => null)
         : null
       const beforeRelease = this.generations.get(projectId) ?? 0
       await this.release(projectId)
@@ -797,7 +841,14 @@ export class AgentService {
       if (!this.active(projectId, generation)) throw providerChanged()
       if (!recipient.isCurrent() || realpathSync.native(await this.deps.rootOf(projectId)) !== root) throw providerChanged()
       let fork: StoredSession
-      try { fork = await this.store.fork(scope, recipient.model.id, id, forkedOcId ?? undefined) } catch (error) {
+      try {
+        fork = await this.store.fork(scope, recipient.model.id, id, {
+          ...(forkedOcId ? { ocId: forkedOcId } : {}),
+          ...(request.beforeMessageId ? { beforeMessageId: request.beforeMessageId } : {}),
+          ...(request.forkPolicy ? { forkPolicy: request.forkPolicy } : {}),
+          ...(request.title ? { title: request.title } : {})
+        })
+      } catch (error) {
         const known = error as { code?: string; message?: string }
         if (known.code && ['bad_param', 'session_not_found', 'session_missing', 'session_corrupt'].includes(known.code)) throw new AgentError(known.code, known.message ?? 'Không thể tách hội thoại')
         throw error
@@ -806,11 +857,90 @@ export class AgentService {
       if (!this.active(projectId, generation) || !recipient.isCurrent() || currentRoot !== root) throw providerChanged()
       this.executionSettings.delete(projectId)
       defaultArtifactStore.openSession(projectId, fork.record.id)
-      if (fork.forkFromOcId) this.pendingFork.set(projectId, fork.forkFromOcId)
+      // Chỉ chuyển tiếp forkFromOcId khi fork ở đầu nhánh (không cắt beforeMessageId) để tránh rò tin sau mốc cắt từ sidecar.
+      if (fork.forkFromOcId && !request.beforeMessageId) this.pendingFork.set(projectId, fork.forkFromOcId)
       this.deps.emit(projectId, { type: 'session', sessionId: fork.record.id })
       return await this.snapshot(projectId)
     } finally {
       this.forking.delete(projectId)
+    }
+  }
+
+  /**
+   * Tua lại lịch sử hội thoại về hết `targetMessageId` (`session/rewind`, K01).
+   * RÀNG BUỘC BẢO MẬT CỨNG: TÁCH CỨNG khỏi tệp workspace trên đĩa — không bao giờ gọi `CheckpointStore.rollback()`.
+   */
+  async rewindSession(
+    projectId: string,
+    targetMessageId: string,
+    opts?: { sessionId?: string }
+  ): Promise<SessionRewindResult> {
+    if (typeof targetMessageId !== 'string' || !targetMessageId.trim()) {
+      throw new AgentError('bad_param', 'Thiếu mã tin nhắn mục tiêu cần tua lại')
+    }
+    this.assertIdle(projectId)
+    const recipient = await this.recipient()
+    if (!recipient) throw new AgentError('ai_not_configured', 'Chọn mô hình trước khi tua lại hội thoại')
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    const scope = this.scope(projectId, root, recipient)
+    if (!recipient.isCurrent()) throw providerChanged()
+    const targetSessionId = opts?.sessionId
+      ?? this.entries.get(projectId)?.stored.record.id
+      ?? this.store.activeSessionId(scope)
+    if (!targetSessionId || !this.store.list(scope).some((item) => item.id === targetSessionId)) {
+      throw new AgentError('session_not_found', 'Hội thoại không thuộc tài khoản và dự án đang chọn')
+    }
+    await this.release(projectId)
+    try {
+      const result = await this.store.rewind(scope, recipient.model.id, targetSessionId, targetMessageId.trim())
+      this.deps.emit(projectId, { type: 'session', sessionId: result.sessionId })
+      return buildConversationOnlyRewindResult(result.sessionId, result.targetMessageId, result.note ?? undefined)
+    } catch (error) {
+      const known = error as { code?: string; message?: string }
+      if (known.code && ['bad_param', 'session_not_found', 'session_missing', 'session_corrupt', 'session_readonly'].includes(known.code)) {
+        throw new AgentError(known.code, known.message ?? 'Không thể tua lại hội thoại')
+      }
+      throw error
+    }
+  }
+
+  async searchSessionMessages(projectId: string, sessionId: string, query: string): Promise<Array<{ id: string; role: string; text: string; timestamp: number }>> {
+    const recipient = await this.recipient()
+    if (!recipient) return []
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    const scope = this.scope(projectId, root, recipient)
+    if (!recipient.isCurrent()) throw providerChanged()
+    const stored = await this.store.open(scope, recipient.model.id, sessionId)
+    return stored.manager.searchMessages(query)
+  }
+
+  async exportFilteredSession(projectId: string, sessionId: string): Promise<{
+    sessionId: string
+    title: string
+    lineage: SessionLineageInfo | undefined
+    messages: ReturnType<typeof transcript>
+  }> {
+    const recipient = await this.recipient()
+    if (!recipient) throw new AgentError('ai_not_configured', 'Chưa chọn mô hình')
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    const scope = this.scope(projectId, root, recipient)
+    if (!recipient.isCurrent()) throw providerChanged()
+    const stored = await this.store.open(scope, recipient.model.id, sessionId)
+    const { patterns: excludePatterns, failed: excludesFailed } = await this.loadSourceExcludes(projectId)
+    const messages = this.hydrateTranscriptArtifacts(
+      projectId,
+      stored.record.id,
+      root,
+      transcript(stored, cleanAgentText),
+      excludePatterns,
+      excludesFailed
+    )
+    const lineage = this.store.listWithLineage(scope).find((item) => item.id === sessionId)
+    return {
+      sessionId: stored.record.id,
+      title: stored.record.title,
+      lineage,
+      messages
     }
   }
 
@@ -855,7 +985,137 @@ export class AgentService {
     if (!recipient.isCurrent()) throw providerChanged()
     if (this.entries.get(projectId)?.stored.record.id === id) await this.release(projectId)
     defaultArtifactStore.closeSession(projectId, id)
+    this.deliveryQueue.clearSession(id)
+    this.steerTracker.clearSession(id)
     this.store.remove(this.scope(projectId, root, recipient), id)
+  }
+
+  // =========================================================================
+  // K02: Hàng đợi điều phối phiên, steer giữa lượt, side question & an toàn mất ACK
+  // =========================================================================
+
+  setSteerSupported(sessionId: string, supported: boolean): void {
+    this.deliveryQueue.setSteerSupported(sessionId, supported)
+  }
+
+  async getDeliveryState(projectId: string, sessionId?: string): Promise<SessionDeliveryState> {
+    const resolvedId = sessionId ?? this.entries.get(projectId)?.stored.record.id
+    if (resolvedId) return this.deliveryQueue.getState(resolvedId)
+    const recipient = await this.recipient()
+    if (!recipient) return { sessionId: '', steerSupported: false, items: [] }
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    const activeId = this.store.activeSessionId(this.scope(projectId, root, recipient))
+    return activeId ? this.deliveryQueue.getState(activeId) : { sessionId: '', steerSupported: false, items: [] }
+  }
+
+  async enqueueDelivery(
+    projectId: string,
+    input: { id?: string; sessionId?: string; kind: DeliveryQueueKind; text: string; status?: 'composing' | 'queued'; turnId?: string | null }
+  ): Promise<DeliveryQueueItem> {
+    const entry = this.entries.get(projectId)
+    let sessionId = input.sessionId ?? entry?.stored.record.id
+    if (!sessionId) {
+      const recipient = await this.recipient()
+      if (!recipient) throw new AgentError('ai_not_configured', 'Chọn mô hình trước khi xếp hàng yêu cầu')
+      const root = realpathSync.native(await this.deps.rootOf(projectId))
+      sessionId = this.store.activeSessionId(this.scope(projectId, root, recipient)) ?? undefined
+    }
+    if (!sessionId) throw new AgentError('session_not_found', 'Chưa có hội thoại đang hoạt động')
+    try {
+      const item = this.deliveryQueue.enqueue({ ...input, sessionId })
+      if (entry?.stored.record.id === sessionId) entry.stored.manager.appendDeliveryEvent(item)
+      return item
+    } catch (error) {
+      throw new AgentError('bad_param', error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  beginDeliverySend(projectId: string, sessionId: string, itemId: string, turnId: string): DeliveryQueueItem {
+    try {
+      const item = this.deliveryQueue.beginSending(sessionId, itemId, turnId)
+      const entry = this.entries.get(projectId)
+      if (entry?.stored.record.id === sessionId) entry.stored.manager.appendDeliveryEvent(item)
+      return item
+    } catch (error) {
+      throw new AgentError('bad_param', error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  acknowledgeDelivery(projectId: string, sessionId: string, itemId: string, serverTurnId?: string | null): DeliveryQueueItem {
+    try {
+      const item = this.deliveryQueue.acknowledge(sessionId, itemId, serverTurnId)
+      const entry = this.entries.get(projectId)
+      if (entry?.stored.record.id === sessionId) entry.stored.manager.appendDeliveryEvent(item)
+      return item
+    } catch (error) {
+      throw new AgentError('bad_param', error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  markDeliveryAckLost(projectId: string, sessionId: string, itemId: string, reason?: string): DeliveryQueueItem {
+    try {
+      const item = this.deliveryQueue.markAckLost(sessionId, itemId, reason)
+      const entry = this.entries.get(projectId)
+      if (entry?.stored.record.id === sessionId) entry.stored.manager.appendDeliveryEvent(item)
+      return item
+    } catch (error) {
+      throw new AgentError('bad_param', error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  reconcileDelivery(
+    projectId: string,
+    sessionId: string,
+    serverDeliveredIds: readonly string[],
+    opts?: { completeAuthoritativeList?: boolean }
+  ): ReconcileDeliveryResult {
+    const result = this.deliveryQueue.reconcileWithServer(sessionId, serverDeliveredIds, opts)
+    const entry = this.entries.get(projectId)
+    if (entry?.stored.record.id === sessionId) {
+      for (const item of result.acknowledged) {
+        entry.stored.manager.appendDeliveryEvent(item)
+      }
+    }
+    return result
+  }
+
+  withdrawDelivery(projectId: string, sessionId: string, itemId: string): { item: DeliveryQueueItem; remaining: DeliveryQueueItem[] } | null {
+    const res = this.deliveryQueue.withdraw(sessionId, itemId)
+    if (!res) return null
+    const entry = this.entries.get(projectId)
+    if (entry?.stored.record.id === sessionId) {
+      entry.stored.manager.appendDeliveryEvent({ ...res.item, status: 'composing', updatedAt: Date.now() })
+    }
+    return res
+  }
+
+  cancelDelivery(projectId: string, sessionId: string, itemId: string): DeliveryQueueItem | null {
+    const item = this.deliveryQueue.cancel(sessionId, itemId)
+    if (!item) return null
+    const entry = this.entries.get(projectId)
+    if (entry?.stored.record.id === sessionId) entry.stored.manager.appendDeliveryEvent(item)
+    return item
+  }
+
+  reorderDelivery(_projectId: string, sessionId: string, orderedIds: readonly string[]): DeliveryQueueItem[] {
+    return this.deliveryQueue.reorder(sessionId, orderedIds)
+  }
+
+  takeNextDelivery(_projectId: string, sessionId: string, opts?: { includeSideQuestions?: boolean }): DeliveryQueueItem | null {
+    return this.deliveryQueue.takeNextForDispatch(sessionId, opts)
+  }
+
+  recordMidTurnSteer(sessionId: string, steerId: string): { mainTurnId: string; steerCount: number } | null {
+    return this.steerTracker.recordMidTurnSteer(sessionId, steerId)
+  }
+
+  isMainTurnStillRunning(sessionId: string, eventKind: 'step_end' | 'steer_ack' | 'execution_terminal'): boolean {
+    return this.steerTracker.shouldKeepTurnRunning(sessionId, { kind: eventKind })
+  }
+
+  async formatDeliveryMention(projectId: string, sessionId?: string): Promise<string> {
+    const state = await this.getDeliveryState(projectId, sessionId)
+    return formatDeliveryStateForNex(state)
   }
 
   private assertEditable(projectId: string, file: string, root?: string): void {
@@ -898,6 +1158,12 @@ export class AgentService {
   async checkpoints(projectId: string, taskId: string): Promise<AgentCheckpointInfo[]> {
     return (await this.checkpointStore(projectId, taskId)).store.list()
   }
+
+  async rollbackWithApproval(projectId: string, taskId: string, approved: boolean): Promise<AgentRollbackResult> {
+    assertCodeRollbackAllowed({ mode: this.getMode(projectId), approved })
+    return this.rollback(projectId, taskId)
+  }
+
   async rollback(projectId: string, taskId: string): Promise<AgentRollbackResult> {
     this.assertIdle(projectId)
     this.rollbacks.add(projectId)
@@ -991,6 +1257,7 @@ export class AgentService {
         }
       })
       this.persistTask(projectId, entry)
+      this.steerTracker.beginMainTurn(entry.stored.record.id, task.id)
       this.recordActivity(entry, {
         sessionId: entry.stored.record.id,
         turnId: task.id,
@@ -1019,9 +1286,16 @@ export class AgentService {
         if (active()) {
           const completed = result.type === 'done'
           const error = result.type === 'error' ? result.message : undefined
+          if (result.type === 'error' && (result.code === 'ai_unreachable' || result.code === 'ai_runtime_restarted' || result.code === 'ai_connection_error')) {
+            const lostItems = this.deliveryQueue.markSessionSendingAckLost(entry.stored.record.id, result.message)
+            for (const lost of lostItems) {
+              entry.stored.manager.appendDeliveryEvent(lost)
+            }
+          }
           task.status = completed ? 'completed' : entry.stopped ? 'cancelled' : 'failed'
           task.finishedAt = Date.now()
           if (error) task.error = error
+          this.steerTracker.completeMainTurn(entry.stored.record.id, task.id)
           this.recordActivity(entry, {
             sessionId: entry.stored.record.id,
             turnId: task.id,
@@ -1068,6 +1342,7 @@ export class AgentService {
         }
       } finally {
         if (entry.execution?.checkpoints.list().length) await this.refreshGraph(projectId)
+        this.steerTracker.completeMainTurn(entry.stored.record.id, task.id)
         entry.busy = false
         entry.execution = undefined
       }
@@ -1238,6 +1513,7 @@ export class AgentService {
       for (const projectId of [...this.entries.keys()]) closings.push(this.close(projectId))
     }
     await Promise.allSettled([...closings, ...this.disposing])
+    this.deliveryQueue.clearAll()
   }
 
   private ensureEntry(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true, forkFromOcId?: string): Promise<Entry | undefined> {

@@ -1055,4 +1055,49 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     emit({ type: 'session.execution.interrupted', data: { sessionID: 'ses_double_abort', reason: 'user' } })
     await Promise.all([abort1, abort2])
   })
+
+  it('G034 K01: forkOcSession(beforeMessageId) truyền đúng { before } sang client.forkSession và trả null an toàn khi thiếu hỗ trợ', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const forkCalls: Array<{ id: string; before?: string }> = []
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_parent_fork' } },
+      async forkSession(id, input) {
+        forkCalls.push({ id, before: input?.before })
+        return { id: 'ses_child_at_m2' }
+      },
+      async prompt() {},
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const session = sessionOf(client)
+    session.subscribe(() => {})
+    const run = session.prompt('M1')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_parent_fork' } })
+    await run
+
+    const childOcId = await session.forkOcSession('msg_M3')
+    expect(childOcId).toBe('ses_child_at_m2')
+    expect(forkCalls).toEqual([{ id: 'ses_parent_fork', before: 'msg_M3' }])
+
+    // Khi client không hỗ trợ forkSession hoặc lỗi: trả null thay vì ném lỗi sập luồng
+    const noForkClient: NexSessionClient = {
+      async createSession() { return { id: 'ses_no_fork' } },
+      async forkSession() { throw new Error('not supported') },
+      async prompt() {},
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const s2 = sessionOf(noForkClient)
+    s2.subscribe(() => {})
+    const r2 = s2.prompt('M1')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_no_fork' } })
+    await r2
+    await expect(s2.forkOcSession('msg_M3')).resolves.toBeNull()
+  })
 })

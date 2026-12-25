@@ -7,7 +7,7 @@
   "fixture": "flow_app",
   "modes": {
     "default": {
-      "count": 41,
+      "count": 42,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -946,7 +946,7 @@
         },
         {
           "name": "get_section",
-          "description": "Return the text of a Markdown section (a heading node, with its subsections) or a whole\n        Markdown page, read from the source file. Use it instead of opening the .md file after\n        query_graph or get_node lands on a heading.\n\n        `label`: nhãn heading, id nút, hoặc 'path/file.md::Heading' khi nhiều tệp trùng heading;\n        `node_id`/`id` là tên thay thế. `max_chars`: trần ký tự trả về (mặc định 8000).\n        Chưa có `.nexgraph/graph.json` → JSON của NexGraph (đã che secret, có cờ stale).\n        ",
+          "description": "Return the text of a Markdown section (a heading node, with its subsections) or a whole\n        Markdown page, read from the source file. Use it instead of opening the .md file after\n        query_graph or get_node lands on a heading.\n\n        `label`: nhãn heading, id nút, hoặc 'path/file.md::Heading' khi nhiều tệp trùng heading;\n        `node_id`/`id` là tên thay thế. `max_chars`: trần ký tự trả về (mặc định 8000).\n        Đặt `include_contributions=True` để bỏ qua `vendor_text` và kèm đóng góp độc quyền/dùng chung & tác động gỡ nguồn (G030 H10).\n        Chưa có `.nexgraph/graph.json` → JSON của NexGraph (đã che secret, có cờ stale).\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -1009,6 +1009,11 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "include_contributions": {
+                "default": false,
+                "title": "Include Contributions",
+                "type": "boolean"
               }
             },
             "title": "get_sectionArguments",
@@ -1155,7 +1160,7 @@
         },
         {
           "name": "get_neighbors",
-          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `cursor`: con trỏ phân trang (`\"off:<n>\"`)\n        báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).\n        `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút (hoặc `db:<table_name>` khi `view=\"database\"`).\n        `relation_filter`: lọc theo loại quan hệ; `relations`: lọc theo tên quan hệ mở rộng\n        (`\"implementations\"` để đối chiếu ứng viên triển khai kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`).\n        `view=\"database\"`: truy vấn ngữ cảnh bảng DB/CRUD và cạnh `REFERENCES` hai chiều (bỏ qua `vendor_text`).\n        `cursor`: con trỏ phân trang (`\"off:<n>\"`) báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).\n        `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -1288,6 +1293,19 @@
                 ],
                 "default": null,
                 "title": "Cursor"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "const": "database",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
               }
             },
             "title": "get_neighborsArguments",
@@ -1417,7 +1435,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus`, `view=\"features\"` (danh sách `feature_groups`),\n        `view=\"story\"` (kể chuyện kiến trúc kèm bước đi bộ), và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection=\"structure\"|\"sequence\"|\"deployment\"`,\n        `level=\"context\"|\"container\"|\"component\"` hoặc `focus`), `view=\"deployment\"` (hạ tầng/mạng/CI-CD),\n        `view=\"features\"` (`feature_groups`), `view=\"story\"`, và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1450,6 +1468,7 @@
                   "capability",
                   "swimlane",
                   "c4",
+                  "deployment",
                   "story"
                 ],
                 "title": "View",
@@ -1504,6 +1523,33 @@
                   "en"
                 ],
                 "title": "Lang",
+                "type": "string"
+              },
+              "projection": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "structure",
+                      "sequence",
+                      "deployment"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Projection"
+              },
+              "level": {
+                "default": "container",
+                "enum": [
+                  "context",
+                  "container",
+                  "component"
+                ],
+                "title": "Level",
                 "type": "string"
               }
             },
@@ -2153,7 +2199,7 @@
         },
         {
           "name": "get_diagnostics",
-          "description": "Hợp nhất chẩn đoán từ nhiều nguồn (SCIP, Parser, AST rules) kèm độ mới và lọc `SourcePolicy`.",
+          "description": "Hợp nhất chẩn đoán từ nhiều nguồn (SCIP, Parser, AST rules) kèm độ mới và lọc `SourcePolicy`.\n        Đặt `view=\"traceback\"` kèm `traceback_text` để điều tra dấu vết lỗi runtime: phân giải khung gọi,\n        đối chiếu ứng viên đa hình và kiểm tra bằng chứng AST/chẩn đoán (G029).",
           "required": [],
           "annotations": {
             "title": null,
@@ -2246,6 +2292,49 @@
                 "default": 200,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "unified",
+                      "traceback"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
+              },
+              "traceback_text": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Traceback Text"
+              },
+              "selected_candidates": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Selected Candidates"
               }
             },
             "title": "get_diagnosticsArguments",
@@ -2655,7 +2744,7 @@
         },
         {
           "name": "trace_flow",
-          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `view=\"cross_service\"` liên kết kênh giữa nhiều dịch vụ/tầng;\n        `include_boundaries=True` gắn lý do dừng biên; `include_guards=True` gắn chuỗi điều kiện nhánh/thoát sớm và nhóm song song; `include_effects=True` gắn tác dụng phụ I/O/HTTP.",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm `call_sites`; `view=\"cross_service\"` liên kết kênh giữa dịch vụ/tầng;\n        `view=\"motifs\"` tìm và so sánh motif luồng (`compare` là `flow_id` đối chiếu);\n        `view=\"runtime_diff\"` đối chiếu đồ thị tĩnh với trace runtime (`run_id` một hoặc nhiều run).\n        `include_runtime=True` đính kèm độ phủ/tần suất runtime lên bước luồng; `include_boundaries`/`include_guards`/`include_effects` gắn biên, điều kiện rẽ nhánh và tác dụng phụ.",
           "required": [],
           "annotations": {
             "title": null,
@@ -2700,7 +2789,9 @@
                 "enum": [
                   "bfs",
                   "code_order",
-                  "cross_service"
+                  "cross_service",
+                  "motifs",
+                  "runtime_diff"
                 ],
                 "title": "View",
                 "type": "string"
@@ -2719,9 +2810,256 @@
                 "default": false,
                 "title": "Include Effects",
                 "type": "boolean"
+              },
+              "include_runtime": {
+                "default": false,
+                "title": "Include Runtime",
+                "type": "boolean"
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Run Id"
+              },
+              "compare": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Compare"
               }
             },
             "title": "trace_flowArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "trace_taint",
+          "description": "Truy vết dòng dữ liệu `source -> sink` liên hàm (`mode=\"trace\"`), cắt CFG hai chiều quanh neo `file:line` (`mode=\"slice\"`),\n        hoặc mô phỏng what-if quy tắc làm sạch tạm thời không sửa đĩa/CSDL (`mode=\"simulate\"`). Luôn tôn trọng `SourcePolicy`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "sources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sources"
+              },
+              "sinks": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sinks"
+              },
+              "sanitizers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sanitizers"
+              },
+              "mode": {
+                "default": "trace",
+                "enum": [
+                  "trace",
+                  "slice",
+                  "simulate"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "scope": {
+                "default": "project",
+                "enum": [
+                  "project",
+                  "file",
+                  "function"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "files": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Files"
+              },
+              "entry": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Entry"
+              },
+              "file": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "File"
+              },
+              "line": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Line"
+              },
+              "col": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Col"
+              },
+              "direction": {
+                "default": "both",
+                "enum": [
+                  "backward",
+                  "forward",
+                  "both"
+                ],
+                "title": "Direction",
+                "type": "string"
+              },
+              "anchor_binding": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Anchor Binding"
+              },
+              "rules": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rules"
+              },
+              "max_depth": {
+                "default": 8,
+                "title": "Max Depth",
+                "type": "integer"
+              },
+              "max_paths": {
+                "default": 50,
+                "title": "Max Paths",
+                "type": "integer"
+              },
+              "max_iterations": {
+                "default": 64,
+                "title": "Max Iterations",
+                "type": "integer"
+              }
+            },
+            "title": "trace_taintArguments",
             "type": "object"
           },
           "outputSchema": null
@@ -2831,7 +3169,7 @@
         },
         {
           "name": "tech_stack",
-          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.",
+          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.\n        Hỗ trợ `sections=['usage', 'deprecations']` để xem nơi gọi chi tiết theo gói và dấu hiệu API lỗi thời.",
           "required": [],
           "annotations": {
             "title": null,
@@ -2850,6 +3188,24 @@
                 ],
                 "title": "Lang",
                 "type": "string"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "title": "tech_stackArguments",
@@ -3010,7 +3366,7 @@
         },
         {
           "name": "recall",
-          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) hoặc sổ điều tra (`scope=\"investigation\"|\"all\"`) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
+          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời), sổ điều tra (`scope=\"investigation\"`),\n        ghi chú neo chia sẻ (`scope=\"annotations\"`, chỉ `shared=1` và lọc `SourcePolicy`), bài học (`scope=\"lessons\"`) hoặc tất cả (`scope=\"all\"`).\n        Hỗ trợ truy vấn hai trục thời gian nửa mở bằng `as_of` (`valid_at`) và `known_at` (mặc định chỉ trả bản đang hiệu lực/cần rà lại;\n        `include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3066,6 +3422,42 @@
                 ],
                 "default": null,
                 "title": "Scope"
+              },
+              "as_of": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "As Of"
+              },
+              "known_at": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Known At"
               }
             },
             "title": "recallArguments",
@@ -3506,7 +3898,7 @@
       ]
     },
     "global": {
-      "count": 42,
+      "count": 43,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -4320,7 +4712,7 @@
         },
         {
           "name": "get_section",
-          "description": "Return the text of a Markdown section (a heading node, with its subsections) or a whole\n        Markdown page, read from the source file. Use it instead of opening the .md file after\n        query_graph or get_node lands on a heading.\n\n        `label`: nhãn heading, id nút, hoặc 'path/file.md::Heading' khi nhiều tệp trùng heading;\n        `node_id`/`id` là tên thay thế. `max_chars`: trần ký tự trả về (mặc định 8000).\n        Chưa có `.nexgraph/graph.json` → JSON của NexGraph (đã che secret, có cờ stale).\n        ",
+          "description": "Return the text of a Markdown section (a heading node, with its subsections) or a whole\n        Markdown page, read from the source file. Use it instead of opening the .md file after\n        query_graph or get_node lands on a heading.\n\n        `label`: nhãn heading, id nút, hoặc 'path/file.md::Heading' khi nhiều tệp trùng heading;\n        `node_id`/`id` là tên thay thế. `max_chars`: trần ký tự trả về (mặc định 8000).\n        Đặt `include_contributions=True` để bỏ qua `vendor_text` và kèm đóng góp độc quyền/dùng chung & tác động gỡ nguồn (G030 H10).\n        Chưa có `.nexgraph/graph.json` → JSON của NexGraph (đã che secret, có cờ stale).\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -4383,6 +4775,11 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "include_contributions": {
+                "default": false,
+                "title": "Include Contributions",
+                "type": "boolean"
               }
             },
             "title": "get_sectionArguments",
@@ -4529,7 +4926,7 @@
         },
         {
           "name": "get_neighbors",
-          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `cursor`: con trỏ phân trang (`\"off:<n>\"`)\n        báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).\n        `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút (hoặc `db:<table_name>` khi `view=\"database\"`).\n        `relation_filter`: lọc theo loại quan hệ; `relations`: lọc theo tên quan hệ mở rộng\n        (`\"implementations\"` để đối chiếu ứng viên triển khai kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`).\n        `view=\"database\"`: truy vấn ngữ cảnh bảng DB/CRUD và cạnh `REFERENCES` hai chiều (bỏ qua `vendor_text`).\n        `cursor`: con trỏ phân trang (`\"off:<n>\"`) báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).\n        `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -4662,6 +5059,19 @@
                 ],
                 "default": null,
                 "title": "Cursor"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "const": "database",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
               }
             },
             "title": "get_neighborsArguments",
@@ -4791,7 +5201,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus`, `view=\"features\"` (danh sách `feature_groups`),\n        `view=\"story\"` (kể chuyện kiến trúc kèm bước đi bộ), và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection=\"structure\"|\"sequence\"|\"deployment\"`,\n        `level=\"context\"|\"container\"|\"component\"` hoặc `focus`), `view=\"deployment\"` (hạ tầng/mạng/CI-CD),\n        `view=\"features\"` (`feature_groups`), `view=\"story\"`, và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -4824,6 +5234,7 @@
                   "capability",
                   "swimlane",
                   "c4",
+                  "deployment",
                   "story"
                 ],
                 "title": "View",
@@ -4878,6 +5289,33 @@
                   "en"
                 ],
                 "title": "Lang",
+                "type": "string"
+              },
+              "projection": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "structure",
+                      "sequence",
+                      "deployment"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Projection"
+              },
+              "level": {
+                "default": "container",
+                "enum": [
+                  "context",
+                  "container",
+                  "component"
+                ],
+                "title": "Level",
                 "type": "string"
               }
             },
@@ -5527,7 +5965,7 @@
         },
         {
           "name": "get_diagnostics",
-          "description": "Hợp nhất chẩn đoán từ nhiều nguồn (SCIP, Parser, AST rules) kèm độ mới và lọc `SourcePolicy`.",
+          "description": "Hợp nhất chẩn đoán từ nhiều nguồn (SCIP, Parser, AST rules) kèm độ mới và lọc `SourcePolicy`.\n        Đặt `view=\"traceback\"` kèm `traceback_text` để điều tra dấu vết lỗi runtime: phân giải khung gọi,\n        đối chiếu ứng viên đa hình và kiểm tra bằng chứng AST/chẩn đoán (G029).",
           "required": [],
           "annotations": {
             "title": null,
@@ -5620,6 +6058,49 @@
                 "default": 200,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "unified",
+                      "traceback"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
+              },
+              "traceback_text": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Traceback Text"
+              },
+              "selected_candidates": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Selected Candidates"
               }
             },
             "title": "get_diagnosticsArguments",
@@ -6029,7 +6510,7 @@
         },
         {
           "name": "trace_flow",
-          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `view=\"cross_service\"` liên kết kênh giữa nhiều dịch vụ/tầng;\n        `include_boundaries=True` gắn lý do dừng biên; `include_guards=True` gắn chuỗi điều kiện nhánh/thoát sớm và nhóm song song; `include_effects=True` gắn tác dụng phụ I/O/HTTP.",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm `call_sites`; `view=\"cross_service\"` liên kết kênh giữa dịch vụ/tầng;\n        `view=\"motifs\"` tìm và so sánh motif luồng (`compare` là `flow_id` đối chiếu);\n        `view=\"runtime_diff\"` đối chiếu đồ thị tĩnh với trace runtime (`run_id` một hoặc nhiều run).\n        `include_runtime=True` đính kèm độ phủ/tần suất runtime lên bước luồng; `include_boundaries`/`include_guards`/`include_effects` gắn biên, điều kiện rẽ nhánh và tác dụng phụ.",
           "required": [],
           "annotations": {
             "title": null,
@@ -6074,7 +6555,9 @@
                 "enum": [
                   "bfs",
                   "code_order",
-                  "cross_service"
+                  "cross_service",
+                  "motifs",
+                  "runtime_diff"
                 ],
                 "title": "View",
                 "type": "string"
@@ -6093,9 +6576,256 @@
                 "default": false,
                 "title": "Include Effects",
                 "type": "boolean"
+              },
+              "include_runtime": {
+                "default": false,
+                "title": "Include Runtime",
+                "type": "boolean"
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Run Id"
+              },
+              "compare": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Compare"
               }
             },
             "title": "trace_flowArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "trace_taint",
+          "description": "Truy vết dòng dữ liệu `source -> sink` liên hàm (`mode=\"trace\"`), cắt CFG hai chiều quanh neo `file:line` (`mode=\"slice\"`),\n        hoặc mô phỏng what-if quy tắc làm sạch tạm thời không sửa đĩa/CSDL (`mode=\"simulate\"`). Luôn tôn trọng `SourcePolicy`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "sources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sources"
+              },
+              "sinks": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sinks"
+              },
+              "sanitizers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sanitizers"
+              },
+              "mode": {
+                "default": "trace",
+                "enum": [
+                  "trace",
+                  "slice",
+                  "simulate"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "scope": {
+                "default": "project",
+                "enum": [
+                  "project",
+                  "file",
+                  "function"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "files": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Files"
+              },
+              "entry": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Entry"
+              },
+              "file": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "File"
+              },
+              "line": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Line"
+              },
+              "col": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Col"
+              },
+              "direction": {
+                "default": "both",
+                "enum": [
+                  "backward",
+                  "forward",
+                  "both"
+                ],
+                "title": "Direction",
+                "type": "string"
+              },
+              "anchor_binding": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Anchor Binding"
+              },
+              "rules": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rules"
+              },
+              "max_depth": {
+                "default": 8,
+                "title": "Max Depth",
+                "type": "integer"
+              },
+              "max_paths": {
+                "default": 50,
+                "title": "Max Paths",
+                "type": "integer"
+              },
+              "max_iterations": {
+                "default": 64,
+                "title": "Max Iterations",
+                "type": "integer"
+              }
+            },
+            "title": "trace_taintArguments",
             "type": "object"
           },
           "outputSchema": null
@@ -6205,7 +6935,7 @@
         },
         {
           "name": "tech_stack",
-          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.",
+          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.\n        Hỗ trợ `sections=['usage', 'deprecations']` để xem nơi gọi chi tiết theo gói và dấu hiệu API lỗi thời.",
           "required": [],
           "annotations": {
             "title": null,
@@ -6224,6 +6954,24 @@
                 ],
                 "title": "Lang",
                 "type": "string"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "title": "tech_stackArguments",
@@ -6384,7 +7132,7 @@
         },
         {
           "name": "recall",
-          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) hoặc sổ điều tra (`scope=\"investigation\"|\"all\"`) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
+          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời), sổ điều tra (`scope=\"investigation\"`),\n        ghi chú neo chia sẻ (`scope=\"annotations\"`, chỉ `shared=1` và lọc `SourcePolicy`), bài học (`scope=\"lessons\"`) hoặc tất cả (`scope=\"all\"`).\n        Hỗ trợ truy vấn hai trục thời gian nửa mở bằng `as_of` (`valid_at`) và `known_at` (mặc định chỉ trả bản đang hiệu lực/cần rà lại;\n        `include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -6440,6 +7188,42 @@
                 ],
                 "default": null,
                 "title": "Scope"
+              },
+              "as_of": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "As Of"
+              },
+              "known_at": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Known At"
               }
             },
             "title": "recallArguments",

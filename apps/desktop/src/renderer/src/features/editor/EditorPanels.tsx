@@ -1,11 +1,12 @@
 import type { GitHunk, LspDiagnostic, LspDocumentSymbol } from '@nexgraph/contracts/api'
 import type { FileOutlineSymbol, GraphNode, NodeImpact, TestsForResult } from '@nexgraph/contracts/graph-types'
-import type { DiagnosticOrigin, DiagnosticSeverity, UnifiedDiagnosticItem, UnifiedDiagnosticsResult } from '@nexgraph/contracts/m3-analysis'
+import type { DiagnosticOrigin, DiagnosticSeverity, TaintSliceResult, UnifiedDiagnosticItem, UnifiedDiagnosticsResult } from '@nexgraph/contracts/m3-analysis'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { fuzzyMatch } from '../../shared/lib/fuzzy'
 import { type Message, msgText } from '../../shared/lib/messages'
+import { LineAnnotationGutter } from '../graph/LineAnnotationGutter'
 import type { ActiveEditor } from './activeEditor'
 import {
   ALL_DIAGNOSTIC_ORIGINS,
@@ -23,6 +24,11 @@ import {
   shouldApplyDefaultExpand,
   smallestSymbolAt
 } from './syntaxSelection'
+import {
+  computeTaintSliceLinePlan,
+  createTaintSliceDecorator,
+  type TaintSliceEditorLike
+} from './taintSliceDecoration'
 import './editor-tools.css'
 
 export type OpenEditorLocation = (file: string, line: number, column?: number) => void
@@ -317,6 +323,8 @@ export function EditorLineAffordance({
 }) {
   const [hunks, setHunks] = useState<DiffHunkSpan[]>([])
   const [overlayOpen, setOverlayOpen] = useState(false)
+  const [annotationsOpen, setAnnotationsOpen] = useState(false)
+  const [sliceOverlay, setSliceOverlay] = useState<{ slice: TaintSliceResult | null; enabled: boolean } | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Message | null>(null)
   const [locatedNode, setLocatedNode] = useState<GraphNode | null>(null)
@@ -324,6 +332,43 @@ export function EditorLineAffordance({
   const [testsRes, setTestsRes] = useState<TestsForResult | null>(null)
   const hunkSeq = useRef(0)
   const impactSeq = useRef(0)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; slice?: TaintSliceResult | null; enabled?: boolean }>).detail
+      if (!detail || (projectId && detail.projectId && detail.projectId !== projectId)) return
+      setSliceOverlay({ slice: detail.slice ?? null, enabled: Boolean(detail.enabled) })
+    }
+    window.addEventListener('nexgraph:taint-slice', handler)
+    return () => window.removeEventListener('nexgraph:taint-slice', handler)
+  }, [projectId])
+
+  const taintSlicePlan = useMemo(() => {
+    const totalLines = editor.handle.getLineCount?.() ?? editor.text().split('\n').length
+    return computeTaintSliceLinePlan({
+      slice: sliceOverlay?.slice ?? null,
+      currentFile: editor.file,
+      totalLines,
+      enabled: Boolean(sliceOverlay?.enabled)
+    })
+  }, [editor, sliceOverlay])
+
+  useEffect(() => {
+    const target = editor.handle as unknown as TaintSliceEditorLike
+    if (typeof target.createDecorationsCollection !== 'function' && typeof target.deltaDecorations !== 'function') {
+      return
+    }
+    const decorator = createTaintSliceDecorator(target)
+    const totalLines = editor.handle.getLineCount?.() ?? editor.text().split('\n').length
+    decorator.apply({
+      file: editor.file,
+      totalLines,
+      slice: sliceOverlay?.slice ?? null,
+      enabled: Boolean(sliceOverlay?.enabled)
+    })
+    return () => decorator.dispose()
+  }, [editor, sliceOverlay])
 
   useEffect(() => {
     const hunksFn = window.nexgraph?.git?.hunks
@@ -434,6 +479,24 @@ export function EditorLineAffordance({
             {tr('Xem diff')}
           </button>
         )}
+        {projectId && (
+          <button
+            type="button"
+            aria-expanded={annotationsOpen}
+            onClick={() => setAnnotationsOpen((prev) => !prev)}
+          >
+            {tr('Ghi chú dòng')}
+          </button>
+        )}
+        {taintSlicePlan.active && (
+          <button
+            type="button"
+            onClick={() => setSliceOverlay(null)}
+            title={tr('Tắt tô lát cắt taint ({n} dòng)', { n: taintSlicePlan.includedLines.length })}
+          >
+            {tr('Lát cắt: {n} dòng ×', { n: taintSlicePlan.includedLines.length })}
+          </button>
+        )}
         {hunks.length > 0 && (
           <>
             <button type="button" title={tr('Vùng sửa trước')} onClick={() => jumpHunk(-1)}>
@@ -449,6 +512,15 @@ export function EditorLineAffordance({
         <p className="muted small mono" role="status">
           {tr('Đang ở vùng sửa {header}', { header: activeHunk.header })}
         </p>
+      )}
+      {annotationsOpen && projectId && (
+        <LineAnnotationGutter
+          projectId={projectId}
+          relPath={editor.file}
+          line={line}
+          nodeId={locatedNode?.id ?? null}
+          onJumpToLine={(relPath, targetLine) => onOpenCode?.(relPath, targetLine)}
+        />
       )}
       {overlayOpen && (
         <section className="editor-impact-overlay" aria-label={tr('Ảnh hưởng tại dòng hiện tại')}>

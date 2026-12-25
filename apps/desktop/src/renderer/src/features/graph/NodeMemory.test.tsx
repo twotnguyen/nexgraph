@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
+import type { AnchorAnnotation } from '@nexgraph/contracts/m3-analysis'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { installNexgraph } from '../../test-utils'
+import { LineAnnotationGutter, selectContextAnnotations } from './LineAnnotationGutter'
 import { NodeMemory } from './NodeMemory'
 
 describe('NodeMemory', () => {
@@ -115,5 +117,239 @@ describe('NodeMemory', () => {
     expect(recall).toHaveBeenLastCalledWith('p1', { node: 'a#file', includeHistory: true })
     expect(await screen.findByText('Hết hiệu lực')).toBeInTheDocument()
     expect(screen.getByText(/Thay bởi #10/)).toBeInTheDocument()
+  })
+
+  it('G030 H07: truy vấn hai trục as_of × known_at trong NodeMemory và giữ nhãn Chưa xác định cho bản cũ thiếu valid_at', async () => {
+    const legacyMem = {
+      id: 21,
+      kind: 'decision' as const,
+      text: 'Quyết định cũ trước v13',
+      node_ids: ['a#file'],
+      missing_node_ids: [],
+      outcome: null,
+      created_at: 1_700_000_000,
+      valid_at: null,
+      source: 'nguoi_dung' as const,
+      trang_thai: 'hieu_luc' as const
+    }
+    const recall = vi.fn(async () => ({ node_id: 'a#file', node_exists: true, memories: [legacyMem] }))
+    installNexgraph({ memory: { recall } })
+    render(<NodeMemory projectId="p1" nodeId="a#file" />)
+
+    expect(await screen.findByText('Hiệu lực: Chưa xác định')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Mốc 2 trục' }))
+    await userEvent.type(screen.getByLabelText('Hiệu lực tại (as_of)'), '2026-12-07')
+    await userEvent.type(screen.getByLabelText('Thời điểm biết (known_at)'), '2026-12-08')
+    await userEvent.click(screen.getByRole('button', { name: 'Áp dụng mốc' }))
+
+    expect(recall).toHaveBeenLastCalledWith('p1', expect.objectContaining({
+      node: 'a#file',
+      as_of: expect.any(Number),
+      known_at: expect.any(Number)
+    }))
+  })
+
+  it('G030 H06: tab Ghi chú dòng gọi recall(scope="annotations") và hiển thị ghi chú riêng tư vs chia sẻ', async () => {
+    const ann: AnchorAnnotation = {
+      id: 'ann-1',
+      project_id: 'p1',
+      rel_path: 'src/auth.ts',
+      line: 14,
+      node_id: 'src/auth.ts#login',
+      content_digest: 'a'.repeat(64),
+      body: 'Ghi chú riêng kiểm tra token',
+      shared: false,
+      rebind_status: 'bound',
+      author: 'user',
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000
+    }
+    const recall = vi.fn(async (_pid: string, q: { scope?: string }) => {
+      if (q.scope === 'annotations') {
+        return { memories: [], annotations: [ann as unknown as Record<string, unknown>] }
+      }
+      return { node_id: 'src/auth.ts#login', node_exists: true, memories: [] }
+    })
+    installNexgraph({ memory: { recall } })
+    render(<NodeMemory projectId="p1" nodeId="src/auth.ts#login" relPath="src/auth.ts" line={14} />)
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Ghi chú dòng' }))
+    const bodyEl = await screen.findByText('Ghi chú riêng kiểm tra token')
+    const annItem = bodyEl.closest('li')
+    expect(annItem).not.toBeNull()
+    if (annItem) {
+      expect(within(annItem).getByText('Riêng tư (chỉ bạn xem)')).toBeInTheDocument()
+      expect(within(annItem).getByText('Đã neo')).toBeInTheDocument()
+    }
+  })
+})
+
+describe('LineAnnotationGutter (H06)', () => {
+  it('mặc định Riêng tư (shared: false), không rò sang @ context và cho phép sửa/xoá', async () => {
+    const onCreate = vi.fn(async (_pid: string, input) => ({
+      id: 'ann-new',
+      project_id: 'p1',
+      rel_path: input.rel_path,
+      line: input.line,
+      node_id: input.node_id ?? null,
+      content_digest: 'b'.repeat(64),
+      body: input.body,
+      shared: input.shared,
+      rebind_status: 'bound' as const,
+      author: input.author,
+      created_at: 1_700_000_100,
+      updated_at: 1_700_000_100
+    }))
+    const onUpdate = vi.fn(async (_pid: string, id: string, patch) => ({
+      id,
+      project_id: 'p1',
+      rel_path: 'src/app.ts',
+      line: 10,
+      node_id: null,
+      content_digest: 'b'.repeat(64),
+      body: patch.body ?? 'Nội dung đã sửa',
+      shared: patch.shared ?? false,
+      rebind_status: 'bound' as const,
+      author: 'user' as const,
+      created_at: 1_700_000_100,
+      updated_at: 1_700_000_200
+    }))
+    const onDelete = vi.fn(async () => {})
+    const onAttach = vi.fn()
+
+    render(
+      <LineAnnotationGutter
+        projectId="p1"
+        relPath="src/app.ts"
+        line={10}
+        onLoadAnnotations={async () => []}
+        onCreateAnnotation={onCreate}
+        onUpdateAnnotation={onUpdate}
+        onDeleteAnnotation={onDelete}
+        onAttachContextAnnotations={onAttach}
+      />
+    )
+
+    const shareToggle = screen.getByRole('checkbox', { name: /Chia sẻ ghi chú này với Nex/ })
+    expect(shareToggle).not.toBeChecked()
+    const shareLabel = shareToggle.closest('label')
+    expect(shareLabel).toHaveStyle({ display: 'inline-flex', width: 'auto', whiteSpace: 'nowrap' })
+    const filterGroup = screen.getByRole('group', { name: 'Lọc ghi chú theo quyền và trạng thái neo' })
+    expect(filterGroup).toHaveStyle({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+    for (const btn of within(filterGroup).getAllByRole('button')) {
+      expect(btn).toHaveStyle({ width: 'auto', whiteSpace: 'nowrap' })
+    }
+
+    await userEvent.type(screen.getByLabelText('Nội dung ghi chú dòng'), 'Lưu ý private tại dòng 10')
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu ghi chú dòng' }))
+    expect(onCreate).toHaveBeenCalledWith('p1', expect.objectContaining({
+      rel_path: 'src/app.ts',
+      line: 10,
+      body: 'Lưu ý private tại dòng 10',
+      shared: false,
+      author: 'user'
+    }))
+
+    expect(await screen.findByText('Lưu ý private tại dòng 10')).toBeInTheDocument()
+    // Chỉ ghi chú Chia sẻ mới đi qua @ context; nút gắn @ bị disabled khi tất cả đều Riêng tư
+    expect(screen.getByRole('button', { name: /Gắn vào @ \(0\)/ })).toBeDisabled()
+    expect(selectContextAnnotations([
+      {
+        id: 'priv', project_id: 'p1', rel_path: 'a.ts', line: 1, node_id: null, content_digest: 'a'.repeat(64),
+        body: 'secret', shared: false, rebind_status: 'bound', author: 'user', created_at: 1, updated_at: 1
+      },
+      {
+        id: 'pub', project_id: 'p1', rel_path: 'a.ts', line: 2, node_id: null, content_digest: 'b'.repeat(64),
+        body: 'public', shared: true, rebind_status: 'bound', author: 'user', created_at: 1, updated_at: 1
+      }
+    ]).map((a) => a.id)).toEqual(['pub'])
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sửa' }))
+    const editBox = screen.getByLabelText('Sửa nội dung ghi chú #ann-new')
+    // Sửa ghi chú không tự chuyển sang Chia sẻ
+    expect(screen.getByRole('checkbox', { name: 'Chia sẻ ghi chú #ann-new' })).not.toBeChecked()
+    await userEvent.clear(editBox)
+    await userEvent.type(editBox, 'Nội dung đã sửa giữ riêng tư')
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }))
+    expect(onUpdate).toHaveBeenCalledWith('p1', 'ann-new', { body: 'Nội dung đã sửa giữ riêng tư', shared: false })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Xoá' }))
+    expect(onDelete).toHaveBeenCalledWith('p1', 'ann-new')
+  })
+
+  it('hiển thị trạng thái gắn lại neo ambiguous / unbound và yêu cầu người dùng tự chọn ứng viên', async () => {
+    const onRebind = vi.fn(async (_pid: string, input) => ({
+      id: input.annotationId,
+      project_id: 'p1',
+      rel_path: 'src/app.ts',
+      line: input.targetLine,
+      node_id: input.targetNodeId ?? null,
+      content_digest: 'c'.repeat(64),
+      body: 'Ghi chú bị dịch dòng',
+      shared: false,
+      rebind_status: 'bound' as const,
+      author: 'user' as const,
+      created_at: 1,
+      updated_at: 2
+    }))
+
+    const annotations: AnchorAnnotation[] = [
+      {
+        id: 'ann-amb',
+        project_id: 'p1',
+        rel_path: 'src/app.ts',
+        line: 5,
+        node_id: null,
+        content_digest: 'c'.repeat(64),
+        body: 'Ghi chú bị dịch dòng',
+        shared: false,
+        rebind_status: 'ambiguous',
+        author: 'user',
+        created_at: 1,
+        updated_at: 1,
+        candidates: [
+          { line: 22, node_id: 'src/app.ts#fnA', preview: 'const ok = verify()' },
+          { line: 48, node_id: 'src/app.ts#fnB', preview: 'const ok = verify()' }
+        ]
+      },
+      {
+        id: 'ann-unb',
+        project_id: 'p1',
+        rel_path: 'src/app.ts',
+        line: 9,
+        node_id: null,
+        content_digest: 'd'.repeat(64),
+        body: 'Ghi chú mất đích',
+        shared: false,
+        rebind_status: 'unbound',
+        author: 'user',
+        created_at: 1,
+        updated_at: 1
+      }
+    ]
+
+    render(
+      <LineAnnotationGutter
+        projectId="p1"
+        relPath="src/app.ts"
+        line={30}
+        onLoadAnnotations={async () => annotations}
+        onRebindAnnotation={onRebind}
+      />
+    )
+
+    expect(await screen.findByText('Nhiều ứng viên')).toBeInTheDocument()
+    expect(screen.getByText('Chưa gắn')).toBeInTheDocument()
+
+    const ambRegion = screen.getByRole('region', { name: 'Ứng viên gắn lại neo' })
+    const pickButtons = within(ambRegion).getAllByRole('button', { name: 'Chọn neo này' })
+    expect(pickButtons).toHaveLength(2)
+    await userEvent.click(pickButtons[1])
+    expect(onRebind).toHaveBeenCalledWith('p1', {
+      annotationId: 'ann-amb',
+      targetLine: 48,
+      targetNodeId: 'src/app.ts#fnB'
+    })
   })
 })

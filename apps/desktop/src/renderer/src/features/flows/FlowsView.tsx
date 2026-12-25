@@ -1,18 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FlowBoundary, FlowDetail, FlowKind, FlowList as FlowListType, GraphEdge } from '@nexgraph/contracts/graph-types'
-import type { HighlightKind } from '../graph/kindStyle'
-import type { GraphEdgeWithEvidence } from '../graph/NodeInspector'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
+import { type Message, msgText } from '../../shared/lib/messages'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { CanvasState } from '../../shared/ui/CanvasState'
-import { errorMsg } from '../../shared/lib/errorText'
-import { msgText, type Message } from '../../shared/lib/messages'
 import { GraphCanvas } from '../graph/GraphCanvas'
+import type { HighlightKind } from '../graph/kindStyle'
+import type { GraphEdgeWithEvidence } from '../graph/NodeInspector'
 import { FlowList } from './FlowList'
-import { FlowPlayer, type FlowEffectLine, type FlowGuardLine, type FlowParallelGroupBadge } from './FlowPlayer'
+import { FlowMotifsPanel } from './FlowMotifsPanel'
+import { type FlowEffectLine, type FlowGuardLine, type FlowParallelGroupBadge, FlowPlayer } from './FlowPlayer'
 import {
-  FlowStepPanel,
   type FlowReturnAnchor,
+  FlowStepPanel,
   type OrderedFlowStep
 } from './FlowStepPanel'
 
@@ -65,6 +66,7 @@ export function FlowsView({
   const [detail, setDetail] = useState<FlowDetail | null>(null)
   const [internalStepIndex, setInternalStepIndex] = useState(selectedStepIndex ?? 0)
   const [viewMode, setViewMode] = useState<'bfs' | 'code_order'>('bfs')
+  const [compareMode, setCompareMode] = useState(false)
   const [codeSlice, setCodeSlice] = useState<string | null>(null)
   const [codeError, setCodeError] = useState<Message | null>(null)
   const [codeTruncated, setCodeTruncated] = useState(false)
@@ -372,8 +374,55 @@ export function FlowsView({
         onLoadMore={loadMore}
       />
 
-      <section className="canvas-col">
-        {!detail ? (
+      <section className={`canvas-col${compareMode ? ' is-compare' : ''}`}>
+        <div
+          role="tablist"
+          aria-label={tr('Chế độ làm việc với luồng')}
+          style={{
+            display: 'flex',
+            flex: '0 0 auto',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 6,
+            minWidth: 0,
+            maxWidth: '100%',
+            padding: '6px 10px',
+            borderBottom: '1px solid var(--color-border)',
+            background: 'var(--color-surface)'
+          }}
+        >
+          <button
+            type="button"
+            role="tab"
+            className={`btn-action${!compareMode ? ' current' : ''}`}
+            aria-selected={!compareMode}
+            style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }}
+            onClick={() => setCompareMode(false)}
+          >
+            {tr('Khám phá luồng')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={`btn-action${compareMode ? ' current' : ''}`}
+            aria-selected={compareMode}
+            style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }}
+            onClick={() => setCompareMode(true)}
+          >
+            {tr('So sánh 2 luồng')}
+          </button>
+        </div>
+
+        {compareMode ? (
+          <FlowMotifsPanel
+            projectId={projectId}
+            revision={revision}
+            flows={list.flows}
+            initialFlowAId={selectedId}
+            onOpenCode={onOpenCode}
+            onOpenNode={onOpenNode}
+          />
+        ) : !detail ? (
           <div className="canvas-area">
             {detailLoading ? <CanvasState kind="loading" message={tr('Đang tải các bước…')} />
               : detailError ? <CanvasState kind="error" message={msgText(detailError)} onRetry={() => setDetailRetry((n) => n + 1)} />
@@ -398,6 +447,10 @@ export function FlowsView({
               />
             </div>
             <FlowPlayer
+              projectId={projectId}
+              activeFile={activePlayerMeta?.targetFile ?? null}
+              activeLine={detail.steps[stepIndex]?.line ?? detail.steps[stepIndex]?.node.line_start ?? 1}
+              onOpenCode={onOpenCode}
               count={detail.steps.length}
               index={stepIndex}
               onChange={updateStepIndex}
@@ -415,7 +468,7 @@ export function FlowsView({
         )}
       </section>
 
-      {detail && (
+      {!compareMode && detail && (
         <FlowStepPanel
           projectId={projectId}
           flowId={detail.flow.id}

@@ -22,6 +22,7 @@ import './editor-tab.css'
 import { enclosingTrailAt } from './syntaxSelection'
 import { useActiveEditor } from './activeEditor'
 import { useDocumentSymbols } from './EditorPanels'
+import { createTaintSliceDecorator, getActiveTaintSlice, type ActiveTaintSliceDetail } from './taintSliceDecoration'
 import { Picker } from '../../shared/ui/Picker'
 import { confirmAction } from '../../shared/ui/ConfirmDialog'
 
@@ -562,6 +563,43 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   const fileBreakpoints = debug.breakpoints[file]
   useEffect(() => { if (ready) editor.current?.setBreakpoints?.(fileBreakpoints ?? []) }, [ready, fileBreakpoints])
   useEffect(() => { if (ready) editor.current?.setExecLine?.(debug.at?.file === file ? debug.at.line : null) }, [ready, debug.at, file])
+
+  // G028 Taint slice: áp decoration lát cắt taint trực tiếp lên Monaco editor chính theo sự kiện `nexgraph:taint-slice` và dọn khi tắt/đổi tệp.
+  useEffect(() => {
+    if (!ready) return
+    const ed = editor.current
+    if (!ed || typeof ed.createDecorationsCollection !== 'function') {
+      return
+    }
+    const decorator = createTaintSliceDecorator(ed)
+    const applyDetail = (detail: ActiveTaintSliceDetail | null) => {
+      if (!detail || !detail.enabled || !detail.slice) {
+        decorator.clear()
+        return
+      }
+      if (detail.projectId && detail.projectId !== projectId) {
+        decorator.clear()
+        return
+      }
+      const totalLines = ed.getLineCount?.() ?? Math.max(1, ed.getValue().split('\n').length)
+      decorator.apply({
+        file,
+        totalLines,
+        slice: detail.slice,
+        enabled: true
+      })
+    }
+    applyDetail(getActiveTaintSlice(projectId))
+    const onSlice = (ev: Event) => {
+      const detail = (ev as CustomEvent<ActiveTaintSliceDetail | null>).detail ?? null
+      applyDetail(detail)
+    }
+    window.addEventListener('nexgraph:taint-slice', onSlice)
+    return () => {
+      window.removeEventListener('nexgraph:taint-slice', onSlice)
+      decorator.dispose()
+    }
+  }, [ready, projectId, file])
 
   // Cộng tác: thẻ đang hiện là tệp lệnh "Chia sẻ" dùng; đóng thẻ đang được chia sẻ thì dừng phiên.
   useEffect(() => {

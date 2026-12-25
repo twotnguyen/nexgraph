@@ -246,3 +246,82 @@ def test_c4_projection_preserves_canonical_ids_and_ungrouped(tmp_path: Path, ind
     assert any(item["canonical_id"] == "dir:src/shared" for item in c4_proj["c4_links"])
     assert c4_proj["ungrouped_overview"]["id"] == "ungrouped:overview"
 
+
+def test_deployment_is_declared_not_observed(tmp_path: Path, index_project) -> None:
+    root = tmp_path / "c4_deploy_proj"
+    _write(root, "services/a/api.py", "def handle_a():\n    return 'a'\n")
+    _write(root, "services/b/api.py", "def handle_b():\n    return 'b'\n")
+    _write(
+        root,
+        ".github/workflows/ci.yml",
+        (
+            "name: CI\non: [push]\njobs:\n"
+            "  build-a:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: docker build -t api:v1 services/a\n"
+            "  build-b:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: docker build -t api:v2 services/b\n"
+        ),
+    )
+    _write(
+        root,
+        "k8s/deployments.yaml",
+        (
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: ns-a\n"
+            "spec:\n  template:\n    spec:\n      containers:\n        - name: api\n          image: api:v1\n"
+            "---\n"
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: ns-b\n"
+            "spec:\n  template:\n    spec:\n      containers:\n        - name: api\n          image: api:v2\n"
+        ),
+    )
+
+    store, _, _ = index_project(root)
+    c4 = build_c4(store, root, projection="deployment", level="component")
+    proj = c4["projection_data"]
+    assert proj["projection"] == "deployment"
+    assert proj["unobserved_runtime"] is True
+    assert proj["missing_manifests"] is False
+
+    comp_nodes = {n["id"]: n for n in c4["levels"]["component"]["nodes"]}
+    links = {lnk["c4_node_id"]: lnk for lnk in proj["links"]}
+    id_a = next(cid for cid, n in comp_nodes.items() if "services/a" in (n.get("file") or ""))
+    id_b = next(cid for cid, n in comp_nodes.items() if "services/b" in (n.get("file") or ""))
+
+    assert links[id_a]["provenance"] == "declared"
+    assert "k8s:deployment:ns-a:api" in links[id_a]["deployment_ids"]
+    assert "oci:api:v1" in links[id_a]["deployment_ids"]
+    assert "k8s:deployment:ns-b:api" not in links[id_a]["deployment_ids"]
+
+    assert "k8s:deployment:ns-b:api" in links[id_b]["deployment_ids"]
+    assert "k8s:deployment:ns-a:api" not in links[id_b]["deployment_ids"]
+
+    # Đổi tag trên workflow CI: không còn liên kết giả tới workflow cho image cũ api:v1
+    _write(
+        root,
+        ".github/workflows/ci.yml",
+        (
+            "name: CI\non: [push]\njobs:\n"
+            "  build-a:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: docker build -t api:v9 services/a\n"
+        ),
+    )
+    c4_updated = build_c4(store, root, projection="deployment", level="component")
+    links_updated = {lnk["c4_node_id"]: lnk for lnk in c4_updated["projection_data"]["links"]}
+    assert "oci:api:v1" not in links_updated[id_a]["deployment_ids"]
+
+
+def test_c4_projection_missing_manifests_sequence_and_source_policy(tmp_path: Path, index_project) -> None:
+    root = tmp_path / "c4_no_manifest"
+    _write(root, "services/api/handler.py", "def endpoint():\n    return 'ok'\n")
+    _write(root, "secrets/credentials.py", "def secret_fn():\n    return 'secret'\n")
+    _write(root, ".gitignore", "secrets/\n")
+
+    store, _, _ = index_project(root)
+    policy = SourcePolicy(root, store.last_exclude())
+    c4_dep = build_c4(store, root, keep_file=policy.allows, projection="deployment", level="component")
+    assert c4_dep["projection_data"]["missing_manifests"] is True
+    assert all(lnk["deployment_ids"] == [] for lnk in c4_dep["projection_data"]["links"])
+
+    c4_seq = build_c4(store, root, keep_file=policy.allows, projection="sequence", level="component")
+    assert c4_seq["projection_data"]["projection"] == "sequence"
+    dumped = json.dumps(c4_seq, ensure_ascii=False)
+    assert "secrets/credentials.py" not in dumped

@@ -1,3 +1,4 @@
+import type { DeliveryQueueKind, DeliveryQueueStatus } from '@nexgraph/contracts/agent-types'
 import { tr } from '../../i18n/strings'
 
 export type CompletionToken = { kind: 'command' | 'mention'; start: number; end: number; query: string }
@@ -49,4 +50,95 @@ export function replaceQueued<T extends { id: number }>(queue: readonly T[], id:
 export function takeQueued<T extends { id: number }>(queue: readonly T[], editing?: number | null): { item: T; queue: T[] } | null {
   const index = queue.findIndex((item) => item.id !== editing)
   return index < 0 ? null : { item: queue[index], queue: [...queue.slice(0, index), ...queue.slice(index + 1)] }
+}
+
+export type QueuedDeliveryMeta = {
+  deliveryKind?: DeliveryQueueKind
+  deliveryStatus?: DeliveryQueueStatus
+  autoRetryAllowed?: false
+  ackUncertain?: boolean
+}
+
+export function resolveDeliveryKind(requested: DeliveryQueueKind, steerSupported: boolean): DeliveryQueueKind {
+  return requested === 'steer' && !steerSupported ? 'queue_next' : requested
+}
+
+export function canAutoReplayDelivery(item: QueuedDeliveryMeta): boolean {
+  if (item.autoRetryAllowed === false || item.ackUncertain === true) return false
+  if (item.deliveryStatus === 'unknown_ack' || item.deliveryStatus === 'sending' || item.deliveryStatus === 'acknowledged') {
+    return false
+  }
+  return false
+}
+
+export function reorderQueued<T extends { id: number }>(
+  queue: readonly T[],
+  id: number,
+  target: 'up' | 'down' | number
+): T[] {
+  const from = queue.findIndex((item) => item.id === id)
+  if (from < 0) return [...queue]
+  const to = target === 'up'
+    ? Math.max(0, from - 1)
+    : target === 'down'
+      ? Math.min(queue.length - 1, from + 1)
+      : Math.max(0, Math.min(queue.length - 1, Math.floor(target)))
+  if (from === to) return [...queue]
+  const next = [...queue]
+  const [moved] = next.splice(from, 1)
+  next.splice(to, 0, moved)
+  return next
+}
+
+export function withdrawQueued<T extends { id: number } & QueuedDeliveryMeta>(
+  queue: readonly T[],
+  id: number
+): { item: T; queue: T[] } | null {
+  const index = queue.findIndex((entry) => entry.id === id)
+  if (index < 0) return null
+  const target = queue[index]
+  if (
+    target.deliveryStatus === 'sending'
+    || target.deliveryStatus === 'acknowledged'
+    || target.deliveryStatus === 'unknown_ack'
+  ) {
+    return null
+  }
+  return {
+    item: target,
+    queue: [...queue.slice(0, index), ...queue.slice(index + 1)]
+  }
+}
+
+export function markQueueUnknownAck<T extends { id: number } & QueuedDeliveryMeta>(
+  queue: readonly T[],
+  id: number
+): T[] {
+  return queue.map((item) =>
+    item.id === id
+      ? { ...item, deliveryStatus: 'unknown_ack' as const, ackUncertain: true, autoRetryAllowed: false as const }
+      : item
+  )
+}
+
+export function filterEligibleQueued<T extends { id: number; sessionId?: string | null } & QueuedDeliveryMeta>(
+  queue: readonly T[],
+  sessionId: string | null,
+  opts: { includeSideQuestions?: boolean } = {}
+): T[] {
+  return queue.filter((item) => {
+    if (item.sessionId !== sessionId) return false
+    if (item.ackUncertain === true) return false
+    if (
+      item.deliveryStatus === 'unknown_ack'
+      || item.deliveryStatus === 'sending'
+      || item.deliveryStatus === 'composing'
+      || item.deliveryStatus === 'cancelled'
+      || item.deliveryStatus === 'acknowledged'
+    ) {
+      return false
+    }
+    if (!opts.includeSideQuestions && item.deliveryKind === 'side_question') return false
+    return true
+  })
 }

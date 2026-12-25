@@ -58,6 +58,8 @@ type ContextDeps = {
   getRuntimeCapabilitiesText?: () => Promise<string> | string
   getSessionUsageText?: (sessionId?: string) => Promise<string> | string
   getContextCompactionText?: (sessionId?: string) => Promise<string> | string
+  getSessionDeliveryText?: (sessionId?: string) => Promise<string> | string
+  getBranchPreviewText?: (item: Extract<AgentContextItem, { kind: 'branch_preview' }>) => Promise<string> | string
   getDiagramPlanData?: (item: Extract<AgentContextItem, { kind: 'diagram_plan' }>) => Promise<Record<string, unknown>>
 }
 
@@ -189,6 +191,8 @@ async function evaluateAgentContext(
     getRuntimeCapabilitiesText,
     getSessionUsageText,
     getContextCompactionText,
+    getSessionDeliveryText,
+    getBranchPreviewText,
     getDiagramPlanData
   }: ContextDeps,
   previewOnly: boolean
@@ -696,6 +700,53 @@ async function evaluateAgentContext(
         : '@context.compaction'
       normalizedItem = { kind: 'context_compaction', ...(sessionId ? { sessionId } : {}), label }
       allowedEntry = { kind: 'context_compaction', reference, label }
+    } else if (item.kind === 'session_delivery') {
+      const sessionId = typeof item.sessionId === 'string' && item.sessionId.trim() ? item.sessionId.trim().slice(0, 128) : undefined
+      reference = sessionId ? `session.delivery:${sessionId}` : 'session.delivery'
+      const text = getSessionDeliveryText
+        ? await getSessionDeliveryText(sessionId)
+        : '## @session.delivery\n- Trạng thái hàng đợi điều phối phiên chỉ đọc qua Main IPC `agent:delivery-state` (`autoRetryAllowed: false`).'
+      data = { mention: '@session.delivery', readOnly: true, ...(sessionId ? { sessionId } : {}), text }
+      const label = typeof item.label === 'string' && item.label.trim()
+        ? escapeDisplayIdentifier(item.label).slice(0, 200)
+        : '@session.delivery'
+      normalizedItem = { kind: 'session_delivery', ...(sessionId ? { sessionId } : {}), label }
+      allowedEntry = { kind: 'session_delivery', reference, label }
+    } else if (item.kind === 'branch_preview') {
+      const sessionId = typeof item.sessionId === 'string' && item.sessionId.trim() ? item.sessionId.trim().slice(0, 128) : undefined
+      const beforeMessageId = typeof item.beforeMessageId === 'string' && item.beforeMessageId.trim()
+        ? item.beforeMessageId.trim().slice(0, 128)
+        : undefined
+      const forkPolicy = item.forkPolicy === 'initial' || item.forkPolicy === 'asOf' ? item.forkPolicy : undefined
+      reference = sessionId ? `session.branch_preview:${sessionId}` : 'session.branch_preview'
+      const text = getBranchPreviewText
+        ? await getBranchPreviewText({
+            kind: 'branch_preview',
+            ...(sessionId ? { sessionId } : {}),
+            ...(beforeMessageId ? { beforeMessageId } : {}),
+            ...(forkPolicy ? { forkPolicy } : {})
+          })
+        : '## @session.branch_preview\n- Xem trước rẽ nhánh/tua lại hội thoại chỉ đọc; tệp workspace trên đĩa không thay đổi.'
+      data = {
+        mention: '@session.branch_preview',
+        readOnly: true,
+        workspaceFilesUntouched: true,
+        ...(sessionId ? { sessionId } : {}),
+        ...(beforeMessageId ? { beforeMessageId } : {}),
+        ...(forkPolicy ? { forkPolicy } : {}),
+        text
+      }
+      const label = typeof item.label === 'string' && item.label.trim()
+        ? escapeDisplayIdentifier(item.label).slice(0, 200)
+        : '@session.branch_preview'
+      normalizedItem = {
+        kind: 'branch_preview',
+        ...(sessionId ? { sessionId } : {}),
+        ...(beforeMessageId ? { beforeMessageId } : {}),
+        ...(forkPolicy ? { forkPolicy } : {}),
+        label
+      }
+      allowedEntry = { kind: 'branch_preview', reference, label }
     } else if (item.kind === 'diagram_plan') {
       const intent = typeof item.intent === 'string' && item.intent.trim()
         ? item.intent.trim().slice(0, 1000)
@@ -1127,6 +1178,16 @@ export async function simulateContextBudget(
       scopeKey = `context_compaction:${item.sessionId ?? 'current'}`
       ref = '@context.compaction'
       est = 200
+    } else if (item.kind === 'session_delivery') {
+      layerKey = 'history'
+      scopeKey = `session_delivery:${item.sessionId ?? 'current'}`
+      ref = '@session.delivery'
+      est = 160
+    } else if (item.kind === 'branch_preview') {
+      layerKey = 'history'
+      scopeKey = `branch_preview:${item.sessionId ?? 'current'}`
+      ref = '@session.branch_preview'
+      est = 160
     } else if (item.kind === 'diagram_plan') {
       layerKey = 'selection'
       scopeKey = `diagram_plan:${item.diagramKind ?? 'auto'}`

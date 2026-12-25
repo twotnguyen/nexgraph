@@ -20,7 +20,7 @@ TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pa
          "get_section", "get_callers", "tests_for", "find", "remember", "recall",
          "list_prs", "get_pr_impact", "triage_prs", "review_status", "read_file", "grep", "glob",
          "affected", "nexgraph_explore", "get_reading_order", "ast_search",
-         "list_routes", "route_sequence", "tech_stack", "list_screens", "git_hotspots"}
+         "list_routes", "route_sequence", "tech_stack", "list_screens", "git_hotspots", "trace_taint"}
 
 
 @pytest.fixture

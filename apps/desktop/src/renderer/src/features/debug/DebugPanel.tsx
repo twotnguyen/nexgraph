@@ -1,13 +1,16 @@
-import { tr } from '../../i18n/strings'
-import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DebugConfigInfo, DebugVariable } from '@nexgraph/contracts/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { tr } from '../../i18n/strings'
 import { Icon } from '../../shared/ui/icons'
-import { addWatch, attachDebugging, clearAllBreakpoints, debugStep, evaluateConsole, pauseDebugging, removeWatch, restartDebugging, selectDebugConfig, selectFrame, setBreakpoint, setDebugError, startDebugging, stopDebugging, toggleBreakpoint, useDebugLayout, useDebugState, type ConfigRef, type DebugKind, type DebugLayoutSection } from './debugState'
+import { addWatch, attachDebugging, type ConfigRef, clearAllBreakpoints, type DebugKind, type DebugLayoutSection, debugStep, evaluateConsole, pauseDebugging, removeWatch, restartDebugging, selectDebugConfig, selectFrame, setBreakpoint, setDebugError, startDebugging, stopDebugging, toggleBreakpoint, useDebugLayout, useDebugState } from './debugState'
 import './debug-panel.css'
-import { PaneStack, type PaneSection } from '../../shared/ui/PaneStack'
+import type { RuntimeStaticDiffResult } from '@nexgraph/contracts/m3-analysis'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgText, type Message } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { type PaneSection, PaneStack } from '../../shared/ui/PaneStack'
+import { RuntimeStaticDiffSection, type RuntimeTracePanelApi } from '../flows/RuntimeTraceImportPanel'
 import { BreakpointForm } from './BreakpointForm'
+import { TracebackInvestigationPanel, type TracebackPanelApi } from './TracebackInvestigationPanel'
 
 export const debugKindOf = (file: string | undefined): DebugKind | null => (!file ? null : /\.(m|c)?js$/.test(file) ? 'node' : /\.py$/.test(file) ? 'python' : null)
 const ADAPTER_LABEL: Record<DebugKind, string> = { node: 'js-debug (Node.js)', python: 'debugpy (Python)' }
@@ -38,7 +41,23 @@ function VariableRow({ variable, depth }: { variable: DebugVariable; depth: numb
  * Bảng Gỡ lỗi kiểu Wu: chạy tệp đang mở (Node hoặc Python), F5 chạy/tiếp, F10 bước qua, F11 bước vào, ⇧F11 bước ra, ⇧F5 dừng;
  * ngăn xếp gọi, biến theo phạm vi, danh sách điểm dừng và đầu ra. Phiên nằm ở state/debugState nên đóng bảng không mất phiên.
  */
-export function DebugPanel({ projectId, target, onOpenFile }: { projectId: string; target?: string; onOpenFile: (file: string, line: number) => void }) {
+export function DebugPanel({
+  projectId,
+  target,
+  onOpenFile,
+  onOpenFlow,
+  tracebackApi,
+  runtimeTraceApi,
+  initialRuntimeDiff = null
+}: {
+  projectId: string
+  target?: string
+  onOpenFile: (file: string, line: number) => void
+  onOpenFlow?: (flowId: number) => void
+  tracebackApi?: TracebackPanelApi
+  runtimeTraceApi?: RuntimeTracePanelApi
+  initialRuntimeDiff?: RuntimeStaticDiffResult | null
+}) {
   const api = window.nexgraph.debug
   const debug = useDebugState()
   const [installed, setInstalled] = useState<Record<DebugKind, boolean> | null>(null)
@@ -54,6 +73,11 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
   const [attachKind, setAttachKind] = useState<DebugKind>('node')
   const [attachHost, setAttachHost] = useState('')
   const [attachPort, setAttachPort] = useState('')
+  const [tracebackOpen, setTracebackOpen] = useState(true)
+  const [diffOpen, setDiffOpen] = useState(true)
+  const [runtimeDiff, setRuntimeDiff] = useState<RuntimeStaticDiffResult | null>(initialRuntimeDiff)
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffError, setDiffError] = useState<Message | null>(null)
   const loadConfigs = useCallback(
     () => api?.configs(projectId).then((list) => { setConfigs(list); setConfigError(null) }, (e: unknown) => setConfigError(errorMsg(e))),
     [api, projectId]
@@ -66,6 +90,28 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
     void debug.output
     if (!layout.collapsed.console && output.current) output.current.scrollTop = output.current.scrollHeight
   }, [debug.output, layout.collapsed.console])
+  useEffect(() => {
+    setRuntimeDiff(initialRuntimeDiff)
+  }, [initialRuntimeDiff])
+  const loadRuntimeDiff = useCallback(async () => {
+    const winDebug = (window as unknown as { nexgraph?: { debug?: Record<string, unknown> } }).nexgraph?.debug
+    const fn = runtimeTraceApi?.runtimeDiff ?? (typeof winDebug?.runtimeDiff === 'function'
+      ? (winDebug.runtimeDiff as NonNullable<RuntimeTracePanelApi['runtimeDiff']>)
+      : undefined)
+    if (!fn) {
+      setDiffError(msg('Chức năng so sánh tĩnh và vết chạy chưa sẵn sàng.'))
+      return
+    }
+    setDiffLoading(true)
+    setDiffError(null)
+    try {
+      setRuntimeDiff(await fn(projectId))
+    } catch (e) {
+      setDiffError(errorMsg(e))
+    } finally {
+      setDiffLoading(false)
+    }
+  }, [projectId, runtimeTraceApi])
   useEffect(() => { void loadConfigs() }, [loadConfigs])
   // Cấu hình đã chọn không còn trong tệp (đổi tên, xoá): bỏ chọn để F5 không chạy cấu hình không tồn tại.
   useEffect(() => {
@@ -95,7 +141,7 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
     }
   }
   const banner = (adapter: DebugKind) => (
-    <div className="dbg-install">
+    <div className="dbg-install" style={{ flexShrink: 0, minHeight: 'fit-content' }}>
       <span>{tr('Cần tải {adapter} (mã nguồn mở, MIT) về thư mục dữ liệu của app.', { adapter: ADAPTER_LABEL[adapter] })}</span>
       <button type="button" className="primary" disabled={installing} onClick={() => void install(adapter)}>{installing ? tr('Đang tải…') : tr('Tải về')}</button>
     </div>
@@ -200,7 +246,7 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
 
   return (
     <div className="debug-panel">
-      <div className="dbg-toolbar" role="toolbar" aria-label={tr('Điều khiển gỡ lỗi')}>
+      <div className="dbg-toolbar" role="toolbar" aria-label={tr('Điều khiển gỡ lỗi')} style={{ flexShrink: 0, minHeight: 'fit-content' }}>
         {status === 'idle' || status === 'starting'
           ? <button type="button" className="dbg-btn dbg-run" disabled={(!chosen && (!kind || !target)) || status === 'starting' || !!needsAdapter} title={tr('Bắt đầu gỡ lỗi (F5)')} aria-label={tr('Bắt đầu gỡ lỗi')} onClick={() => void startDebugging(projectId, kind, target ?? null)}>▶</button>
           : status === 'running'
@@ -213,12 +259,12 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
         <button type="button" className="dbg-btn dbg-stop" disabled={status === 'idle'} title={tr('Dừng (⇧F5)')} aria-label={tr('Dừng gỡ lỗi')} onClick={stopDebugging}>■</button>
         <span className="dbg-status muted" role="status">{status === 'idle' ? '' : status === 'starting' ? tr('Đang khởi động…') : status === 'running' ? tr('Đang chạy') : tr('Đang dừng')}</span>
       </div>
-      <p className="dbg-target">{selected
+      <p className="dbg-target" style={{ flexShrink: 0 }}>{selected
         ? <><b>{selected.name}</b> <span className="muted">· {selected.request} · {ADAPTER_LABEL[selected.kind]}</span></>
         : target ? <><b>{target}</b> <span className="muted">· {kind ? ADAPTER_LABEL[kind] : tr('chỉ gỡ lỗi được tệp .js, .mjs, .cjs, .py')}</span></> : <span className="muted">{tr('Mở một tệp .js hoặc .py rồi bấm chạy.')}</span>}</p>
       {needsAdapter && banner(needsAdapter)}
       {debug.error && <p role="alert" className="dbg-error">{msgText(debug.error)}</p>}
-      <section aria-label={tr('Cấu hình gỡ lỗi')}><div className="dbg-section-head"><h3>{tr('Cấu hình')}</h3>
+      <section aria-label={tr('Cấu hình gỡ lỗi')} style={{ flexShrink: 0, minHeight: 'fit-content' }}><div className="dbg-section-head"><h3>{tr('Cấu hình')}</h3>
         <div className="dbg-actions">
           <button type="button" className="dbg-btn" title={tr('Tải lại danh sách cấu hình')} aria-label={tr('Tải lại cấu hình')} onClick={() => void loadConfigs()}><Icon name="refresh" size={13} /></button>
           <button type="button" className="dbg-btn" title={tr('Mở tệp cấu hình (.vscode/launch.json; tạo mẫu nếu chưa có)')} aria-label={tr('Mở tệp cấu hình gỡ lỗi')} onClick={() => void openConfigFile()}><Icon name="pencil" size={13} /></button>
@@ -234,7 +280,7 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
         {configError && <p role="alert" className="dbg-error">{msgText(configError)}</p>}
       </section>
       {status === 'idle' && (
-        <section aria-label={tr('Gắn vào tiến trình')}><h3>{tr('Gắn vào tiến trình')}</h3>
+        <section aria-label={tr('Gắn vào tiến trình')} style={{ flexShrink: 0, minHeight: 'fit-content' }}><h3>{tr('Gắn vào tiến trình')}</h3>
           <form className="dbg-input dbg-attach" onSubmit={(event) => { event.preventDefault(); attach() }}>
             <select aria-label={tr('Loại tiến trình')} value={attachKind} onChange={(event) => setAttachKind(event.target.value as DebugKind)}>
               <option value="node">Node.js</option><option value="python">Python</option>
@@ -247,7 +293,59 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
           {nodeAttachBlocked && needsAdapter !== 'node' && banner('node')}
         </section>
       )}
-      <PaneStack sections={sections} state={layout} onToggle={layout.toggle} onResize={layout.setHeight} />
+      <div style={{ flexShrink: 0, minHeight: 'fit-content' }}>
+        <PaneStack sections={sections} state={layout} onToggle={layout.toggle} onResize={layout.setHeight} />
+      </div>
+      <section aria-label={tr('Điều tra Traceback')} style={{ flexShrink: 0, minHeight: 'fit-content', borderTop: '1px solid var(--color-border)', padding: '6px 8px' }}>
+        <div className="dbg-section-head" style={{ paddingRight: 0, flexShrink: 0, minHeight: 'fit-content' }}>
+          <button
+            type="button"
+            className="pane-toggle"
+            style={{ minHeight: 'fit-content' }}
+            aria-expanded={tracebackOpen}
+            onClick={() => setTracebackOpen((v) => !v)}
+          >
+            <span className={tracebackOpen ? 'pane-collapse-open' : undefined}><Icon name="chevron" size={13} /></span>
+            <h3>{tr('Điều tra Traceback')}</h3>
+          </button>
+        </div>
+        {tracebackOpen && (
+          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto' }}>
+            <TracebackInvestigationPanel
+              projectId={projectId}
+              liveFrames={debug.frames}
+              api={tracebackApi}
+              onOpenFile={onOpenFile}
+              onOpenFlow={onOpenFlow}
+            />
+          </div>
+        )}
+      </section>
+      <section aria-label={tr('So sánh vết chạy và Adapter')} style={{ flexShrink: 0, minHeight: 'fit-content', borderTop: '1px solid var(--color-border)', padding: '6px 8px' }}>
+        <div className="dbg-section-head" style={{ paddingRight: 0, flexShrink: 0, minHeight: 'fit-content' }}>
+          <button
+            type="button"
+            className="pane-toggle"
+            style={{ minHeight: 'fit-content' }}
+            aria-expanded={diffOpen}
+            onClick={() => setDiffOpen((v) => !v)}
+          >
+            <span className={diffOpen ? 'pane-collapse-open' : undefined}><Icon name="chevron" size={13} /></span>
+            <h3>{tr('So sánh vết chạy & Adapter')}</h3>
+          </button>
+        </div>
+        {diffOpen && (
+          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto' }}>
+            <RuntimeStaticDiffSection
+              diff={runtimeDiff}
+              loading={diffLoading}
+              error={diffError}
+              onRefresh={() => void loadRuntimeDiff()}
+              onOpenFile={onOpenFile}
+            />
+          </div>
+        )}
+      </section>
     </div>
   )
 }

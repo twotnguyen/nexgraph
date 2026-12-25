@@ -1,4 +1,14 @@
-import type { ArchDelta, ArchDeltaOptions, ArchSnapshotSummary } from '@nexgraph/contracts/graph-types'
+import type {
+  ArchDelta,
+  ArchDeltaOptions,
+  ArchSnapshotSummary,
+  LessonEntry,
+  Lessons,
+  MemoryItem,
+  MemoryKind,
+  MemoryQuery,
+  MemoryRecall
+} from '@nexgraph/contracts/graph-types'
 import type {
   GitBusFactorArea,
   GitChangeCouplingPair,
@@ -14,17 +24,33 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate, formatNumber, getLocale } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
-import { ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
+import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
 import './history-view.css'
 
-export type HistorySubView = 'timeline' | 'hotspots' | 'bus_factor' | 'coupling' | 'rewind'
+export type HistorySubView = 'timeline' | 'hotspots' | 'bus_factor' | 'coupling' | 'rewind' | 'memory' | 'lessons'
+
+export type BiTemporalMemoryRecord = MemoryItem & {
+  valid_at_unknown?: boolean
+}
+
+export interface LessonsEvidenceEntry {
+  question: string
+  date: string
+  outcome: string
+}
+
+export interface LessonsWithProvenance extends Lessons {
+  by_community?: Record<string, unknown>
+  evidence?: Record<string, LessonsEvidenceEntry[]>
+  independent_sources?: number
+}
 
 interface HistoryBridge {
   history?: {
@@ -32,6 +58,11 @@ interface HistoryBridge {
   }
   arch?: {
     delta?: (projectId: string, opts?: ArchDeltaOptions) => Promise<ArchDelta>
+  }
+  memory?: {
+    recall?: (projectId: string, query: MemoryQuery) => Promise<MemoryRecall>
+    recallBiTemporal?: (projectId: string, query: MemoryQuery) => Promise<MemoryRecall>
+    lessons?: (projectId: string) => Promise<LessonsWithProvenance>
   }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
@@ -52,10 +83,18 @@ export interface HistoryViewProps {
   initialSubView?: HistorySubView
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
   data?: GitHistoryData | null
+  /** Dữ liệu trí nhớ hai trục truyền trực tiếp cho test hoặc preloaded state (H07). */
+  memoryData?: MemoryRecall | null
+  /** Dữ liệu bài học truyền trực tiếp cho test hoặc preloaded state (H08). */
+  lessonsData?: LessonsWithProvenance | null
   /** Bộ nạp lịch sử Git tuỳ chọn; mặc định gọi `window.nexgraph.history.get(projectId)`. */
   loadHistory?: (projectId: string) => Promise<GitHistoryData>
   /** Bộ nạp delta kiến trúc giữa hai mốc snapshot/commit cho chế độ Tua lại Kiến trúc. */
   loadDelta?: (projectId: string, opts?: ArchDeltaOptions) => Promise<ArchDelta>
+  /** Bộ nạp trí nhớ hai trục tuỳ chọn; mặc định gọi `window.nexgraph.memory.recall`. */
+  loadMemory?: (projectId: string, query: MemoryQuery) => Promise<MemoryRecall>
+  /** Bộ nạp bài học tuỳ chọn; mặc định gọi `window.nexgraph.memory.lessons`. */
+  loadLessons?: (projectId: string) => Promise<LessonsWithProvenance>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -222,6 +261,140 @@ export function buildHistorySvg(data: GitHistoryData): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="680" height="${height}" viewBox="0 0 680 ${height}"><rect width="100%" height="100%" fill="#ffffff" /><text x="18" y="34" font-family="sans-serif" font-size="15" font-weight="700" fill="#172536">Git Hotspot Heatmap (${top.length} files)</text>${bars}</svg>`
 }
 
+/**
+ * Đánh giá tập quyết định tri thức tại cặp mốc hai trục nửa mở (`as_of` × `known_at`, H07):
+ * - Trục hệ thống (`known_at`): `created_at <= known_at`.
+ * - Trước `expired_at` (`known_at < expired_at`), thay thế/hết hạn chưa được ghi nhận nên giữ bản ghi nếu `valid_at <= as_of`.
+ * - Từ `expired_at` trở đi (`known_at >= expired_at`), bản ghi chỉ còn hiệu lực nếu `as_of` nằm trong `[valid_at, invalid_at)`.
+ * - Bản ghi cũ thiếu `valid_at` (`null`/`undefined`) không bị đánh dấu sai hay suy đoán ngày hiệu lực.
+ */
+export function evaluateBiTemporalMemory(
+  items: readonly BiTemporalMemoryRecord[],
+  asOf: number | null,
+  knownAt: number | null
+): BiTemporalMemoryRecord[] {
+  return items.filter((item) => {
+    if (knownAt !== null && item.created_at > knownAt) {
+      return false
+    }
+    const validAt = typeof item.valid_at === 'number' && Number.isFinite(item.valid_at) ? item.valid_at : null
+    if (asOf !== null && validAt !== null && asOf < validAt) {
+      return false
+    }
+    const expiredAt = typeof item.expired_at === 'number' && Number.isFinite(item.expired_at) ? item.expired_at : null
+    const invalidAt = typeof item.invalid_at === 'number' && Number.isFinite(item.invalid_at) ? item.invalid_at : null
+    const knownExpired = expiredAt !== null && (knownAt === null || knownAt >= expiredAt)
+    if (knownExpired) {
+      if (invalidAt !== null) {
+        return asOf !== null && asOf < invalidAt
+      }
+      return false
+    }
+    if (expiredAt === null && invalidAt !== null && asOf !== null && asOf >= invalidAt) {
+      return false
+    }
+    if (asOf === null && knownAt === null && item.trang_thai === 'het_hieu_luc') {
+      return false
+    }
+    return true
+  })
+}
+
+export interface BiTemporalSnapshotDiff {
+  onlyA: BiTemporalMemoryRecord[]
+  onlyB: BiTemporalMemoryRecord[]
+  superseded: Array<{ from: BiTemporalMemoryRecord; to: BiTemporalMemoryRecord }>
+  unchanged: BiTemporalMemoryRecord[]
+}
+
+/** Đối chiếu kết quả trí nhớ giữa Mốc A và Mốc B (H07). */
+export function diffBiTemporalSnapshots(
+  itemsA: readonly BiTemporalMemoryRecord[],
+  itemsB: readonly BiTemporalMemoryRecord[]
+): BiTemporalSnapshotDiff {
+  const byIdA = new Map(itemsA.map((item) => [item.id, item]))
+  const byIdB = new Map(itemsB.map((item) => [item.id, item]))
+  const supersededIdsA = new Set<number>()
+  const supersededIdsB = new Set<number>()
+  const superseded: Array<{ from: BiTemporalMemoryRecord; to: BiTemporalMemoryRecord }> = []
+
+  for (const a of itemsA) {
+    if (a.superseded_by != null && byIdB.has(a.superseded_by) && !byIdB.has(a.id)) {
+      const target = byIdB.get(a.superseded_by)
+      if (target) {
+        superseded.push({ from: a, to: target })
+        supersededIdsA.add(a.id)
+        supersededIdsB.add(target.id)
+      }
+    }
+  }
+
+  const unchanged = itemsA.filter((a) => byIdB.has(a.id))
+  const onlyA = itemsA.filter((a) => !byIdB.has(a.id) && !supersededIdsA.has(a.id))
+  const onlyB = itemsB.filter((b) => !byIdA.has(b.id) && !supersededIdsB.has(b.id))
+  return { onlyA, onlyB, superseded, unchanged }
+}
+
+function formatAxisDate(ts: number | null | undefined): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return ''
+  const ms = ts < 1_000_000_000_000 ? ts * 1000 : ts
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return String(ts)
+  return formatDate(d, { year: 'numeric', month: '2-digit', day: '2-digit' })
+}
+
+function toInputDateValue(ts: number | null): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return ''
+  const ms = ts < 1_000_000_000_000 ? ts * 1000 : ts
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toISOString().slice(0, 10)
+}
+
+function parseAxisInput(val: string): number | null {
+  const trimmed = val.trim()
+  if (!trimmed) return null
+  if (/^\d+$/.test(trimmed)) return Number(trimmed)
+  const ms = Date.parse(`${trimmed}T23:59:59Z`)
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
+}
+
+function memoryKindLabel(kind: MemoryKind | 'danh_gia'): string {
+  if (kind === 'decision') return tr('Quyết định')
+  if (kind === 'lesson') return tr('Bài học')
+  if (kind === 'incident') return tr('Sự cố')
+  if (kind === 'owner') return tr('Phụ trách')
+  return tr('Đánh giá')
+}
+
+function lessonVerdictLabel(verdict?: LessonEntry['verdict']): string {
+  if (verdict === 'useful') return tr('Hữu ích')
+  if (verdict === 'dead end') return tr('Ngõ cụt')
+  return tr('Ngang nhau')
+}
+
+const biTemporalCardStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
+  padding: '10px 12px',
+  border: '1px solid var(--color-border)',
+  borderRadius: 8,
+  background: 'var(--color-surface)'
+}
+
+const biTemporalChipStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '1px 7px',
+  border: '1px solid var(--color-border)',
+  borderRadius: 999,
+  background: 'var(--panel)',
+  color: 'var(--color-muted)',
+  fontSize: 10.5,
+  whiteSpace: 'nowrap'
+}
+
 interface NormalizedRewindStep {
   snapshot: ArchSnapshotSummary
   label: string
@@ -231,12 +404,14 @@ interface NormalizedRewindStep {
 }
 
 /**
- * Thẻ Lịch sử Git & Tua lại Kiến trúc (M4):
+ * Thẻ Lịch sử Git, Trí nhớ Hai trục & Tua lại Kiến trúc (M4 + G030):
  * - Timeline Commit (lọc theo tác giả & tìm kiếm)
  * - Heatmap Hotspot (`freq × complexity` với thanh cường độ & mở mã nguồn)
  * - Bus Factor & Sở hữu (cảnh báo khi 1 người giữ > 75%)
  * - Change Coupling (cặp tệp hay thay đổi cùng nhau)
- * - Tua lại Kiến trúc (slider/stepper qua các mốc `anh_chup_kien_truc` + diff cấu trúc).
+ * - Tua lại Kiến trúc (slider/stepper qua các mốc `anh_chup_kien_truc` + diff cấu trúc)
+ * - Trí nhớ 2 trục (`as_of` Hiệu lực × `known_at` Thời điểm biết, so sánh A vs B)
+ * - Bài học (`lessons` sau lọc `SourcePolicy`, bằng chứng nguồn & tranh chấp).
  */
 export function HistoryView({
   projectId,
@@ -244,8 +419,12 @@ export function HistoryView({
   revision = 0,
   initialSubView,
   data: injectedData,
+  memoryData: injectedMemoryData,
+  lessonsData: injectedLessonsData,
   loadHistory,
   loadDelta,
+  loadMemory,
+  loadLessons,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -269,6 +448,28 @@ export function HistoryView({
   const [fetchedDeltas, setFetchedDeltas] = useState<Record<string, ArchDelta>>({})
   const [deltaLoadingKey, setDeltaLoadingKey] = useState<string | null>(null)
   const [deltaError, setDeltaError] = useState<Message | null>(null)
+
+  // H07: trạng thái Trí nhớ hai trục (as_of × known_at)
+  const [fetchedMemory, setFetchedMemory] = useState<MemoryRecall | null>(injectedMemoryData ?? null)
+  const [memoryLoading, setMemoryLoading] = useState(false)
+  const [memoryError, setMemoryError] = useState<Message | null>(null)
+  const [memoryKindFilter, setMemoryKindFilter] = useState<'ALL' | MemoryKind | 'danh_gia'>('ALL')
+  const [asOfTs, setAsOfTs] = useState<number | null>(null)
+  const [knownAtTs, setKnownAtTs] = useState<number | null>(null)
+  const [compareMode, setCompareMode] = useState(false)
+  const [compareAsOfA, setCompareAsOfA] = useState<number | null>(null)
+  const [compareKnownAtA, setCompareKnownAtA] = useState<number | null>(null)
+  const [compareAsOfB, setCompareAsOfB] = useState<number | null>(null)
+  const [compareKnownAtB, setCompareKnownAtB] = useState<number | null>(null)
+  const [compareResultA, setCompareResultA] = useState<BiTemporalMemoryRecord[] | null>(null)
+  const [compareResultB, setCompareResultB] = useState<BiTemporalMemoryRecord[] | null>(null)
+  const [compareError, setCompareError] = useState<Message | null>(null)
+
+  // H08: trạng thái Lớp bài học sau lọc SourcePolicy
+  const [fetchedLessons, setFetchedLessons] = useState<LessonsWithProvenance | null>(injectedLessonsData ?? null)
+  const [lessonsLoading, setLessonsLoading] = useState(false)
+  const [lessonsError, setLessonsError] = useState<Message | null>(null)
+  const [lessonFilter, setLessonFilter] = useState<'all' | 'preferred' | 'tentative' | 'contested' | 'dead_ends' | 'corrections'>('all')
 
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
@@ -310,6 +511,193 @@ export function HistoryView({
   }, [projectId, revision, reloadSeq, injectedData, loadHistory])
 
   const historyData = injectedData !== undefined ? injectedData : fetchedData
+
+  // Nạp dữ liệu Trí nhớ hai trục (H07) khi mở subtab `memory`
+  useEffect(() => {
+    void reloadSeq
+    if (injectedMemoryData !== undefined) {
+      setFetchedMemory(injectedMemoryData)
+      setMemoryLoading(false)
+      setMemoryError(null)
+      return
+    }
+    if (subView !== 'memory') return
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as HistoryBridge | undefined) : undefined
+    const recallLoader = loadMemory ?? bridge?.memory?.recallBiTemporal ?? bridge?.memory?.recall
+    if (!recallLoader) return
+    let alive = true
+    setMemoryLoading(true)
+    setMemoryError(null)
+    // Khi ô tìm kiếm trống và chưa chọn as_of/known_at, truyền known_at = hiện tại để Engine trả
+    // toàn bộ tri thức đã biết tới thời điểm này mà không báo lỗi "Cần query hoặc node_id".
+    const effectiveKnownAt =
+      knownAtTs !== null ? knownAtTs : (asOfTs === null ? Math.floor(Date.now() / 1000) : null)
+    const req: MemoryQuery = {
+      includeHistory: true,
+      scope: 'memory',
+      ...(asOfTs !== null ? { as_of: asOfTs } : {}),
+      ...(effectiveKnownAt !== null ? { known_at: effectiveKnownAt } : {})
+    }
+    void recallLoader(projectId, req)
+      .then((res) => {
+        if (!alive) return
+        setFetchedMemory(res)
+        setMemoryLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setMemoryError(errorMsg(err))
+        setMemoryLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [subView, projectId, reloadSeq, injectedMemoryData, loadMemory, asOfTs, knownAtTs])
+
+  // Nạp so sánh Mốc A vs Mốc B khi bật chế độ đối chiếu
+  useEffect(() => {
+    if (subView !== 'memory' || !compareMode) return
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as HistoryBridge | undefined) : undefined
+    const recallLoader = loadMemory ?? bridge?.memory?.recallBiTemporal ?? bridge?.memory?.recall
+    if (injectedMemoryData !== undefined && !loadMemory) {
+      const baseList = (injectedMemoryData?.memories ?? []) as BiTemporalMemoryRecord[]
+      setCompareResultA(evaluateBiTemporalMemory(baseList, compareAsOfA, compareKnownAtA))
+      setCompareResultB(evaluateBiTemporalMemory(baseList, compareAsOfB, compareKnownAtB))
+      setCompareError(null)
+      return
+    }
+    if (!recallLoader) return
+    let alive = true
+    setCompareError(null)
+    const nowTs = Math.floor(Date.now() / 1000)
+    const knownA = compareKnownAtA !== null ? compareKnownAtA : (compareAsOfA === null ? nowTs : null)
+    const knownB = compareKnownAtB !== null ? compareKnownAtB : (compareAsOfB === null ? nowTs : null)
+    void Promise.all([
+      recallLoader(projectId, {
+        includeHistory: true,
+        scope: 'memory',
+        ...(compareAsOfA !== null ? { as_of: compareAsOfA } : {}),
+        ...(knownA !== null ? { known_at: knownA } : {})
+      }),
+      recallLoader(projectId, {
+        includeHistory: true,
+        scope: 'memory',
+        ...(compareAsOfB !== null ? { as_of: compareAsOfB } : {}),
+        ...(knownB !== null ? { known_at: knownB } : {})
+      })
+    ])
+      .then(([resA, resB]) => {
+        if (!alive) return
+        setCompareResultA((resA.memories ?? []) as BiTemporalMemoryRecord[])
+        setCompareResultB((resB.memories ?? []) as BiTemporalMemoryRecord[])
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setCompareError(errorMsg(err))
+      })
+    return () => {
+      alive = false
+    }
+  }, [
+    subView,
+    compareMode,
+    projectId,
+    injectedMemoryData,
+    loadMemory,
+    compareAsOfA,
+    compareKnownAtA,
+    compareAsOfB,
+    compareKnownAtB
+  ])
+
+  // Nạp dữ liệu Bài học sau lọc SourcePolicy (H08) khi mở subtab `lessons`
+  useEffect(() => {
+    void reloadSeq
+    if (injectedLessonsData !== undefined) {
+      setFetchedLessons(injectedLessonsData)
+      setLessonsLoading(false)
+      setLessonsError(null)
+      return
+    }
+    if (subView !== 'lessons') return
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as HistoryBridge | undefined) : undefined
+    const lessonsLoader = loadLessons ?? bridge?.memory?.lessons
+    if (!lessonsLoader) return
+    let alive = true
+    setLessonsLoading(true)
+    setLessonsError(null)
+    void lessonsLoader(projectId)
+      .then((res) => {
+        if (!alive) return
+        setFetchedLessons(res)
+        setLessonsLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setLessonsError(errorMsg(err))
+        setLessonsLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [subView, projectId, reloadSeq, injectedLessonsData, loadLessons])
+
+  const memoryData = injectedMemoryData !== undefined ? injectedMemoryData : fetchedMemory
+  const lessonsData = injectedLessonsData !== undefined ? injectedLessonsData : fetchedLessons
+
+  const allMemoryRecords = useMemo(
+    () => (memoryData?.memories ?? []) as BiTemporalMemoryRecord[],
+    [memoryData]
+  )
+
+  // Trích toàn bộ các mốc thời gian phân biệt để kéo thanh trượt 2 trục as_of × known_at
+  const memoryAxisTicks = useMemo(() => {
+    const validSet = new Set<number>()
+    const knownSet = new Set<number>()
+    for (const m of allMemoryRecords) {
+      if (typeof m.valid_at === 'number' && Number.isFinite(m.valid_at)) validSet.add(m.valid_at)
+      if (typeof m.invalid_at === 'number' && Number.isFinite(m.invalid_at)) validSet.add(m.invalid_at)
+      if (typeof m.created_at === 'number' && Number.isFinite(m.created_at) && m.created_at > 0) knownSet.add(m.created_at)
+      if (typeof m.expired_at === 'number' && Number.isFinite(m.expired_at)) knownSet.add(m.expired_at)
+    }
+    return {
+      validTicks: [...validSet].sort((a, b) => a - b),
+      knownTicks: [...knownSet].sort((a, b) => a - b)
+    }
+  }, [allMemoryRecords])
+
+  const visibleMemoryRecords = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    const baseList =
+      injectedMemoryData !== undefined && !loadMemory
+        ? evaluateBiTemporalMemory(allMemoryRecords, asOfTs, knownAtTs)
+        : allMemoryRecords
+    return baseList.filter((m) => {
+      if (memoryKindFilter !== 'ALL' && m.kind !== memoryKindFilter) return false
+      if (!needle) return true
+      return (
+        m.text.toLowerCase().includes(needle) ||
+        (m.correction ?? '').toLowerCase().includes(needle) ||
+        m.node_ids.some((nid) => nid.toLowerCase().includes(needle))
+      )
+    })
+  }, [allMemoryRecords, injectedMemoryData, loadMemory, asOfTs, knownAtTs, memoryKindFilter, query])
+
+  const memoryConflictNodes = useMemo(() => {
+    const byNode = new Map<string, number>()
+    for (const m of visibleMemoryRecords) {
+      if (m.kind !== 'decision' || m.trang_thai === 'het_hieu_luc') continue
+      for (const nid of m.node_ids) {
+        byNode.set(nid, (byNode.get(nid) ?? 0) + 1)
+      }
+    }
+    return [...byNode.entries()].filter(([, count]) => count > 1).map(([nid]) => nid)
+  }, [visibleMemoryRecords])
+
+  const compareDiff = useMemo(() => {
+    if (!compareMode || !compareResultA || !compareResultB) return null
+    return diffBiTemporalSnapshots(compareResultA, compareResultB)
+  }, [compareMode, compareResultA, compareResultB])
 
   const rewindSteps: NormalizedRewindStep[] = useMemo(() => {
     if (!historyData) return []
@@ -622,7 +1010,15 @@ export function HistoryView({
     )
   }
 
-  const isNonGit = !historyData || !historyData.has_git
+  const hasInjectedKnowledge =
+    injectedMemoryData !== undefined ||
+    injectedLessonsData !== undefined ||
+    initialSubView === 'memory' ||
+    initialSubView === 'lessons'
+  const isNonGit = (!historyData || !historyData.has_git) && !hasInjectedKnowledge
+  const effectiveCommitsCount = historyData?.commits.length ?? 0
+  const effectiveHotspotsCount = historyData?.hotspots.length ?? 0
+  const effectiveCouplingCount = historyData?.change_coupling.length ?? 0
 
   const toolbar = !isNonGit && (
     <div className="history-toolbar">
@@ -635,7 +1031,7 @@ export function HistoryView({
           onClick={() => setSubView('timeline')}
         >
           <span>{tr('Timeline Commit')}</span>
-          <span className="history-subtab-count">{historyData.commits.length}</span>
+          <span className="history-subtab-count">{effectiveCommitsCount}</span>
         </button>
         <button
           type="button"
@@ -645,7 +1041,7 @@ export function HistoryView({
           onClick={() => setSubView('hotspots')}
         >
           <span>{tr('Heatmap Hotspot')}</span>
-          <span className="history-subtab-count">{historyData.hotspots.length}</span>
+          <span className="history-subtab-count">{effectiveHotspotsCount}</span>
         </button>
         <button
           type="button"
@@ -665,7 +1061,7 @@ export function HistoryView({
           onClick={() => setSubView('coupling')}
         >
           <span>{tr('Change Coupling')}</span>
-          <span className="history-subtab-count">{historyData.change_coupling.length}</span>
+          <span className="history-subtab-count">{effectiveCouplingCount}</span>
         </button>
         <button
           type="button"
@@ -677,11 +1073,31 @@ export function HistoryView({
           <span>{tr('Tua lại Kiến trúc')}</span>
           <span className="history-subtab-count">{rewindSteps.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'memory'}
+          className="history-subtab"
+          onClick={() => setSubView('memory')}
+        >
+          <span>{tr('Trí nhớ (2 trục)')}</span>
+          <span className="history-subtab-count">{visibleMemoryRecords.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'lessons'}
+          className="history-subtab"
+          onClick={() => setSubView('lessons')}
+        >
+          <span>{tr('Bài học')}</span>
+          <span className="history-subtab-count">{lessonsData?.total ?? 0}</span>
+        </button>
       </div>
 
-      {subView !== 'rewind' && (
+      {subView !== 'rewind' && subView !== 'lessons' && (
         <div className="history-filters">
-          {subView !== 'coupling' && authors.length > 0 && (
+          {subView !== 'coupling' && subView !== 'memory' && authors.length > 0 && (
             <select
               className="history-select"
               aria-label={tr('Lọc theo tác giả')}
@@ -696,11 +1112,26 @@ export function HistoryView({
               ))}
             </select>
           )}
+          {subView === 'memory' && (
+            <select
+              className="history-select"
+              aria-label={tr('Lọc loại tri thức')}
+              value={memoryKindFilter}
+              onChange={(e) => setMemoryKindFilter(e.target.value as 'ALL' | MemoryKind | 'danh_gia')}
+            >
+              <option value="ALL">{tr('Mọi loại')}</option>
+              <option value="decision">{tr('Quyết định')}</option>
+              <option value="lesson">{tr('Bài học')}</option>
+              <option value="incident">{tr('Sự cố')}</option>
+              <option value="owner">{tr('Phụ trách')}</option>
+              <option value="danh_gia">{tr('Đánh giá')}</option>
+            </select>
+          )}
           <input
             type="search"
             className="history-search"
             aria-label={tr('Tìm commit, tác giả hoặc đường dẫn tệp')}
-            placeholder={tr('Tìm commit, tác giả, tệp…')}
+            placeholder={subView === 'memory' ? tr('Tìm quyết định, node hoặc nội dung…') : tr('Tìm commit, tác giả, tệp…')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -741,7 +1172,7 @@ export function HistoryView({
         icon: 'history'
       }}
     >
-      {historyData && !isNonGit && (
+      {!isNonGit && (
         <div className="history-root">
           {notice && (
             <p className="history-notice" role="status">
@@ -1240,6 +1671,573 @@ export function HistoryView({
                         </p>
                       </div>
                     )
+                  )}
+                </>
+              )}
+            </section>
+          )}
+
+          {subView === 'memory' && (
+            <section className="history-section" aria-label={tr('Trí nhớ hai trục thời gian')}>
+              <div className="history-rewind-controls">
+                <div className="history-rewind-head">
+                  <div>
+                    <h3 className="history-section-title">{tr('Truy vấn tri thức hai trục: Hiệu lực (as_of) × Thời điểm biết (known_at)')}</h3>
+                    <p className="history-muted">
+                      {tr('Kiểm tra quyết định nào đang có hiệu lực tại ngày as_of theo tri thức hệ thống đã biết tại ngày known_at.')}
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="history-step-btn"
+                      aria-pressed={compareMode}
+                      onClick={() => {
+                        setCompareMode((v) => !v)
+                        if (compareAsOfA === null && asOfTs !== null) setCompareAsOfA(asOfTs)
+                        if (compareKnownAtA === null && knownAtTs !== null) setCompareKnownAtA(knownAtTs)
+                      }}
+                    >
+                      {compareMode ? tr('Đóng đối chiếu A vs B') : tr('Đối chiếu cặp A vs B')}
+                    </button>
+                    {(asOfTs !== null || knownAtTs !== null) && (
+                      <button
+                        type="button"
+                        className="history-step-btn"
+                        onClick={() => {
+                          setAsOfTs(null)
+                          setKnownAtTs(null)
+                        }}
+                      >
+                        {tr('Đặt lại hiện tại')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+                    gap: 10
+                  }}
+                >
+                  <div style={biTemporalCardStyle}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ fontSize: 12 }}>{tr('Trục Hiệu lực (as_of)')}</strong>
+                      <span className="mono muted" style={{ fontSize: 11 }}>
+                        {asOfTs !== null ? formatAxisDate(asOfTs) : tr('Mọi lúc')}
+                      </span>
+                    </div>
+                    {memoryAxisTicks.validTicks.length > 0 && (
+                      <input
+                        type="range"
+                        className="history-rewind-slider"
+                        aria-label={tr('Thanh trượt mốc hiệu lực as_of')}
+                        min={0}
+                        max={memoryAxisTicks.validTicks.length - 1}
+                        step={1}
+                        value={Math.max(
+                          0,
+                          asOfTs !== null
+                            ? memoryAxisTicks.validTicks.findIndex((t) => t >= asOfTs)
+                            : memoryAxisTicks.validTicks.length - 1
+                        )}
+                        onChange={(e) => {
+                          const idx = Number(e.target.value)
+                          setAsOfTs(memoryAxisTicks.validTicks[idx] ?? null)
+                        }}
+                      />
+                    )}
+                    <input
+                      type="date"
+                      aria-label={tr('Chọn ngày hiệu lực as_of')}
+                      value={toInputDateValue(asOfTs)}
+                      onChange={(e) => setAsOfTs(parseAxisInput(e.target.value))}
+                    />
+                  </div>
+
+                  <div style={biTemporalCardStyle}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ fontSize: 12 }}>{tr('Trục Thời điểm biết (known_at)')}</strong>
+                      <span className="mono muted" style={{ fontSize: 11 }}>
+                        {knownAtTs !== null ? formatAxisDate(knownAtTs) : tr('Mọi lúc')}
+                      </span>
+                    </div>
+                    {memoryAxisTicks.knownTicks.length > 0 && (
+                      <input
+                        type="range"
+                        className="history-rewind-slider"
+                        aria-label={tr('Thanh trượt thời điểm biết known_at')}
+                        min={0}
+                        max={memoryAxisTicks.knownTicks.length - 1}
+                        step={1}
+                        value={Math.max(
+                          0,
+                          knownAtTs !== null
+                            ? memoryAxisTicks.knownTicks.findIndex((t) => t >= knownAtTs)
+                            : memoryAxisTicks.knownTicks.length - 1
+                        )}
+                        onChange={(e) => {
+                          const idx = Number(e.target.value)
+                          setKnownAtTs(memoryAxisTicks.knownTicks[idx] ?? null)
+                        }}
+                      />
+                    )}
+                    <input
+                      type="date"
+                      aria-label={tr('Chọn ngày hệ thống biết known_at')}
+                      value={toInputDateValue(knownAtTs)}
+                      onChange={(e) => setKnownAtTs(parseAxisInput(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                {compareMode && (
+                  <div
+                    role="region"
+                    aria-label={tr('Đối chiếu hai cặp mốc thời gian A và B')}
+                    style={{
+                      display: 'grid',
+                      gap: 10,
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--color-border)'
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+                        gap: 10
+                      }}
+                    >
+                      <div style={biTemporalCardStyle}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <strong style={{ fontSize: 12 }}>{tr('Mốc A')}</strong>
+                          <button
+                            type="button"
+                            className="link small"
+                            onClick={() => {
+                              setCompareAsOfA(asOfTs)
+                              setCompareKnownAtA(knownAtTs)
+                            }}
+                          >
+                            {tr('Lấy từ mốc hiện tại')}
+                          </button>
+                        </div>
+                        <label style={{ display: 'grid', gap: 2, fontSize: 11.5 }}>
+                          <span>{tr('A · Hiệu lực (as_of)')}</span>
+                          <input
+                            type="date"
+                            aria-label={tr('Mốc A as_of')}
+                            value={toInputDateValue(compareAsOfA)}
+                            onChange={(e) => setCompareAsOfA(parseAxisInput(e.target.value))}
+                          />
+                        </label>
+                        <label style={{ display: 'grid', gap: 2, fontSize: 11.5 }}>
+                          <span>{tr('A · Thời điểm biết (known_at)')}</span>
+                          <input
+                            type="date"
+                            aria-label={tr('Mốc A known_at')}
+                            value={toInputDateValue(compareKnownAtA)}
+                            onChange={(e) => setCompareKnownAtA(parseAxisInput(e.target.value))}
+                          />
+                        </label>
+                      </div>
+
+                      <div style={biTemporalCardStyle}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <strong style={{ fontSize: 12 }}>{tr('Mốc B')}</strong>
+                          <button
+                            type="button"
+                            className="link small"
+                            onClick={() => {
+                              setCompareAsOfB(asOfTs)
+                              setCompareKnownAtB(knownAtTs)
+                            }}
+                          >
+                            {tr('Lấy từ mốc hiện tại')}
+                          </button>
+                        </div>
+                        <label style={{ display: 'grid', gap: 2, fontSize: 11.5 }}>
+                          <span>{tr('B · Hiệu lực (as_of)')}</span>
+                          <input
+                            type="date"
+                            aria-label={tr('Mốc B as_of')}
+                            value={toInputDateValue(compareAsOfB)}
+                            onChange={(e) => setCompareAsOfB(parseAxisInput(e.target.value))}
+                          />
+                        </label>
+                        <label style={{ display: 'grid', gap: 2, fontSize: 11.5 }}>
+                          <span>{tr('B · Thời điểm biết (known_at)')}</span>
+                          <input
+                            type="date"
+                            aria-label={tr('Mốc B known_at')}
+                            value={toInputDateValue(compareKnownAtB)}
+                            onChange={(e) => setCompareKnownAtB(parseAxisInput(e.target.value))}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {compareError && (
+                      <p role="alert" className="history-notice is-error">
+                        {msgText(compareError)}
+                      </p>
+                    )}
+
+                    {compareDiff && (
+                      <div className="history-delta-lists">
+                        <div className="history-delta-card">
+                          <h4>{tr('Kết quả tại Mốc A ({n})', { n: compareResultA?.length ?? 0 })}</h4>
+                          {compareResultA && compareResultA.length > 0 ? (
+                            <ul>
+                              {compareResultA.map((m) => (
+                                <li key={`cmpA:${m.id}`}>
+                                  <span style={biTemporalChipStyle}>{memoryKindLabel(m.kind)}</span>
+                                  <span>{m.text}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="history-muted">{tr('Không có quyết định nào tại Mốc A.')}</p>
+                          )}
+                        </div>
+                        <div className="history-delta-card">
+                          <h4>{tr('Kết quả tại Mốc B ({n})', { n: compareResultB?.length ?? 0 })}</h4>
+                          {compareResultB && compareResultB.length > 0 ? (
+                            <ul>
+                              {compareResultB.map((m) => (
+                                <li key={`cmpB:${m.id}`}>
+                                  <span style={biTemporalChipStyle}>{memoryKindLabel(m.kind)}</span>
+                                  <span>{m.text}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="history-muted">{tr('Không có quyết định nào tại Mốc B.')}</p>
+                          )}
+                        </div>
+                        {compareDiff.superseded.length > 0 && (
+                          <div className="history-delta-card">
+                            <h4>{tr('Quyết định thay thế A → B ({n})', { n: compareDiff.superseded.length })}</h4>
+                            <ul>
+                              {compareDiff.superseded.map(({ from, to }) => (
+                                <li key={`sup:${from.id}->${to.id}`}>
+                                  <span className="history-delta-tag is-mod">~</span>
+                                  <span>
+                                    #{from.id} ({from.text}) → #{to.id} ({to.text})
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {memoryLoading && (
+                <CanvasState kind="loading" message={tr('Đang truy vấn trí nhớ hai trục thời gian…')} />
+              )}
+              {memoryError && (
+                <p role="alert" className="history-notice is-error">
+                  {msgText(memoryError)}
+                </p>
+              )}
+
+              {memoryConflictNodes.length > 0 && (
+                <div className="history-notice is-error" role="status">
+                  {tr('Phát hiện xung đột quyết định đang cùng hiệu lực tại {n} nút: {nodes}', {
+                    n: memoryConflictNodes.length,
+                    nodes: memoryConflictNodes.slice(0, 3).join(', ')
+                  })}
+                </div>
+              )}
+
+              {!memoryLoading && visibleMemoryRecords.length === 0 ? (
+                <p className="history-empty-inline">
+                  {tr('Không có bản ghi tri thức nào khớp cặp mốc thời gian và bộ lọc hiện tại.')}
+                </p>
+              ) : (
+                <ul
+                  style={{
+                    listStyle: 'none',
+                    margin: 0,
+                    padding: 0,
+                    display: 'grid',
+                    gap: 8
+                  }}
+                >
+                  {visibleMemoryRecords.map((m) => {
+                    const validAtMissing = m.valid_at == null || m.valid_at_unknown === true
+                    const isExpired = m.trang_thai === 'het_hieu_luc'
+                    const needsReview = m.trang_thai === 'can_ra_lai' || m.needs_review === true
+                    return (
+                      <li key={m.id} style={biTemporalCardStyle}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                          <span style={biTemporalChipStyle}>{memoryKindLabel(m.kind)}</span>
+                          {isExpired ? (
+                            <span className="history-risk-badge is-danger">{tr('Hết hiệu lực')}</span>
+                          ) : needsReview ? (
+                            <span className="history-risk-badge is-warn">{tr('Cần rà lại')}</span>
+                          ) : (
+                            <span className="history-risk-badge is-safe">{tr('Hiệu lực')}</span>
+                          )}
+                          <span style={biTemporalChipStyle}>
+                            {validAtMissing
+                              ? tr('Mốc hiệu lực: Chưa xác định')
+                              : tr('Hiệu lực: {date}', { date: formatAxisDate(m.valid_at) })}
+                          </span>
+                          <span style={biTemporalChipStyle}>
+                            {tr('Biết lúc: {date}', { date: formatAxisDate(m.created_at) || String(m.created_at) })}
+                          </span>
+                          {m.invalid_at != null && (
+                            <span style={biTemporalChipStyle}>
+                              {tr('Hết hiệu lực lúc: {date}', { date: formatAxisDate(m.invalid_at) })}
+                            </span>
+                          )}
+                          {m.expired_at != null && (
+                            <span style={biTemporalChipStyle}>
+                              {tr('Hệ thống ghi nhận thay thế: {date}', { date: formatAxisDate(m.expired_at) })}
+                            </span>
+                          )}
+                          {m.superseded_by != null && (
+                            <span className="mono muted" style={{ fontSize: 11 }}>
+                              {tr('Thay bởi #{id}', { id: m.superseded_by })}
+                            </span>
+                          )}
+                        </div>
+                        <p style={{ margin: 0, fontSize: 13 }}>{m.text}</p>
+                        {m.correction && (
+                          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                            → {m.correction}
+                          </p>
+                        )}
+                        {m.node_ids.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                            {m.node_ids.map((nid) => (
+                              <button
+                                key={`${m.id}:${nid}`}
+                                type="button"
+                                className="history-file-chip"
+                                onClick={() => handleCrossLink('graph', { id: nid })}
+                              >
+                                {nid}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {subView === 'lessons' && (
+            <section className="history-section" aria-label={tr('Lớp bài học và bằng chứng nguồn')}>
+              {lessonsLoading && (
+                <CanvasState kind="loading" message={tr('Đang tổng hợp bài học từ các phản hồi đã lọc SourcePolicy…')} />
+              )}
+              {lessonsError && (
+                <div className="history-notice is-error" role="alert">
+                  <span>{msgText(lessonsError)}</span>
+                  <button
+                    type="button"
+                    className="link small"
+                    style={{ marginLeft: 8 }}
+                    onClick={() => setReloadSeq((n) => n + 1)}
+                  >
+                    {tr('Thử lại')}
+                  </button>
+                </div>
+              )}
+
+              {!lessonsLoading && !lessonsError && !lessonsData && (
+                <p className="history-empty-inline">{tr('Chưa có dữ liệu bài học.')}</p>
+              )}
+
+              {lessonsData && (
+                <>
+                  <div className="history-delta-summary">
+                    <div className="history-delta-kpi">
+                      <strong>{formatNumber(lessonsData.total)}</strong>
+                      <span>{tr('Tổng phản hồi (đã lọc)')}</span>
+                    </div>
+                    <div className="history-delta-kpi is-add">
+                      <strong>{formatNumber(lessonsData.counts.useful)}</strong>
+                      <span>{tr('Hữu ích')}</span>
+                    </div>
+                    <div className="history-delta-kpi is-del">
+                      <strong>{formatNumber(lessonsData.counts.dead_end)}</strong>
+                      <span>{tr('Ngõ cụt')}</span>
+                    </div>
+                    <div className="history-delta-kpi is-mod">
+                      <strong>{formatNumber(lessonsData.counts.corrected)}</strong>
+                      <span>{tr('Đã sửa')}</span>
+                    </div>
+                    {typeof lessonsData.independent_sources === 'number' && (
+                      <div className="history-delta-kpi">
+                        <strong>{formatNumber(lessonsData.independent_sources)}</strong>
+                        <span>{tr('Nguồn độc lập (khử trùng hash)')}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label={tr('Lọc nhóm bài học')}
+                    style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}
+                  >
+                    {(
+                      [
+                        ['all', tr('Tất cả')],
+                        ['preferred', tr('Nguồn tin cậy ({n})', { n: lessonsData.preferred.length })],
+                        ['tentative', tr('Mới thấy hữu ích ({n})', { n: lessonsData.tentative.length })],
+                        ['contested', tr('Trái chiều ({n})', { n: lessonsData.contested.length })],
+                        ['dead_ends', tr('Ngõ cụt ({n})', { n: lessonsData.dead_ends.length })],
+                        ['corrections', tr('Đã sửa ({n})', { n: lessonsData.corrections.length })]
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={lessonFilter === key}
+                        className={`history-rewind-tick${lessonFilter === key ? ' is-active' : ''}`}
+                        onClick={() => setLessonFilter(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <span className="history-risk-badge is-safe" style={{ marginLeft: 'auto' }}>
+                      {tr('Đã lọc SourcePolicy · ngưỡng {k}×', { k: lessonsData.min_corroboration })}
+                    </span>
+                  </div>
+
+                  {lessonsData.total === 0 && (
+                    <p className="history-empty-inline">
+                      {tr('Chưa có bài học nào sau lọc SourcePolicy.')}
+                    </p>
+                  )}
+
+                  {(
+                    [
+                      ['preferred', tr('Nguồn tin cậy'), lessonsData.preferred, 'is-safe'],
+                      ['tentative', tr('Mới thấy hữu ích'), lessonsData.tentative, 'is-warn'],
+                      ['contested', tr('Có ý kiến trái chiều (giữ cả hai phía nguồn)'), lessonsData.contested, 'is-danger']
+                    ] as const
+                  ).map(([groupKey, groupTitle, entries, badgeTone]) => {
+                    if (lessonFilter !== 'all' && lessonFilter !== groupKey) return null
+                    if (entries.length === 0) return null
+                    return (
+                      <div key={groupKey} className="history-delta-card">
+                        <h4>{groupTitle} ({entries.length})</h4>
+                        <ul style={{ display: 'grid', gap: 8 }}>
+                          {entries.map((entry) => {
+                            const evList = lessonsData.evidence?.[entry.node] ?? []
+                            return (
+                              <li
+                                key={`${groupKey}:${entry.node}`}
+                                style={{
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  alignItems: 'stretch',
+                                  gap: 4,
+                                  padding: '6px 8px',
+                                  border: '1px solid var(--color-border)',
+                                  borderRadius: 6,
+                                  background: 'var(--panel)'
+                                }}
+                              >
+                                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                  <button
+                                    type="button"
+                                    className="history-file-link"
+                                    onClick={() => handleCrossLink('graph', { id: entry.node })}
+                                  >
+                                    {lessonsData.labels[entry.node] ?? entry.node}
+                                  </button>
+                                  <span className={`history-risk-badge ${badgeTone}`}>
+                                    {lessonVerdictLabel(entry.verdict)}
+                                  </span>
+                                  <span style={biTemporalChipStyle}>
+                                    {tr('Điểm: {score}', { score: entry.score.toFixed(2) })}
+                                  </span>
+                                  {entry.n != null && (
+                                    <span style={biTemporalChipStyle}>
+                                      {tr('{n} phản hồi', { n: entry.n })}
+                                    </span>
+                                  )}
+                                  {(entry.pos != null || entry.neg != null) && (
+                                    <span style={biTemporalChipStyle}>
+                                      +{entry.pos ?? 0} / -{entry.neg ?? 0}
+                                    </span>
+                                  )}
+                                </div>
+                                {groupKey === 'contested' && (
+                                  <p className="muted" style={{ margin: 0, fontSize: 11.5 }}>
+                                    {tr('Giữ nguyên các nhận xét trái chiều theo nguồn độc lập; không tự sửa cạnh mã.')}
+                                  </p>
+                                )}
+                                {evList.length > 0 && (
+                                  <ul style={{ margin: '2px 0 0', paddingLeft: 16, display: 'grid', gap: 2 }}>
+                                    {evList.map((ev, idx) => (
+                                      <li key={`${entry.node}:ev:${idx}`} style={{ fontSize: 11.5 }}>
+                                        <span>[{ev.outcome}] {ev.question}</span>
+                                        {ev.date && <span className="muted"> · {ev.date.slice(0, 10)}</span>}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
+                    )
+                  })}
+
+                  {(lessonFilter === 'all' || lessonFilter === 'dead_ends') && lessonsData.dead_ends.length > 0 && (
+                    <div className="history-delta-card">
+                      <h4>{tr('Ngõ cụt đã ghi nhận ({n})', { n: lessonsData.dead_ends.length })}</h4>
+                      <ul>
+                        {lessonsData.dead_ends.map((d, idx) => (
+                          <li key={`de:${idx}:${d.question}`}>
+                            <span>{d.question}</span>
+                            {d.date && <span className="muted"> · {d.date.slice(0, 10)}</span>}
+                            {d.nodes.map((nid) => (
+                              <button
+                                key={`de:${idx}:${nid}`}
+                                type="button"
+                                className="history-file-chip"
+                                onClick={() => handleCrossLink('graph', { id: nid })}
+                              >
+                                {lessonsData.labels[nid] ?? nid}
+                              </button>
+                            ))}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {(lessonFilter === 'all' || lessonFilter === 'corrections') && lessonsData.corrections.length > 0 && (
+                    <div className="history-delta-card">
+                      <h4>{tr('Câu trả lời đã hiệu đính ({n})', { n: lessonsData.corrections.length })}</h4>
+                      <ul>
+                        {lessonsData.corrections.map((c, idx) => (
+                          <li key={`cor:${idx}:${c.question}`}>
+                            <strong>{c.question}</strong>
+                            <span>→ {c.correction}</span>
+                            {c.date && <span className="muted"> · {c.date.slice(0, 10)}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                 </>
               )}

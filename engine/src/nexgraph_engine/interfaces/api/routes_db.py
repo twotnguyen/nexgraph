@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from nexgraph_engine.analysis.db.access_flows import get_access_flow, list_access_flows
 from nexgraph_engine.analysis.db.conceptual import build_conceptual_model
-from nexgraph_engine.analysis.db.crud_matrix import CrudGroup, get_crud_matrix
+from nexgraph_engine.analysis.db.crud_matrix import CrudGroup, collect_ddl_warnings, get_crud_matrix
 from nexgraph_engine.analysis.db.dependency import build_dependency_order
 from nexgraph_engine.analysis.db.dfd import build_dfd, build_dfd_process
 from nexgraph_engine.analysis.db.dictionary import apply_annotations, build_data_dictionary
@@ -85,7 +85,11 @@ def database_set_annotation(project_id: str, request: Request, body: DbAnnotatio
 def database_schema(project_id: str, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
         keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
-        return get_db_schema(store, info.path, keep_file=keep)
+        schema = get_db_schema(store, info.path, keep_file=keep)
+        warnings = collect_ddl_warnings(store, info.path, keep_file=keep)
+        if warnings:
+            schema["ddl_warnings"] = warnings
+        return schema
 
 
 @router.get("/conceptual")

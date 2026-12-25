@@ -10,6 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
+from nexgraph_engine.analysis.diagnostics.traceback import investigate_traceback
 from nexgraph_engine.analysis.diagnostics.unify import unify_diagnostics
 from nexgraph_engine.analysis.query.ast_search import scan_ast_rules
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
@@ -47,6 +48,17 @@ class AstRuleEvaluateBody(BaseModel):
     timeout_s: float = Field(default=10.0, ge=0.0, le=30.0)
     run_tests: bool = True
     text_overrides: dict[str, str] | None = None
+
+
+class TracebackInvestigateBody(BaseModel):
+    raw_traceback: str | None = Field(default=None, max_length=600_000)
+    traceback_text: str | None = Field(default=None, max_length=600_000)
+    selected_candidates: dict[int, str] | None = None
+    working_tree_revision: str | None = Field(default=None, max_length=128)
+    lsp_diagnostics: list[dict[str, Any]] | None = Field(default=None, max_length=2000)
+    lint_diagnostics: list[dict[str, Any]] | None = Field(default=None, max_length=2000)
+    sarif_reports: list[str | dict[str, Any]] | None = Field(default=None, max_length=20)
+    include_ast_rules: bool = False
 
 
 def _split_csv(raw: str | None) -> list[str] | None:
@@ -162,4 +174,37 @@ def evaluate_diagnostic_rules(
             raise ApiError(400, "bad_param", str(exc)) from exc
         except RuntimeError as exc:
             raise ApiError(503, "ast_grep_unavailable", str(exc)) from exc
+        return model_payload(request, store, info, payload)
+
+
+@router.post("/diagnostics/traceback")
+def post_diagnostics_traceback(
+    project_id: str,
+    request: Request,
+    body: TracebackInvestigateBody | None = None,
+) -> dict[str, Any]:
+    """Phân tích traceback đa ngôn ngữ, nối symbol/luồng/chẩn đoán và bảo toàn dòng phân cách cắt cụt (G029 F06)."""
+    req = body or TracebackInvestigateBody()
+    raw_text = req.raw_traceback if req.raw_traceback is not None else req.traceback_text
+    if raw_text is None or not raw_text.strip():
+        raise ApiError(400, "bad_param", "Cần raw_traceback hoặc traceback_text")
+    if req.selected_candidates and any(k < 0 for k in req.selected_candidates):
+        raise ApiError(400, "bad_param", "Chỉ số frame trong selected_candidates phải >= 0")
+    with open_store(request, project_id) as (store, info):
+        policy = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        try:
+            payload = investigate_traceback(
+                store,
+                info.path,
+                raw_text,
+                source_policy=policy,
+                selected_candidates=req.selected_candidates,
+                working_tree_revision=req.working_tree_revision,
+                lsp_diagnostics=req.lsp_diagnostics,
+                lint_diagnostics=req.lint_diagnostics,
+                sarif_reports=req.sarif_reports,
+                include_ast_rules=req.include_ast_rules,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
         return model_payload(request, store, info, payload)

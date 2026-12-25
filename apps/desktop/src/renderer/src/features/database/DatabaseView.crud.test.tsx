@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
 import type {
   DbColumn,
   DbCrudCell,
@@ -13,6 +11,9 @@ import type {
   DbTable,
   DbTableUsage
 } from '@nexgraph/contracts/db-types'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { installNexgraph } from '../../test-utils'
 import { DatabaseView } from './DatabaseView'
 
@@ -331,5 +332,216 @@ describe('DatabaseView: Ma trận CRUD', () => {
     expect(await screen.findByText('Không tìm thấy bảng hoặc cột phù hợp')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Xoá bộ lọc' }))
     await table()
+  })
+
+  it('E04: hiện cảnh báo DDL hỏng một phần không mất bảng hợp lệ và tách riêng bảng trùng tên ở khác schema', async () => {
+    const publicOrders = tbl('public.orders')
+    const analyticsOrders = tbl('analytics.orders')
+    const auditTable = tbl('public.audit')
+    const e04Schema: DbSchemaGraph = {
+      status: 'ready',
+      schemas: ['public', 'analytics'],
+      tables: [publicOrders, analyticsOrders, auditTable],
+      relations: [],
+      ddl_warnings: [
+        {
+          file: 'db/migrations/002_broken_middle.sql',
+          line: 14,
+          message: 'Lỗi cú pháp gần CREATE TABL broken_stmt',
+          partial_recovered: true
+        }
+      ],
+      stats: { tables: 3, views: 0, columns: 3, foreign_keys: 0, cascade_edges: 0, sources_detected: ['sql'] }
+    }
+    const e04Matrix: DbCrudMatrix = {
+      status: 'ready',
+      group: 'file',
+      tables: [
+        { id: 'db:public.orders', label: 'orders', full_name: 'public.orders', schema: 'public', kind: 'table', covered: true },
+        { id: 'db:analytics.orders', label: 'orders', full_name: 'analytics.orders', schema: 'analytics', kind: 'table', covered: true }
+      ],
+      rows: [
+        row('file:src/orders/flowA.ts', 'file', 'src/orders/flowA.ts', 'src/orders/flowA.ts', {
+          'db:public.orders': cell(['R', 'U'], 'src/orders/flowA.ts', 12)
+        }),
+        row('file:src/analytics/report.ts', 'file', 'src/analytics/report.ts', 'src/analytics/report.ts', {
+          'db:analytics.orders': cell(['R'], 'src/analytics/report.ts', 8)
+        })
+      ],
+      truncated: false,
+      stats: { ...STATS, tables: 3, tables_covered: 2, rows: 2, cells: 2 }
+    }
+
+    localStorage.setItem('nexgraph.db.mode:p1', 'crud')
+    const onOpenCode = vi.fn()
+    const database = {
+      schema: vi.fn(async () => e04Schema),
+      diagnostics: vi.fn(async () => []),
+      tableUsage: vi.fn(async (_pid: string, tableId: string) => usage(e04Schema.tables.find((t) => t.id === tableId) ?? publicOrders)),
+      crudMatrix: vi.fn(async () => e04Matrix)
+    }
+    installNexgraph({ database })
+
+    render(
+      <div style={{ width: 1100, height: 700 }}>
+        <DatabaseView projectId="p1" revision={15} onOpenCode={onOpenCode} onOpenNode={() => {}} />
+      </div>
+    )
+
+    // Cảnh báo DDL hỏng một phần hiện rõ mà không làm mất bảng hợp lệ.
+    const ddlSection = await screen.findByRole('region', { name: 'Cảnh báo phân tích DDL' })
+    expect(ddlSection).toHaveTextContent('1 cảnh báo DDL hỏng một phần — các bảng hợp lệ vẫn được giữ nguyên')
+    expect(ddlSection).toHaveTextContent('Giữ bảng hợp lệ')
+    await userEvent.click(within(ddlSection).getByRole('button', { name: 'db/migrations/002_broken_middle.sql:14' }))
+    expect(onOpenCode).toHaveBeenCalledWith('db/migrations/002_broken_middle.sql', 14)
+
+    // Bảng trùng tên ở khác schema được tách rõ và mở đúng tableId khi bấm.
+    const disambig = screen.getByRole('region', { name: 'Bảng trùng tên khác schema' })
+    await userEvent.click(within(disambig).getByRole('button', { name: 'analytics.orders' }))
+    await waitFor(() => expect(database.tableUsage).toHaveBeenCalledWith('p1', 'db:analytics.orders'))
+  })
+
+  it('E04: panel Hàm/Cột & SQL động phân biệt rõ đọc tĩnh vs SQL động, mở đúng cột/transaction và hỗ trợ thử lại khi lỗi', async () => {
+    const publicOrders = tbl('public.orders')
+    const auditTable = tbl('public.audit')
+    const e04Schema: DbSchemaGraph = {
+      status: 'ready',
+      schemas: ['public', 'archive'],
+      tables: [publicOrders, auditTable],
+      relations: [],
+      stats: { tables: 2, views: 0, columns: 2, foreign_keys: 0, cascade_edges: 0, sources_detected: ['sql', 'orm'] }
+    }
+    const fnMatrix: DbCrudMatrix = {
+      status: 'ready',
+      group: 'function',
+      unresolved_dynamic_count: 1,
+      tables: [
+        { id: 'db:public.orders', label: 'orders', full_name: 'public.orders', schema: 'public', kind: 'table', covered: true },
+        { id: 'db:public.audit', label: 'audit', full_name: 'public.audit', schema: 'public', kind: 'table', covered: true }
+      ],
+      rows: [
+        row('fn:updateOrderStatus', 'function', 'updateOrderStatus', 'src/orders/orders.service.ts', {
+          'db:public.orders': {
+            ops: ['R', 'U'],
+            confidence: 'EXTRACTED',
+            score: 0.95,
+            ref_count: 2,
+            refs: [
+              {
+                file: 'src/orders/orders.service.ts',
+                line: 15,
+                op: 'R',
+                source: 'orm',
+                column: 'status',
+                dynamic_sql: false,
+                transaction: { id: 'tx-1', kind: 'transaction', file: 'src/orders/orders.service.ts', line_start: 10, line_end: 30 }
+              },
+              {
+                file: 'src/orders/orders.service.ts',
+                line: 22,
+                op: 'U',
+                source: 'sql',
+                column: 'status',
+                dynamic_sql: false
+              }
+            ]
+          },
+          'db:public.audit': {
+            ops: ['C'],
+            confidence: 'EXTRACTED',
+            score: 0.9,
+            ref_count: 1,
+            refs: [
+              {
+                file: 'src/orders/orders.service.ts',
+                line: 26,
+                op: 'C',
+                source: 'sql',
+                column: 'action',
+                schema_ambiguous: true,
+                schema_candidates: ['public', 'archive']
+              }
+            ]
+          }
+        }),
+        row('fn:runDynamicReport', 'function', 'runDynamicReport', 'src/orders/report.ts', {
+          'db:public.orders': {
+            ops: ['R'],
+            confidence: 'AMBIGUOUS',
+            score: 0.4,
+            ref_count: 1,
+            refs: [
+              {
+                file: 'src/orders/report.ts',
+                line: 40,
+                op: 'R',
+                source: 'raw_dynamic',
+                column: null,
+                dynamic_sql: true
+              }
+            ]
+          }
+        })
+      ],
+      truncated: false,
+      stats: { ...STATS, tables: 2, tables_covered: 2, rows: 2, cells: 3 }
+    }
+
+    const initialFileMatrix: DbCrudMatrix = {
+      ...fnMatrix,
+      group: 'file',
+      rows: [
+        row('file:src/orders/orders.service.ts', 'file', 'src/orders/orders.service.ts', 'src/orders/orders.service.ts', {
+          'db:public.orders': cell(['R', 'U'], 'src/orders/orders.service.ts', 15),
+          'db:public.audit': cell(['C'], 'src/orders/orders.service.ts', 26)
+        })
+      ]
+    }
+
+    localStorage.setItem('nexgraph.db.mode:p1', 'crud')
+    const onOpenCode = vi.fn()
+    const crudMatrix = vi
+      .fn()
+      .mockResolvedValueOnce(initialFileMatrix)
+      .mockRejectedValueOnce(new Error('Không đọc được chi tiết E04'))
+      .mockResolvedValueOnce(fnMatrix)
+
+    installNexgraph({
+      database: {
+        schema: vi.fn(async () => e04Schema),
+        diagnostics: vi.fn(async () => []),
+        crudMatrix
+      }
+    })
+
+    render(
+      <div style={{ width: 1100, height: 700 }}>
+        <DatabaseView projectId="p1" revision={16} onOpenCode={onOpenCode} onOpenNode={() => {}} />
+      </div>
+    )
+    await table()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Hàm/Cột & SQL động' }))
+    const e04Region = await screen.findByRole('region', { name: 'Chi tiết CRUD theo hàm, cột và SQL động' })
+    expect(await within(e04Region).findByRole('alert')).toHaveTextContent('Không đọc được chi tiết E04')
+
+    await user.click(within(e04Region).getByRole('button', { name: 'Thử lại' }))
+    expect((await within(e04Region).findAllByText('updateOrderStatus')).length).toBe(3)
+    expect(within(e04Region).getByText(/1 truy vấn SQL động chưa phân giải được đích tĩnh/)).toBeInTheDocument()
+    expect(within(e04Region).getByText('SQL động · chưa phân giải')).toBeInTheDocument()
+    expect(within(e04Region).getByText('ORM')).toBeInTheDocument()
+    expect(within(e04Region).getByText('Schema mơ hồ: public, archive')).toBeInTheDocument()
+    expect(within(e04Region).getAllByText('status').length).toBeGreaterThanOrEqual(2)
+
+    // Lọc chỉ SQL động -> chỉ giữ dòng dynamic.
+    await user.click(within(e04Region).getByRole('button', { name: /SQL động \(1\)/ }))
+    expect(within(e04Region).getByText('runDynamicReport')).toBeInTheDocument()
+    expect(within(e04Region).queryByText('updateOrderStatus')).toBeNull()
+
+    // Bấm lại Tất cả rồi bấm transaction -> mở đúng dòng code transaction.
+    await user.click(within(e04Region).getByRole('button', { name: /Tất cả \(4\)/ }))
+    await user.click(within(e04Region).getByRole('button', { name: 'transaction L10' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders/orders.service.ts', 10, 30)
   })
 })

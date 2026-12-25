@@ -8,6 +8,7 @@ import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentComposer } from './AgentComposer'
 import { AgentMessageList } from './AgentMessageList'
 import { AgentToolbar } from './AgentToolbar'
+import { BranchPreviewDialog } from './BranchPreviewDialog'
 import { CompactionCard } from './CompactionCard'
 import { resetViewSummaryConfirmed, type AgentPanelProps } from './agentPanelModel'
 import { ConnectionDialog } from './ConnectionDialog'
@@ -159,6 +160,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
         {c.toolsUnavailable && (
           <p className="agent-notice">{tr('Model này không hỗ trợ gọi công cụ. Hãy đổi model để sửa mã và chạy kiểm thử.')}</p>
         )}
+        {c.rewindNotice && <p role="status" className="agent-notice">{msgText(c.rewindNotice)}</p>}
         {c.error && <p role="alert" className="error">{msgText(c.error)}</p>}
 
         <AgentMessageList
@@ -193,6 +195,18 @@ function ProjectAgentPanel(props: AgentPanelProps) {
 
         <div className="agent-workbench-status">
           <WorkbenchStatus projectId={projectId} work={c.work} busy={c.busy || c.checking} onInspect={onInspect} onPreview={onPreview} />
+          {c.work.sessionId && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+              <button
+                type="button"
+                className="agent-chip"
+                disabled={c.busy || c.checking || c.branchPreviewLoading}
+                onClick={() => { void c.openBranchPreview() }}
+              >
+                {tr('Xem trước rẽ nhánh')}
+              </button>
+            </div>
+          )}
         </div>
 
         <AgentApprovalCard
@@ -240,6 +254,8 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           contextPreviewError={c.contextPreviewError}
           summaryGateLocked={c.summaryGateLocked}
           sessionQueue={c.sessionQueue}
+          deliveryItems={c.deliveryItems}
+          steerSupported={c.steerSupported}
           editingQueue={c.editingQueue}
           savedOpen={c.savedOpen}
           inputRef={c.inputRef}
@@ -258,15 +274,49 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           onChangeModel={(key) => { void c.changeModel(key) }}
           onPickProfile={(profile, nextMode) => { void c.pickProfile(profile, nextMode) }}
           onSubmit={() => { void c.submit() }}
+          onSubmitWithKind={(kind) => { void c.submitWithKind(kind) }}
           onStop={c.stop}
           onExecuteSlash={c.executeSlash}
           onCancelEditQueue={c.cancelEditQueue}
           onRemoveQueued={c.removeQueuedItem}
+          onWithdrawQueued={c.withdrawQueuedItem}
+          onReorderQueued={c.reorderQueuedItem}
+          onReconcileDelivery={c.reconcileDeliveryItem}
           onEditQueued={c.editQueued}
           onSendNow={(item) => { void c.sendNow(item) }}
           onPreview={onPreview}
         />
       </div>
+
+      <BranchPreviewDialog
+        open={c.branchPreviewOpen}
+        preview={c.branchPreview}
+        mode={c.mode}
+        loading={c.branchPreviewLoading}
+        busy={c.busy || c.checking}
+        onChangeForkPolicy={c.changeBranchForkPolicy}
+        onConfirmFork={(policy) => { void c.confirmForkBranch(policy) }}
+        onConfirmRewind={() => { void c.confirmRewindBranch() }}
+        onExplainWithNex={(preview) => {
+          c.setAttachments((current) => {
+            if (current.some((item) => item.kind === 'branch_preview')) return current
+            return resetViewSummaryConfirmed([
+              ...current,
+              {
+                kind: 'branch_preview',
+                sessionId: preview.sessionId,
+                ...(preview.beforeMessageId ? { beforeMessageId: preview.beforeMessageId } : {}),
+                forkPolicy: preview.forkPolicy,
+                label: '@session.branch_preview'
+              }
+            ])
+          })
+          c.closeBranchPreview()
+          c.setView('chat')
+          c.inputRef.current?.focus()
+        }}
+        onClose={c.closeBranchPreview}
+      />
 
       {c.attachedFile?.kind === 'file' && c.attachedFile.dirty && (
         <span className="sr-only">{tr('Ngữ cảnh gồm bản nháp chưa lưu.')}</span>

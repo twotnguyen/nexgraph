@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
+
+import type { DebugEvent } from '@nexgraph/contracts/api'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { DebugEvent } from '@nexgraph/contracts/api'
-import { setDebugProject, toggleBreakpoint, useDebugLayout } from './debugState'
 import { DebugPanel } from './DebugPanel'
+import { setDebugProject, toggleBreakpoint, useDebugLayout } from './debugState'
 
 
 // Bảng chỉ đăng ký sự kiện một lần; dùng chung handler để test thứ hai vẫn phát được sự kiện.
@@ -147,4 +148,254 @@ it('resize section console bằng phím và lưu chiều cao theo kind', () => {
   expect(screen.getByRole('heading', { name: 'Mô-đun' })).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: 'Gắn vào tiến trình' })).toBeInTheDocument()
   act(() => emit({ type: 'state', state: 'terminated' }))
+})
+
+it('F06: điều tra traceback 4 bước, hiện badge Cắt cụt tại dòng phân cách và hỏi chọn khi 2 file trùng basename', async () => {
+  vi.stubGlobal('nexgraph', { debug: {
+    adapterStatus: async () => ({ node: true, python: true }),
+    configs: async () => [],
+    onEvent,
+    modules: async () => [],
+    loadedSources: async () => []
+  } })
+  setDebugProject('traceback-test')
+  const openFile = vi.fn()
+  const openFlow = vi.fn()
+  const pinHypothesis = vi.fn(async () => {})
+  const investigate = vi.fn(async (_pid: string, opts: { rawTraceback: string; selectedCandidates?: Record<number, string> }) => ({
+    raw_truncated: false,
+    separator_truncated: true,
+    stale: false,
+    revision: 'rev-abc',
+    frames: [
+      {
+        index: 0,
+        raw_line: 'at handle (handler.ts:42:5)',
+        function_name: 'handle',
+        file_raw: 'handler.ts',
+        rel_path: null,
+        line: 42,
+        col: 5,
+        in_project: true,
+        ambiguous_basename: true,
+        candidates: [
+          { file: 'src/orders/handler.ts', line: 42, node_id: 'orders:handle', symbol_label: 'orders.handle', match_confidence: 'basename_ambiguous' as const },
+          { file: 'src/users/handler.ts', line: 42, node_id: 'users:handle', symbol_label: 'users.handle', match_confidence: 'basename_ambiguous' as const }
+        ],
+        selected_candidate: opts.selectedCandidates?.[0]
+          ? { file: opts.selectedCandidates[0], line: 42, node_id: 'users:handle', symbol_label: 'users.handle', match_confidence: 'exact' as const }
+          : null,
+        node_id: null,
+        flow_ids: [7],
+        stale: false
+      },
+      {
+        index: 1,
+        raw_line: 'at node:internal/process/task_queues:95:5',
+        function_name: 'processTicksAndRejections',
+        file_raw: '/usr/lib/node/internal.js',
+        rel_path: null,
+        line: 95,
+        col: 5,
+        in_project: false,
+        ambiguous_basename: false,
+        candidates: [],
+        selected_candidate: null,
+        node_id: null,
+        flow_ids: [],
+        stale: false
+      }
+    ],
+    linked_flows: [7],
+    linked_diagnostics: [
+      {
+        id: 'd1',
+        file: 'src/users/handler.ts',
+        range: { start_line: 42, start_col: 1, end_line: 42, end_col: 20 },
+        severity: 'error' as const,
+        rule_id: 'TS2345',
+        message: 'Type mismatch',
+        origins: ['lsp' as const],
+        source_evidences: [],
+        stale: false,
+        working_tree_status: 'current' as const
+      }
+    ],
+    suggested_checks: ['Kiểm tra null guard trước khi gọi handle()']
+  }))
+
+  render(
+    <DebugPanel
+      projectId="traceback-test"
+      target="src/users/handler.ts"
+      onOpenFile={openFile}
+      onOpenFlow={openFlow}
+      tracebackApi={{ investigate, pinHypothesis }}
+    />
+  )
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Nội dung traceback' }), {
+    target: { value: 'Error: boom\n--- cut ---\n  at handle (handler.ts:42:5)' }
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Phân tích traceback' }))
+
+  await waitFor(() => expect(screen.getByText('Cắt cụt tại dòng phân cách')).toBeInTheDocument())
+  expect(screen.getByText('[Ngoài dự án]')).toBeInTheDocument()
+  // Frame trùng basename không được đoán bừa — chưa có nút Mở mã trước khi người dùng chọn
+  expect(screen.queryByRole('button', { name: 'Mở mã' })).toBeNull()
+  expect(screen.getByText(/Trùng tên tệp — vui lòng chọn đúng tệp/)).toBeInTheDocument()
+
+  // Chọn src/users/handler.ts
+  fireEvent.click(screen.getByRole('radio', { name: /src\/users\/handler\.ts:42/ }))
+  await waitFor(() => expect(investigate).toHaveBeenLastCalledWith('traceback-test', {
+    rawTraceback: 'Error: boom\n--- cut ---\n  at handle (handler.ts:42:5)',
+    selectedCandidates: { 0: 'src/users/handler.ts' }
+  }))
+
+  const openCodeBtn = screen.getByRole('button', { name: 'Mở mã' })
+  fireEvent.click(openCodeBtn)
+  expect(openFile).toHaveBeenCalledWith('src/users/handler.ts', 42)
+
+  // Bước 3: nhảy tới luồng liên quan
+  fireEvent.click(screen.getByRole('button', { name: 'Luồng #7' }))
+  expect(openFlow).toHaveBeenCalledWith(7)
+
+  // Bước 4: kiểm tra gợi ý & ghim giả thuyết
+  expect(screen.getByText('Kiểm tra null guard trước khi gọi handle()')).toBeInTheDocument()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Giả thuyết điều tra' }), {
+    target: { value: 'Thiếu kiểm tra user trước khi xử lý' }
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Ghim giả thuyết' }))
+  await waitFor(() => expect(pinHypothesis).toHaveBeenCalled())
+  expect(screen.getByText(/Đã ghim giả thuyết: Thiếu kiểm tra user trước khi xử lý/)).toBeInTheDocument()
+})
+
+it('F05: hiển thị bảng diff tĩnh vs vết chạy và bảng adapter tách bạch unrecognized vs truncated trong DebugPanel', async () => {
+  vi.stubGlobal('nexgraph', { debug: {
+    adapterStatus: async () => ({ node: true, python: true }),
+    configs: async () => [],
+    onEvent,
+    modules: async () => [],
+    loadedSources: async () => []
+  } })
+  setDebugProject('diff-test')
+  const runtimeDiff = vi.fn(async () => ({
+    run_ids: ['R1'],
+    graph_revision: 'rev-xyz',
+    counts: {
+      matched: 0,
+      runtime_only: 1,
+      static_unobserved: 0,
+      stale_revision: 0,
+      coverage_only: 0
+    },
+    items: [
+      {
+        source_node_id: 'fn:hot',
+        target_node_id: 'fn:worker',
+        file: 'src/hot.ts',
+        line: 15,
+        status: 'runtime_only' as const,
+        signal_type: 'cpu_sample' as const,
+        unit: 'samples',
+        observed_value: 45,
+        run_ids: ['R1']
+      }
+    ],
+    adapters: [
+      {
+        format: 'otlp' as const,
+        supported: false,
+        signal_type: 'span' as const,
+        has_call_stack: true,
+        unit: 'spans',
+        error_kind: 'unrecognized' as const,
+        note: 'Thiếu resourceSpans'
+      },
+      {
+        format: 'cpu_profile' as const,
+        supported: true,
+        signal_type: 'cpu_sample' as const,
+        has_call_stack: true,
+        unit: 'samples',
+        error_kind: 'truncated' as const,
+        note: 'Tệp profile bị cắt giữa chừng'
+      }
+    ]
+  }))
+
+  render(
+    <DebugPanel
+      projectId="diff-test"
+      target="src/hot.ts"
+      onOpenFile={() => {}}
+      runtimeTraceApi={{ runtimeDiff }}
+    />
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Đối chiếu lại' }))
+  await waitFor(() => expect(screen.getByText(/45 samples \(mẫu CPU, không phải lượt gọi\)/)).toBeInTheDocument())
+  expect(screen.getByText('Không nhận dạng được (unrecognized)')).toBeInTheDocument()
+  expect(screen.getByText('Bị cắt cụt (truncated)')).toBeInTheDocument()
+})
+
+it('nối đúng window.nexgraph.debug.tracebackInvestigate mặc định của preload và giữ flex-shrink: 0 cho các mục thu gọn', async () => {
+  const tracebackInvestigate = vi.fn(async () => ({
+    raw_truncated: false,
+    separator_truncated: false,
+    stale: false,
+    revision: 'rev-1',
+    frames: [
+      {
+        index: 0,
+        raw_line: 'at run (src/app.ts:10:2)',
+        function_name: 'run',
+        file_raw: 'src/app.ts',
+        rel_path: 'src/app.ts',
+        line: 10,
+        col: 2,
+        in_project: true,
+        ambiguous_basename: false,
+        candidates: [],
+        selected_candidate: null,
+        node_id: 'fn:run',
+        flow_ids: [],
+        stale: false
+      }
+    ],
+    linked_flows: [],
+    linked_diagnostics: [],
+    suggested_checks: ['Kiểm tra đầu vào hàm run()']
+  }))
+
+  vi.stubGlobal('nexgraph', {
+    debug: {
+      adapterStatus: async () => ({ node: true, python: true }),
+      configs: async () => [],
+      onEvent,
+      modules: async () => [],
+      loadedSources: async () => [],
+      tracebackInvestigate
+    }
+  })
+
+  setDebugProject('preload-traceback-test')
+  const { container } = render(<DebugPanel projectId="preload-traceback-test" target="src/app.ts" onOpenFile={() => {}} />)
+
+  // Kiểm tra B.3: các mục trực tiếp trong .debug-panel đều không bị nén âm / chồng chữ.
+  const debugPanelEl = container.querySelector('.debug-panel') as HTMLElement
+  expect(debugPanelEl).not.toBeNull()
+  for (const child of Array.from(debugPanelEl.children)) {
+    expect((child as HTMLElement).style.flexShrink).toBe('0')
+  }
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Nội dung traceback' }), {
+    target: { value: 'Error: x\n  at run (src/app.ts:10:2)' }
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Phân tích traceback' }))
+
+  await waitFor(() => expect(tracebackInvestigate).toHaveBeenCalledWith('preload-traceback-test', {
+    rawTraceback: 'Error: x\n  at run (src/app.ts:10:2)'
+  }))
+  expect(screen.getByText('Kiểm tra đầu vào hàm run()')).toBeInTheDocument()
 })

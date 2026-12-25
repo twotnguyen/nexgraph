@@ -317,6 +317,14 @@ export type AgentContextItem =
   | { kind: 'runtime_capabilities'; label?: string }
   | { kind: 'session_usage'; sessionId?: string; label?: string }
   | { kind: 'context_compaction'; sessionId?: string; label?: string }
+  | { kind: 'session_delivery'; sessionId?: string; label?: string }
+  | {
+      kind: 'branch_preview'
+      sessionId?: string
+      beforeMessageId?: string
+      forkPolicy?: ForkPolicyMode
+      label?: string
+    }
   | {
       kind: 'diagram_plan'
       question?: string

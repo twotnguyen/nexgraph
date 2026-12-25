@@ -18,11 +18,13 @@ from nexgraph_engine.analysis.arch.diagram_diff import diff_diagram_with_graph
 from nexgraph_engine.analysis.arch.evidence import edge_evidence, evidence_for
 from nexgraph_engine.analysis.arch.map import build_community_guide, build_community_view, build_hyperedge_layer
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
+from nexgraph_engine.analysis.c4.builder import build_c4
 from nexgraph_engine.analysis.export.diagram_ir import (
     build_architecture_story,
     build_diagram_ir,
     suggest_diagram_plan,
 )
+from nexgraph_engine.analysis.infra.scanner import build_deployment_view
 from nexgraph_engine.analysis.query.contracts import evidence_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
@@ -86,9 +88,13 @@ def architecture(
     sections: str | None = Query(None),
     scope: Annotated[CouplingScope, Query()] = "module",
     lang: Literal["vi", "en"] = Query("vi"),
+    projection: Literal["structure", "sequence", "deployment"] | None = Query(None),
+    level: Literal["context", "container", "component"] = Query("container"),
 ) -> dict:
-    if view is not None and view not in ARCH_VIEWS and view != "story":
+    if view is not None and view not in ARCH_VIEWS and view not in ("story", "deployment"):
         raise ApiError(400, "bad_param", f"Góc nhìn kiến trúc không hợp lệ: {view}")
+    if projection is not None and view != "c4":
+        raise ApiError(400, "bad_param", "projection chỉ dùng với view='c4'")
     req_sections = _parse_arch_sections(sections)
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
@@ -101,6 +107,29 @@ def architecture(
             {"id": s.id, "commit_sha": s.commit_sha, "created_at": s.created_at}
             for s in store.list_arch_snapshots(limit=20)
         ]
+        if view == "deployment":
+            dep_view = build_deployment_view(store, info.path, keep_file=keep_file, lang=lang)
+            dep_view["view"] = "deployment"
+            dep_view["snapshots"] = snaps
+            dep_view = _attach_arch_sections(
+                dep_view, sections=req_sections, store=store, root=info.path,
+                parent=parent, scope=scope, source=source,
+            )
+            return model_payload(request, store, info, dep_view)
+        if view == "c4" and projection is not None:
+            try:
+                c4_payload = build_c4(
+                    store, info.path, keep_file=keep_file, lang=lang, projection=projection, level=level,
+                )
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+            c4_payload["view"] = "c4"
+            c4_payload["snapshots"] = snaps
+            c4_payload = _attach_arch_sections(
+                c4_payload, sections=req_sections, store=store, root=info.path,
+                parent=parent, scope=scope, source=source,
+            )
+            return model_payload(request, store, info, c4_payload)
         if view == "story":
             if source is not None and focus is not None:
                 model = ModelGraph(store, info.path, source=source)

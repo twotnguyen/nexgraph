@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { RuntimeTraceImportPanel } from './RuntimeTraceImportPanel'
+import { TaintSlicePanel } from './TaintSlicePanel'
 
 export interface FlowGuardLine {
   condition: string
@@ -47,6 +49,11 @@ export interface Props {
   filter?: FlowLineFilter
   onFilterChange?: (filter: FlowLineFilter) => void
   onSelectLine?: (line: number) => void
+  /** G028 / G029: Mở bảng lần dữ liệu taint & nạp vết chạy runtime ngay từ thanh luồng. */
+  projectId?: string
+  activeFile?: string | null
+  activeLine?: number | null
+  onOpenCode?: (file: string, line: number, lineEnd?: number, column?: number) => void
 }
 
 export const SPEEDS = [
@@ -67,11 +74,16 @@ export function FlowPlayer({
   missingReason,
   filter: controlledFilter,
   onFilterChange,
-  onSelectLine
+  onSelectLine,
+  projectId,
+  activeFile,
+  activeLine,
+  onOpenCode
 }: Props) {
   const [playing, setPlaying] = useState(false)
   const [speedMs, setSpeedMs] = useState(1500)
   const [internalFilter, setInternalFilter] = useState<FlowLineFilter>('all')
+  const [activeDrawer, setActiveDrawer] = useState<'taint' | 'runtime' | null>(null)
   const indexRef = useRef(index)
   indexRef.current = index
   const activeFilter = controlledFilter ?? internalFilter
@@ -163,9 +175,9 @@ export function FlowPlayer({
         </div>
       )}
       {showBranchStrip && (
-        <div className="player-branch-strip" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-            <div role="group" aria-label={tr('Lọc điều kiện và tác dụng phụ')} style={{ display: 'inline-flex', gap: 4 }}>
+        <div className="player-branch-strip" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%', minWidth: 0 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <div role="group" aria-label={tr('Lọc điều kiện và tác dụng phụ')} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
               <button
                 type="button"
                 className={`btn-action${activeFilter === 'all' ? ' current' : ''}`}
@@ -324,6 +336,51 @@ export function FlowPlayer({
           ))}
         </div>
       </div>
+
+      {projectId && (
+        <div className="player-m3-tools" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%' }}>
+          <button
+            type="button"
+            className={`btn-action${activeDrawer === 'taint' ? ' current' : ''}`}
+            aria-expanded={activeDrawer === 'taint'}
+            onClick={() => setActiveDrawer((cur) => (cur === 'taint' ? null : 'taint'))}
+          >
+            {tr('Lần dữ liệu / Cắt lát')}
+          </button>
+          <button
+            type="button"
+            className={`btn-action${activeDrawer === 'runtime' ? ' current' : ''}`}
+            aria-expanded={activeDrawer === 'runtime'}
+            onClick={() => setActiveDrawer((cur) => (cur === 'runtime' ? null : 'runtime'))}
+          >
+            {tr('Vết chạy runtime')}
+          </button>
+        </div>
+      )}
+
+      {projectId && activeDrawer === 'taint' && (
+        <div style={{ width: '100%', maxHeight: 340, overflowY: 'auto' }}>
+          <TaintSlicePanel
+            projectId={projectId}
+            initialAnchor={activeFile ? { file: activeFile, line: activeLine ?? 1 } : undefined}
+            onOpenCode={(file, line, col) => onOpenCode?.(file, line, undefined, col)}
+            onSliceChange={(slice, enabled) => {
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('nexgraph:taint-slice', { detail: { projectId, slice, enabled } }))
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {projectId && activeDrawer === 'runtime' && (
+        <div style={{ width: '100%', maxHeight: 340, overflowY: 'auto' }}>
+          <RuntimeTraceImportPanel
+            projectId={projectId}
+            onOpenFile={(file, line) => onOpenCode?.(file, line)}
+          />
+        </div>
+      )}
     </div>
   )
 }
