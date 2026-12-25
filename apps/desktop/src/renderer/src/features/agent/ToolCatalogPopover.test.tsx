@@ -145,8 +145,8 @@ describe('G041 tool-catalog (main)', () => {
       subagentControl: { enabled: true, isolationVerified: true }
     })
     expect(controlledEdit.tools.find((t) => t.name === 'subagent')).toMatchObject({
-      effect: 'ask',
-      permission_label: 'write_gated',
+      effect: 'read_only',
+      permission_label: 'read_only',
       loaded_in_runtime: true
     })
   })

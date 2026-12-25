@@ -113,7 +113,7 @@ export interface ToolPolicyMetadataView {
     normalizedPath: string
     note: string
   }
-  subagentEnabled: false
+  subagentEnabled: boolean
   tools: ToolPolicyEntryView[]
   sources: SourcePolicyEntryView[]
   summary: {
@@ -247,7 +247,10 @@ export function WorkbenchSettings({
               </button>
             )}
             <p className="muted small">
-              {tr('Subagent: TẮT (Hoãn có điều kiện · P0-16) · Chỉ đọc {readOnly} · Cần duyệt {ask} · Bị chặn {blocked}', {
+              {tr('{subagentLabel} · Chỉ đọc {readOnly} · Cần duyệt {ask} · Bị chặn {blocked}', {
+                subagentLabel: activePolicy.subagentEnabled
+                  ? tr('Subagent: Chỉ đọc (nexgraph_reader · cô lập 3 tầng)')
+                  : tr('Subagent: TẮT (Hoãn có điều kiện · P0-16)'),
                 readOnly: activePolicy.summary.readOnly,
                 ask: activePolicy.summary.ask,
                 blocked: activePolicy.summary.blocked
@@ -287,7 +290,7 @@ export function WorkbenchSettings({
                       open
                       mode={mode ?? 'ask'}
                       allowCommands={work.execution.allowCommands}
-                      subagentEnabled={false}
+                      subagentEnabled={activePolicy.subagentEnabled}
                       projectId={projectId}
                       entries={catalogEntries}
                       templates={studioTemplates}

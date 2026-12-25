@@ -27,8 +27,8 @@ from nexgraph_engine.analysis.policy import SourcePolicy, protected_source
 from nexgraph_engine.core.ids import EXTERNAL_FILE, EXTERNAL_LABEL
 from nexgraph_engine.core.text.sanitize import escape_display_identifier
 
-AtlasMode = Literal["2d", "list"]
-_VALID_MODES = frozenset({"2d", "list"})
+AtlasMode = Literal["2d", "3d", "list"]
+_VALID_MODES = frozenset({"2d", "3d", "list"})
 _VALID_LOCALES = frozenset({"vi", "en"})
 _ALLOWED_RELATIONS = frozenset({
     "IMPORTS",

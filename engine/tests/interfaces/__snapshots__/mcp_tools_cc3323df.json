@@ -7,7 +7,7 @@
   "fixture": "flow_app",
   "modes": {
     "default": {
-      "count": 46,
+      "count": 47,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -1229,6 +1229,64 @@
           "outputSchema": null
         },
         {
+          "name": "search_tools",
+          "description": "Tìm kiếm và khám phá dần công cụ MCP khả dụng trong phiên hiện hành (chỉ đọc, `G041` / `J09`).\n\n        Mặc định bật `read_only_only=True` để không lộ công cụ ghi (`remember`) hay bí danh của nó ở chế độ\n        chỉ đọc (`ask`/`plan`/`nexgraph_reader`). Không lộ `list_repositories` ngoài `--global` và loại bỏ toàn bộ\n        bí danh của công cụ bị chặn. Đặt `include_schema=True` để lấy `inputSchema` theo nhu cầu.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "default": "",
+                "title": "Query",
+                "type": "string"
+              },
+              "limit": {
+                "default": 8,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "read_only_only": {
+                "default": true,
+                "title": "Read Only Only",
+                "type": "boolean"
+              },
+              "include_schema": {
+                "default": false,
+                "title": "Include Schema",
+                "type": "boolean"
+              },
+              "exclude_tools": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Tools"
+              }
+            },
+            "title": "search_toolsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "title": "search_toolsDictOutput",
+            "type": "object"
+          }
+        },
+        {
           "name": "get_node",
           "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` và `anchor`\n        đều là None và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`, `\"scip\"`, `\"twin\"`, `\"profile\"`) hoặc `anchor`\n        (`file:line` / `node_id`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`/`ModelGraph`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
@@ -1750,6 +1808,7 @@
                   {
                     "enum": [
                       "2d",
+                      "3d",
                       "list"
                     ],
                     "type": "string"
@@ -4733,7 +4792,7 @@
       ]
     },
     "global": {
-      "count": 47,
+      "count": 48,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -5830,6 +5889,64 @@
           "outputSchema": null
         },
         {
+          "name": "search_tools",
+          "description": "Tìm kiếm và khám phá dần công cụ MCP khả dụng trong phiên hiện hành (chỉ đọc, `G041` / `J09`).\n\n        Mặc định bật `read_only_only=True` để không lộ công cụ ghi (`remember`) hay bí danh của nó ở chế độ\n        chỉ đọc (`ask`/`plan`/`nexgraph_reader`). Không lộ `list_repositories` ngoài `--global` và loại bỏ toàn bộ\n        bí danh của công cụ bị chặn. Đặt `include_schema=True` để lấy `inputSchema` theo nhu cầu.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "default": "",
+                "title": "Query",
+                "type": "string"
+              },
+              "limit": {
+                "default": 8,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "read_only_only": {
+                "default": true,
+                "title": "Read Only Only",
+                "type": "boolean"
+              },
+              "include_schema": {
+                "default": false,
+                "title": "Include Schema",
+                "type": "boolean"
+              },
+              "exclude_tools": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Tools"
+              }
+            },
+            "title": "search_toolsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "title": "search_toolsDictOutput",
+            "type": "object"
+          }
+        },
+        {
           "name": "get_node",
           "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` và `anchor`\n        đều là None và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`, `\"scip\"`, `\"twin\"`, `\"profile\"`) hoặc `anchor`\n        (`file:line` / `node_id`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`/`ModelGraph`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
@@ -6351,6 +6468,7 @@
                   {
                     "enum": [
                       "2d",
+                      "3d",
                       "list"
                     ],
                     "type": "string"

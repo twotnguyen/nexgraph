@@ -33,6 +33,7 @@ from nexgraph_engine.interfaces.batch_query import (
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
 from nexgraph_engine.interfaces.mcp.runtime import READ_ONLY, McpRuntime, offload
+from nexgraph_engine.interfaces.mcp.tool_search import search_registered_tools
 from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.search import search as fts_search
@@ -610,8 +611,35 @@ def _register_batch_query(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("batch_query", work)
 
 
+def _register_search_tools(mcp: FastMCP) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def search_tools(
+        query: str = "",
+        limit: int = 8,
+        read_only_only: bool = True,
+        include_schema: bool = False,
+        exclude_tools: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Tìm kiếm và khám phá dần công cụ MCP khả dụng trong phiên hiện hành (chỉ đọc, `G041` / `J09`).
+
+        Mặc định bật `read_only_only=True` để không lộ công cụ ghi (`remember`) hay bí danh của nó ở chế độ
+        chỉ đọc (`ask`/`plan`/`nexgraph_reader`). Không lộ `list_repositories` ngoài `--global` và loại bỏ toàn bộ
+        bí danh của công cụ bị chặn. Đặt `include_schema=True` để lấy `inputSchema` theo nhu cầu.
+        """
+        registered = list(mcp._tool_manager.list_tools())
+        return search_registered_tools(
+            registered,
+            query=query,
+            limit=limit,
+            read_only_only=read_only_only,
+            include_schema=include_schema,
+            exclude_tools=exclude_tools,
+        )
+
+
 def register_query_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     register_explore_tool(mcp, rt)
     _register_search_and_context(mcp, rt)
     _register_query_and_section(mcp, rt)
     _register_batch_query(mcp, rt)
+    _register_search_tools(mcp)

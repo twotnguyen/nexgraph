@@ -985,7 +985,7 @@ function sanitizeArchOpts(
   scope?: string
   lang?: 'vi' | 'en'
   detail?: number
-  mode?: '2d' | 'list'
+  mode?: '2d' | '3d' | 'list'
   webglAvailable?: boolean
   reducedMotion?: boolean
   selectedId?: string
@@ -1009,7 +1009,7 @@ function sanitizeArchOpts(
     scope?: string
     lang?: 'vi' | 'en'
     detail?: number
-    mode?: '2d' | 'list'
+    mode?: '2d' | '3d' | 'list'
     webglAvailable?: boolean
     reducedMotion?: boolean
     selectedId?: string
@@ -1061,7 +1061,7 @@ function sanitizeArchOpts(
     out.detail = rec.detail
   }
   if (rec.mode !== undefined && rec.mode !== null) {
-    if (rec.mode !== '2d' && rec.mode !== 'list') {
+    if (rec.mode !== '2d' && rec.mode !== '3d' && rec.mode !== 'list') {
       throw new EngineApiError(400, 'bad_param', 'Chế độ hiển thị Atlas không hợp lệ')
     }
     out.mode = rec.mode

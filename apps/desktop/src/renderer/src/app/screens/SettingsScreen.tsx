@@ -589,7 +589,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
           </label>
         </div>
         <p className="muted">
-          {tr('Tác tử con (subagent): TẮT — Hoãn có điều kiện (P0-16). Khoá cứng subagentEnabled=false cho tới khi kiểm chứng cô lập 3 tầng trên cả Windows và macOS.')}
+          {tr('Tác tử con (subagent): BẬT chỉ đọc (nexgraph_reader · cô lập 3 tầng: gỡ general/explore, depth=1, steps=8, 0 quyền ghi/lệnh/mạng).')}
         </p>
         {toolsCatalogError && <p role="alert" className="inline-message error">{msgText(toolsCatalogError)}</p>}
         {(() => {
@@ -601,7 +601,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
                 open
                 mode={toolsCatalogMode}
                 allowCommands={false}
-                subagentEnabled={false}
+                subagentEnabled
                 projectId={evalProjectId || undefined}
                 entries={toolsCatalogEntries}
                 templates={toolsStudioTemplates}

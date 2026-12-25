@@ -374,7 +374,7 @@ const STATIC_TOOL_SPECS: readonly StaticToolSpec[] = [
     candidateAliases: ['batch_query'],
     profileKeys: ['batch_query', 'nexgraph_batch_query'],
     parametersSummary: 'steps: BatchQueryStep[], token_budget?: number, byte_budget?: number',
-    limits: 'Chỉ đọc · cấm đệ quy · tối đa 10 bước · hoãn có điều kiện cho tới khi đạt đo cặp G041',
+    limits: 'Chỉ đọc · cấm đệ quy · tối đa 10 bước · đã đạt đối chứng G041',
     redactedExample: {
       steps: [
         { id: 's1', tool: 'search', params: { query: 'AuthService', limit: 5 } },
@@ -382,6 +382,17 @@ const STATIC_TOOL_SPECS: readonly StaticToolSpec[] = [
       ]
     },
     kind: 'batch_conditional'
+  },
+  {
+    name: 'nexgraph_search_tools',
+    group: 'graph',
+    purpose: 'Tìm kiếm và khám phá dần công cụ đọc phù hợp theo chế độ hiện hành (giảm chi phí schema).',
+    candidateAliases: ['search_tools'],
+    profileKeys: ['search_tools', 'nexgraph_search_tools'],
+    parametersSummary: 'query?: string, limit?: integer, read_only_only?: boolean, include_schema?: boolean, exclude_tools?: string[]',
+    limits: 'Chỉ đọc · chỉ trả công cụ đúng quyền · không lộ bí danh bị cấm',
+    redactedExample: { query: 'vùng ảnh hưởng blast radius', limit: 3, read_only_only: true },
+    kind: 'read_only'
   },
   {
     name: 'nexgraph_read_file',
@@ -503,6 +514,17 @@ const STATIC_TOOL_SPECS: readonly StaticToolSpec[] = [
     limits: 'Chỉ đọc · khoá cứng URI nexgraph:*',
     redactedExample: { uri: 'nexgraph://report' },
     kind: 'mcp_resource'
+  },
+  {
+    name: 'question',
+    group: 'mcp',
+    purpose: 'Mở phiếu hỏi cấu trúc làm rõ với người dùng qua FormBridge (tách biệt hoàn toàn ApprovalGate).',
+    candidateAliases: [],
+    profileKeys: ['question'],
+    parametersSummary: 'questions: Array<{ header, question, options, multiple? }>',
+    limits: 'Không cấp quyền sửa tệp/chạy lệnh (approval_granting=false) · hỗ trợ huỷ im lặng & huỷ kèm ghi chú',
+    redactedExample: { questions: [{ header: 'Ưu tiên', question: 'Chọn phạm vi xử lý?', options: [{ label: 'Chỉ đọc' }] }] },
+    kind: 'read_only'
   }
 ]
 
@@ -710,6 +732,49 @@ export function buildToolCatalog(input: BuildToolCatalogInput): ToolCatalogRepor
     })
   }
 
+  // Luôn liệt kê tường minh `subagent` (kể cả sau khi gỡ khỏi NEX_DISABLED_TOOLS với hàng rào 3 tầng P0-16).
+  {
+    const meta = DISABLED_BUILTIN_DETAILS.subagent
+    if (subagentControlledOpen) {
+      tools.push({
+        name: 'subagent',
+        purpose: meta.purpose,
+        effect: 'read_only',
+        permission_label: 'read_only',
+        mode,
+        loaded_in_runtime: runtimeSet ? runtimeSet.has('subagent') : true,
+        aliases: [],
+        blocked_reason: null,
+        parameters_summary: 'agent: "nexgraph_reader", description: string, prompt: string',
+        redacted_example: { agent: 'nexgraph_reader', description: 'Đọc phụ thuộc', prompt: 'Kiểm tra các hàm gọi AuthService (chỉ đọc)' },
+        group: 'mcp',
+        version: CATALOG_SCHEMA_VERSION,
+        limits: 'Cô lập 3 tầng đã xác minh · chỉ đọc ở mọi chế độ (nexgraph_reader, depth <= 1, steps <= 8)',
+        runtime_sources: ['tools_list', 'profile', 'session_permission', 'runtime']
+      })
+    } else {
+      const blockedReason = input.subagentControl?.enabled === true && input.subagentControl?.isolationVerified !== true
+        ? 'P0-16: Không thể bật subagent khi chưa xác minh cô lập 3 tầng trên cả 2 OS.'
+        : input.subagentControl?.reason || meta.blockedReason
+      tools.push({
+        name: 'subagent',
+        purpose: meta.purpose,
+        effect: 'blocked',
+        permission_label: 'disabled',
+        mode,
+        loaded_in_runtime: false,
+        aliases: [],
+        blocked_reason: blockedReason,
+        parameters_summary: 'Đang khoá (P0-16)',
+        redacted_example: null,
+        group: 'builtin_disabled',
+        version: CATALOG_SCHEMA_VERSION,
+        limits: 'TẮT mặc định theo P0-16 · tối đa 1 tầng khi được mở có kiểm soát',
+        runtime_sources: ['tools_list', 'profile', 'session_permission', 'runtime']
+      })
+    }
+  }
+
   for (const builtinName of NEX_DISABLED_TOOLS) {
     // `grep` và `glob` gốc của OpenCode được phân biệt rõ với `nexgraph_grep`/`nexgraph_glob`
     const displayName = builtinName === 'grep' || builtinName === 'glob' ? `opencode.${builtinName}` : builtinName
@@ -717,52 +782,6 @@ export function buildToolCatalog(input: BuildToolCatalogInput): ToolCatalogRepor
       purpose: `Công cụ mặc định ${builtinName} của OpenCode.`,
       blockedReason: `Công cụ ${builtinName} bị khoá ở tầng cấu hình runtime Nex.`,
       aliases: []
-    }
-
-    if (builtinName === 'subagent') {
-      if (subagentControlledOpen) {
-        const subEffect: ToolCatalogEffect = mode === 'edit' ? 'ask' : 'read_only'
-        const subLabel: ToolPermissionLabel = mode === 'edit' ? 'write_gated' : 'read_only'
-        tools.push({
-          name: 'subagent',
-          purpose: meta.purpose,
-          effect: subEffect,
-          permission_label: subLabel,
-          mode,
-          loaded_in_runtime: runtimeSet ? runtimeSet.has('subagent') : true,
-          aliases: [],
-          blocked_reason: null,
-          parameters_summary: 'prompt: string, maxTurns?: number (<=8)',
-          redacted_example: { prompt: 'Kiểm tra các hàm gọi AuthService (chỉ đọc)' },
-          group: 'builtin_disabled',
-          version: CATALOG_SCHEMA_VERSION,
-          limits: mode === 'edit'
-            ? 'Cô lập 3 tầng đã xác minh · parent ∩ child · qua ApprovalGate'
-            : 'Cô lập 3 tầng đã xác minh · chỉ đọc (parent ∩ child)',
-          runtime_sources: ['tools_list', 'profile', 'session_permission', 'runtime']
-        })
-      } else {
-        const blockedReason = input.subagentControl?.enabled === true && input.subagentControl?.isolationVerified !== true
-          ? 'P0-16: Không thể bật subagent khi chưa xác minh cô lập 3 tầng trên cả 2 OS.'
-          : input.subagentControl?.reason || meta.blockedReason
-        tools.push({
-          name: 'subagent',
-          purpose: meta.purpose,
-          effect: 'blocked',
-          permission_label: 'disabled',
-          mode,
-          loaded_in_runtime: false,
-          aliases: [],
-          blocked_reason: blockedReason,
-          parameters_summary: 'Đang khoá (P0-16)',
-          redacted_example: null,
-          group: 'builtin_disabled',
-          version: CATALOG_SCHEMA_VERSION,
-          limits: 'TẮT mặc định theo P0-16 · tối đa 2 tầng khi được mở có kiểm soát',
-          runtime_sources: ['tools_list', 'profile', 'session_permission', 'runtime']
-        })
-      }
-      continue
     }
 
     tools.push({

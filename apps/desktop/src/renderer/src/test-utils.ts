@@ -1242,7 +1242,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       toolPolicy: vi.fn(async () => ({
         mode: 'ask' as const,
         workspaceTrust: { trusted: false, level: 'restricted' as const, normalizedPath: '/demo', note: 'Workspace chưa tin cậy' },
-        subagentEnabled: false as const,
+        subagentEnabled: true,
         tools: [],
         sources: [],
         summary: { allow: 0, readOnly: 0, ask: 0, blocked: 0 },
@@ -1443,21 +1443,21 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         session_id: sessionId ?? 's1',
         max_depth: 2,
         max_children: 3,
-        subagent_enabled: false as const,
+        subagent_enabled: true,
         roots: []
       })),
       unfollowTask: vi.fn(async (_pid: string, _taskId: string, sessionId?: string) => ({
         session_id: sessionId ?? 's1',
         max_depth: 2,
         max_children: 3,
-        subagent_enabled: false as const,
+        subagent_enabled: true,
         roots: []
       })),
       cancelTaskTree: vi.fn(async (_pid: string, _taskId: string, sessionId?: string) => ({
         session_id: sessionId ?? 's1',
         max_depth: 2,
         max_children: 3,
-        subagent_enabled: false as const,
+        subagent_enabled: true,
         roots: []
       })),
       voiceStatus: vi.fn(async () => ({
@@ -1484,7 +1484,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         mention: '@tools.catalog' as const,
         mode: 'ask' as const,
         allowCommands: false,
-        subagentEnabled: false,
+        subagentEnabled: true,
         counts: { total: 1, read_only: 1, write_gated: 0, disabled: 0, loaded: 1 },
         groups: ['graph' as const],
         tools: [],

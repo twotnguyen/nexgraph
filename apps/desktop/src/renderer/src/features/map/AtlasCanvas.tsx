@@ -8,12 +8,16 @@ import { type Message, msg, msgText } from '../../shared/lib/messages'
 import {
   applyAtlasFilters,
   buildAtlasPayloadFromMap,
+  computeAtlas3DLayout,
   computeCircularAtlasLayout,
   inferAtlasLayer,
   normalizeAtlasPayload,
+  probeVideoCodecSupport,
   probeWebGLSupport,
+  projectAtlas3DPoint,
   resolveAtlasScene
 } from './atlasLayout'
+import { Atlas3DCanvas } from './Atlas3DCanvas'
 import { PALETTE } from './mapStyle'
 
 export interface AtlasCanvasProps {
@@ -174,14 +178,45 @@ export function AtlasCanvas({
   }, [payloadProp, fetchedPayload, mapData, effectiveWebgl, effectiveReducedMotion])
 
   const fallbackActive = !effectiveWebgl || effectiveReducedMotion
-  const [userModeOverride, setUserModeOverride] = useState<'2d' | 'list' | null>(null)
+  const [userModeOverride, setUserModeOverride] = useState<'2d' | '3d' | 'list' | null>(null)
   useEffect(() => {
     if (fallbackActive) {
       setUserModeOverride(null)
     }
   }, [fallbackActive])
 
-  const activeMode: '2d' | 'list' = userModeOverride ?? (fallbackActive ? 'list' : resolvedPayload?.mode ?? '2d')
+  const activeMode: '2d' | '3d' | 'list' = userModeOverride ?? (fallbackActive ? 'list' : resolvedPayload?.mode ?? '2d')
+
+  const videoCodec = useMemo(() => probeVideoCodecSupport(), [])
+  const [videoExporting, setVideoExporting] = useState(false)
+  const [videoProgress, setVideoProgress] = useState(0)
+  const [videoStatus, setVideoStatus] = useState<
+    | { kind: 'done'; bytes: number; mimeType: string; sceneIds: string[] }
+    | { kind: 'cancelled' | 'unsupported' | 'error'; message: Message }
+    | null
+  >(null)
+  const exportAbortRef = useRef<AbortController | null>(null)
+  const activeRecorderRef = useRef<MediaRecorder | null>(null)
+  const activeStreamRef = useRef<MediaStream | null>(null)
+
+  const stopActiveVideoCapture = useCallback(() => {
+    exportAbortRef.current?.abort()
+    exportAbortRef.current = null
+    const rec = activeRecorderRef.current
+    activeRecorderRef.current = null
+    if (rec && rec.state !== 'inactive') {
+      try { rec.stop() } catch { /* recorder đã dừng */ }
+    }
+    const stream = activeStreamRef.current
+    activeStreamRef.current = null
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try { track.stop() } catch { /* track đã dừng */ }
+      }
+    }
+  }, [])
+
+  useEffect(() => () => stopActiveVideoCapture(), [stopActiveVideoCapture])
 
   const [searchQuery, setSearchQuery] = useState('')
   const [layerFilter, setLayerFilter] = useState('all')
@@ -307,6 +342,222 @@ export function AtlasCanvas({
       }),
     [filterResult.visibleNodes, communityLabelsMap]
   )
+
+  const geometry3d = useMemo(
+    () =>
+      computeAtlas3DLayout(filterResult.visibleNodes, {
+        communityLabels: communityLabelsMap
+      }),
+    [filterResult.visibleNodes, communityLabelsMap]
+  )
+
+  const edgeKeyLookup = useMemo(() => {
+    const map = new Map<AtlasEdgeEvidence, string>()
+    for (const entry of keyedAllEdges) map.set(entry.item, entry.key)
+    return map
+  }, [keyedAllEdges])
+
+  const edgeKeyOf = useCallback(
+    (edge: AtlasEdgeEvidence) => edgeKeyLookup.get(edge) ?? `${edge.source}\0${edge.target}\0${edge.relation}`,
+    [edgeKeyLookup]
+  )
+
+  const handleCancelVideo = useCallback(() => {
+    stopActiveVideoCapture()
+    setVideoExporting(false)
+    setVideoProgress(0)
+    setVideoStatus({
+      kind: 'cancelled',
+      message: msg('Đã huỷ xuất video WebM (0 tệp dở dang).')
+    })
+  }, [stopActiveVideoCapture])
+
+  const handleExportVideo = useCallback(async () => {
+    if (videoExporting) return
+    if (filterResult.visibleNodes.length === 0) {
+      setVideoStatus({
+        kind: 'error',
+        message: msg('Không có nút khả dụng sau bộ lọc để xuất video.')
+      })
+      return
+    }
+    const codec = probeVideoCodecSupport()
+    if (!codec.supported || !codec.mimeType || typeof document === 'undefined') {
+      setVideoStatus({
+        kind: 'unsupported',
+        message: msg('Trình duyệt hiện tại không hỗ trợ MediaRecorder WebM (VP9/VP8); giữ chế độ Atlas 2D/3D tĩnh sạch giấy phép.')
+      })
+      return
+    }
+
+    const canvas = document.createElement('canvas')
+    canvas.width = 820
+    canvas.height = 460
+    const ctx = canvas.getContext('2d')
+    const captureFn = (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream
+    if (!ctx || typeof captureFn !== 'function') {
+      setVideoStatus({
+        kind: 'unsupported',
+        message: msg('Môi trường hiện tại không hỗ trợ canvas.captureStream cho video WebM.')
+      })
+      return
+    }
+
+    stopActiveVideoCapture()
+    const controller = new AbortController()
+    exportAbortRef.current = controller
+    setVideoExporting(true)
+    setVideoProgress(0)
+    setVideoStatus(null)
+
+    const tourScenes = scenes.length > 0
+      ? scenes
+      : [{ scene_id: 'atlas-overview', title: tr('Toàn cảnh Atlas'), focus_node_ids: filterResult.visibleNodes.slice(0, 3).map((n) => n.id), hidden_reason: null }]
+    const framesPerScene = effectiveReducedMotion ? 6 : 16
+    const totalFrames = tourScenes.length * framesPerScene
+    const chunks: Blob[] = []
+
+    let stream: MediaStream | null = null
+    let recorder: MediaRecorder | null = null
+    const abortableSleep = (ms: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (controller.signal.aborted) { resolve(); return }
+        const onAbort = () => { clearTimeout(timer); resolve() }
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener('abort', onAbort)
+          resolve()
+        }, ms)
+        controller.signal.addEventListener('abort', onAbort, { once: true })
+      })
+
+    try {
+      stream = captureFn.call(canvas, 30)
+      activeStreamRef.current = stream
+      const activeRecorder = new MediaRecorder(stream, { mimeType: codec.mimeType })
+      recorder = activeRecorder
+      activeRecorderRef.current = activeRecorder
+      activeRecorder.ondataavailable = (ev: BlobEvent) => {
+        if (!controller.signal.aborted && ev.data && ev.data.size > 0) {
+          chunks.push(ev.data)
+        }
+      }
+
+      const stoppedPromise = new Promise<void>((resolve, reject) => {
+        activeRecorder.onstop = () => resolve()
+        activeRecorder.onerror = (ev: Event) => {
+          const detail = (ev as { error?: { message?: string } })?.error?.message
+          reject(new Error(detail || tr('Không ghi được luồng video WebM.')))
+        }
+      })
+      activeRecorder.start()
+
+      const drawExportFrame = (yawAngle: number, sceneTitle: string, sceneId: string, focusIds: ReadonlySet<string>) => {
+        ctx.fillStyle = '#0f141e'
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        const cam = { yaw: yawAngle, pitch: 0.34, zoom: 1, width: canvas.width, height: canvas.height }
+        const pts = new Map(geometry3d.nodes.map((n) => [n.id, { n, pt: projectAtlas3DPoint(n.x3d, n.y3d, n.z3d, cam) }]))
+
+        for (const edge of filterResult.visibleEdges) {
+          const s = pts.get(edge.source)
+          const t = pts.get(edge.target)
+          if (!s || !t) continue
+          ctx.beginPath()
+          ctx.moveTo(s.pt.x, s.pt.y)
+          ctx.lineTo(t.pt.x, t.pt.y)
+          ctx.strokeStyle = edge.has_evidence ? '#39c5cf' : '#d29922'
+          ctx.lineWidth = 1.6
+          ctx.stroke()
+        }
+        const ordered = [...pts.values()].sort((a, b) => b.pt.z - a.pt.z)
+        for (const { n, pt } of ordered) {
+          const isFocus = focusIds.has(n.id)
+          const r = Math.max(6, Math.min(22, n.radius * pt.scale))
+          ctx.beginPath()
+          ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2)
+          ctx.fillStyle = isFocus ? '#f778ba' : clusterColor(n.colorIndex)
+          ctx.fill()
+          ctx.fillStyle = '#e6edf3'
+          ctx.font = '600 11px sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillText(n.label, pt.x, pt.y + r + 12)
+        }
+        ctx.fillStyle = 'rgba(15, 20, 30, 0.8)'
+        ctx.fillRect(10, canvas.height - 34, 420, 24)
+        ctx.fillStyle = '#e6edf3'
+        ctx.font = '600 12px sans-serif'
+        ctx.textAlign = 'left'
+        ctx.fillText(`${sceneTitle} (${sceneId})`, 18, canvas.height - 18)
+      }
+
+      let frameIdx = 0
+      for (let sIdx = 0; sIdx < tourScenes.length; sIdx++) {
+        const sc = tourScenes[sIdx]
+        const focusSet = new Set(sc.focus_node_ids)
+        for (let f = 0; f < framesPerScene; f++) {
+          if (controller.signal.aborted) break
+          const t = (sIdx * framesPerScene + f) / Math.max(1, totalFrames)
+          const yawAngle = effectiveReducedMotion ? 0.45 : 0.35 + t * Math.PI * 1.4
+          drawExportFrame(yawAngle, sc.title, sc.scene_id, focusSet)
+          frameIdx += 1
+          setVideoProgress(Math.round((frameIdx / totalFrames) * 100))
+          await abortableSleep(40)
+        }
+        if (controller.signal.aborted) break
+      }
+
+      if (recorder.state !== 'inactive') {
+        recorder.stop()
+      }
+      await stoppedPromise
+
+      if (controller.signal.aborted) {
+        chunks.length = 0
+        return
+      }
+
+      const blob = new Blob(chunks, { type: codec.mimeType })
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const url = URL.createObjectURL(blob)
+        try {
+          const a = document.createElement('a')
+          a.href = url
+          a.download = `nexgraph-atlas-${projectId ?? 'tour'}.webm`
+          a.rel = 'noopener'
+          a.click()
+        } finally {
+          URL.revokeObjectURL(url)
+        }
+      }
+      setVideoStatus({
+        kind: 'done',
+        bytes: blob.size,
+        mimeType: codec.mimeType,
+        sceneIds: tourScenes.map((s) => s.scene_id)
+      })
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setVideoStatus({
+          kind: 'error',
+          message: errorMsg(err)
+        })
+      }
+    } finally {
+      if (recorder && recorder.state !== 'inactive') {
+        try { recorder.stop() } catch { /* ignore */ }
+      }
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          try { track.stop() } catch { /* ignore */ }
+        }
+      }
+      if (activeRecorderRef.current === recorder) activeRecorderRef.current = null
+      if (activeStreamRef.current === stream) activeStreamRef.current = null
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null
+        setVideoExporting(false)
+      }
+    }
+  }, [effectiveReducedMotion, filterResult.visibleEdges, filterResult.visibleNodes, geometry3d.nodes, projectId, scenes, stopActiveVideoCapture, videoExporting])
 
   const keyedVisibleEdges = useMemo(() => {
     const visibleSet = new Set(filterResult.visibleEdges)
@@ -498,12 +749,12 @@ export function AtlasCanvas({
       data-webgl-available={effectiveWebgl ? 'true' : 'false'}
       style={rootStyle}
     >
-      {/* Thanh thông báo chuẩn 2D & hoãn 3D/video */}
+      {/* Thanh điều khiển Atlas 2D / 3D / Danh sách & Xuất Video WebM sạch giấy phép */}
       <header style={headerBarStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-          <strong style={{ fontSize: 13 }}>{tr('Atlas 2D')}</strong>
-          <span style={deferBannerStyle}>
-            {tr('Chế độ 2D chuẩn · Chiếu 3D & video đang hoãn có điều kiện (giữ Atlas 2D + danh sách sạch giấy phép).')}
+          <strong style={{ fontSize: 13 }}>{tr('Atlas kiến trúc')}</strong>
+          <span style={readyBannerStyle}>
+            {tr('Hỗ trợ Atlas 2D · 3D tương tác · Danh sách · Xuất WebM (VP9/VP8 thuần Apache-2.0)')}
           </span>
           {fallbackActive && (
             <span role="status" aria-label={tr('Trạng thái chế độ thay thế Atlas')} style={fallbackPillStyle}>
@@ -527,6 +778,14 @@ export function AtlasCanvas({
             </button>
             <button
               type="button"
+              style={modeBtnStyle(activeMode === '3d')}
+              aria-pressed={activeMode === '3d'}
+              onClick={() => setUserModeOverride('3d')}
+            >
+              {tr('Chiếu Atlas 3D')}
+            </button>
+            <button
+              type="button"
               style={modeBtnStyle(activeMode === 'list')}
               aria-pressed={activeMode === 'list'}
               onClick={() => setUserModeOverride('list')}
@@ -534,6 +793,25 @@ export function AtlasCanvas({
               {tr('Danh sách tương tác')}
             </button>
           </div>
+          {videoExporting ? (
+            <button
+              type="button"
+              style={secondaryBtnStyle}
+              onClick={handleCancelVideo}
+            >
+              {tr('Huỷ xuất video ({pct}%)', { pct: videoProgress })}
+            </button>
+          ) : (
+            <button
+              type="button"
+              style={secondaryBtnStyle}
+              disabled={filterResult.visibleNodes.length === 0}
+              title={videoCodec.supported ? (videoCodec.mimeType ?? 'video/webm') : tr('Cần MediaRecorder WebM (VP9/VP8)')}
+              onClick={() => { void handleExportVideo() }}
+            >
+              {tr('Xuất Video WebM')}
+            </button>
+          )}
           {onBackToMap && (
             <button
               type="button"
@@ -546,6 +824,27 @@ export function AtlasCanvas({
           )}
         </div>
       </header>
+
+      {videoStatus && (
+        <div
+          role={videoStatus.kind === 'error' ? 'alert' : 'status'}
+          aria-label={tr('Trạng thái xuất video WebM')}
+          style={videoStatus.kind === 'error' ? fetchWarnAlertStyle : videoStatusBannerStyle(videoStatus.kind)}
+        >
+          <span>
+            {videoStatus.kind === 'done'
+              ? tr('Đã xuất video WebM ({codec}, {scenes} cảnh, {bytes} byte · không dùng GPL).', {
+                  codec: videoStatus.mimeType,
+                  scenes: videoStatus.sceneIds.length,
+                  bytes: formatNumber(videoStatus.bytes)
+                })
+              : msgText(videoStatus.message)}
+          </span>
+          <button type="button" style={secondaryBtnStyle} onClick={() => setVideoStatus(null)}>
+            {tr('Đóng')}
+          </button>
+        </div>
+      )}
 
       {fetchError && (
         <div role="alert" aria-label={tr('Cảnh báo tải Atlas 2D')} style={fetchWarnAlertStyle}>
@@ -701,15 +1000,19 @@ export function AtlasCanvas({
                 {keyedFocusIds.map(({ key: focusKey, item: fid }) => {
                   const isPresent = filterResult.visibleNodeIds.has(fid)
                   const nodeMeta = nodeById.get(fid)
+                  const shortLabel = nodeMeta
+                    ? (nodeMeta.label.includes('/') ? nodeMeta.label.split('/').slice(-1)[0] : nodeMeta.label)
+                    : fid
                   return (
                     <button
                       key={focusKey}
                       type="button"
                       data-scene-node-id={fid}
+                      title={fid}
                       style={focusIdChipStyle(activeSelectedId === fid, isPresent)}
                       onClick={() => selectNode(fid)}
                     >
-                      {nodeMeta ? `${nodeMeta.label} (${fid})` : fid}
+                      {shortLabel}
                       {!isPresent ? ` · ${tr('Đang ẩn')}` : ''}
                     </button>
                   )
@@ -953,6 +1256,19 @@ export function AtlasCanvas({
                 })}
               </svg>
             </div>
+          ) : activeMode === '3d' ? (
+            <Atlas3DCanvas
+              geometry={geometry3d}
+              edges={filterResult.visibleEdges}
+              selectedNodeId={activeSelectedId}
+              selectedEdgeKey={selectedEdgeKey}
+              sceneFocusIds={sceneFocusSet}
+              activeScene={activeScene}
+              reducedMotion={effectiveReducedMotion}
+              onSelectNode={selectNode}
+              onSelectEdge={handleSelectEdge}
+              edgeKeyOf={edgeKeyOf}
+            />
           ) : (
             /* Chế độ fallback: danh sách tương tác accessible không hoạt cảnh */
             <div style={{ padding: 10, overflow: 'auto', height: '100%', display: 'grid', gap: 12, alignContent: 'start' }}>
@@ -1263,7 +1579,8 @@ const rootStyle: CSSProperties = {
   boxSizing: 'border-box',
   background: 'var(--color-bg)',
   color: 'var(--color-text)',
-  overflow: 'hidden'
+  overflowY: 'auto',
+  overflowX: 'hidden'
 }
 
 const headerBarStyle: CSSProperties = {
@@ -1278,14 +1595,28 @@ const headerBarStyle: CSSProperties = {
   background: 'var(--color-surface)'
 }
 
-const deferBannerStyle: CSSProperties = {
+const readyBannerStyle: CSSProperties = {
   fontSize: 11.5,
   padding: '2px 8px',
   borderRadius: 999,
-  background: 'var(--amber-soft)',
-  color: 'var(--amber)',
-  border: '1px solid color-mix(in srgb, var(--amber) 40%, transparent)'
+  background: 'var(--success-soft)',
+  color: 'var(--green)',
+  border: '1px solid color-mix(in srgb, var(--green) 40%, transparent)'
 }
+
+const videoStatusBannerStyle = (kind: 'done' | 'cancelled' | 'unsupported' | 'error'): CSSProperties => ({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 8,
+  flexWrap: 'wrap',
+  padding: '6px 10px',
+  borderRadius: 8,
+  border: `1px solid ${kind === 'done' ? 'var(--green)' : 'var(--amber)'}`,
+  background: kind === 'done' ? 'var(--success-soft)' : 'var(--amber-soft)',
+  color: 'var(--color-text)',
+  fontSize: 12
+})
 
 const fallbackPillStyle: CSSProperties = {
   fontSize: 11.5,
@@ -1388,19 +1719,19 @@ const mainSplitStyle: CSSProperties = {
   display: 'flex',
   flexWrap: 'wrap',
   gap: 10,
-  flex: '1 1 auto',
-  minHeight: 0,
-  overflow: 'auto'
+  flex: '1 0 auto',
+  minHeight: 440,
+  overflow: 'visible'
 }
 
 const stagePaneStyle: CSSProperties = {
   flex: '1 1 560px',
   minWidth: 0,
-  minHeight: 280,
+  minHeight: 440,
   border: '1px solid var(--color-border)',
   borderRadius: 10,
   background: 'var(--color-surface)',
-  overflow: 'auto',
+  overflow: 'hidden',
   position: 'relative'
 }
 

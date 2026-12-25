@@ -407,7 +407,9 @@ export class VoiceDictationService {
     const handle = this.opts.getEngineHandle()
     if (!handle) return localCheck
     const engineUrl = assertLocalEngineBaseUrl(handle.baseUrl)
-    const statusUrl = new URL(`/v1/voice/status?${new URLSearchParams({ model: localCheck.modelId })}`, engineUrl.origin)
+    const statusParams = new URLSearchParams({ model: localCheck.modelId })
+    if (localCheck.modelPath) statusParams.set('model_path', localCheck.modelPath)
+    const statusUrl = new URL(`/v1/voice/status?${statusParams}`, engineUrl.origin)
     try {
       const res = await this.fetchImpl(statusUrl.href, {
         method: 'GET',

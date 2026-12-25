@@ -326,7 +326,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
             <div style={{ marginTop: 6 }}>
               <BackgroundTasksDrawer
                 tree={tasksTree}
-                subagentEnabled={false}
+                subagentEnabled={tasksTree?.subagent_enabled ?? true}
                 loading={tasksLoading}
                 error={tasksError ? msgText(tasksError) : null}
                 cancellingIds={cancellingTaskIds}

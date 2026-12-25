@@ -227,60 +227,64 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
             </span>
           ))}
         </nav>
-        <fieldset className="map-types">
-          <legend>{vi.map.edgeTypes}</legend>
-          {(['IMPORTS', 'CALLS'] as const).map((t) => (
-            <label key={t}><input type="checkbox" checked={types[t]} onChange={(e) => setTypes({ ...types, [t]: e.target.checked })} /> {t}</label>
-          ))}
-        </fieldset>
-        <label className="map-weight">{vi.map.minWeight}
-          <input type="range" min={1} max={maxWeight} value={minimum} onChange={(e) => setMinWeight(Number(e.target.value))} />
-        </label>
-        {communities.length > 0 && (
-          <label className="map-community-filter">
-            <select
-              aria-label={tr('Lọc theo cộng đồng Leiden')}
-              value={communityFilter ?? ''}
-              onChange={(e) => setCommunityFilter(e.target.value === '' ? null : Number(e.target.value))}
-            >
-              <option value="">{tr('Mọi cộng đồng ({n})', { n: communities.length })}</option>
-              {communities.map((c) => (
-                <option key={c.id} value={c.id}>{`${c.label} (${c.count})`}</option>
+        {viewMode !== 'atlas' && (
+          <>
+            <fieldset className="map-types">
+              <legend>{vi.map.edgeTypes}</legend>
+              {(['IMPORTS', 'CALLS'] as const).map((t) => (
+                <label key={t}><input type="checkbox" checked={types[t]} onChange={(e) => setTypes({ ...types, [t]: e.target.checked })} /> {t}</label>
               ))}
-            </select>
-          </label>
+            </fieldset>
+            <label className="map-weight">{vi.map.minWeight}
+              <input type="range" min={1} max={maxWeight} value={minimum} onChange={(e) => setMinWeight(Number(e.target.value))} />
+            </label>
+            {communities.length > 0 && (
+              <label className="map-community-filter">
+                <select
+                  aria-label={tr('Lọc theo cộng đồng Leiden')}
+                  value={communityFilter ?? ''}
+                  onChange={(e) => setCommunityFilter(e.target.value === '' ? null : Number(e.target.value))}
+                >
+                  <option value="">{tr('Mọi cộng đồng ({n})', { n: communities.length })}</option>
+                  {communities.map((c) => (
+                    <option key={c.id} value={c.id}>{`${c.label} (${c.count})`}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {diffSummary.total > 0 && (
+              <button
+                type="button"
+                className={`badge diff-overlay-toggle${diffOverlayOn ? ' active' : ''}`}
+                aria-pressed={diffOverlayOn}
+                onClick={() => setDiffOverlayOn((v) => !v)}
+              >
+                {tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
+              </button>
+            )}
+            {cycles && cycles.total > 0 && (
+              <button type="button" className="badge" onClick={() => setShowCycles(!showCycles)}>{vi.map.cycles(cycles.total)}</button>
+            )}
+            {unmappedFiles.length > 0 && (
+              <button
+                type="button"
+                className={`badge map-blindspot-toggle${showBlindSpots ? ' active' : ''}`}
+                aria-pressed={showBlindSpots}
+                onClick={() => setShowBlindSpots((v) => !v)}
+              >
+                {tr('Điểm mù ({n})', { n: formatNumber(unmappedFiles.length) })}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`badge topo-toggle-btn${showTopo ? ' active' : ''}`}
+              aria-pressed={showTopo}
+              onClick={() => setShowTopo((v) => !v)}
+            >
+              {tr('Thứ tự đọc Topo')}
+            </button>
+          </>
         )}
-        {diffSummary.total > 0 && (
-          <button
-            type="button"
-            className={`badge diff-overlay-toggle${diffOverlayOn ? ' active' : ''}`}
-            aria-pressed={diffOverlayOn}
-            onClick={() => setDiffOverlayOn((v) => !v)}
-          >
-            {tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
-          </button>
-        )}
-        {cycles && cycles.total > 0 && (
-          <button type="button" className="badge" onClick={() => setShowCycles(!showCycles)}>{vi.map.cycles(cycles.total)}</button>
-        )}
-        {unmappedFiles.length > 0 && (
-          <button
-            type="button"
-            className={`badge map-blindspot-toggle${showBlindSpots ? ' active' : ''}`}
-            aria-pressed={showBlindSpots}
-            onClick={() => setShowBlindSpots((v) => !v)}
-          >
-            {tr('Điểm mù ({n})', { n: formatNumber(unmappedFiles.length) })}
-          </button>
-        )}
-        <button
-          type="button"
-          className={`badge topo-toggle-btn${showTopo ? ' active' : ''}`}
-          aria-pressed={showTopo}
-          onClick={() => setShowTopo((v) => !v)}
-        >
-          {tr('Thứ tự đọc Topo')}
-        </button>
         <div className="segmented" role="group" aria-label={tr('Chế độ bản đồ')} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
           <button
             type="button"
@@ -356,7 +360,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
       {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
       {!data && !error && <CanvasState kind="loading" message={tr('Đang tải bản đồ…')} />}
       {viewMode === 'atlas' && data ? (
-        <div style={{ flex: '1 1 auto', minHeight: 0, position: 'relative', overflow: 'hidden' }}>
+        <div style={{ flex: '1 1 auto', minHeight: 0, position: 'relative', overflowY: 'auto', overflowX: 'hidden' }}>
           <AtlasCanvas
             projectId={projectId}
             mapData={data}

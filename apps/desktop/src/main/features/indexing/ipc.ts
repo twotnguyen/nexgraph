@@ -124,9 +124,15 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   const indexSources = new IndexSourceStore(join(app.getPath('userData'), 'index-sources.json'),
     new SecretStore(join(app.getPath('userData'), 'index-source-secrets.json'), secretBox))
   const indexOptions = new IndexOptionsStore(join(app.getPath('userData'), 'index-options.json'))
+  const devBundledWhisperDir =
+    !app.isPackaged && typeof app.getAppPath === 'function'
+      ? join(app.getAppPath(), 'build-resources', 'whisper')
+      : undefined
   const whisperModels = new WhisperModelManager({
     userModelsDir: join(app.getPath('userData'), 'models', 'whisper'),
-    bundledModelsDir: process.resourcesPath ? join(process.resourcesPath, 'models', 'whisper') : undefined
+    bundledModelsDir: app.isPackaged
+      ? (process.resourcesPath ? join(process.resourcesPath, 'models', 'whisper') : undefined)
+      : (devBundledWhisperDir ?? (process.resourcesPath ? join(process.resourcesPath, 'models', 'whisper') : undefined))
   })
   const watchStatusOf = (pid: string): WatcherStatus => ({
     watching: watchers.has(pid) && !pausedWatchProjects.has(pid),

@@ -647,7 +647,7 @@ async function evaluateAgentContext(
       reference = 'tools.policy'
       const text = getToolPolicyText
         ? await getToolPolicyText()
-        : '## @tools.policy (chỉ metadata)\n- Subagent: TẮT (subagentEnabled=false)\n- Chú ý: Đọc trạng thái đầy đủ qua Main IPC `agent:tool-policy`.'
+        : '## @tools.policy (chỉ metadata)\n- Subagent: BẬT chỉ đọc (nexgraph_reader · cô lập 3 tầng)\n- Chú ý: Đọc trạng thái đầy đủ qua Main IPC `agent:tool-policy`.'
       data = { mention: '@tools.policy', metadataOnly: true, text }
       normalizedItem = { kind: 'tools_policy' }
       allowedEntry = { kind: 'tools_policy', reference, label: '@tools.policy' }
@@ -1050,7 +1050,7 @@ async function evaluateAgentContext(
       reference = sessionId ? `tasks.status:${sessionId}` : 'tasks.status'
       const text = getTasksStatusText
         ? await getTasksStatusText(item)
-        : '## @tasks.status (chỉ đọc)\n- Trạng thái tác vụ nền chỉ đọc (`subagentEnabled: false` · P0-16).'
+        : '## @tasks.status (chỉ đọc)\n- Trạng thái tác vụ nền chỉ đọc (`subagentEnabled: true` · nexgraph_reader cô lập 3 tầng).'
       data = { mention: '@tasks.status', readOnly: true, ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}), text }
       const label = typeof item.label === 'string' && item.label.trim() ? escapeDisplayIdentifier(item.label).slice(0, 200) : '@tasks.status'
       normalizedItem = { kind: 'tasks_status', ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}), label }

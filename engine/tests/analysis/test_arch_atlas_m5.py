@@ -343,8 +343,12 @@ def test_atlas_validation_and_no_forbidden_imports(tmp_path: Path) -> None:
 
     store, _, _ = _build_multi_community_store(tmp_path)
     try:
+        atlas_2d = build_atlas(store.conn, mode="2d")
+        atlas_3d = build_atlas(store.conn, mode="3d")
+        assert atlas_3d["mode"] == "3d"
+        assert [n["id"] for n in atlas_3d["nodes"]] == [n["id"] for n in atlas_2d["nodes"]]
         with pytest.raises(ValueError):
-            build_atlas(store.conn, mode="3d")  # type: ignore[arg-type]
+            build_atlas(store.conn, mode="vr")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             build_atlas(store.conn, locale="fr")
         with pytest.raises(ValueError):

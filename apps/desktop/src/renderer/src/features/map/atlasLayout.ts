@@ -19,6 +19,34 @@ export interface AtlasNodeLayout extends AtlasNodeMetric {
   communityLabel: string
 }
 
+export interface AtlasNode3DLayout extends AtlasNodeLayout {
+  x3d: number
+  y3d: number
+  z3d: number
+  layerIndex: number
+  colorIndex: number
+}
+
+export interface Atlas3DGeometry {
+  nodes: AtlasNode3DLayout[]
+  nodeById: Map<string, AtlasNode3DLayout>
+  layers: string[]
+  clusterCount: number
+}
+
+export interface AtlasProjectedPoint {
+  x: number
+  y: number
+  z: number
+  scale: number
+}
+
+export interface AtlasVideoCodecSupport {
+  supported: boolean
+  mimeType: string | null
+  license: 'apache-clean-native-webm'
+}
+
 export interface AtlasClusterRing {
   id: string
   label: string
@@ -110,6 +138,24 @@ export function probeWebGLSupport(): boolean {
   }
 }
 
+/** Kiểm tra codec video WebM sạch giấy phép (chỉ VP9/VP8 trình duyệt, cấm tuyệt đối H.264/libx264/ffmpeg-static GPL). */
+export function probeVideoCodecSupport(): AtlasVideoCodecSupport {
+  if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return { supported: false, mimeType: null, license: 'apache-clean-native-webm' }
+  }
+  const candidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'] as const
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) {
+        return { supported: true, mimeType: mime, license: 'apache-clean-native-webm' }
+      }
+    } catch {
+      // bỏ qua mime không hợp lệ trên môi trường đích
+    }
+  }
+  return { supported: false, mimeType: null, license: 'apache-clean-native-webm' }
+}
+
 /** Kiểm tra chuẩn hợp đồng AtlasGraphPayload trả về từ Engine. */
 export function normalizeAtlasPayload(raw: unknown): AtlasGraphPayload | null {
   if (!raw || typeof raw !== 'object') return null
@@ -118,7 +164,7 @@ export function normalizeAtlasPayload(raw: unknown): AtlasGraphPayload | null {
   if (!Array.isArray(candidate.nodes) || !Array.isArray(candidate.edges)) return null
   return {
     view: 'atlas',
-    mode: candidate.mode === 'list' ? 'list' : '2d',
+    mode: candidate.mode === 'list' ? 'list' : candidate.mode === '3d' ? '3d' : '2d',
     reduced_motion: Boolean(candidate.reduced_motion),
     webgl_available: candidate.webgl_available !== false,
     nodes: candidate.nodes,
@@ -358,6 +404,126 @@ export function computeCircularAtlasLayout(
   })
 
   return { width, height, nodes: layoutNodes, nodeById, clusters }
+}
+
+const LAYER_ELEVATION_ORDER = [
+  'presentation',
+  'application',
+  'domain',
+  'data',
+  'infrastructure',
+  'module',
+  'directory',
+  'file',
+  'tests'
+]
+
+/**
+ * Tính toạ độ Atlas 3D phân tầng theo kiến trúc (trục Y = tầng kiến trúc, góc phương vị = cụm, bán kính = mật độ).
+ * Giữ 100% cùng tập ID nút và cụm với Atlas 2D/Danh sách, không phụ thuộc thư viện 3D ngoài (Apache-2.0 thuần).
+ */
+export function computeAtlas3DLayout(
+  nodes: readonly AtlasNodeMetric[],
+  opts?: {
+    communityLabels?: ReadonlyMap<string, string>
+  }
+): Atlas3DGeometry {
+  const flat = computeCircularAtlasLayout(nodes, { communityLabels: opts?.communityLabels })
+  if (flat.nodes.length === 0) {
+    return { nodes: [], nodeById: new Map(), layers: [], clusterCount: 0 }
+  }
+
+  const layerSet = new Set<string>(flat.nodes.map((n) => n.layer))
+  const orderedLayers = [...layerSet].sort((a, b) => {
+    const ia = LAYER_ELEVATION_ORDER.indexOf(a)
+    const ib = LAYER_ELEVATION_ORDER.indexOf(b)
+    if (ia !== -1 && ib !== -1) return ia - ib
+    if (ia !== -1) return -1
+    if (ib !== -1) return 1
+    return a.localeCompare(b)
+  })
+  const layerIndexMap = new Map(orderedLayers.map((l, idx) => [l, idx]))
+  const clusterIndexMap = new Map(flat.clusters.map((c, idx) => [c.id, idx]))
+  const clusterAngleMap = new Map(
+    flat.clusters.map((c, idx) => [c.id, -Math.PI / 2 + (2 * Math.PI * idx) / Math.max(1, flat.clusters.length)])
+  )
+
+  const membersByCluster = new Map<string, AtlasNodeLayout[]>()
+  for (const n of flat.nodes) {
+    const cid = n.community_id?.trim() ? n.community_id.trim() : UNGROUPED_CLUSTER_ID
+    const list = membersByCluster.get(cid) ?? []
+    list.push(n)
+    membersByCluster.set(cid, list)
+  }
+
+  const nodes3d: AtlasNode3DLayout[] = []
+  const nodeById = new Map<string, AtlasNode3DLayout>()
+  const midLayer = (orderedLayers.length - 1) / 2
+  const layerStepY = orderedLayers.length > 1 ? Math.min(82, 220 / (orderedLayers.length - 1)) : 0
+
+  for (const [cid, members] of membersByCluster.entries()) {
+    const cIdx = clusterIndexMap.get(cid) ?? 0
+    const baseAngle = clusterAngleMap.get(cid) ?? 0
+    const macroR = flat.clusters.length <= 1 ? 0 : 145
+    const clusterCx = Math.cos(baseAngle) * macroR
+    const clusterCz = Math.sin(baseAngle) * macroR
+    const innerR = members.length <= 1 ? 0 : Math.min(92, 34 + members.length * 7)
+
+    members.forEach((m, mIdx) => {
+      const lIdx = layerIndexMap.get(m.layer) ?? 0
+      const localAngle = baseAngle + (2 * Math.PI * mIdx) / Math.max(1, members.length)
+      const ringScale = members.length > 8 && mIdx % 2 === 1 ? 0.58 : 1
+      const x3d = Number((clusterCx + Math.cos(localAngle) * innerR * ringScale).toFixed(2))
+      const z3d = Number((clusterCz + Math.sin(localAngle) * innerR * ringScale).toFixed(2))
+      // Tầng presentation ở trên (y âm trên canvas), data/tests ở dưới (y dương)
+      const y3d = Number(((lIdx - midLayer) * layerStepY).toFixed(2))
+      const placed: AtlasNode3DLayout = {
+        ...m,
+        x3d,
+        y3d,
+        z3d,
+        layerIndex: lIdx,
+        colorIndex: cIdx
+      }
+      nodes3d.push(placed)
+      nodeById.set(placed.id, placed)
+    })
+  }
+
+  return {
+    nodes: nodes3d,
+    nodeById,
+    layers: orderedLayers,
+    clusterCount: flat.clusters.length
+  }
+}
+
+/** Phép chiếu phối cảnh 3D → 2D tất định (xoay yaw quanh trục Y, pitch quanh trục X). */
+export function projectAtlas3DPoint(
+  x3d: number,
+  y3d: number,
+  z3d: number,
+  cam: { yaw: number; pitch: number; zoom: number; width: number; height: number; focal?: number }
+): AtlasProjectedPoint {
+  const cosY = Math.cos(cam.yaw)
+  const sinY = Math.sin(cam.yaw)
+  const rx = x3d * cosY - z3d * sinY
+  const rz1 = x3d * sinY + z3d * cosY
+
+  const cosP = Math.cos(cam.pitch)
+  const sinP = Math.sin(cam.pitch)
+  const ry = y3d * cosP - rz1 * sinP
+  const rz = y3d * sinP + rz1 * cosP
+
+  const focal = cam.focal ?? 620
+  const depth = Math.max(140, focal + rz + 260)
+  const scale = (focal / depth) * cam.zoom
+  return {
+    x: cam.width / 2 + rx * scale,
+    y: cam.height / 2 + ry * scale,
+    z: rz,
+    scale
+  }
 }
 
 /** Áp bộ lọc tìm kiếm theo tên/tầng/cụm & giữ nguyên lý do ẩn nút đang chọn (không thay nút khác). */

@@ -11,7 +11,10 @@ import { AtlasCanvas } from './AtlasCanvas'
 import {
   applyAtlasFilters,
   buildAtlasPayloadFromMap,
+  computeAtlas3DLayout,
   computeCircularAtlasLayout,
+  probeVideoCodecSupport,
+  projectAtlas3DPoint,
   resolveAtlasScene
 } from './atlasLayout'
 import { MapView } from './MapView'
@@ -151,8 +154,8 @@ describe('G045 · AtlasCanvas & atlasLayout', () => {
 
     const root = screen.getByRole('region', { name: 'Atlas 2D kiến trúc' })
     expect(root).toHaveAttribute('data-mode', '2d')
-    // Cảnh báo hoãn 3D/video sang chế độ 2D chuẩn
-    expect(screen.getByText(/Chiếu 3D & video đang hoãn có điều kiện/)).toBeInTheDocument()
+    // Huy hiệu Atlas 2D + 3D + WebM sạch giấy phép Apache-2.0
+    expect(screen.getByText(/Atlas 2D · 3D tương tác · Danh sách · Xuất WebM/)).toBeInTheDocument()
 
     // Chọn nút S và kiểm tra marker bằng chứng trên SVG 2D
     const svg = screen.getByRole('img', { name: 'Sơ đồ Atlas 2D theo cụm' })
@@ -169,10 +172,12 @@ describe('G045 · AtlasCanvas & atlasLayout', () => {
     // Tua sang cảnh thứ 2 (giữ nguyên ID trọng tâm)
     await user.click(screen.getByRole('button', { name: 'Cảnh sau' }))
     const sceneRegion = screen.getByRole('region', { name: 'Các cảnh thuyết trình Atlas (stop_scenes)' })
-    expect(within(sceneRegion).getByRole('button', { name: /S \(file:src\/api\/S\.ts\)/ })).toBeInTheDocument()
+    const sChip = sceneRegion.querySelector('[data-scene-node-id="file:src/api/S.ts"]') as HTMLElement | null
+    if (!sChip) throw new Error('Expected focus chip for file:src/api/S.ts')
+    expect(sChip).toHaveAttribute('title', 'file:src/api/S.ts')
 
     // Ghim/chọn lại S rồi lọc theo tầng "data" làm S tạm ẩn -> không thay thế S bằng nút khác
-    await user.click(within(sceneRegion).getByRole('button', { name: /S \(file:src\/api\/S\.ts\)/ }))
+    await user.click(sChip)
     await user.selectOptions(screen.getByLabelText('Tầng'), 'data')
 
     const hiddenAlert = screen.getByRole('alert', { name: 'Thông báo nút đang chọn bị ẩn' })
@@ -474,5 +479,147 @@ describe('G045 · AtlasCanvas & atlasLayout', () => {
       args.some((arg) => typeof arg === 'string' && arg.includes('same key'))
     )
     expect(duplicateKeyLogs).toHaveLength(0)
+  })
+
+  it('G045 · Chiếu Atlas 3D giữ nguyên tập ID 100% với 2D/Danh sách, xoay camera và không rò tài nguyên sau 5 vòng mở/đóng', async () => {
+    const user = userEvent.setup()
+    stubMatchMedia(false)
+
+    // Kiểm toán học bố cục 3D & phép chiếu phối cảnh tất định
+    const g3d = computeAtlas3DLayout(samplePayload.nodes)
+    expect(g3d.nodes.map((n) => n.id).sort()).toEqual(samplePayload.nodes.map((n) => n.id).sort())
+    expect(g3d.layers.length).toBe(3)
+    const pA = projectAtlas3DPoint(100, -40, 60, { yaw: 0.45, pitch: 0.32, zoom: 1, width: 820, height: 460 })
+    const pB = projectAtlas3DPoint(100, -40, 60, { yaw: 0.70, pitch: 0.32, zoom: 1, width: 820, height: 460 })
+    expect(pA.x).not.toBe(pB.x)
+
+    const rafPending = new Set<number>()
+    let rafSeq = 1
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => {
+      const id = rafSeq++
+      rafPending.add(id)
+      return id
+    }))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => {
+      rafPending.delete(id)
+    }))
+
+    // Chạy 5 vòng chuyển đổi 2D -> 3D -> Danh sách -> đóng: 0 RAF còn treo sau unmount
+    for (let cycle = 0; cycle < 5; cycle++) {
+      const { unmount } = render(
+        <AtlasCanvas projectId="p1" payload={samplePayload} webglAvailable={true} reducedMotion={false} />
+      )
+      const root = screen.getByRole('region', { name: 'Atlas 2D kiến trúc' })
+      const svg = screen.getByRole('img', { name: 'Sơ đồ Atlas 2D theo cụm' })
+      const idsIn2d = [...svg.querySelectorAll('[data-node-id]')].map((el) => el.getAttribute('data-node-id')).sort()
+
+      await user.click(screen.getByRole('button', { name: 'Chiếu Atlas 3D' }))
+      expect(root).toHaveAttribute('data-mode', '3d')
+      const stage3d = screen.getByTestId('atlas-3d-stage')
+      const idsIn3d = [...stage3d.querySelectorAll('[data-node-id]')].map((el) => el.getAttribute('data-node-id')).sort()
+      expect(idsIn3d).toEqual(idsIn2d)
+
+      const canvas = screen.getByRole('img', { name: 'Sơ đồ Atlas 3D phân tầng theo cụm' })
+      const yawBefore = Number(canvas.getAttribute('data-yaw'))
+      await user.click(screen.getByRole('button', { name: 'Xoay phải 3D' }))
+      expect(Number(canvas.getAttribute('data-yaw'))).toBeGreaterThan(yawBefore)
+
+      // Chọn nút S trong chế độ 3D giữ nguyên ID & chi tiết
+      await user.click(within(stage3d).getByRole('button', { name: 'S' }))
+      expect(screen.getByRole('region', { name: 'Thông tin nút đã chọn' })).toHaveTextContent('file:src/api/S.ts')
+
+      unmount()
+    }
+    expect(rafPending.size).toBe(0)
+  })
+
+  it('G045 · Xuất Video WebM dùng MediaRecorder VP9/VP8 sạch giấy phép và huỷ giữa chừng dọn sạch stream không để tệp dở', async () => {
+    const user = userEvent.setup()
+    stubMatchMedia(false)
+
+    // 1. Khi trình duyệt không có MediaRecorder -> báo rõ ràng không rơi về codec GPL
+    vi.stubGlobal('MediaRecorder', undefined)
+    expect(probeVideoCodecSupport().supported).toBe(false)
+
+    const { rerender } = render(
+      <AtlasCanvas projectId="p1" payload={samplePayload} webglAvailable={true} reducedMotion={true} />
+    )
+    await user.click(screen.getByRole('button', { name: 'Xuất Video WebM' }))
+    expect(screen.getByRole('status', { name: 'Trạng thái xuất video WebM' })).toHaveTextContent(/MediaRecorder WebM/)
+
+    // 2. Giả lập MediaRecorder hỗ trợ VP9 + captureStream -> xuất đủ cảnh & dọn track/URL
+    const stoppedTracks = vi.fn()
+    const revokeSpy = vi.fn()
+    const createUrlSpy = vi.fn(() => 'blob:mock-atlas-webm')
+    vi.stubGlobal('URL', { createObjectURL: createUrlSpy, revokeObjectURL: revokeSpy })
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const mockCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      fillText: vi.fn()
+    }
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCtx as unknown as CanvasRenderingContext2D)
+    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
+      configurable: true,
+      value: vi.fn(() => ({ getTracks: () => [{ stop: stoppedTracks }] }))
+    })
+
+    class FakeMediaRecorder {
+      static isTypeSupported = (mime: string) => mime === 'video/webm;codecs=vp9'
+      state: 'inactive' | 'recording' = 'inactive'
+      ondataavailable: ((ev: { data: Blob }) => void) | null = null
+      onstop: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(public stream: unknown, public opts: { mimeType: string }) {}
+      start() {
+        this.state = 'recording'
+      }
+      stop() {
+        if (this.state === 'inactive') return
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: this.opts.mimeType }) })
+        this.onstop?.()
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+    expect(probeVideoCodecSupport()).toEqual({
+      supported: true,
+      mimeType: 'video/webm;codecs=vp9',
+      license: 'apache-clean-native-webm'
+    })
+
+    rerender(<AtlasCanvas projectId="p1" payload={samplePayload} webglAvailable={true} reducedMotion={true} />)
+    await user.click(screen.getByRole('button', { name: 'Xuất Video WebM' }))
+    await waitFor(() =>
+      expect(screen.getByRole('status', { name: 'Trạng thái xuất video WebM' })).toHaveTextContent(
+        /Đã xuất video WebM \(video\/webm;codecs=vp9, 3 cảnh/
+      )
+    )
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeSpy).toHaveBeenCalledWith('blob:mock-atlas-webm')
+    expect(stoppedTracks).toHaveBeenCalled()
+
+    // 3. Huỷ xuất giữa chừng (reducedMotion=false có 30 frame) -> không tạo link tải, dọn sạch track
+    anchorClickSpy.mockClear()
+    stoppedTracks.mockClear()
+    rerender(<AtlasCanvas projectId="p1" payload={samplePayload} webglAvailable={true} reducedMotion={false} />)
+    await user.click(screen.getByRole('button', { name: 'Xuất Video WebM' }))
+    const cancelBtn = await screen.findByRole('button', { name: /Huỷ xuất video/ })
+    await user.click(cancelBtn)
+    await waitFor(() =>
+      expect(screen.getByRole('status', { name: 'Trạng thái xuất video WebM' })).toHaveTextContent(/Đã huỷ xuất video WebM/)
+    )
+    expect(anchorClickSpy).not.toHaveBeenCalled()
+    expect(stoppedTracks).toHaveBeenCalled()
   })
 })

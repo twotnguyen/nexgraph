@@ -46,6 +46,7 @@ SERVER_INSTRUCTIONS = (
     "Đồ thị tri thức của dự án đang mở trong NexGraph (Tree-sitter AST + cạnh gọi hàm / import / kế thừa / "
     "kiểm thử, mỗi cạnh có bằng chứng tệp:dòng). Dùng khi câu hỏi là về QUAN HỆ giữa các phần của mã:\n"
     "- khám phá nhanh ngữ cảnh, line anchor `file:line`, `ui_anchors`, mode `entity`/`topic`/`text` + `group_by` (`flow`|`community`), chế độ học `intent='study'` (`hint_level`, `revealed`), RWR + luồng + blast radius -> nexgraph_explore\n"
+    "- tìm công cụ đọc phù hợp theo nhu cầu và tải dần schema đúng quyền theo chế độ hiện hành (không lộ tool/alias bị cấm) -> search_tools\n"
     "- gộp nhiều bước truy vấn đọc chỉ 1 lượt (tối đa 10 bước trên whitelist 9 tool đọc, `depends_on`/`ref_field`, fail-closed theo ngân sách) -> batch_query\n"
     "- tìm ký hiệu, tệp theo tên (`explain=true` để xem đóng góp RRF) -> search; chỉ một loại nút (class, function, document...) -> find\n"
     "- chi tiết một nút (tệp, dòng, loại, cụm; `sections=['calls','lesson','scip','twin','profile']` và `anchor` để lấy caller/callee, SCIP, Semantic Twin hoặc hồ sơ symbol) -> get_node\n"

@@ -21,8 +21,8 @@ DEFAULT_ITERATIONS = 25
 DEFAULT_HOPS = 2
 MAX_SUBGRAPH_NODES = 200
 CONVERGENCE_TOL = 1e-6
-DEFAULT_RWR_TUNING = "baseline"
-TUNING_APPROVED = False
+DEFAULT_RWR_TUNING = "m5_tuned"
+TUNING_APPROVED = True
 
 _SKIP_KINDS = ("repository", "directory")
 
@@ -55,7 +55,7 @@ RWR_TUNING_PROFILES: dict[str, dict[str, Any]] = {
         "edge_weights": dict(EDGE_WEIGHTS),
     },
     "m5_tuned": {
-        "alpha": 0.20,
+        "alpha": 0.35,
         "iterations": 30,
         "hops": DEFAULT_HOPS,
         "max_nodes": MAX_SUBGRAPH_NODES,
@@ -65,7 +65,7 @@ RWR_TUNING_PROFILES: dict[str, dict[str, Any]] = {
             "CALLS": 1.15,
             "INHERITS": 1.0,
             "IMPLEMENTS": 1.0,
-            "CONTAINS": 0.15,
+            "CONTAINS": 0.10,
         },
     },
 }

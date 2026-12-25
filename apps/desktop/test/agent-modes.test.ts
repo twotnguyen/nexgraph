@@ -96,8 +96,9 @@ describe('K07: Workspace Trust, bảng quyền hiệu lực (@tools.policy) và 
     })
 
     expect(report.metadataOnly).toBe(true)
-    expect(report.subagentEnabled).toBe(false)
-    expect(report.tools.find((t) => t.tool === 'subagent')).toMatchObject({ effect: 'blocked' })
+    expect(report.subagentEnabled).toBe(true)
+    expect(report.tools.find((t) => t.tool === 'subagent')).toMatchObject({ effect: 'read_only' })
+    expect(report.tools.find((t) => t.tool === 'question')).toMatchObject({ effect: 'read_only' })
     expect(report.tools.find((t) => t.tool === 'edit')).toMatchObject({ effect: 'ask' })
     expect(report.tools.find((t) => t.tool === 'shell')).toMatchObject({ effect: 'blocked' })
     expect(report.tools.find((t) => t.tool === 'webfetch')).toMatchObject({ effect: 'ask' })
@@ -116,18 +117,18 @@ describe('K07: Workspace Trust, bảng quyền hiệu lực (@tools.policy) và 
     expect(existsSync(pwnMarker)).toBe(false)
   })
 
-  it('tăng Workspace Trust KHÔNG bỏ qua cổng duyệt ở chế độ Sửa và luôn giữ subagent TẮT', () => {
+  it('tăng Workspace Trust KHÔNG bỏ qua cổng duyệt ở chế độ Sửa và luôn giữ subagent chỉ đọc 3 tầng', () => {
     const trustedEdit = resolveEffectiveToolPolicy({
       mode: 'edit',
       execution: { policy: 'review', allowCommands: true },
       trusted: true
     })
     expect(trustedEdit.workspaceTrust.trusted).toBe(true)
-    expect(trustedEdit.subagentEnabled).toBe(false)
+    expect(trustedEdit.subagentEnabled).toBe(true)
     expect(trustedEdit.tools.find((t) => t.tool === 'edit')?.effect).toBe('ask')
     expect(trustedEdit.tools.find((t) => t.tool === 'write')?.effect).toBe('ask')
     expect(trustedEdit.tools.find((t) => t.tool === 'shell')?.effect).toBe('ask')
-    expect(trustedEdit.tools.find((t) => t.tool === 'subagent')?.effect).toBe('blocked')
+    expect(trustedEdit.tools.find((t) => t.tool === 'subagent')?.effect).toBe('read_only')
 
     const askPolicy = resolveEffectiveToolPolicy({
       mode: 'ask',

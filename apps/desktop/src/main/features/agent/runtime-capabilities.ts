@@ -280,6 +280,20 @@ export function buildRuntimeCapabilitiesReport(input: {
       source: observed.forkReplaySupported ? 'observed' : 'manifest',
       detail: 'Hỗ trợ forkSession và phát lại lịch sử JSONL khi sidecar mất phiên (404).'
     },
+    {
+      feature: 'question',
+      status: 'supported',
+      source: 'manifest',
+      detail: 'Phiếu hỏi cấu trúc qua Form.Service / FormBridge (approval_granting=false, tách rời ApprovalGate).'
+    },
+    {
+      feature: 'subagent',
+      status: policy.subagentEnabled ? 'supported' : 'unsupported',
+      source: 'manifest',
+      detail: policy.subagentEnabled
+        ? 'Tác tử con chỉ đọc nexgraph_reader với cô lập 3 tầng (gỡ general/explore, depth=1, steps=8, 0 quyền ghi/lệnh/mạng).'
+        : 'Bị vô hiệu hoá bắt buộc trong mô hình thread-only của NexGraph.'
+    },
     ...NEX_THREAD_DISABLED_FEATURES.map((feature): RuntimeCapabilityRow => ({
       feature,
       status: 'unsupported',

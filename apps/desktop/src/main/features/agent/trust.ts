@@ -69,7 +69,7 @@ export type EffectiveToolPolicyReport = {
     source: WorkspaceTrustStatus['source']
     note: string
   }
-  subagentEnabled: false
+  subagentEnabled: boolean
   tools: EffectiveToolPolicyEntry[]
   sources: EffectiveSourcePolicyEntry[]
   summary: {
@@ -636,6 +636,36 @@ export function resolveEffectiveToolPolicy(input: ResolveToolPolicyInput): Effec
     })
   }
 
+  pushTool({
+    tool: 'question',
+    category: 'mcp',
+    effect: 'read_only',
+    source: 'form_bridge',
+    publicReason: 'Phiếu hỏi cấu trúc qua FormBridge (approval_granting=false, không cấp quyền sửa tệp hay chạy lệnh).',
+    chain: [
+      { layer: 'profile', decision: 'read_only', reason: 'Bật cho tương tác làm rõ có cấu trúc.' },
+      { layer: 'project_policy', decision: 'read_only', reason: 'Tách biệt hoàn toàn với ApprovalGate.' },
+      { layer: 'workspace_trust', decision: 'inherit', reason: 'An toàn ở cả workspace hạn chế và tin cậy.' },
+      { layer: 'runtime', decision: 'read_only', reason: 'OpenCode Form.Service (POST /reply, DELETE /cancel).' }
+    ]
+  })
+
+  if (runtimeMeta.subagentEnabled) {
+    pushTool({
+      tool: 'subagent',
+      category: 'mcp',
+      effect: 'read_only',
+      source: 'nexgraph_subagent_isolation_3layer',
+      publicReason: 'Tác tử con chỉ đọc (nexgraph_reader) cô lập 3 tầng: gỡ general/explore (depth=1, steps=8), plugin lọc context + chặn ghi/lệnh/mạng, và Main từ chối mọi permission.asked từ phiên con.',
+      chain: [
+        { layer: 'profile', decision: 'read_only', reason: 'Chỉ cấp agent nexgraph_reader ở chế độ chỉ đọc.' },
+        { layer: 'project_policy', decision: 'read_only', reason: 'Không kế thừa quyền ghi/lệnh/mạng kể cả ở chế độ Sửa.' },
+        { layer: 'workspace_trust', decision: 'read_only', reason: 'Tăng tin cậy workspace không mở quyền ghi cho phiên con.' },
+        { layer: 'runtime', decision: 'read_only', reason: 'Đã xác minh cô lập 3 tầng (config + guard plugin + Main session).' }
+      ]
+    })
+  }
+
   for (const disabledBuiltin of NEX_DISABLED_TOOLS) {
     const reason = DISABLED_BUILTIN_REASONS[disabledBuiltin] ?? `Công cụ ${disabledBuiltin} bị tắt ở cấu hình runtime Nex.`
     pushTool({
@@ -774,7 +804,7 @@ export function resolveEffectiveToolPolicy(input: ResolveToolPolicyInput): Effec
       source: trustSource,
       note: trustNote
     },
-    subagentEnabled: false,
+    subagentEnabled: runtimeMeta.subagentEnabled,
     tools,
     sources,
     summary,
@@ -790,7 +820,7 @@ export function formatToolPolicyMentionText(report: EffectiveToolPolicyReport): 
     '## @tools.policy (chỉ metadata)',
     `- Chế độ: ${modeText} · Chính sách ghi: ${report.execution.policy} · Chạy lệnh: ${report.execution.allowCommands ? 'bật (hỏi từng lệnh)' : 'tắt'}`,
     `- Workspace Trust: ${trustText} · ${report.workspaceTrust.note}`,
-    `- Subagent: TẮT (subagentEnabled=false)`,
+    `- Subagent: ${report.subagentEnabled ? 'BẬT chỉ đọc (nexgraph_reader · cô lập 3 tầng)' : 'TẮT (subagentEnabled=false)'}`,
     `- Tóm tắt công cụ: ${report.summary.readOnly} chỉ đọc · ${report.summary.ask} cần duyệt · ${report.summary.blocked} bị chặn · ${report.summary.allow} cho phép`,
     '### Công cụ'
   ]

@@ -87,7 +87,7 @@ export interface ToolPolicyMetadataView {
     source?: WorkspaceTrustStatus['source']
     note: string
   }
-  subagentEnabled: false
+  subagentEnabled: boolean
   tools: ToolPolicyEntryView[]
   sources: SourcePolicyEntryView[]
   summary: {

@@ -243,7 +243,8 @@ def _run_strategy(
         return build_context(store, root, query, budget=4000, redact_documents=True)
     if strategy == "explore":
         clear_session()
-        return explore(store, root, query, budget=6000, use_rwr=True, redact_documents=True)
+        with use_rwr_tuning("baseline"), use_search_tuning("baseline"):
+            return explore(store, root, query, budget=6000, use_rwr=True, redact_documents=True)
     if strategy == "explore_tuned":
         clear_session()
         with use_rwr_tuning("m5_tuned"), use_search_tuning("m5_tuned"):

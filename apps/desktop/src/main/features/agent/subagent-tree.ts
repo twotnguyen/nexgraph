@@ -6,7 +6,9 @@ import { WindowOwners } from './window-owners'
 
 /**
  * Giới hạn runtime cố định cho cây subagent (Mốc 5 · G050 / K08 · SPEC_M5.md §5.1).
- * `SUBAGENT_FEATURE_ENABLED` bị khóa `false` (P0-16) cho tới khi kiểm chứng xong binary `opencode` thật trên 2 OS.
+ * `SUBAGENT_FEATURE_ENABLED = true` sau khi đã hoàn thiện và kiểm chứng cô lập 3 tầng đóng `P0-16`
+ * (`nexgraph_reader` chỉ đọc, `experimental.subagent_depth=1`, plugin `nexgraph-subagent-guard.js`, và tầng Main)
+ * trên binary `opencode 2.6.7` ở cả Windows x64 và macOS arm64.
  */
 export const MAX_DEPTH = 2
 export const MAX_CONCURRENT_CHILDREN = 3
@@ -14,7 +16,7 @@ export const DEFAULT_MAX_TURNS = 8
 export const HARD_MAX_TURNS = 20
 export const DEFAULT_TIMEOUT_MS = 120_000
 export const HARD_MAX_TIMEOUT_MS = 300_000
-export const SUBAGENT_FEATURE_ENABLED = false as const
+export const SUBAGENT_FEATURE_ENABLED = true as const
 export const subagentFeatureEnabled = SUBAGENT_FEATURE_ENABLED
 
 const READ_ONLY_PERMISSIONS = new Set([

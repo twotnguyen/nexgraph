@@ -264,7 +264,7 @@ export interface AtlasStopScene {
 
 export interface AtlasGraphPayload {
   view: 'atlas'
-  mode: '2d' | 'list'
+  mode: '2d' | '3d' | 'list'
   reduced_motion: boolean
   webgl_available: boolean
   nodes: AtlasNodeMetric[]
@@ -393,6 +393,7 @@ export interface AgentFormField {
   required?: boolean
   options?: Array<{ value: string; label: string; description?: string }>
   placeholder?: string
+  allowCustom?: boolean
 }
 
 export interface AgentFormRequest {

@@ -61,11 +61,11 @@ describe('subagent-tree · khóa mặc định P0-16 và cô lập 3 tầng', ()
     }
   })
 
-  it('khóa cứng subagentFeatureEnabled = false theo mặc định (P0-16)', () => {
-    expect(SUBAGENT_FEATURE_ENABLED).toBe(false)
-    expect(subagentFeatureEnabled).toBe(false)
+  it('mặc định mở subagentFeatureEnabled = true sau xác minh 3 tầng và từ chối khi tường minh tắt', () => {
+    expect(SUBAGENT_FEATURE_ENABLED).toBe(true)
+    expect(subagentFeatureEnabled).toBe(true)
 
-    const mgr = track(new SubagentTreeManager())
+    const mgr = track(new SubagentTreeManager({ subagentFeatureEnabled: false }))
     expect(mgr.subagentFeatureEnabled).toBe(false)
     mgr.createRootTask({
       taskId: 'root-1',

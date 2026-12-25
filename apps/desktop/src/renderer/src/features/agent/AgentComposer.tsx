@@ -1130,7 +1130,7 @@ export function AgentComposer({
               mode={mode ?? 'ask'}
               allowCommands={false}
               disabledTools={disabledTools}
-              subagentEnabled={false}
+              subagentEnabled
               projectId={projectId}
               entries={catalogEntries}
               templates={studioTemplates}

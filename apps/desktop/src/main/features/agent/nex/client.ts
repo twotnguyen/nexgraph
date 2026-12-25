@@ -1,6 +1,27 @@
 /** Quy tắc quyền cho phiên OpenCode (`permissions`). */
 export type NexPermissionRule = { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }
 
+/** Trường câu hỏi từ `Form.Service` của OpenCode 2.6.7 (`question.ts` / `G049`). */
+export type NexFormField = {
+  key: string
+  title?: string
+  description?: string
+  type: string
+  options?: Array<{ value: string; label: string; description?: string }>
+  custom?: boolean
+  required?: boolean
+}
+
+/** Yêu cầu phiếu hỏi cấu trúc do OpenCode 2.6.7 phát qua SSE `form.created` (`G049`). */
+export type NexFormRequest = {
+  id: string
+  sessionID: string
+  title?: string
+  description?: string
+  metadata?: Record<string, unknown>
+  fields: NexFormField[]
+}
+
 /** Tệp đính kèm (ảnh data URL hoặc file://) gửi qua `POST /api/session/:id/prompt`. */
 export type NexPromptFile = { uri: string; name: string }
 
@@ -223,6 +244,38 @@ export class NexClient {
   async replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject', message?: string): Promise<void> {
     await this.request(`/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}/reply`, {
       method: 'POST', body: JSON.stringify(decision === 'reject' && message ? { decision, message } : { decision })
+    })
+  }
+
+  /** Danh sách phiếu hỏi đang mở của phiên (`GET /api/session/:id/form`, OpenCode 2.6.7 / `G049`). */
+  async listForms(sessionId: string): Promise<NexFormRequest[]> {
+    const raw = await this.request<unknown>(`/api/session/${encodeURIComponent(sessionId)}/form`)
+    return Array.isArray(raw) ? (raw as NexFormRequest[]) : []
+  }
+
+  /** Đọc chi tiết một phiếu hỏi đang mở (`GET /api/session/:id/form/:formID`). */
+  async getForm(sessionId: string, formId: string): Promise<NexFormRequest> {
+    return this.request(`/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}`)
+  }
+
+  /** Gửi câu trả lời phiếu hỏi (`POST /api/session/:id/form/:formID/reply`, tuyệt đối không cấp quyền ghi). */
+  async replyForm(sessionId: string, formId: string, answer: Record<string, string | string[]>): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ answer })
+    })
+  }
+
+  /**
+   * Huỷ phiếu hỏi (`DELETE /api/session/:id/form/:formID`):
+   * - Kèm `message` khác rỗng (`?message=...`): OpenCode trả `ToolFailure` để model tự điều chỉnh.
+   * - Không kèm `message`: OpenCode huỷ im lặng bằng `CancelledError` (kết thúc bước sạch không nhét lỗi giả).
+   */
+  async cancelForm(sessionId: string, formId: string, message?: string): Promise<void> {
+    const clean = typeof message === 'string' ? message.trim() : ''
+    const suffix = clean ? `?${new URLSearchParams({ message: clean }).toString()}` : ''
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}${suffix}`, {
+      method: 'DELETE'
     })
   }
 

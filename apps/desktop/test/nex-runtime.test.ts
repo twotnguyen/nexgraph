@@ -378,19 +378,21 @@ describe('G033 K03: bảng năng lực runtime OpenCode 2.6.7, backup DB & cô l
     expect(statusOf('compaction')).toBe('supported')
     expect(statusOf('reconnect')).toBe('supported')
     expect(statusOf('fork_replay')).toBe('supported')
+    expect(statusOf('question')).toBe('supported')
+    expect(statusOf('subagent')).toBe('supported')
     for (const disabled of [
-      'subagent', 'opencode.tool.cross-session', 'opencode.browser',
+      'opencode.tool.cross-session', 'opencode.browser',
       'opencode.warming', 'classify', 'session-interrupt'
     ]) {
       expect(statusOf(disabled), disabled).toBe('unsupported')
     }
 
     const policy = nexRuntimePolicyMetadata()
-    expect(policy.subagentEnabled).toBe(false)
+    expect(policy.subagentEnabled).toBe(true)
     expect(policy.threadModelIsolation).toBe(true)
     expect(policy.clientImpersonationAllowed).toBe(false)
     expect(policy.disabledFeatures).toEqual([
-      'subagent', 'opencode.tool.cross-session', 'opencode.browser',
+      'opencode.tool.cross-session', 'opencode.browser',
       'opencode.warming', 'classify', 'session-interrupt'
     ])
 

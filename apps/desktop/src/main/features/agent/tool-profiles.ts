@@ -15,11 +15,11 @@ const ALLOWED = new Set(ALL_TOOLS)
 // Hồ sơ trợ lý kiểu Wu: mỗi dự án có thể tắt bớt tool (ví dụ không cho chạy lệnh).
 const disabledTools = new Map<string, ReadonlySet<string>>()
 
-/** P0-16 (G050): subagent vẫn khoá ở trạng thái Hoãn có điều kiện cho tới khi kiểm chứng cô lập 3 tầng trên cả 2 HĐH. */
+/** P0-16 (G050): đã đóng bằng hàng rào cô lập 3 tầng (`nexgraph_reader` chỉ đọc, `subagent_depth=1`, plugin guard + Main) và kiểm chéo 2 HĐH. */
 export const SUBAGENT_DEFERRED_STATUS = {
-  subagentEnabled: false as const,
-  status: 'Hoãn có điều kiện' as const,
-  reason: 'P0-16: subagent đang khoá (ask/plan ở phiên con vẫn có nguy cơ lộ webfetch/websearch và thiếu kiểm chéo macOS arm64).'
+  subagentEnabled: true as const,
+  status: 'Đã xác minh cô lập 3 tầng' as const,
+  reason: 'Đã đóng P0-16: gỡ built-in general/explore, chỉ bật nexgraph_reader chỉ đọc với 3 tầng cô lập kiểm chứng trên Windows x64 và macOS arm64.'
 } as const
 
 /** Tên mọi tool NexGraph cho trợ lý (để màn Hồ sơ liệt kê; luôn loại trừ subagent). */

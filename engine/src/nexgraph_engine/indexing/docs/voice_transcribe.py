@@ -347,6 +347,7 @@ def _default_model_dirs() -> list[Path]:
     pkg_root = Path(__file__).resolve().parents[3]
     dirs.append(pkg_root / "resources" / "models" / "whisper")
     dirs.append(pkg_root.parent / "resources" / "models" / "whisper")
+    dirs.append(pkg_root.parent.parent / "apps" / "desktop" / "build-resources" / "whisper")
     return dirs
 
 
@@ -380,7 +381,30 @@ def _dir_size_bytes(model_dir: Path) -> int:
     return total
 
 
-def _validate_explicit_model_path(raw_path: str | Path) -> Path:
+MAX_LOADED_MODELS = 2
+
+
+def _has_symlink_component(path: Path) -> bool:
+    cur = path
+    seen: set[Path] = set()
+    while cur not in seen:
+        seen.add(cur)
+        try:
+            if cur.is_symlink():
+                return True
+        except OSError:
+            return True
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def _validate_explicit_model_path(
+    raw_path: str | Path,
+    *,
+    allowed_roots: Sequence[Path] | None = None,
+) -> Path:
     raw_str = str(raw_path).strip()
     lowered = raw_str.lower()
     if not raw_str or "\x00" in raw_str or raw_str[:2] in ("\\\\", "//") or _URL_SCHEME_RE.match(raw_str):
@@ -390,12 +414,26 @@ def _validate_explicit_model_path(raw_path: str | Path) -> Path:
     p = Path(raw_str)
     if ".." in p.parts:
         raise UnsafeVoicePathError(400, "unsafe_path", "Từ chối đường dẫn model chứa '..'")
+    if _has_symlink_component(p):
+        raise UnsafeVoicePathError(400, "unsafe_path", "Từ chối thư mục model hoặc thư mục cha là symlink")
     try:
-        if p.is_symlink():
-            raise UnsafeVoicePathError(400, "unsafe_path", "Từ chối thư mục model symlink")
+        resolved = p.resolve()
     except OSError as exc:
         raise UnsafeVoicePathError(400, "unsafe_path", "Không kiểm tra được đường dẫn model") from exc
-    return p
+    if allowed_roots is not None:
+        contained = False
+        for root in allowed_roots:
+            try:
+                if _has_symlink_component(root) or not root.exists():
+                    continue
+                if resolved.is_relative_to(root.resolve()):
+                    contained = True
+                    break
+            except (OSError, ValueError):
+                continue
+        if not contained:
+            raise UnsafeVoicePathError(400, "unsafe_path", "Đường dẫn model nằm ngoài thư mục model được phép")
+    return resolved
 
 
 class WhisperModelManager:
@@ -409,10 +447,13 @@ class WhisperModelManager:
         has_runtime_fn: Callable[[], bool] | None = None,
         temp_dir: Path | None = None,
     ) -> None:
+        self._explicit_model_dirs = model_dirs is not None
         self.model_dirs = tuple(Path(d) for d in model_dirs) if model_dirs is not None else ()
         self._runtime_loader = runtime_loader
         self._has_runtime_fn = has_runtime_fn
         self.temp_dir = Path(temp_dir) if temp_dir is not None else None
+        self._model_lock = threading.Lock()
+        self._loaded_models: OrderedDict[tuple[str, str], Any] = OrderedDict()
 
     def has_runtime(self) -> bool:
         if self._has_runtime_fn is not None:
@@ -440,11 +481,10 @@ class WhisperModelManager:
         explicit_model_path: str | Path | None = None,
     ) -> Path | None:
         safe_model = validate_model_id(model_id)
+        search_dirs: list[Path] = list(self.model_dirs) if self._explicit_model_dirs else _default_model_dirs()
         if explicit_model_path is not None and str(explicit_model_path).strip():
-            cand = _validate_explicit_model_path(explicit_model_path)
-            return cand.resolve() if _has_complete_whisper_model(cand) else None
-
-        search_dirs: list[Path] = [*self.model_dirs, *_default_model_dirs()]
+            cand = _validate_explicit_model_path(explicit_model_path, allowed_roots=search_dirs)
+            return cand if _has_complete_whisper_model(cand) else None
         candidate_names = (
             safe_model,
             f"faster-whisper-{safe_model}",
@@ -544,6 +584,13 @@ class WhisperModelManager:
                 "model_missing",
                 f"Chưa có model Whisper '{safe_model}' INT8 cục bộ; không tự tải khi chuyển lời.",
             )
+        cache_key = (str(local_dir), DEFAULT_COMPUTE_TYPE)
+        if self._runtime_loader is None:
+            with self._model_lock:
+                cached = self._loaded_models.get(cache_key)
+                if cached is not None:
+                    self._loaded_models.move_to_end(cache_key)
+                    return cached
         whisper_cls = self._get_whisper_cls()
         kwargs: dict[str, Any] = {"device": "cpu", "compute_type": DEFAULT_COMPUTE_TYPE}
         try:
@@ -554,7 +601,14 @@ class WhisperModelManager:
                 kwargs["local_files_only"] = True
         except (TypeError, ValueError):
             pass
-        return whisper_cls(str(local_dir), **kwargs)
+        instance = whisper_cls(str(local_dir), **kwargs)
+        if self._runtime_loader is None:
+            with self._model_lock:
+                self._loaded_models[cache_key] = instance
+                self._loaded_models.move_to_end(cache_key)
+                while len(self._loaded_models) > MAX_LOADED_MODELS:
+                    self._loaded_models.popitem(last=False)
+        return instance
 
     def transcribe_file(
         self,

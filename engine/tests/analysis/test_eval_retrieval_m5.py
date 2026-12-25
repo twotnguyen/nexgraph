@@ -195,11 +195,11 @@ def test_tuning_gate_rejects_holdout_regression_and_non_significant_gain():
     )
     assert ok_win is True and reason_win is None
 
-    # Mặc định trong search.py & rwr.py luôn giữ baseline an toàn.
+    # Mặc định semantic search giữ baseline; RWR/explore đã vượt cổng kiểm chứng mù G040 (holdout p < 0.05).
     assert semantic_search.DEFAULT_SEARCH_TUNING == "baseline"
     assert semantic_search.TUNING_APPROVED is False
-    assert rwr.DEFAULT_RWR_TUNING == "baseline"
-    assert rwr.TUNING_APPROVED is False
+    assert rwr.DEFAULT_RWR_TUNING == "m5_tuned"
+    assert rwr.TUNING_APPROVED is True
 
 
 def test_rwr_and_search_tuning_profiles_preserve_defaults(index_project, fixtures_dir):
@@ -207,12 +207,12 @@ def test_rwr_and_search_tuning_profiles_preserve_defaults(index_project, fixture
     base_rank = rwr.rank_with_rwr(store, ["service.py::login_user#function"])
     assert base_rank
 
-    # Cutoff cao lọc bớt đuôi điểm thấp khi bật tường minh; ngoài context mặc định trở lại y hệt baseline.
+    # Cutoff cao lọc bớt đuôi điểm thấp khi bật tường minh; ngoài context mặc định trở lại m5_tuned đã duyệt.
     cut_rank = rwr.rank_with_rwr(store, ["service.py::login_user#function"], min_score_cutoff=0.2)
     assert len(cut_rank) <= len(base_rank)
-    with rwr.use_rwr_tuning("m5_tuned"):
-        assert rwr.get_rwr_tuning_profile()["profile"] == "m5_tuned"
-    assert rwr.get_rwr_tuning_profile()["profile"] == "baseline"
+    with rwr.use_rwr_tuning("baseline"):
+        assert rwr.get_rwr_tuning_profile()["profile"] == "baseline"
+    assert rwr.get_rwr_tuning_profile()["profile"] == "m5_tuned"
     assert rwr.rank_with_rwr(store, ["service.py::login_user#function"]) == base_rank
 
     # search.py: baseline vs m5_tuned / score_cutoff.

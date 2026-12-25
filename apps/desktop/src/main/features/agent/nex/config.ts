@@ -7,6 +7,7 @@ import {
   NEX_DENY_ALL_TOOLS_PLUGIN, NEX_DENY_ALL_TOOLS_PLUGIN_FILE,
   NEX_SHELL_ENV_PLUGIN, NEX_SHELL_ENV_PLUGIN_FILE
 } from './shell-env-plugin'
+import { NEX_SUBAGENT_GUARD_PLUGIN, NEX_SUBAGENT_GUARD_PLUGIN_FILE } from './subagent-guard-plugin'
 import type { NexPermissionRule } from './client'
 
 /** Mã provider bên trong tiến trình Nex; không dùng id nhà cung cấp của app để không lộ cấu hình nội bộ. */
@@ -105,9 +106,12 @@ export function nexConfig(input: NexConfigInput): Record<string, unknown> {
  * miễn phí của OpenCode từ chối yêu cầu thiếu tool `read`).
  */
 export const NEX_ENABLED_TOOLS = [
-  'edit', 'write', 'shell', 'webfetch', 'websearch',
+  'edit', 'write', 'shell', 'webfetch', 'websearch', 'question', 'subagent',
   'opencode_list_mcp_resources', 'opencode_read_mcp_resource'
 ] as const
+
+/** Mã duy nhất của trợ lý phụ chỉ đọc được phép gọi qua tool `subagent` (`G050` / `K08`). */
+export const NEX_READONLY_SUBAGENT_ID = 'nexgraph_reader'
 
 /**
  * Nhà cung cấp tìm web chọn sẵn. Không chọn thì lần tìm đầu OpenCode mở form chọn nhà cung cấp mà app
@@ -118,14 +122,14 @@ export const NEX_WEBSEARCH_PROVIDER = 'exa'
 
 /**
  * Tool có sẵn của OpenCode 2.6.7 mà app không phục vụ được: `onPermission` (nex/session.ts) chỉ dựng
- * hộp duyệt cho sửa tệp, lệnh và web, từ chối mọi quyền khác; giao diện không hiện câu hỏi, phiên con
- * hay lịch chạy. Luật `deny` trên `*` làm OpenCode bỏ tool khỏi danh sách gửi model
- * (`tool.ts` whollyDisabled). Đây là lớp dự phòng cho `NEX_REMOVED_PLUGINS` (bản OpenCode sau đổi
- * id plugin thì tool vẫn bị ẩn). `execute` là Code Mode. Không có `read`: luật deny sẽ ẩn luôn bí danh
+ * hộp duyệt cho sửa tệp, lệnh và web, từ chối mọi quyền khác; `question` đi qua kênh `FormBridge`
+ * tách rời cổng duyệt (`G049`), và `subagent` chỉ được phép sinh duy nhất `nexgraph_reader` chỉ đọc
+ * đã cô lập 3 tầng (`G050` / `P0-16`). Luật `deny` trên `*` làm OpenCode bỏ tool khỏi danh sách gửi model
+ * (`tool.ts` whollyDisabled). `execute` là Code Mode. Không có `read`: luật deny sẽ ẩn luôn bí danh
  * `read` của plugin (`read-alias-plugin.ts`); tool `read` gốc vẫn bị gỡ qua `NEX_REMOVED_PLUGINS`.
  */
 export const NEX_DISABLED_TOOLS = [
-  'generate_image', 'generate_video', 'question', 'subagent', 'execute', 'skill', 'glob', 'grep',
+  'generate_image', 'generate_video', 'execute', 'skill', 'glob', 'grep',
   'classify', 'opencode_session_interrupt', 'opencode_session_create', 'opencode_session_prompt',
   'browser'
 ] as const
@@ -138,23 +142,30 @@ export const NEX_DISABLED_TOOLS = [
  * nằm ở mảng `post` và đăng ký hàng loạt tool `browser.*`. Đo trên binary thật: còn đúng
  * `NEX_ENABLED_TOOLS` + tool `nexgraph_*` (provider giả trên loopback), cộng bí danh `read` của
  * `read-alias-plugin.ts`.
- * Giữ `opencode.tools.mcp-resources` (đọc resource `nexgraph://…`).
+ * Giữ `opencode.tools.mcp-resources` (đọc resource `nexgraph://…`), `opencode.tool.question` (`G049`)
+ * và `opencode.tool.subagent` (khoá cứng chỉ đọc `nexgraph_reader`, `G050`).
  */
 export const NEX_REMOVED_PLUGINS = [
   'opencode.tool.automation', 'opencode.tools', 'opencode.tools.mcp-events',
-  'opencode.tool.skill', 'opencode.tool.question',
-  'opencode.tool.subagent', 'opencode.tool.image-generate', 'opencode.tool.video-generate',
+  'opencode.tool.skill',
+  'opencode.tool.image-generate', 'opencode.tool.video-generate',
   'opencode.tool.read', 'opencode.tool.grep', 'opencode.tool.glob',
   'opencode.tool.classify', 'opencode.tool.session-interrupt',
   'opencode.tool.cross-session', 'opencode.browser', 'opencode.warming'
 ] as const
 
+/** Danh sách plugin bị gỡ cho sidecar không phải phiên chat (gỡ thêm cả `question` và `subagent`). */
+export const NEX_NON_CHAT_REMOVED_PLUGINS = [
+  ...NEX_REMOVED_PLUGINS,
+  'opencode.tool.question',
+  'opencode.tool.subagent'
+] as const
+
 /**
- * Các tính năng runtime OpenCode 2.6.7 bắt buộc giữ tắt trong mô hình thread-only của NexGraph (`K03`).
+ * Các tính năng runtime OpenCode 2.6.7 bắt buộc giữ tắt trong mô hình cô lập của NexGraph (`K03`).
  * Khớp đồng thời với `NEX_DISABLED_TOOLS`, `NEX_REMOVED_PLUGINS` và `warming: false`.
  */
 export const NEX_THREAD_DISABLED_FEATURES = [
-  'subagent',
   'opencode.tool.cross-session',
   'opencode.browser',
   'opencode.warming',
@@ -170,7 +181,8 @@ export function nexConfigFiles(): Record<string, string> {
   return {
     [NEX_INSTRUCTIONS_FILE]: nexInstructions(),
     [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN,
-    [NEX_SHELL_ENV_PLUGIN_FILE]: NEX_SHELL_ENV_PLUGIN
+    [NEX_SHELL_ENV_PLUGIN_FILE]: NEX_SHELL_ENV_PLUGIN,
+    [NEX_SUBAGENT_GUARD_PLUGIN_FILE]: NEX_SUBAGENT_GUARD_PLUGIN
   }
 }
 
@@ -188,9 +200,29 @@ export function nexAccountsSidecarConfig(): Record<string, unknown> {
   return {
     $schema: 'https://opencode.ai/config.json',
     warming: false,
-    plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
+    plugins: NEX_NON_CHAT_REMOVED_PLUGINS.map((id) => `-${id}`),
     permissions: [{ action: '*', resource: '*', effect: 'deny' }]
   }
+}
+
+/** Bộ luật quyền riêng của trợ lý phụ chỉ đọc `nexgraph_reader` (Tầng 1 đóng P0-16). */
+export function nexReadonlySubagentPermissions(): NexPermissionRule[] {
+  return [
+    { action: '*', resource: '*', effect: 'deny' },
+    { action: 'nexgraph_*', resource: '*', effect: 'allow' },
+    { action: 'nexgraph_remember', resource: '*', effect: 'deny' },
+    { action: 'read', resource: '*', effect: 'allow' },
+    { action: 'opencode_list_mcp_resources', resource: 'nexgraph', effect: 'allow' },
+    { action: 'opencode_read_mcp_resource', resource: 'nexgraph:*', effect: 'allow' },
+    { action: 'edit', resource: '*', effect: 'deny' },
+    { action: 'write', resource: '*', effect: 'deny' },
+    { action: 'shell', resource: '*', effect: 'deny' },
+    { action: 'webfetch', resource: '*', effect: 'deny' },
+    { action: 'websearch', resource: '*', effect: 'deny' },
+    { action: 'question', resource: '*', effect: 'deny' },
+    { action: 'subagent', resource: '*', effect: 'deny' },
+    { action: 'external_directory', resource: '*', effect: 'deny' }
+  ]
 }
 
 /** Bộ luật quyền nền của Nex (dùng chung cho cấu hình khởi tạo và `PATCH /api/session/:id` khi đổi tool). */
@@ -202,6 +234,11 @@ export function nexBasePermissionRules(): NexPermissionRule[] {
     // Chỉ server `nexgraph`; resource của server khác rơi vào hỏi quyền, onPermission từ chối.
     { action: 'opencode_list_mcp_resources', resource: 'nexgraph', effect: 'allow' },
     { action: 'opencode_read_mcp_resource', resource: 'nexgraph:*', effect: 'allow' },
+    // G049: `question` chỉ mở phiếu hỏi làm rõ qua FormBridge (`approval_granting: false`), tách biệt ApprovalGate.
+    { action: 'question', resource: '*', effect: 'allow' },
+    // G050 / P0-16: chặn mọi built-in subagent, chỉ cho phép duy nhất `nexgraph_reader` chỉ đọc.
+    { action: 'subagent', resource: '*', effect: 'deny' },
+    { action: 'subagent', resource: NEX_READONLY_SUBAGENT_ID, effect: 'allow' },
     { action: 'edit', resource: '*', effect: 'ask' },
     { action: 'shell', resource: '*', effect: 'ask' },
     // Hỏi từng lần: URL hay câu tìm có thể mang dữ liệu dự án ra ngoài.
@@ -211,7 +248,7 @@ export function nexBasePermissionRules(): NexPermissionRule[] {
   ]
 }
 
-/** Phần chung của cấu hình Nex: MCP engine, chỉ dẫn hệ thống, quyền. */
+/** Phần chung của cấu hình Nex: MCP engine, chỉ dẫn hệ thống, quyền, và cấu hình subagent chỉ đọc 3 tầng. */
 function nexBaseConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir' | 'configDir'>): Record<string, unknown> {
   return {
     // Đường dẫn tuyệt đối: OpenCode nạp mục `instructions` đã khai kể cả khi tắt khám phá cấu hình dự án.
@@ -221,6 +258,18 @@ function nexBaseConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir'
     websearch: { provider: NEX_WEBSEARCH_PROVIDER },
     // Chạm ngưỡng cửa sổ ngữ cảnh của model: OpenCode tự tóm tắt rồi tiếp tục lượt (không cắt tác vụ).
     compaction: { auto: true },
+    // G050 / P0-16: khóa cứng độ sâu subagent tối đa 1 tầng và gỡ hẳn `general`/`explore` mặc định.
+    experimental: { subagent_depth: 1 },
+    agents: {
+      general: { disabled: true },
+      explore: { disabled: true },
+      [NEX_READONLY_SUBAGENT_ID]: {
+        mode: 'subagent',
+        description: 'Trợ lý phụ chỉ đọc của NexGraph: chỉ dùng công cụ đồ thị và đọc tệp qua SourcePolicy, không sửa tệp, không chạy lệnh, không ra mạng và không gọi subagent lồng nhau.',
+        steps: 8,
+        permissions: nexReadonlySubagentPermissions()
+      }
+    },
     mcp: {
       servers: {
         nexgraph: {
@@ -293,7 +342,7 @@ export function nexGenerateConfig(provider: Pick<NexProvider, 'label' | 'model' 
       }
     },
     warming: false,
-    plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
+    plugins: NEX_NON_CHAT_REMOVED_PLUGINS.map((id) => `-${id}`),
     permissions: [{ action: '*', resource: '*', effect: 'deny' }]
   }
 }
@@ -312,7 +361,8 @@ export type NexRuntimePolicyMetadata = {
   fileGuard: typeof NEX_FILE_GUARD
   websearchProvider: typeof NEX_WEBSEARCH_PROVIDER
   basePermissionRules: NexPermissionRule[]
-  subagentEnabled: false
+  subagentEnabled: boolean
+  readonlySubagentId: typeof NEX_READONLY_SUBAGENT_ID
   threadModelIsolation: true
   clientImpersonationAllowed: false
   projectConfigIsolated: true
@@ -330,11 +380,12 @@ export function nexRuntimePolicyMetadata(): NexRuntimePolicyMetadata {
     fileGuard: NEX_FILE_GUARD,
     websearchProvider: NEX_WEBSEARCH_PROVIDER,
     basePermissionRules: nexBasePermissionRules(),
-    subagentEnabled: false,
+    subagentEnabled: true,
+    readonlySubagentId: NEX_READONLY_SUBAGENT_ID,
     threadModelIsolation: true,
     clientImpersonationAllowed: false,
     projectConfigIsolated: true,
     managedInstructionFile: NEX_INSTRUCTIONS_FILE,
-    managedPlugins: [NEX_READ_ALIAS_PLUGIN_FILE, NEX_SHELL_ENV_PLUGIN_FILE]
+    managedPlugins: [NEX_READ_ALIAS_PLUGIN_FILE, NEX_SHELL_ENV_PLUGIN_FILE, NEX_SUBAGENT_GUARD_PLUGIN_FILE]
   }
 }

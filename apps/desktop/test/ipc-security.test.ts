@@ -1125,7 +1125,7 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     const policyRes = await invokeAs(appEvent, 'agent:tool-policy', 'p1')
     expect(policyRes).toMatchObject({
       ok: true,
-      data: { metadataOnly: true, subagentEnabled: false, workspaceTrust: { trusted: false, level: 'restricted' } }
+      data: { metadataOnly: true, subagentEnabled: true, workspaceTrust: { trusted: false, level: 'restricted' } }
     })
     expect(JSON.stringify(policyRes)).not.toContain('sk-')
 
@@ -1817,7 +1817,7 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(await invokeAs(appEvent, 'agent:list-background-tasks', 'nope'))
       .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
     expect(await invokeAs(appEvent, 'agent:list-background-tasks', 'p1'))
-      .toMatchObject({ ok: true, data: { subagent_enabled: false } })
+      .toMatchObject({ ok: true, data: { subagent_enabled: true } })
 
     expect(await invokeAs({}, 'agent:voice-transcribe', 'p1', { captureId: 'cap-1', mimeType: 'audio/webm', audioBase64: 'AAAA' }))
       .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
@@ -1922,9 +1922,9 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(await invokeAs(appEvent, 'agent:tool-catalog', 'nope'))
       .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
     const catRes = await invokeAs(appEvent, 'agent:tool-catalog', 'p1')
-    expect(catRes).toMatchObject({ ok: true, data: { subagentEnabled: false, metadataOnly: true } })
+    expect(catRes).toMatchObject({ ok: true, data: { subagentEnabled: true, metadataOnly: true } })
     const catSub = dataOf<{ tools: Array<{ name: string; effect: string; permission_label: string }> }>(catRes).tools.find((t) => t.name === 'subagent')
-    expect(catSub).toMatchObject({ effect: 'blocked', permission_label: 'disabled' })
+    expect(catSub).toMatchObject({ effect: 'read_only', permission_label: 'read_only' })
 
     expect(await invokeAs({}, 'agent:query-studio-list', 'p1'))
       .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })

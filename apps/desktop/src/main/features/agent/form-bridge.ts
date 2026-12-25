@@ -18,6 +18,8 @@ export interface OpenFormFieldInput extends Omit<AgentFormField, 'kind'> {
   kind: FormFieldKindExtended
   confirmLabel?: string
   denyLabel?: string
+  /** Khi runtime OpenCode `question.ts` gắn `custom: true`, cho phép câu trả lời tự do ngoài danh sách options. */
+  allowCustom?: boolean
 }
 
 export interface OpenFormRequestInput {
@@ -243,6 +245,7 @@ export interface FormBridgeOptions extends FormBridgeEvents {
 interface InternalFieldMeta {
   field: AgentFormField
   originalKind: FormFieldKindExtended
+  allowCustom: boolean
 }
 
 interface PendingEntry {
@@ -348,9 +351,10 @@ function normalizeField(raw: OpenFormFieldInput): InternalFieldMeta {
     kind: normalizedKind,
     ...(raw.required !== undefined ? { required: Boolean(raw.required) } : {}),
     ...(options ? { options } : {}),
-    ...(raw.placeholder ? { placeholder: scrubPromptWhitespace(raw.placeholder) } : {})
+    ...(raw.placeholder ? { placeholder: scrubPromptWhitespace(raw.placeholder) } : {}),
+    ...(raw.allowCustom ? { allowCustom: true } : {})
   }
-  return { field, originalKind: kind }
+  return { field, originalKind: kind, allowCustom: Boolean(raw.allowCustom) }
 }
 
 /**
@@ -403,7 +407,6 @@ export function normalizeRuntimeFormRequest(
       })
     }
     const f = item as Record<string, unknown>
-    const kind = (typeof f.kind === 'string' ? f.kind : typeof f.type === 'string' ? f.type : 'text') as FormFieldKindExtended
     const options = Array.isArray(f.options)
       ? f.options
           .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
@@ -413,13 +416,37 @@ export function normalizeRuntimeFormRequest(
             ...(typeof o.description === 'string' ? { description: o.description } : {})
           }))
       : undefined
+    const rawKindOrType = typeof f.kind === 'string' ? f.kind : typeof f.type === 'string' ? f.type : 'text'
+    let kind: FormFieldKindExtended
+    if (rawKindOrType === 'multiselect') {
+      kind = 'multi_select'
+    } else if (rawKindOrType === 'string') {
+      kind = options && options.length > 0 ? 'single_select' : 'text'
+    } else {
+      kind = rawKindOrType as FormFieldKindExtended
+    }
+    const rawId = typeof f.key === 'string' && f.key.trim()
+      ? f.key.trim()
+      : typeof f.id === 'string' && f.id.trim()
+        ? f.id.trim()
+        : `q_${idx + 1}`
+    const titleStr = typeof f.title === 'string' ? f.title.trim() : ''
+    const descStr = typeof f.description === 'string' ? f.description.trim() : ''
+    const rawLabel = typeof f.label === 'string' && f.label.trim()
+      ? f.label.trim()
+      : typeof f.question === 'string' && f.question.trim()
+        ? f.question.trim()
+        : titleStr && descStr && titleStr !== descStr
+          ? `${titleStr}: ${descStr}`
+          : descStr || titleStr
     return {
-      id: typeof f.id === 'string' ? f.id : `q_${idx + 1}`,
-      label: typeof f.label === 'string' ? f.label : typeof f.question === 'string' ? f.question : '',
+      id: rawId,
+      label: rawLabel,
       kind,
       ...(f.required !== undefined ? { required: Boolean(f.required) } : {}),
       ...(options ? { options } : {}),
-      ...(typeof f.placeholder === 'string' ? { placeholder: f.placeholder } : {})
+      ...(typeof f.placeholder === 'string' ? { placeholder: f.placeholder } : {}),
+      ...(f.custom === true ? { allowCustom: true } : {})
     }
   })
 
@@ -1019,7 +1046,7 @@ export class FormBridge {
             ? [scrubPromptWhitespace(rawValue)]
             : []
         const deduped = [...new Set(list)]
-        if (field.options && field.options.length > 0) {
+        if (!meta.allowCustom && field.options && field.options.length > 0) {
           const allowed = new Set(field.options.map((o) => o.value))
           for (const val of deduped) {
             if (!allowed.has(val)) {
@@ -1047,7 +1074,7 @@ export class FormBridge {
       }
 
       const strValue = typeof rawValue === 'string' ? scrubPromptWhitespace(rawValue) : ''
-      if (field.kind === 'single_select' && strValue && field.options && field.options.length > 0) {
+      if (!meta.allowCustom && field.kind === 'single_select' && strValue && field.options && field.options.length > 0) {
         const allowed = new Set(field.options.map((o) => o.value))
         if (!allowed.has(strValue)) {
           throw new FormToolFailure({

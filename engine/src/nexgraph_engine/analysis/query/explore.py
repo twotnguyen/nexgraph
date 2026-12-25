@@ -34,8 +34,17 @@ from nexgraph_engine.analysis.query.contracts import (
     sanitize_node_display,
 )
 from nexgraph_engine.analysis.query.model_view import ModelGraph
-from nexgraph_engine.analysis.query.project_files import grep as project_grep
-from nexgraph_engine.analysis.query.rwr import DEFAULT_ALPHA, DEFAULT_ITERATIONS, MAX_SUBGRAPH_NODES, rank_with_rwr
+from nexgraph_engine.analysis.query.project_files import (
+    grep as project_grep,
+    read_source_text,
+)
+from nexgraph_engine.analysis.query.rwr import (
+    DEFAULT_ALPHA,
+    DEFAULT_ITERATIONS,
+    MAX_SUBGRAPH_NODES,
+    get_rwr_tuning_profile,
+    rank_with_rwr,
+)
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
@@ -58,6 +67,24 @@ EXPLORE_WEIGHTS: dict[str, float] = {
     "flow": 0.8,
     "neighbors": 0.5,
 }
+EXPLORE_TUNED_WEIGHTS: dict[str, float] = {
+    "anchor": 4.0,
+    "search": 3.5,
+    "topic": 1.1,
+    "text": 1.2,
+    "rwr": 0.55,
+    "flow": 0.15,
+    "neighbors": 0.10,
+}
+_EN_STOPWORDS: frozenset[str] = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "before", "by", "do", "does",
+    "for", "from", "how", "in", "into", "is", "it", "of", "on", "or", "that",
+    "the", "their", "this", "to", "what", "when", "where", "which", "who",
+    "why", "with", "without",
+})
+_BOILERPLATE_METHODS: frozenset[str] = frozenset({
+    "constructor", "__init__", "__str__", "__repr__", "__unicode__",
+})
 DEFAULT_BUDGET_TOKENS = 6000
 MAX_INLINE_CHARS = 24_000
 SHORT_BODY_LINES = 60
@@ -383,8 +410,503 @@ def _resolve_ui_anchors(
     return seed_ids, labels, spans, files, flows, rejected
 
 
-def _search_candidates(store: GraphStore, query: str, source: SourcePolicy) -> list[tuple[str, float]]:
+def _stem_token(tok: str) -> str:
+    """Rút gọn đuôi tiếng Anh cơ bản (Porter-lite: số nhiều, động từ, danh từ tác nhân -er/-or)."""
+    t = tok.casefold().strip("_")
+    if len(t) <= 3:
+        return t
+    if t.endswith("ies") and len(t) > 4:
+        t = t[:-3] + "y"
+    elif t.endswith("es") and len(t) > 4 and t[-3] in ("s", "x", "z", "h"):
+        t = t[:-2]
+    elif t.endswith("s") and not t.endswith("ss") and len(t) > 3:
+        t = t[:-1]
+
+    if t.endswith("ing") and len(t) > 5:
+        t = t[:-3]
+        if len(t) >= 3 and t[-1] == t[-2]:
+            t = t[:-1]
+    elif (t.endswith("ed") and len(t) > 4) or (t.endswith("er") and len(t) > 6):
+        t = t[:-2]
+        if len(t) >= 3 and t[-1] == t[-2]:
+            t = t[:-1]
+    elif t.endswith("or") and len(t) > 6:
+        t = t[:-2]
+    return t
+
+
+def _tokenize_code_text(text: str) -> set[str]:
+    out: set[str] = set()
+    for raw in re.findall(r"[A-Za-z0-9_]+", text or ""):
+        low = raw.casefold()
+        if len(low) >= 2:
+            out.add(low)
+            out.add(_stem_token(low))
+        for part in split_identifier(raw):
+            p = part.casefold()
+            if len(p) >= 2:
+                out.add(p)
+                out.add(_stem_token(p))
+    return out
+
+
+def _is_tuned_explore_active() -> bool:
+    return get_rwr_tuning_profile().get("profile") == "m5_tuned"
+
+
+def _fts_search_stemmed(
+    store: GraphStore,
+    tokens: list[str],
+    *,
+    limit: int = 80,
+) -> list[tuple[Any, float]]:
+    """Truy vấn FTS5 trực tiếp với tối đa 16 từ khoá đã bỏ stopword và bổ sung gốc từ (Porter-lite)."""
+    import sqlite3
+    from nexgraph_engine.storage.store.search import BM25_WEIGHTS, MAX_CANDIDATES
+
+    terms: list[str] = []
+    seen_terms: set[str] = set()
+    for token in tokens[:16]:
+        parts = split_identifier(token)
+        if not parts:
+            continue
+        low = token.casefold()
+        if len(parts) == 1:
+            variants = [low]
+            st = _stem_token(low)
+            if st and st != low and len(st) >= 3:
+                variants.append(st)
+            for v in variants:
+                if v not in seen_terms:
+                    seen_terms.add(v)
+                    terms.append(f'"{v}"*')
+        else:
+            clause = f'("{low}"* OR ({" AND ".join(f"{chr(34)}{p}{chr(34)}" for p in parts)}))'
+            if clause not in seen_terms:
+                seen_terms.add(clause)
+                terms.append(clause)
+            for p in parts:
+                pl = p.casefold()
+                if len(pl) >= 3 and pl not in _EN_STOPWORDS:
+                    st = _stem_token(pl)
+                    for v in (pl, st):
+                        if len(v) >= 3 and v not in seen_terms:
+                            seen_terms.add(v)
+                            terms.append(f'"{v}"*')
+    if not terms:
+        return []
+    match = " OR ".join(terms[:32])
+    try:
+        rows = store.conn.execute(
+            "SELECT n.*, t.duong_dan_tuong_doi AS file, t.ngon_ngu AS language"
+            " FROM nut_fts JOIN nut n ON n.ma_nut = nut_fts.rowid LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+            f" WHERE nut_fts MATCH ? AND n.loai_nut NOT IN ('repository', 'directory')"
+            f" ORDER BY bm25(nut_fts, {BM25_WEIGHTS}) LIMIT ?",
+            (match, min(limit * 4, MAX_CANDIDATES)),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    out: list[tuple[Any, float]] = []
+    for rank, row in enumerate(rows):
+        node = GraphStore.row_to_node(row)
+        score = 1.0 / (1.0 + 0.25 * rank)
+        if node.is_test:
+            score *= 0.45
+        out.append((node, score))
+    return out[:limit]
+
+
+def _extract_query_stems(content_words: list[str]) -> list[str]:
+    stems: list[str] = []
+    seen: set[str] = set()
+    for w in content_words:
+        for part in split_identifier(w) or [w]:
+            low = part.casefold()
+            if len(low) < 2 or low in _EN_STOPWORDS:
+                continue
+            st = _stem_token(low)
+            if st and st not in seen:
+                seen.add(st)
+                stems.append(st)
+    return stems
+
+
+def _node_token_fields(node: Any) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
+    lbl_t = _tokenize_code_text(f"{node.label or ''} {node.qualified_name or ''}")
+    rel = node.file or ""
+    base_t = _tokenize_code_text(posixpath.basename(rel))
+    file_t = _tokenize_code_text(rel)
+    doc_t = _tokenize_code_text(f"{node.signature or ''} {node.doc or ''}")
+    return (lbl_t, base_t, file_t, doc_t, lbl_t | file_t | doc_t)
+
+
+def _is_test_rel(rel: str) -> bool:
+    low = rel.lower()
+    return "/test" in f"/{low}" or posixpath.basename(low).startswith("test_")
+
+
+def _score_path_candidates(
+    store: GraphStore,
+    q_sub_stems: list[str],
+    source: SourcePolicy,
+    matched_files: dict[str, float],
+) -> None:
+    """Quét trực tiếp bảng `tep` để bổ sung tệp khớp mạnh theo tên tệp/đường dẫn."""
+    import math
+
+    if not q_sub_stems:
+        return
+    all_rel_rows = store.conn.execute("SELECT duong_dan_tuong_doi FROM tep").fetchall()
+    rel_tokens_list: list[tuple[str, set[str], set[str]]] = []
+    stem_path_df: dict[str, int] = {st: 0 for st in q_sub_stems}
+    for (raw_rel,) in all_rel_rows:
+        rel = str(raw_rel or "")
+        if not rel or not source.allows(rel):
+            continue
+        ptoks = _tokenize_code_text(rel)
+        if not any(st in ptoks for st in q_sub_stems):
+            continue
+        rel_tokens_list.append((rel, _tokenize_code_text(posixpath.basename(rel)), ptoks))
+        for st in q_sub_stems:
+            if st in ptoks:
+                stem_path_df[st] += 1
+    total_repo_files = max(1, len(all_rel_rows))
+    path_idf = {st: math.log((total_repo_files + 1.0) / (stem_path_df[st] + 1.0)) + 1.0 for st in q_sub_stems}
+    total_path_idf = sum(path_idf.values()) or 1.0
+    for rel, btoks, ptoks in rel_tokens_list:
+        bcov = sum(path_idf[st] for st in q_sub_stems if st in btoks) / total_path_idf
+        pcov = sum(path_idf[st] for st in q_sub_stems if st in ptoks) / total_path_idf
+        pscore = (1.6 * bcov + 0.8 * pcov) * (0.45 if _is_test_rel(rel) else 1.0)
+        if pscore > matched_files.get(rel, 0.0):
+            matched_files[rel] = pscore
+
+
+def _top_symbols_in_file(store: GraphStore, rel: str, limit: int) -> list[Any]:
+    rows = store.conn.execute(
+        "SELECT n.*, t.duong_dan_tuong_doi AS file, t.ngon_ngu AS language"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE t.duong_dan_tuong_doi = ? AND n.loai_nut NOT IN ('repository', 'directory', 'file')"
+        " AND n.dong_bat_dau IS NOT NULL AND n.dong_ket_thuc IS NOT NULL"
+        " ORDER BY CASE WHEN n.loai_nut IN ('class', 'type', 'function') THEN 0 ELSE 1 END,"
+        " (n.dong_ket_thuc - n.dong_bat_dau) DESC, n.dong_bat_dau ASC LIMIT ?",
+        (rel, limit),
+    ).fetchall()
+    return [GraphStore.row_to_node(row) for row in rows]
+
+
+def _scan_indexed_files_for_rare_stems(
+    store: GraphStore,
+    source: SourcePolicy,
+    active_rare: list[str],
+) -> dict[str, list[tuple[str, int]]]:
+    """Quét 1 lượt các tệp đã lập chỉ mục hợp lệ qua `read_source_text` (tôn trọng SourcePolicy & O_NOFOLLOW)."""
+    import time
+
+    rare_re = re.compile("|".join(re.escape(st) for st in active_rare), re.IGNORECASE)
+    rare_hits: dict[str, list[tuple[str, int]]] = {st: [] for st in active_rare}
+    indexed_rows = store.conn.execute("SELECT duong_dan_tuong_doi FROM tep").fetchall()
+    deadline = time.monotonic() + 0.4
+    scanned = 0
+    for (raw_rel,) in indexed_rows:
+        if scanned >= 600 or time.monotonic() > deadline:
+            break
+        rel = str(raw_rel or "").replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if not rel or _is_test_rel(rel) or not source.allows(rel):
+            continue
+        try:
+            target = source.resolve(rel)
+            st_info = target.lstat()
+            if not target.is_file() or st_info.st_size > 262_144:
+                continue
+        except (ApiError, OSError):
+            continue
+        scanned += 1
+        try:
+            text = read_source_text(source, rel, target, convert=False)
+        except ApiError:
+            continue
+        if not text or not rare_re.search(text):
+            continue
+        seen_stems: set[str] = set()
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if len(seen_stems) == len(active_rare):
+                break
+            for m in rare_re.finditer(line):
+                matched_st = m.group(0).casefold()
+                if matched_st in rare_hits and matched_st not in seen_stems:
+                    seen_stems.add(matched_st)
+                    if len(rare_hits[matched_st]) < 30:
+                        rare_hits[matched_st].append((rel, line_no))
+    return rare_hits
+
+
+def _collect_body_matches(
+    store: GraphStore,
+    root: Path | None,
+    source: SourcePolicy,
+    q_sub_stems: list[str],
+    file_df: dict[str, int],
+    file_tokens_union: dict[str, set[str]],
+    cand_tokens: dict[str, tuple[set[str], set[str], set[str], set[str], set[str]]],
+    ingest: Any,
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Bổ sung khớp nội dung mã nguồn cho các từ khoá hiếm/vắng mặt trong chỉ mục tên ký hiệu."""
+    body_matched_stems: dict[str, set[str]] = {}
+    body_matched_nodes: dict[str, set[str]] = {}
+    if root is None or not root.is_dir():
+        return body_matched_stems, body_matched_nodes
+
+    rare_stems = [st for st in q_sub_stems if len(st) >= 4 and file_df.get(st, 0) <= 1]
+    if not rare_stems and len(q_sub_stems) >= 5:
+        rare_stems = sorted((st for st in q_sub_stems if len(st) >= 5), key=lambda s: (file_df.get(s, 0), -len(s)))[:2]
+    active_rare = rare_stems[:4]
+    if not active_rare:
+        return body_matched_stems, body_matched_nodes
+
+    for st, hit_list in _scan_indexed_files_for_rare_stems(store, source, active_rare).items():
+        for rel, line in hit_list:
+            body_matched_stems.setdefault(rel, set()).add(st)
+            file_tokens_union.setdefault(rel, _tokenize_code_text(rel)).add(st)
+            try:
+                located = locate_json(store, rel, line, source=source)
+                lnode = store.get_node(str(located["node"]["id"]))
+            except ApiError:
+                lnode = None
+            if lnode is not None and lnode.kind != NodeKind.FILE and lnode.line_start is not None and lnode.line_end is not None:
+                ingest(lnode, 1.0)
+                body_matched_nodes.setdefault(lnode.id, set()).add(st)
+                cand_tokens.setdefault(lnode.id, _node_token_fields(lnode))
+            else:
+                for fnode in _top_symbols_in_file(store, rel, 3):
+                    ingest(fnode, 0.9)
+                    cand_tokens.setdefault(fnode.id, _node_token_fields(fnode))
+    return body_matched_stems, body_matched_nodes
+
+
+def _score_tuned_node(
+    node: Any,
+    fields: tuple[set[str], set[str], set[str], set[str], set[str]],
+    *,
+    q_sub_stems: list[str],
+    idf: dict[str, float],
+    total_idf: float,
+    ident_exact_set: set[str],
+    is_short_symbol_query: bool,
+    f_cov: float,
+    f_dist: int,
+    b_file_stems: set[str] | tuple[str, ...],
+    b_node_stems: set[str] | tuple[str, ...],
+    fts_score: float,
+) -> float:
+    lbl_toks, base_toks, file_toks, doc_toks, all_toks = fields
+    label_clean = (node.label or "").removesuffix("()").casefold()
+    label_stripped = label_clean.strip("_")
+
+    exact_bonus = 0.0
+    if ident_exact_set:
+        if label_clean in ident_exact_set or (label_stripped and label_stripped in ident_exact_set):
+            exact_bonus = 3.8 if is_short_symbol_query else 2.0
+        elif node.qualified_name:
+            tail = node.qualified_name.split("::")[-1].rsplit(".", 1)[-1].removesuffix("()").casefold()
+            if tail in ident_exact_set or tail.strip("_") in ident_exact_set:
+                exact_bonus = 3.2 if is_short_symbol_query else 1.8
+
+    lbl_cov = sum(idf[st] for st in q_sub_stems if st in lbl_toks) / total_idf
+    base_cov = sum(idf[st] for st in q_sub_stems if st in base_toks) / total_idf
+    path_cov = sum(idf[st] for st in q_sub_stems if st in file_toks) / total_idf
+    doc_cov = sum(idf[st] for st in q_sub_stems if st in doc_toks) / total_idf
+    full_cov = sum(idf[st] for st in q_sub_stems if st in all_toks) / total_idf
+    body_file_cov = sum(idf[st] for st in b_file_stems if st in idf) / total_idf if b_file_stems else 0.0
+    body_node_cov = sum(idf[st] for st in b_node_stems if st in idf) / total_idf if b_node_stems else 0.0
+    distinct_matched = sum(1 for st in q_sub_stems if st in all_toks)
+    multi_term_boost = (full_cov ** 1.25) * (1.0 + 0.15 * min(distinct_matched, 6))
+    file_multi_boost = (f_cov ** 1.25) * (1.0 + 0.12 * min(f_dist, 6))
+
+    score = (
+        exact_bonus
+        + 2.8 * lbl_cov
+        + 2.6 * base_cov
+        + 1.2 * path_cov
+        + 2.2 * multi_term_boost
+        + 0.8 * doc_cov
+        + 2.2 * file_multi_boost
+        + 2.4 * body_file_cov
+        + 1.6 * body_node_cov
+        + 0.45 * min(fts_score, 2.5)
+    )
+    span = (node.line_end - node.line_start) if (node.line_start and node.line_end) else 0
+    if span >= 3:
+        score += 0.15
+    if node.kind in (NodeKind.CLASS, NodeKind.TYPE, NodeKind.FUNCTION) and (exact_bonus > 0 or lbl_cov >= 0.25):
+        score += 0.25
+    if label_clean in _BOILERPLATE_METHODS and exact_bonus == 0.0:
+        score *= 0.4
+    if node.is_test:
+        score *= 0.4
+    return score
+
+
+def _enrich_file_tokens_from_store(
+    store: GraphStore,
+    file_tokens_union: dict[str, set[str]],
+) -> dict[str, int]:
+    cand_files = list(file_tokens_union.keys())[:40]
+    file_sym_counts: dict[str, int] = {}
+    if not cand_files:
+        return file_sym_counts
+    marks = ",".join("?" * len(cand_files))
+    frows = store.conn.execute(
+        "SELECT t.duong_dan_tuong_doi, n.nhan FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        f" WHERE t.duong_dan_tuong_doi IN ({marks}) AND n.loai_nut NOT IN ('repository', 'directory', 'file')",
+        cand_files,
+    ).fetchall()
+    for frel, fn in frows:
+        rel_s = str(frel)
+        file_sym_counts[rel_s] = file_sym_counts.get(rel_s, 0) + 1
+        if fn:
+            file_tokens_union[rel_s].update(_tokenize_code_text(str(fn)))
+    return file_sym_counts
+
+
+def _compute_file_coverage(
+    q_sub_stems: list[str],
+    idf: dict[str, float],
+    total_idf: float,
+    file_tokens_union: dict[str, set[str]],
+    file_sym_counts: dict[str, int],
+) -> tuple[dict[str, float], dict[str, int]]:
+    import math
+
+    file_cov: dict[str, float] = {}
+    file_distinct: dict[str, int] = {}
+    for rel, ftoks in file_tokens_union.items():
+        raw_cov = sum(idf[st] for st in q_sub_stems if st in ftoks) / total_idf
+        len_norm = 1.0 + 0.18 * math.log2(max(1.0, file_sym_counts.get(rel, 1) / 4.0))
+        file_cov[rel] = raw_cov / len_norm
+        file_distinct[rel] = sum(1 for st in q_sub_stems if st in ftoks)
+    return file_cov, file_distinct
+
+
+def _search_candidates_tuned(
+    store: GraphStore,
+    query: str,
+    source: SourcePolicy,
+    *,
+    root: Path | None = None,
+) -> list[tuple[str, float]]:
+    """Truy hồi ứng viên FTS5 mở rộng gốc từ + xếp hạng lại theo độ phủ IDF đa từ và khớp định danh (G040 `m5_tuned`)."""
+    import math
+
+    raw_words = re.findall(r"\w+", query or "", re.UNICODE)
+    content_words = [w for w in raw_words if w.casefold() not in _EN_STOPWORDS] or raw_words
+    if not content_words:
+        return []
+
+    ident_tokens = [
+        w for w in content_words
+        if ("_" in w or (any(c.isupper() for c in w) and any(c.islower() for c in w)))
+    ]
+    is_short_symbol_query = len(content_words) <= 4 or bool(ident_tokens)
+
+    nodes_by_id: dict[str, Any] = {}
+    fts_best: dict[str, float] = {}
+    matched_files: dict[str, float] = {}
+
+    def _ingest(node: Any, score: float) -> None:
+        if node.kind in (NodeKind.REPOSITORY, NodeKind.DIRECTORY):
+            return
+        if node.file is not None and not source.allows(node.file):
+            return
+        if node.kind == NodeKind.FILE and (node.line_start is None or node.line_end is None):
+            if node.file and score > matched_files.get(node.file, 0.0):
+                matched_files[node.file] = score
+            return
+        if node.line_start is None or node.line_end is None:
+            return
+        nodes_by_id[node.id] = node
+        if score > fts_best.get(node.id, -1.0):
+            fts_best[node.id] = score
+
+    for node, score in _fts_search_stemmed(store, content_words, limit=100):
+        _ingest(node, float(score))
+    for tok in ident_tokens[:6]:
+        for node, score in search(store.conn, tok, limit=25, any_terms=True):
+            _ingest(node, float(score) * 1.1)
+
+    q_sub_stems = _extract_query_stems(content_words)
+    _score_path_candidates(store, q_sub_stems, source, matched_files)
+    for rel, fscore in sorted(matched_files.items(), key=lambda x: -x[1])[:10]:
+        for node in _top_symbols_in_file(store, rel, 6):
+            _ingest(node, fscore * 0.9)
+
+    if not nodes_by_id:
+        return []
+    if not q_sub_stems:
+        return sorted(fts_best.items(), key=lambda item: (-item[1], item[0]))[:40]
+
+    ident_exact_set = {
+        w.casefold().strip("_")
+        for w in (ident_tokens if ident_tokens else (content_words if len(content_words) <= 4 else []))
+        if len(w.strip("_")) >= 3
+    }
+
+    cand_tokens: dict[str, tuple[set[str], set[str], set[str], set[str], set[str]]] = {}
+    file_tokens_union: dict[str, set[str]] = {}
+    for nid, node in nodes_by_id.items():
+        fields = _node_token_fields(node)
+        cand_tokens[nid] = fields
+        if node.file:
+            file_tokens_union.setdefault(node.file, set()).update(fields[4])
+
+    file_sym_counts = _enrich_file_tokens_from_store(store, file_tokens_union)
+    file_df = {st: sum(1 for ftoks in file_tokens_union.values() if st in ftoks) for st in q_sub_stems}
+    body_matched_stems, body_matched_nodes = _collect_body_matches(
+        store, root, source, q_sub_stems, file_df, file_tokens_union, cand_tokens, _ingest,
+    )
+    if body_matched_stems:
+        file_df = {st: sum(1 for ftoks in file_tokens_union.values() if st in ftoks) for st in q_sub_stems}
+
+    n_files = max(1, len(file_tokens_union))
+    idf = {st: math.log((n_files + 1.0) / (file_df[st] + 1.0)) + 1.0 for st in q_sub_stems}
+    total_idf = sum(idf.values()) or 1.0
+    file_cov, file_distinct = _compute_file_coverage(q_sub_stems, idf, total_idf, file_tokens_union, file_sym_counts)
+
+    scored = [
+        (
+            nid,
+            _score_tuned_node(
+                node,
+                cand_tokens[nid],
+                q_sub_stems=q_sub_stems,
+                idf=idf,
+                total_idf=total_idf,
+                ident_exact_set=ident_exact_set,
+                is_short_symbol_query=is_short_symbol_query,
+                f_cov=file_cov.get(node.file or "", 0.0),
+                f_dist=file_distinct.get(node.file or "", 0),
+                b_file_stems=body_matched_stems.get(node.file or "", ()),
+                b_node_stems=body_matched_nodes.get(nid, ()),
+                fts_score=fts_best.get(nid, 0.0),
+            ),
+        )
+        for nid, node in nodes_by_id.items()
+    ]
+    scored.sort(key=lambda item: (-item[1], item[0]))
+    return scored[:40]
+
+
+def _search_candidates(
+    store: GraphStore,
+    query: str,
+    source: SourcePolicy,
+    *,
+    root: Path | None = None,
+) -> list[tuple[str, float]]:
     """Tìm ứng viên FTS5 bằng cả câu gốc lẫn dạng đã chuẩn hoá `camelCase`/`snake_case`."""
+    if _is_tuned_explore_active():
+        return _search_candidates_tuned(store, query, source, root=root)
     best: dict[str, float] = {}
     queries = [query]
     norm = normalize_query(query)
@@ -474,6 +996,7 @@ def _gather_ranked_candidates(
         top_seed_ids = list(dict.fromkeys([*anchor_ids, *search_ids[:5]]))
     seed_pks = [store.pk_of(nid) for nid in top_seed_ids[:5] if store.get_node(nid) is not None]
 
+    tuned_active = _is_tuned_explore_active()
     rwr_ids: list[str] = []
     if expand_neighbors and use_rwr and top_seed_ids:
         seed_weights = {nid: (3.0 if nid in anchor_ids else search_score_map.get(nid, 1.0)) for nid in top_seed_ids}
@@ -481,9 +1004,9 @@ def _gather_ranked_candidates(
             store,
             top_seed_ids,
             seed_scores=seed_weights,
-            alpha=DEFAULT_ALPHA,
-            iterations=DEFAULT_ITERATIONS,
-            max_nodes=MAX_SUBGRAPH_NODES,
+            alpha=None if tuned_active else DEFAULT_ALPHA,
+            iterations=None if tuned_active else DEFAULT_ITERATIONS,
+            max_nodes=None if tuned_active else MAX_SUBGRAPH_NODES,
             allowed_file=source.allows,
         )
         rwr_ids = [nid for nid, _ in rwr_ranked]
@@ -520,9 +1043,11 @@ def _gather_ranked_candidates(
         ranked_lists["topic"] = topics
     if texts:
         ranked_lists["text"] = texts
+    base_weights = EXPLORE_TUNED_WEIGHTS if tuned_active else EXPLORE_WEIGHTS
     ranked = rrf(
         ranked_lists,
-        {**EXPLORE_WEIGHTS, "vector": vector_weight},
+        {**base_weights, "vector": vector_weight},
+        k=12 if tuned_active else 60,
     )
     return top_seed_ids, flows, ranked
 
@@ -1509,7 +2034,7 @@ def explore(
     anchor_ids = list(dict.fromkeys([*query_anchor_ids, *ui_seed_ids]))
     anchor_labels = list(dict.fromkeys([*(f"{f}:{ln}" for f, ln in anchors), *ui_anchor_labels]))
 
-    search_hits = _search_candidates(store, query, source) if mode != "semantic" else []
+    search_hits = _search_candidates(store, query, source, root=root) if mode != "semantic" else []
     if mode == "entity":
         search_hits = [
             (nid, sc) for nid, sc in search_hits

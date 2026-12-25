@@ -4,11 +4,12 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   nexAccountConfig, nexAccountsSidecarConfig, nexConfig, nexConfigFiles, nexGenerateConfig, nexProviderEnv, nexProjectKey,
-  NEX_DISABLED_TOOLS, NEX_PROVIDER_ENV, NEX_ENABLED_TOOLS, NEX_REMOVED_PLUGINS, NEX_WEBSEARCH_PROVIDER
+  NEX_DISABLED_TOOLS, NEX_PROVIDER_ENV, NEX_ENABLED_TOOLS, NEX_NON_CHAT_REMOVED_PLUGINS, NEX_REMOVED_PLUGINS, NEX_WEBSEARCH_PROVIDER
 } from '../src/main/features/agent/nex/config'
 import { NEX_INSTRUCTIONS_FILE, nexInstructions } from '../src/main/features/agent/nex/instructions'
 import { NEX_READ_ALIAS_PLUGIN, NEX_READ_ALIAS_PLUGIN_FILE } from '../src/main/features/agent/nex/read-alias-plugin'
 import { NEX_SHELL_ENV_PLUGIN, NEX_SHELL_ENV_PLUGIN_FILE } from '../src/main/features/agent/nex/shell-env-plugin'
+import { NEX_SUBAGENT_GUARD_PLUGIN, NEX_SUBAGENT_GUARD_PLUGIN_FILE } from '../src/main/features/agent/nex/subagent-guard-plugin'
 
 const engine = { command: '/opt/nexgraph/engine/nexgraph-engine', args: [] as string[] }
 const provider = { id: 'custom-1', label: 'NexGraph QA', baseUrl: 'https://ai.example.test/v1', apiKey: 'sk-sentinel-key', model: 'gpt-6-luna' }
@@ -89,11 +90,13 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     expect(nexConfigFiles()).toEqual({
       [NEX_INSTRUCTIONS_FILE]: nexInstructions(),
       [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN,
-      [NEX_SHELL_ENV_PLUGIN_FILE]: NEX_SHELL_ENV_PLUGIN
+      [NEX_SHELL_ENV_PLUGIN_FILE]: NEX_SHELL_ENV_PLUGIN,
+      [NEX_SUBAGENT_GUARD_PLUGIN_FILE]: NEX_SUBAGENT_GUARD_PLUGIN
     })
     // OpenCode 2.4.1 chỉ nạp plugin cục bộ trong <configDir>/plugins/.
     expect(NEX_READ_ALIAS_PLUGIN_FILE).toMatch(/^plugins\/[a-z0-9-]+\.js$/)
     expect(NEX_SHELL_ENV_PLUGIN_FILE).toMatch(/^plugins\/[a-z0-9-]+\.js$/)
+    expect(NEX_SUBAGENT_GUARD_PLUGIN_FILE).toMatch(/^plugins\/[a-z0-9-]+\.js$/)
   })
 
   it('tắt hẳn tool OpenCode mà app không phục vụ được (luật cuối cùng khớp là deny trên mọi tài nguyên)', () => {
@@ -112,9 +115,13 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     for (const tool of ['edit', 'shell']) expect(lastMatch(tool)?.effect, tool).toBe('ask')
     expect(lastMatch('nexgraph_search')?.effect).toBe('allow')
     expect(NEX_DISABLED_TOOLS).toEqual(expect.arrayContaining([
-      'question', 'subagent', 'execute', 'skill', 'classify', 'opencode_session_interrupt',
+      'execute', 'skill', 'classify', 'opencode_session_interrupt',
       'opencode_session_create', 'opencode_session_prompt', 'browser'
     ]))
+    // G049 (question) & G050 (subagent chỉ đọc nexgraph_reader) đã mở có kiểm soát cho phiên chat.
+    expect(NEX_ENABLED_TOOLS).toEqual(expect.arrayContaining(['question', 'subagent']))
+    expect(lastMatch('question')?.effect).toBe('allow')
+    expect(lastMatch('subagent')?.effect).toBe('allow')
   })
 
   it('gỡ plugin tool có sẵn mà app không phục vụ được, ở cả hai kiểu cấu hình; giữ plugin của tool được dùng', () => {
@@ -122,18 +129,26 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     const viaAccount = nexAccountConfig({ root: '/tmp/proj', engine, dataDir: '/tmp/data', configDir: '/tmp/cfg', providerID: 'github-copilot', model: 'gpt-4.1' })
     const viaAccountsSidecar = nexAccountsSidecarConfig()
     const viaGenerate = nexGenerateConfig(provider)
-    for (const config of [viaProvider, viaAccount, viaAccountsSidecar, viaGenerate]) {
+    for (const config of [viaProvider, viaAccount]) {
       const plugins = config.plugins as string[]
       expect(config.warming).toBe(false)
       expect(plugins).toEqual(NEX_REMOVED_PLUGINS.map((id) => `-${id}`))
-      expect(plugins).toHaveLength(16)
+      expect(plugins).toHaveLength(14)
       expect(plugins).toEqual(expect.arrayContaining([
         '-opencode.tool.automation', '-opencode.tools', '-opencode.tool.skill',
         '-opencode.tool.cross-session', '-opencode.browser', '-opencode.warming'
       ]))
-      // Plugin của tool Nex được dùng (edit/write/shell) không được gỡ; read/glob/grep bị gỡ (đọc thẳng đĩa).
-      for (const kept of ['edit', 'write', 'shell']) expect(plugins).not.toContain(`-opencode.tool.${kept}`)
+      // Plugin của tool Nex được dùng (edit/write/shell/question/subagent) không được gỡ; read/glob/grep bị gỡ (đọc thẳng đĩa).
+      for (const kept of ['edit', 'write', 'shell', 'question', 'subagent']) expect(plugins).not.toContain(`-opencode.tool.${kept}`)
       for (const removed of ['read', 'glob', 'grep', 'classify', 'session-interrupt']) expect(plugins).toContain(`-opencode.tool.${removed}`)
+    }
+    // Sidecar không phải chat vẫn gỡ cứng cả question & subagent (16 plugin bị gỡ).
+    for (const config of [viaAccountsSidecar, viaGenerate]) {
+      const plugins = config.plugins as string[]
+      expect(config.warming).toBe(false)
+      expect(plugins).toEqual(NEX_NON_CHAT_REMOVED_PLUGINS.map((id) => `-${id}`))
+      expect(plugins).toHaveLength(16)
+      expect(plugins).toEqual(expect.arrayContaining(['-opencode.tool.question', '-opencode.tool.subagent']))
     }
   })
 

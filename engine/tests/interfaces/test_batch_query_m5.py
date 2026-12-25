@@ -431,3 +431,72 @@ def test_eval_batch_vs_single_smoke_on_fixture(copy_fixture, tmp_path):
         assert isinstance(report["gate_passed"], bool)
     finally:
         mod._build_tasks = orig_builder
+
+
+def test_mcp_search_tools_progressive_discovery_and_mode_isolation(indexed_flow):
+    """G041 / J09: search_tools trả đúng công cụ đọc, không lộ tool ngoài mode hoặc bí danh bị cấm."""
+    from nexgraph_engine.interfaces.mcp.server import build_server
+    from support import call, payload
+
+    root, app_dir = indexed_flow
+    default_srv = build_server(root, app_dir, global_graph=False)
+    global_srv = build_server(root, app_dir, global_graph=True)
+
+    # 1. Tìm công cụ phân tích vùng ảnh hưởng & tải schema theo nhu cầu.
+    hit = payload(call(default_srv, "search_tools", {
+        "query": "vùng ảnh hưởng blast radius",
+        "limit": 3,
+        "read_only_only": True,
+        "include_schema": True,
+    }))
+    assert hit["returned"] >= 1
+    assert hit["tools"][0]["name"] == "get_impact"
+    assert hit["tools"][0]["effect"] == "read_only"
+    assert isinstance(hit["tools"][0].get("inputSchema"), dict)
+
+    # 2. Chế độ mặc định (global_graph=False) không được lộ list_repositories hay bí danh của nó.
+    no_global = payload(call(default_srv, "search_tools", {
+        "query": "list_repositories multi repo global",
+        "limit": 10,
+    }))
+    assert all(t["name"] != "list_repositories" for t in no_global["tools"])
+    assert all("repos" not in (t.get("aliases") or []) for t in no_global["tools"])
+
+    # 3. Chế độ global_graph=True phải tìm thấy list_repositories.
+    with_global = payload(call(global_srv, "search_tools", {
+        "query": "list_repositories multi repo",
+        "limit": 5,
+    }))
+    assert any(t["name"] == "list_repositories" for t in with_global["tools"])
+
+    # 4. read_only_only=True ẩn hoàn toàn remember và alias memory_write.
+    ro_res = payload(call(default_srv, "search_tools", {
+        "query": "remember memory_write lưu bài học",
+        "limit": 10,
+        "read_only_only": True,
+    }))
+    assert all(t["name"] != "remember" for t in ro_res["tools"])
+    assert all("memory_write" not in (t.get("aliases") or []) for t in ro_res["tools"])
+
+    # 5. exclude_tools ẩn cả tên chính thức lẫn bí danh của công cụ bị chặn.
+    excl_res = payload(call(default_srv, "search_tools", {
+        "query": "callers get_callers ai gọi",
+        "limit": 10,
+        "exclude_tools": ["get_callers"],
+    }))
+    assert all(t["name"] != "get_callers" for t in excl_res["tools"])
+    assert all("callers" not in (t.get("aliases") or []) for t in excl_res["tools"])
+
+
+def test_eval_tool_discovery_gate_passes():
+    """G041 / J09: benchmark progressive discovery +search_tools phải đạt cổng giảm >50% bytes & >=90% Recall@3."""
+    script = REPO_ROOT / "tools" / "eval" / "eval_tool_discovery.py"
+    spec = importlib.util.spec_from_file_location("eval_tool_discovery_m5", script)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    report = mod.run_tool_discovery_benchmark(k=3)
+    assert report["gate_passed"] is True, report["gate_reason"]
+    assert report["security_checks"]["all_passed"] is True
+    assert report["progressive_discovery"]["byte_reduction_pct"] >= 50.0
+    assert report["progressive_discovery"]["recall_at_k"] >= 0.90

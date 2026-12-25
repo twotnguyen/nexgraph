@@ -48,14 +48,14 @@ def test_wave2_batch_query_http_mcp_parity_and_security(api, tmp_path):
     data_dir = Path(api.client.app.state.services.data_dir)
     server = build_server(root, data_dir)
 
-    # 0. Xác nhận +batch_query có mặt, +search_tools vẫn Hoãn có điều kiện
+    # 0. Xác nhận cả +batch_query và +search_tools đều đã qua cổng kiểm chứng G041 và có mặt
     async def list_names():
         async with create_connected_server_and_client_session(server._mcp_server) as client:
             return {t.name for t in (await client.list_tools()).tools}
 
     names = anyio.run(list_names)
     assert "batch_query" in names
-    assert "search_tools" not in names
+    assert "search_tools" in names
 
     # 1. Parity HTTP /v1/projects/{pid}/batch-query (audience=model) <-> MCP batch_query
     req = {

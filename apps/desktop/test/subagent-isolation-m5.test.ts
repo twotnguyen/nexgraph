@@ -48,7 +48,7 @@ function expectSubagentErrorCode(fn: () => unknown, code: SubagentTreeError['cod
   expect((caught as SubagentTreeError).code).toBe(code)
 }
 
-describe('G050 · P0-16 khóa mặc định subagent trước khi qua probe 2 OS', () => {
+describe('G050 · Đóng P0-16 với cô lập 3 tầng chỉ đọc (nexgraph_reader)', () => {
   const managers: SubagentTreeManager[] = []
   const track = (mgr: SubagentTreeManager): SubagentTreeManager => {
     managers.push(mgr)
@@ -60,13 +60,12 @@ describe('G050 · P0-16 khóa mặc định subagent trước khi qua probe 2 OS
     while (managers.length > 0) managers.pop()?.dispose()
   })
 
-  it('khóa cứng cờ tính năng, config OpenCode và runtime policy ở trạng thái tắt', () => {
-    expect(SUBAGENT_FEATURE_ENABLED).toBe(false)
-    expect(subagentFeatureEnabled).toBe(false)
+  it('bật subagent chỉ đọc với hàng rào 3 tầng: gỡ general/explore, depth=1, guard plugin và không mở cross-session', () => {
+    expect(SUBAGENT_FEATURE_ENABLED).toBe(true)
+    expect(subagentFeatureEnabled).toBe(true)
 
     expect(NEX_DISABLED_TOOLS).toEqual(
       expect.arrayContaining([
-        'subagent',
         'execute',
         'skill',
         'opencode_session_create',
@@ -74,23 +73,30 @@ describe('G050 · P0-16 khóa mặc định subagent trước khi qua probe 2 OS
         'opencode_session_interrupt'
       ])
     )
+    expect(NEX_DISABLED_TOOLS).not.toContain('subagent')
     expect(NEX_REMOVED_PLUGINS).toEqual(
-      expect.arrayContaining(['opencode.tool.subagent', 'opencode.tool.cross-session'])
+      expect.arrayContaining(['opencode.tool.cross-session', 'opencode.browser'])
     )
+    expect(NEX_REMOVED_PLUGINS).not.toContain('opencode.tool.subagent')
     expect(NEX_THREAD_DISABLED_FEATURES).toEqual(
-      expect.arrayContaining(['subagent', 'opencode.tool.cross-session'])
+      expect.arrayContaining(['opencode.tool.cross-session', 'opencode.browser'])
     )
 
     const runtimeMeta = nexRuntimePolicyMetadata()
-    expect(runtimeMeta.subagentEnabled).toBe(false)
-    expect(runtimeMeta.disabledTools).toContain('subagent')
-    expect(runtimeMeta.removedPlugins).toContain('opencode.tool.subagent')
+    expect(runtimeMeta.subagentEnabled).toBe(true)
+    expect(runtimeMeta.disabledTools).not.toContain('subagent')
+    expect(runtimeMeta.removedPlugins).not.toContain('opencode.tool.subagent')
 
     const baseRules = nexBasePermissionRules()
-    expect(baseRules.findLast((r) => r.action === 'subagent')).toEqual({
+    expect(baseRules.findLast((r) => r.action === 'subagent' && r.resource === '*')).toEqual({
       action: 'subagent',
       resource: '*',
       effect: 'deny'
+    })
+    expect(baseRules.findLast((r) => r.action === 'subagent' && r.resource === 'nexgraph_reader')).toEqual({
+      action: 'subagent',
+      resource: 'nexgraph_reader',
+      effect: 'allow'
     })
 
     const viaProvider = nexConfig({
@@ -110,13 +116,18 @@ describe('G050 · P0-16 khóa mặc định subagent trước khi qua probe 2 OS
     })
 
     for (const cfg of [viaProvider, viaAccount]) {
-      expect(cfg.plugins).toContain('-opencode.tool.subagent')
+      expect(cfg.plugins).not.toContain('-opencode.tool.subagent')
       expect(cfg.plugins).toContain('-opencode.tool.cross-session')
+      expect((cfg.experimental as Record<string, unknown>)?.subagent_depth).toBe(1)
+      const agents = cfg.agents as Record<string, Record<string, unknown>>
+      expect(agents.general).toEqual({ disabled: true })
+      expect(agents.explore).toEqual({ disabled: true })
+      expect(agents.nexgraph_reader).toMatchObject({ mode: 'subagent', steps: 8 })
       const rules = cfg.permissions as Array<{ action: string; resource: string; effect: string }>
-      expect(rules.findLast((r) => r.action === 'subagent')).toEqual({
+      expect(rules.findLast((r) => r.action === 'subagent' && r.resource === 'nexgraph_reader')).toEqual({
         action: 'subagent',
-        resource: '*',
-        effect: 'deny'
+        resource: 'nexgraph_reader',
+        effect: 'allow'
       })
     }
 
@@ -126,14 +137,15 @@ describe('G050 · P0-16 khóa mặc định subagent trước khi qua probe 2 OS
         execution: { policy: 'review', allowCommands: false },
         trusted: true
       })
-      expect(report.subagentEnabled).toBe(false)
-      expect(report.tools.find((t) => t.tool === 'subagent')?.effect).toBe('blocked')
+      expect(report.subagentEnabled).toBe(true)
+      expect(report.tools.find((t) => t.tool === 'subagent')?.effect).toBe('read_only')
     }
   })
 
-  it('SubagentTreeManager mặc định từ chối sinh nhánh con ngay cả trong chế độ edit đã tin cậy', () => {
+  it('SubagentTreeManager vẫn chặn sinh nhánh con khi tường minh đặt subagentFeatureEnabled: false', () => {
     const mgr = track(
       new SubagentTreeManager({
+        subagentFeatureEnabled: false,
         isWorkspaceTrusted: () => true,
         checkApproval: () => true
       })

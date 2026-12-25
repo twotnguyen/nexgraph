@@ -536,6 +536,14 @@ export function buildRendererToolCatalog(
       { query: 'auth guard', mode: 'hybrid', budget: 4000 }
     ),
     readTool(
+      'nexgraph_search_tools',
+      'graph',
+      'Tìm công cụ đọc phù hợp và tải dần schema đúng quyền theo chế độ hiện hành.',
+      ['search_tools'],
+      'query?: string, limit?: integer, read_only_only?: boolean, include_schema?: boolean, exclude_tools?: string[]',
+      { query: 'vùng ảnh hưởng', limit: 3, read_only_only: true }
+    ),
+    readTool(
       'nexgraph_search',
       'graph',
       'Tìm ký hiệu hoặc tệp theo tên/từ khoá.',
@@ -686,19 +694,33 @@ export function buildRendererToolCatalog(
   })
 
   items.push({
+    name: 'question',
+    group: 'mcp',
+    purpose: 'Mở phiếu hỏi cấu trúc làm rõ với người dùng qua FormBridge (approval_granting=false).',
+    effect: 'read_only',
+    permission_label: 'read_only',
+    mode,
+    loaded_in_runtime: true,
+    aliases: [],
+    blocked_reason: null,
+    parameters_summary: 'questions: Array<{ header, question, options, multiple? }>',
+    redacted_example: { questions: [{ header: 'Ưu tiên', question: 'Chọn phạm vi xử lý?', options: [{ label: 'Chỉ đọc' }] }] }
+  })
+
+  items.push({
     name: 'subagent',
-    group: 'builtin_disabled',
-    purpose: 'Tạo tác tử con (subagent) chạy nhánh độc lập.',
-    effect: subagentEnabled ? (mode === 'edit' ? 'ask' : 'read_only') : 'blocked',
-    permission_label: subagentEnabled ? (mode === 'edit' ? 'write_gated' : 'read_only') : 'disabled',
+    group: subagentEnabled ? 'mcp' : 'builtin_disabled',
+    purpose: 'Tạo tác tử con chỉ đọc (nexgraph_reader) cô lập 3 tầng.',
+    effect: subagentEnabled ? 'read_only' : 'blocked',
+    permission_label: subagentEnabled ? 'read_only' : 'disabled',
     mode,
     loaded_in_runtime: subagentEnabled,
     aliases: [],
     blocked_reason: subagentEnabled
       ? null
       : tr('P0-16: subagent ở trạng thái TẮT mặc định cho tới khi kiểm chứng cô lập 3 tầng trên cả Windows và macOS.'),
-    parameters_summary: subagentEnabled ? 'prompt: string, maxTurns?: number' : tr('Đang khoá (P0-16)'),
-    redacted_example: null
+    parameters_summary: subagentEnabled ? 'agent: "nexgraph_reader", description: string, prompt: string' : tr('Đang khoá (P0-16)'),
+    redacted_example: subagentEnabled ? { agent: 'nexgraph_reader', description: 'Đọc phụ thuộc', prompt: 'Chỉ đọc' } : null
   })
 
   return items
@@ -1169,10 +1191,10 @@ export function ToolCatalogPopover({
           </span>
           <span
             className="ng-tc-pill"
-            data-tone={effectiveSubagentEnabled ? 'write_gated' : 'disabled'}
+            data-tone={effectiveSubagentEnabled ? 'read_only' : 'disabled'}
             data-testid="catalog-subagent-badge"
           >
-            {effectiveSubagentEnabled ? tr('Subagent: Mở có kiểm soát') : tr('Subagent: TẮT (P0-16)')}
+            {effectiveSubagentEnabled ? tr('Subagent: Chỉ đọc (3 tầng)') : tr('Subagent: TẮT (P0-16)')}
           </span>
         </div>
 

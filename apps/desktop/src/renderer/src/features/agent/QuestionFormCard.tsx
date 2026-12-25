@@ -837,6 +837,17 @@ export function QuestionFormCard({
                       </span>
                     </label>
                   ))}
+                  {field.allowCustom && (
+                    <input
+                      type="text"
+                      className="ng-question-input"
+                      aria-label={tr('Nhập phương án khác cho {label}', { label: fieldTitle })}
+                      placeholder={tr('Hoặc nhập phương án khác…')}
+                      value={radioOptions.some((o) => o.value === selectedSingle) ? '' : selectedSingle}
+                      disabled={isLocked}
+                      onChange={(e) => setSingleAnswer(field.id, e.target.value)}
+                    />
+                  )}
                 </div>
               </fieldset>
             )

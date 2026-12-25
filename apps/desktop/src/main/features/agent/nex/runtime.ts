@@ -9,7 +9,7 @@ import {
   nexAccountConfig, nexConfig, nexConfigFiles, nexProjectKey, nexProviderEnv,
   type NexProvider, type NexThreadOverrides
 } from './config'
-import { NexSession } from './session'
+import { NexSession, type NexChildSessionEvent, type NexFormRuntimeHandler } from './session'
 import { NEX_RUNTIME_VERSION, NexSidecar, resolveNexBinary } from './sidecar'
 
 /** Env bổ sung của test/QA: bỏ giá trị undefined để khớp Record<string, string>. */
@@ -44,6 +44,12 @@ export type NexRuntimeOptions = {
   crashLoopGuard?: CrashLoopGuard
   /** Thông báo đường dẫn sao lưu `opencode.db` mới nhất sau khi khởi động/nâng cấp (`P0-18`). */
   onDbBackup?: (backupPath: string | null) => void
+  /** G049: cầu nối `Form.Service` của runtime OpenCode 2.6.7 sang `FormBridge`. */
+  onFormRequested?: NexFormRuntimeHandler
+  /** G049: thông báo phiếu hỏi đã khép trên runtime. */
+  onFormSettled?: (formId: string, status: 'replied' | 'cancelled') => void
+  /** G050: theo dõi vòng đời phiên con subagent chỉ đọc tại Main (Tầng 3). */
+  onChildSessionEvent?: (event: NexChildSessionEvent) => void
   log?: (line: string) => void
 }
 
@@ -167,7 +173,10 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       forkFromOcId: spec.forkFromOcId,
       onOcId: spec.onOcId,
       replayHistory: spec.replayHistory,
-      expectMcp: true
+      expectMcp: true,
+      ...(o.onFormRequested ? { onFormRequested: o.onFormRequested } : {}),
+      ...(o.onFormSettled ? { onFormSettled: o.onFormSettled } : {}),
+      ...(o.onChildSessionEvent ? { onChildSessionEvent: o.onChildSessionEvent } : {})
     })
   } catch (error) {
     unwatchCrash?.()

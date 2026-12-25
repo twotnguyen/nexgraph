@@ -411,7 +411,7 @@ export class EngineApi {
       scope?: string
       lang?: 'vi' | 'en'
       detail?: number
-      mode?: '2d' | 'list'
+      mode?: '2d' | '3d' | 'list'
       webglAvailable?: boolean
       reducedMotion?: boolean
       selectedId?: string

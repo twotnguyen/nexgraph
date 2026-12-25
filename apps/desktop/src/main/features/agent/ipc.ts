@@ -45,7 +45,7 @@ import { verifyCitationClick } from './citations'
 import { type CompactionSourceMessage, executeCompaction, formatCompactionForNex, previewCompaction } from './compaction'
 import { previewAgentContext, simulateContextBudget } from './context'
 import { EditorStateRegistry } from './editor-state'
-import { FormBridge, FormCancelledError, FormToolFailure } from './form-bridge'
+import { FormBridge, FormCancelledError, FormToolFailure, isFormToolFailure, normalizeRuntimeFormRequest } from './form-bridge'
 import { validatePromptImages } from './images'
 import {
   buildToolCatalog,
@@ -61,6 +61,7 @@ import {type NexProvider,
 import { NexConsentStore, nexAgentAccounts, nexDestination, nexReady } from './nex/destination'
 import { nexGenerateText } from './nex/generate'
 import { createNexSession, nexAvailable } from './nex/runtime'
+import type { NexChildSessionEvent, NexSession } from './nex/session'
 import { NexSidecar, resolveNexBinary } from './nex/sidecar'
 import { notifyAgent } from './notify'
 import { detectProjectCommands } from './process-tools'
@@ -812,10 +813,17 @@ export function registerAgentIpc(ctx: IpcContext): void {
       })
     }
   })
-  // P0-16: subagent luôn tắt mặc định (`SUBAGENT_FEATURE_ENABLED === false`); chỉ cung cấp cây trạng thái đọc.
+  const activeNexSessionsByChild = new Map<string, NexSession>()
+  const childSeqByTask = new Map<string, number>()
   const subagentTree = new SubagentTreeManager({
     subagentFeatureEnabled: SUBAGENT_FEATURE_ENABLED,
-    isSourceAllowed: (src) => !isProtectedRel(src)
+    isSourceAllowed: (src) => !isProtectedRel(src),
+    onInterrupt: (ev) => {
+      const nexSess = activeNexSessionsByChild.get(ev.taskId)
+      if (nexSess) {
+        void nexSess.interruptChildSessions(ev.taskId).catch(() => {})
+      }
+    }
   })
   const voiceService = new VoiceDictationService({
     getEngineHandle: ctx.getHandle,
@@ -1061,7 +1069,11 @@ export function registerAgentIpc(ctx: IpcContext): void {
     item: Extract<AgentContextItemM5Extension, { kind: 'session_form' }>
   ): Promise<string> => {
     const snap = await agent.snapshot(pid)
-    const sessionId = item.sessionId ?? snap.session?.id ?? `session-${pid}`
+    const activeSessionId = snap.session?.id ?? `session-${pid}`
+    if (item.sessionId && snap.session?.id && item.sessionId !== snap.session.id) {
+      throw new AgentError('forbidden_owner', 'Phiếu hỏi không thuộc phiên đang mở của cửa sổ này')
+    }
+    const sessionId = item.sessionId ?? activeSessionId
     if (!item.requestId) {
       return '## @session.form (chỉ đọc · approval_granting: false)\n- Phiếu hỏi cấu trúc hoạt động ở cả 3 chế độ Hỏi/Kế hoạch/Sửa và không cấp quyền duyệt ghi.'
     }
@@ -1104,23 +1116,170 @@ export function registerAgentIpc(ctx: IpcContext): void {
     getComposerDraftText: (_pid, item) => resolveComposerDraftText(item),
     editorState: (projectId) => editorStates.get(projectId),
     emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event }),
-    createSession: (spec) => createNexSession(spec, {
-      dataDir, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
-      engineCommand: getCommand,
-      nexDataDir: join(app.getPath('userData'), 'nex'),
-      getProvider: async () => {
-        const a = await acc()
-        await a.ensureSelectionReady?.()
-        return a.nexProviderFor(a.nexSelectedModel()) ?? a.nexProvider()
-      },
-      getAccountModel: async () => {
-        const a = await acc()
-        const selected = await a.ensureSelectionReady?.() ?? a.nexSelectedModel()
-        // Nhà cung cấp OpenAI-compatible tuỳ chỉnh đi qua provider env riêng (`nexConfig`), built-in/OAuth/free đi qua `nexAccountConfig`.
-        return selected && !a.nexProviderFor(selected) ? selected : null
-      },
-      getBuiltinEnv: async () => (await acc()).builtinProviderEnv?.() ?? {}
-    })
+    createSession: async (spec) => {
+      const pid = spec.projectId ?? ''
+      const getOwnerId = (): number | null => {
+        const owner = (pid ? agentOwners.ownerOf(pid) : null) ?? getWindow()?.webContents ?? null
+        return owner ? ownerIdOf(owner) : null
+      }
+      // Neo cố định appSessionId cho đúng phiên vừa tạo (không trượt sang phiên khác nếu người dùng đổi phiên giữa chừng).
+      const initialSnap = pid ? await agent.snapshot(pid).catch(() => null) : null
+      const boundSessionId = initialSnap?.session?.id ?? spec.ocId ?? `session-${pid || 'local'}`
+      let createdSession: NexSession | null = null
+      const handleChildEvent = (ev: NexChildSessionEvent): void => {
+        const ownerId = getOwnerId()
+        if (ownerId === null) return
+        const sessionKey = boundSessionId
+        const rootTaskId = `root:${sessionKey}`
+        if (ev.kind === 'created') {
+          if (createdSession) activeNexSessionsByChild.set(ev.childSessionId, createdSession)
+          try {
+            subagentTree.createRootTask({
+              taskId: rootTaskId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              title: 'Phiên Nex hiện tại',
+              mode: spec.getMode?.() ?? 'ask'
+            })
+          } catch (err) {
+            if (!(err instanceof SubagentTreeError && err.code === 'invalid_state')) {
+              console.warn('[nex:subagent] createRootTask bị từ chối:', err instanceof Error ? err.message : String(err))
+            }
+          }
+          try {
+            subagentTree.spawnChild({
+              taskId: ev.childSessionId,
+              parentTaskId: rootTaskId,
+              ownerWebContentsId: ownerId,
+              title: ev.title || 'Trợ lý phụ chỉ đọc (nexgraph_reader)',
+              parentMode: spec.getMode?.() ?? 'ask',
+              childProfile: {
+                profileId: 'nexgraph_reader',
+                permissions: ['read', 'graph', 'nexgraph_read_file', 'nexgraph_grep', 'nexgraph_glob', 'nexgraph_search', 'nexgraph_get_node', 'nexgraph_get_neighbors', 'nexgraph_get_impact', 'nexgraph_trace_flow']
+              },
+              parentAllowedTools: ['read', 'graph', 'nexgraph_read_file', 'nexgraph_grep', 'nexgraph_glob', 'nexgraph_search', 'nexgraph_get_node', 'nexgraph_get_neighbors', 'nexgraph_get_impact', 'nexgraph_trace_flow'],
+              workspaceTrusted: false,
+              hasApprovalGate: false
+            })
+          } catch (err) {
+            console.warn('[nex:subagent] spawnChild vượt giới hạn/chính sách, ngắt phiên con ngay:', err instanceof Error ? err.message : String(err))
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+            void createdSession?.interruptChildSessions(ev.childSessionId)
+          }
+          return
+        }
+        const nextSeq = (childSeqByTask.get(ev.childSessionId) ?? 0) + 1
+        childSeqByTask.set(ev.childSessionId, nextSeq)
+        try {
+          if (ev.kind === 'source_read' && ev.sourcePath) {
+            subagentTree.applyRuntimeEvent({
+              taskId: ev.childSessionId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              seq: nextSeq,
+              kind: 'source_read',
+              sourcePath: ev.sourcePath
+            })
+          } else if (ev.kind === 'completed') {
+            subagentTree.applyRuntimeEvent({
+              taskId: ev.childSessionId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              seq: nextSeq,
+              kind: 'completed',
+              costUsd: ev.costUsd ?? null
+            })
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          } else if (ev.kind === 'failed') {
+            subagentTree.applyRuntimeEvent({
+              taskId: ev.childSessionId,
+              sessionId: sessionKey,
+              ownerWebContentsId: ownerId,
+              seq: nextSeq,
+              kind: 'failed',
+              error: ev.error || 'Trợ lý phụ gặp lỗi'
+            })
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          } else if (ev.kind === 'interrupted') {
+            subagentTree.stopTree(ev.childSessionId, ownerId, 'interrupted_by_runtime')
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          }
+        } catch (err) {
+          if (ev.kind === 'completed' || ev.kind === 'failed' || ev.kind === 'interrupted') {
+            activeNexSessionsByChild.delete(ev.childSessionId)
+            childSeqByTask.delete(ev.childSessionId)
+          }
+          console.warn('[nex:subagent] không áp được sự kiện phiên con:', err instanceof Error ? err.message : String(err))
+        }
+      }
+
+      const session = await createNexSession(spec, {
+        dataDir, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
+        engineCommand: getCommand,
+        nexDataDir: join(app.getPath('userData'), 'nex'),
+        getProvider: async () => {
+          const a = await acc()
+          await a.ensureSelectionReady?.()
+          return a.nexProviderFor(a.nexSelectedModel()) ?? a.nexProvider()
+        },
+        getAccountModel: async () => {
+          const a = await acc()
+          const selected = await a.ensureSelectionReady?.() ?? a.nexSelectedModel()
+          // Nhà cung cấp OpenAI-compatible tuỳ chỉnh đi qua provider env riêng (`nexConfig`), built-in/OAuth/free đi qua `nexAccountConfig`.
+          return selected && !a.nexProviderFor(selected) ? selected : null
+        },
+        getBuiltinEnv: async () => (await acc()).builtinProviderEnv?.() ?? {},
+        onFormRequested: (rawForm, actions) => {
+          const ownerId = getOwnerId()
+          if (ownerId === null) {
+            void actions.cancel('Không có cửa sổ sở hữu hợp lệ cho phiếu hỏi.').catch((err) => {
+              console.warn('[nex:form] huỷ phiếu hỏi khi thiếu cửa sổ sở hữu thất bại:', err instanceof Error ? err.message : String(err))
+            })
+            return
+          }
+          try {
+            const normalized = normalizeRuntimeFormRequest(rawForm, {
+              projectId: pid || 'default',
+              sessionId: boundSessionId,
+              turnId: rawForm.id,
+              mode: spec.getMode?.() ?? 'ask',
+              ownerWebContentsId: ownerId
+            })
+            const { promise } = formBridge.openRequest(normalized)
+            void promise.then(
+              (ans) => actions.reply(ans.answers).catch((err) => {
+                const detail = err instanceof Error ? err.message : String(err)
+                console.warn('[nex:form] gửi trả lời phiếu hỏi thất bại:', detail)
+                if (pid) {
+                  sendOwned(agentOwners.ownerOf(pid), 'agent:form-event', {
+                    kind: 'error',
+                    projectId: pid,
+                    sessionId: boundSessionId,
+                    requestId: normalized.requestId,
+                    error: `Không gửi được phản hồi phiếu hỏi tới runtime Nex: ${detail}`
+                  })
+                }
+              }),
+              (err) => actions.cancel(isFormToolFailure(err) ? err.reason : undefined).catch((cancelErr) => {
+                console.warn('[nex:form] huỷ phiếu hỏi thất bại:', cancelErr instanceof Error ? cancelErr.message : String(cancelErr))
+              })
+            )
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : 'Schema phiếu hỏi không hợp lệ'
+            void actions.cancel(reason).catch((cancelErr) => {
+              console.warn('[nex:form] huỷ phiếu hỏi lỗi schema thất bại:', cancelErr instanceof Error ? cancelErr.message : String(cancelErr))
+            })
+          }
+        },
+        onChildSessionEvent: handleChildEvent
+      })
+      createdSession = session as NexSession
+      return session
+    }
   }))
 
   agentPrompt('agent:prompt', async (pid, text, target, options, accepted) => {
@@ -1198,7 +1357,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       trusted: trustStore.getTrust(root).trusted,
       subagentControl: {
         enabled: SUBAGENT_FEATURE_ENABLED,
-        isolationVerified: false
+        isolationVerified: SUBAGENT_FEATURE_ENABLED
       },
       runtimeTools,
       batchQueryEnabled: true
@@ -1536,6 +1695,10 @@ export function registerAgentIpc(ctx: IpcContext): void {
     if (!rec.answers || typeof rec.answers !== 'object' || Array.isArray(rec.answers)) {
       throw new AgentError('invalid_schema', 'Thiếu câu trả lời hợp lệ cho phiếu hỏi')
     }
+    const activeSnap = await agent.snapshot(safePid).catch(() => null)
+    if (activeSnap?.session?.id && sessionId !== activeSnap.session.id) {
+      throw new AgentError('forbidden_owner', 'Phiếu hỏi không thuộc phiên đang mở của dự án')
+    }
     try {
       formBridge.submitAnswer({
         projectId: safePid,
@@ -1560,6 +1723,10 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const requestId = assertSafeId(rec.requestId, 'Mã phiếu hỏi', 128)
     const sessionId = assertSafeId(rec.sessionId, 'Mã phiên', 128)
     const note = typeof rec.note === 'string' ? rec.note.slice(0, 2000) : undefined
+    const activeSnap = await agent.snapshot(safePid).catch(() => null)
+    if (activeSnap?.session?.id && sessionId !== activeSnap.session.id) {
+      throw new AgentError('forbidden_owner', 'Phiếu hỏi không thuộc phiên đang mở của dự án')
+    }
     try {
       formBridge.cancel({
         projectId: safePid,

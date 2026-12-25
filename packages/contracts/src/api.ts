@@ -360,7 +360,7 @@ export interface NexGraphApi {
         scope?: string
         lang?: 'vi' | 'en'
         detail?: number
-        mode?: '2d' | 'list'
+        mode?: '2d' | '3d' | 'list'
         webglAvailable?: boolean
         reducedMotion?: boolean
         selectedId?: string
@@ -1323,7 +1323,7 @@ export interface NexGraphApi {
       projectId: string,
       input: { requestId: string; sessionId: string; reason?: string; note?: string }
     ): Promise<{ ok: boolean; approval_granting: false }>
-    /** G050: Theo dõi & điều khiển cây tác vụ nền chỉ đọc (`subagentEnabled: false` theo P0-16). */
+    /** G050: Theo dõi & điều khiển cây tác vụ nền chỉ đọc (`subagentEnabled: true` chỉ đọc 3 tầng `nexgraph_reader`). */
     listBackgroundTasks?(projectId: string, sessionId?: string): Promise<SubagentTaskTree>
     unfollowTask?(projectId: string, taskId: string, sessionId?: string): Promise<SubagentTaskTree>
     cancelTaskTree?(projectId: string, taskId: string, sessionId?: string): Promise<SubagentTaskTree>
