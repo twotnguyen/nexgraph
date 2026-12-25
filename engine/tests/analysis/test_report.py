@@ -326,7 +326,7 @@ def test_report_json_freshness_respects_source_policy(copy_fixture, index_projec
     (root / "secret.py").write_text("def hidden():\n    return 9\n", encoding="utf-8")
     store, _, _ = index_project(root)
     (root / ".gitignore").write_text("secret.py\n", encoding="utf-8")
-    (root / "util.py").write_text("def helper(x):\n    return x + 1\n", encoding="utf-8")
+    (root / "util.py").write_text("def helper(x):\n    return x + 2\n", encoding="utf-8")
     (root / "secret.py").write_text("def hidden():\n    return 99\n", encoding="utf-8")
 
     unfiltered = report_json(store, root)

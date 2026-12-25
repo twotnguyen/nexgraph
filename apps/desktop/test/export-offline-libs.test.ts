@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -44,7 +44,7 @@ function runFallback(html: string, globals: Record<string, unknown>): string | n
 }
 
 function setup(libs: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), 'ng-offline-'))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ng-offline-')))
   const libsDir = join(dir, 'libs')
   mkdirSync(libsDir)
   for (const [name, text] of Object.entries(libs)) writeFileSync(join(libsDir, name), text)

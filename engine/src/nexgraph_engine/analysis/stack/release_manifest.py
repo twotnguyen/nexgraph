@@ -1602,15 +1602,20 @@ def _discover_candidates(
             if budget.check_cancelled() or budget.timed_out() or len(found) >= limits.max_files:
                 return
             rel = f"{prefix}/{entry.name}" if prefix else entry.name
-            if not _is_allowed_rel(root, rel, keep_file, source_policy):
-                continue
             try:
                 is_sym = entry.is_symlink()
                 if is_sym:
-                    # Không theo symlink thư mục; với tệp ứng viên bị symlink chỉ ghi nhận ở dạng từ chối.
+                    # Không theo symlink thư mục; với tệp ứng viên không thuộc vùng bị loại từ vựng,
+                    # ghi nhận rõ trạng thái `unreadable` mà không mở tệp đích.
+                    if _has_unsafe_rel_syntax(rel) or _is_sensitive_rel(rel):
+                        continue
+                    if source_policy is not None and not source_policy.allows_lexical(rel):
+                        continue
                     kind = _is_candidate_file(rel)
                     if kind is not None and not entry.is_dir(follow_symlinks=False):
                         found.append((rel, kind, True))
+                    continue
+                if not _is_allowed_rel(root, rel, keep_file, source_policy):
                     continue
                 if entry.is_file(follow_symlinks=False):
                     kind = _is_candidate_file(rel)

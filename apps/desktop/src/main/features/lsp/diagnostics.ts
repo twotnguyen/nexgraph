@@ -140,8 +140,12 @@ export function normalizeDiagnosticUri(
 
   const normRoot = resolve(projectRoot)
   const realRoot = safeRealpath(normRoot)
-  const isAbs = isAbsolute(candidate) || /^[A-Za-z]:[\\/]/.test(candidate)
-  const targetAbs = isAbs ? resolve(candidate) : resolve(normRoot, candidate)
+  const isWindowsDrive = /^[A-Za-z]:\//.test(normalizedSlashes)
+  if (isWindowsDrive && process.platform !== 'win32') {
+    return { file: normalizedSlashes, inScope: false, rawUri }
+  }
+  const isAbs = isAbsolute(normalizedSlashes) || isWindowsDrive
+  const targetAbs = isAbs ? resolve(candidate) : resolve(normRoot, normalizedSlashes)
   const relFromRoot = relative(normRoot, targetAbs)
 
   const checkRel = (rel: string): string | null => {

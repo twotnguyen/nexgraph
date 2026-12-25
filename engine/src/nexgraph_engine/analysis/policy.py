@@ -196,6 +196,17 @@ class SourcePolicy:
                 self._known[key] = True
         return self._known[key]
 
+    def allows_lexical(self, name: str, *, directory: bool = False) -> bool:
+        """Kiểm tra đường dẫn theo luật từ vựng (.gitignore/exclude/nhạy cảm) mà không theo symlink."""
+        path = PurePosixPath(name)
+        if (not path.parts or path.is_absolute() or "\\" in name or PureWindowsPath(name).drive
+                or ".." in path.parts or (os.name == "nt" and ":" in name)):
+            return False
+        try:
+            return not self._excluded(path.parts, directory=directory)
+        except (ApiError, OSError, ValueError, RuntimeError):
+            return False
+
     def read(self, name: str, path: Path) -> bytes:
         """Ràng buộc byte với tệp đã kiểm bằng handle, kể cả nếu đích bị tráo trong lúc mở."""
         try:

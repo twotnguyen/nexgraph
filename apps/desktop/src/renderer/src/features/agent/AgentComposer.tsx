@@ -204,6 +204,11 @@ export function AgentComposer({
   const [projectFiles, setProjectFiles] = useState<string[] | null>(null)
   const [fileListError, setFileListError] = useState<Message>('')
   const [copiedAnchorKey, setCopiedAnchorKey] = useState<string | null>(null)
+  const completionRaf = useRef<number | null>(null)
+
+  useEffect(() => () => {
+    if (completionRaf.current !== null) cancelAnimationFrame(completionRaf.current)
+  }, [])
 
   const { playbookSelectedSymbol, playbookSymbolCandidates } = useMemo(() => {
     const candidates: PlaybookSymbolCandidate[] = []
@@ -565,14 +570,29 @@ export function AgentComposer({
     }
     onTextChange(next, completion.start)
     setDismissedCompletion('')
-    requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(completion.start, completion.start) })
+    if (completionRaf.current !== null) cancelAnimationFrame(completionRaf.current)
+    completionRaf.current = requestAnimationFrame(() => {
+      completionRaf.current = null
+      const el = inputRef.current
+      if (!el) return
+      el.focus()
+      if (el.value === next) el.setSelectionRange(completion.start, completion.start)
+    })
   }
 
   const insertSaved = (saved: string) => {
     const at = Math.min(cursor, text.length)
-    onTextChange(text.slice(0, at) + saved + text.slice(at), at + saved.length)
+    const next = text.slice(0, at) + saved + text.slice(at)
+    onTextChange(next, at + saved.length)
     setDismissedCompletion('')
-    requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(at + saved.length, at + saved.length) })
+    if (completionRaf.current !== null) cancelAnimationFrame(completionRaf.current)
+    completionRaf.current = requestAnimationFrame(() => {
+      completionRaf.current = null
+      const el = inputRef.current
+      if (!el) return
+      el.focus()
+      if (el.value === next) el.setSelectionRange(at + saved.length, at + saved.length)
+    })
   }
 
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
