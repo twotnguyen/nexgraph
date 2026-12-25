@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import type { ArchDelta, MemoryRecall } from '@nexgraph/contracts/graph-types'
+import type { CochangeResult } from '@nexgraph/contracts/m4-review'
 import type { GitHistoryData } from '@nexgraph/contracts/m4-views'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { CochangePartnerList } from '../changes/CochangePartnerList'
+import { ArchDeltaCompareView } from './ArchDeltaCompareView'
 import {
   buildHistoryCsv,
   buildHistoryMarkdown,
@@ -493,5 +496,381 @@ describe('HistoryView', () => {
       })
     )
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('G036 G07: tab So sánh 2 mốc hiển thị 3 cột Trước/Thay đổi/Sau, bảng rename có căn cứ, đảo cạnh và cảnh báo fail-closed', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const deltaWithRenames = sampleDelta({
+      base_sha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555',
+      head_sha: '9999888877776666555544443333222211110000',
+      status: 'ok',
+      scope: 'src/billing',
+      renames: [
+        {
+          old_path: 'src/billing/invoice.ts',
+          new_path: 'src/billing/webhook.service.ts',
+          old_symbol: 'sendInvoice',
+          new_symbol: 'handleWebhook',
+          confidence: 'unique',
+          evidence: 'git-rename 94% + symbol signature match'
+        }
+      ],
+      new_reverse_links: [
+        { from: 'b:auth', to: 'b:billing', count: 2, types: { CALLS: 2 }, is_reverse: true, creates_cycle: false }
+      ],
+      summary: {
+        added_blocks: 1,
+        removed_blocks: 0,
+        changed_blocks: 1,
+        added_links: 1,
+        removed_links: 0,
+        changed_links: 0,
+        new_reverse_links: 1,
+        new_cycle_links: 0
+      }
+    })
+
+    const loadDelta = vi.fn(async () => deltaWithRenames)
+    const { unmount } = render(
+      <HistoryView
+        projectId="p1"
+        data={sampleHistory()}
+        initialSubView="compare"
+        loadDelta={loadDelta}
+        onOpenCode={onOpenCode}
+      />
+    )
+
+    expect(await screen.findByRole('region', { name: 'Ba cột Trước, Thay đổi, Sau' })).toBeInTheDocument()
+    expect(screen.getByText('aaaa111..9999888')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Cột Trước' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Cột Thay đổi' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Cột Sau' })).toBeInTheDocument()
+
+    const renameTable = screen.getByRole('region', { name: 'Bảng đổi tên có căn cứ' })
+    expect(within(renameTable).getByText('Duy nhất')).toBeInTheDocument()
+    expect(within(renameTable).getByText(/git-rename 94%/)).toBeInTheDocument()
+
+    unmount()
+
+    // Fail-closed khi thiếu Git hoặc ref sai — tuyệt đối không hiện "0 thay đổi"
+    const invalidDelta: ArchDelta = {
+      base_commit: null,
+      head_commit: null,
+      status: 'invalid_ref',
+      partial_reason: 'Ref -bad bị chặn để tránh flag injection.',
+      base_source: 'empty',
+      head_source: 'current',
+      added_blocks: [],
+      removed_blocks: [],
+      changed_blocks: [],
+      added_links: [],
+      removed_links: [],
+      changed_links: [],
+      new_reverse_links: [],
+      new_cycle_link: false,
+      new_cycle_links: [],
+      summary: {
+        added_blocks: 0,
+        removed_blocks: 0,
+        changed_blocks: 0,
+        added_links: 0,
+        removed_links: 0,
+        changed_links: 0,
+        new_reverse_links: 0,
+        new_cycle_links: 0
+      }
+    }
+    const { rerender } = render(
+      <ArchDeltaCompareView
+        projectId="p1"
+        delta={invalidDelta}
+        baseRef="HEAD~1"
+        headRef="HEAD"
+        onCompare={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Ref -bad bị chặn')
+    expect(screen.queryByRole('region', { name: 'Ba cột Trước, Thay đổi, Sau' })).not.toBeInTheDocument()
+
+    rerender(
+      <ArchDeltaCompareView
+        projectId="p1"
+        delta={{ ...invalidDelta, status: 'no_git', partial_reason: null }}
+        baseRef="HEAD~1"
+        headRef="HEAD"
+        onCompare={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Không tìm thấy công cụ Git')
+
+    // Kiểm tra chặn ref bắt đầu bằng '-' ngay tại form
+    await user.clear(screen.getByLabelText('Mốc trước (Base ref / SHA)'))
+    await user.type(screen.getByLabelText('Mốc trước (Base ref / SHA)'), '-bad')
+    await user.click(screen.getByRole('button', { name: 'So sánh 2 mốc' }))
+    expect(screen.getAllByRole('alert').some((el) => /không hợp lệ/i.test(el.textContent ?? ''))).toBe(true)
+  })
+
+  it('G036 G10: Hotspot hiển thị cảnh báo Shallow clone / Lịch sử bị giới hạn, coupling_max và gọi loadHistory khi đổi scope/window', async () => {
+    const user = userEvent.setup()
+    const baseData: GitHistoryData = {
+      ...sampleHistory(),
+      shallow_clone: true,
+      history_limited: true,
+      history_limit_reason: 'Repo được clone với --depth=5',
+      hotspots: [
+        {
+          file: 'src/billing/webhook.service.ts',
+          commits: 4,
+          complexity: 20,
+          score: 80,
+          primary_author: 'An Nguyen',
+          coupling_max: 0.75,
+          max_denom: 4,
+          shallow_clone: true,
+          history_limited: true,
+          role_summary: { feat: 3, fix: 1 },
+          session_edits: 2,
+          community_label: 'Billing',
+          trend: 'up'
+        }
+      ]
+    }
+    const loadHistory = vi.fn(async () => baseData)
+    render(
+      <HistoryView
+        projectId="p1"
+        initialSubView="hotspots"
+        loadHistory={loadHistory}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    const region = await screen.findByRole('region', { name: 'Heatmap Hotspot' })
+    expect(within(region).getByText(/Shallow clone · Lịch sử bị giới hạn/)).toBeInTheDocument()
+    expect(within(region).getByText(/Repo được clone với --depth=5/)).toBeInTheDocument()
+    expect(within(region).getByText(/0\.75/)).toBeInTheDocument()
+    expect(within(region).getByText(/mẫu 4/)).toBeInTheDocument()
+    expect(within(region).getByText(/Phiên: 2 sửa/)).toBeInTheDocument()
+
+    await user.selectOptions(within(region).getByLabelText('Cửa sổ thời gian (window)'), '30d')
+    expect(loadHistory).toHaveBeenLastCalledWith('p1', expect.objectContaining({ window: '30d' }))
+
+    await user.selectOptions(within(region).getByLabelText('Phạm vi Hotspot (scope)'), 'src/billing')
+    expect(loadHistory).toHaveBeenLastCalledWith('p1', expect.objectContaining({ scope: 'src/billing', window: '30d' }))
+  })
+
+  it('G036 G03: CochangePartnerList hiển thị missing_partners, coupling_max / mẫu số max và commit chung bấm xem chi tiết được', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onSelectCommit = vi.fn()
+    const cochange: CochangeResult = {
+      status: 'ok',
+      window: { since: '6 months ago', window_days: 180, commit_count: 5 },
+      min_co_changes: 3,
+      min_coupling: 0.3,
+      pairs: [],
+      coupling_max: 0.75,
+      commits: [],
+      missing_partners: [
+        {
+          changed_file: 'src/x.py',
+          partner_file: 'src/y.py',
+          co_changes: 3,
+          changes_changed: 4,
+          changes_partner: 3,
+          max_denom: 4,
+          coupling_max: 0.75,
+          cross_cluster: true,
+          is_graph_edge: false,
+          shared_commits: [
+            {
+              sha: 'abcdef1234567890abcdef1234567890abcdef12',
+              short_sha: 'abcdef1',
+              subject: 'feat: sync x and y',
+              author: 'An Nguyen',
+              timestamp: 1_760_000_000,
+              files: ['src/x.py', 'src/y.py']
+            }
+          ]
+        }
+      ]
+    }
+
+    render(
+      <CochangePartnerList
+        data={cochange}
+        onOpenCode={onOpenCode}
+        onSelectCommit={onSelectCommit}
+      />
+    )
+
+    expect(screen.getByText(/Không phải cạnh đồ thị/)).toBeInTheDocument()
+    expect(screen.getByText(/coupling_max 0\.75 \(75%\)/)).toBeInTheDocument()
+    expect(screen.getByText(/3\/4 \(mẫu số max\)/)).toBeInTheDocument()
+    expect(screen.getByText('Vượt cụm')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Xem 1 commit chung/ }))
+    await user.click(screen.getByRole('button', { name: /feat: sync x and y/ }))
+    expect(onSelectCommit).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('abcdef1234567890abcdef1234567890abcdef12')).toBeInTheDocument()
+
+    await user.click(screen.getAllByRole('button', { name: /src\/y\.py/ })[0])
+    expect(onOpenCode).toHaveBeenCalledWith('src/y.py', 1)
+  })
+
+  it('G036 regression: ArchDeltaCompareView fail-closed với shallow_clone, invalid_scope và comparable=false', () => {
+    const baseZeroDelta: ArchDelta = {
+      base_commit: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555',
+      head_commit: '9999888877776666555544443333222211110000',
+      base_source: 'snapshot',
+      head_source: 'current',
+      added_blocks: [],
+      removed_blocks: [],
+      changed_blocks: [],
+      added_links: [],
+      removed_links: [],
+      changed_links: [],
+      new_reverse_links: [],
+      new_cycle_link: false,
+      new_cycle_links: [],
+      summary: {
+        added_blocks: 0,
+        removed_blocks: 0,
+        changed_blocks: 0,
+        added_links: 0,
+        removed_links: 0,
+        changed_links: 0,
+        new_reverse_links: 0,
+        new_cycle_links: 0
+      }
+    }
+
+    const { rerender } = render(
+      <ArchDeltaCompareView
+        projectId="p1"
+        delta={{ ...baseZeroDelta, status: 'shallow_clone' }}
+        baseRef="HEAD~1"
+        headRef="HEAD"
+        onCompare={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(/shallow clone/i)
+    expect(screen.queryByRole('region', { name: 'Ba cột Trước, Thay đổi, Sau' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Tổng hợp biến động kiến trúc')).not.toBeInTheDocument()
+
+    rerender(
+      <ArchDeltaCompareView
+        projectId="p1"
+        delta={{ ...baseZeroDelta, status: 'invalid_scope' }}
+        baseRef="HEAD~1"
+        headRef="HEAD"
+        onCompare={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(/invalid_scope/i)
+    expect(screen.queryByRole('region', { name: 'Ba cột Trước, Thay đổi, Sau' })).not.toBeInTheDocument()
+
+    rerender(
+      <ArchDeltaCompareView
+        projectId="p1"
+        delta={{ ...baseZeroDelta, status: 'ok', comparable: false } as ArchDelta}
+        baseRef="HEAD~1"
+        headRef="HEAD"
+        onCompare={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(/chưa đủ điều kiện đối chiếu/i)
+    expect(screen.queryByRole('region', { name: 'Ba cột Trước, Thay đổi, Sau' })).not.toBeInTheDocument()
+  })
+
+  it('G036 regression: không retry vô hạn khi loadDelta lỗi, hiện lỗi khi đổi scope/window Hotspot, hiện cochangeError và availableScopes không sinh community:<label>', async () => {
+    const user = userEvent.setup()
+
+    // 1. Không retry vô hạn khi loadDelta lỗi ở tab So sánh 2 mốc
+    const failingDelta = vi.fn(async () => {
+      throw { code: 'engine_unavailable', message: 'Engine delta tạm thời lỗi' }
+    })
+    const richHistory: GitHistoryData = {
+      ...sampleHistory(),
+      hotspots: [
+        {
+          file: 'src/billing/webhook.service.ts',
+          commits: 4,
+          complexity: 20,
+          score: 80,
+          primary_author: 'An Nguyen',
+          community_id: 2,
+          community_label: 'Billing & Payments'
+        }
+      ]
+    }
+    const { unmount } = render(
+      <HistoryView
+        projectId="p1"
+        data={richHistory}
+        initialSubView="compare"
+        loadDelta={failingDelta}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Engine delta tạm thời lỗi')
+    expect(failingDelta).toHaveBeenCalledTimes(1)
+
+    // Kiểm tra availableScopes KHÔNG sinh `community:Billing & Payments`, chỉ có mode delta + prefix hợp lệ
+    const scopeSelect = screen.getByLabelText('Phạm vi (Scope)') as HTMLSelectElement
+    const optionValues = [...scopeSelect.options].map((o) => o.value)
+    expect(optionValues.some((v) => v.startsWith('community:'))).toBe(false)
+    expect(optionValues).toEqual(expect.arrayContaining(['folder', 'blocks', 'cluster', 'files', 'capability', 'src', 'src/billing']))
+
+    // Bấm So sánh 2 mốc để thử lại thủ công -> tăng lên 2 lần, vẫn không lặp vô hạn
+    await user.click(screen.getByRole('button', { name: 'So sánh 2 mốc' }))
+    await screen.findByRole('alert')
+    expect(failingDelta).toHaveBeenCalledTimes(2)
+    unmount()
+
+    // 2. Khi đã có historyData, đổi window bị lỗi phải hiển thị banner lỗi thay vì nuốt lỗi
+    let callCount = 0
+    const loadHistory = vi.fn(async () => {
+      callCount += 1
+      if (callCount === 1) return richHistory
+      throw { code: 'invalid_window', message: 'Cửa sổ thời gian không đọc được' }
+    })
+    const { unmount: unmountHotspot } = render(
+      <HistoryView
+        projectId="p1"
+        initialSubView="hotspots"
+        loadHistory={loadHistory}
+        onOpenCode={vi.fn()}
+      />
+    )
+    const hotspotRegion = await screen.findByRole('region', { name: 'Heatmap Hotspot' })
+    await user.selectOptions(within(hotspotRegion).getByLabelText('Cửa sổ thời gian (window)'), '30d')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Cửa sổ thời gian không đọc được')
+    unmountHotspot()
+
+    // 3. Lỗi git:cochange-partners được truyền xuống CochangePartnerList, không bị nuốt
+    const cochangePartners = vi.fn(async () => {
+      throw { code: 'cochange_failed', message: 'Không đọc được lịch sử đồng thay đổi' }
+    })
+    Object.assign(window, {
+      nexgraph: {
+        git: {
+          hotspots: vi.fn(async () => richHistory),
+          cochangePartners
+        }
+      }
+    })
+    render(
+      <HistoryView
+        projectId="p1"
+        initialSubView="coupling"
+        onOpenCode={vi.fn()}
+      />
+    )
+    const cochangeRegion = await screen.findByRole('region', { name: 'Tệp thường đổi cùng nhưng chưa sửa' })
+    expect(within(cochangeRegion).getByRole('alert')).toHaveTextContent('Không đọc được lịch sử đồng thay đổi')
   })
 })

@@ -1,8 +1,44 @@
 import type { ArchDelta, ArchSnapshotSummary } from './graph-types'
+import type {
+  ArchBaselineRecord,
+  ArchRuleBaselineComparison,
+  ArchRuleItem,
+  ArchRuleSetPayload,
+  ArchRuleViolation,
+  ArchRulesCheckResult,
+  CochangeResult,
+  DeadCodeResult,
+  DocDriftItem,
+  DocDriftReport,
+  GitHotspot,
+  PrDiffTourHunk,
+  PrDiffTourResult,
+  PrTriageResult,
+  ReadPrHunkInput,
+  VerifyChanges
+} from './m4-review'
 import type { FeatureLesson, ReadingOrderGoal } from './overview-api'
 import type { ViewConfidence, ViewEvidenceItem } from './view-shell'
 
-export type { ArchSnapshotSummary }
+export type {
+  ArchBaselineRecord,
+  ArchRuleBaselineComparison,
+  ArchRuleItem,
+  ArchRuleSetPayload,
+  ArchRuleViolation,
+  ArchRulesCheckResult,
+  ArchSnapshotSummary,
+  CochangeResult,
+  DeadCodeResult,
+  DocDriftItem,
+  DocDriftReport,
+  GitHotspot,
+  PrDiffTourHunk,
+  PrDiffTourResult,
+  PrTriageResult,
+  ReadPrHunkInput,
+  VerifyChanges
+}
 
 // --- Git History & Architecture Time Rewind (M4) -------------------------------------------------
 
@@ -37,6 +73,16 @@ export interface GitHotspotItem {
   last_changed_at?: number | string | null
   line?: number | null
   confidence?: ViewConfidence
+  shallow_clone?: boolean
+  history_limited?: boolean
+  history_limit_reason?: string | null
+  coupling_max?: number | null
+  max_denom?: number | null
+  role_summary?: Record<string, number>
+  session_edits?: number
+  community_id?: number | null
+  community_label?: string | null
+  trend?: 'up' | 'down' | 'flat' | null
 }
 
 /** Đóng góp của một tác giả trong một khu vực mã nguồn. */
@@ -72,6 +118,11 @@ export interface GitChangeCouplingPair {
   commits_b?: number
   /** Tỉ lệ đồng biến động (0–100). */
   coupling_pct: number
+  max_denom?: number
+  coupling_max?: number
+  cross_cluster?: boolean
+  hidden_dependency?: boolean
+  shared_commits?: Array<{ sha: string; subject: string; timestamp?: number | string }>
   confidence?: ViewConfidence
 }
 
@@ -101,10 +152,15 @@ export interface GitHistoryData {
   reason?: string | null
   head_sha?: string | null
   branch?: string | null
+  shallow_clone?: boolean
+  history_limited?: boolean
+  history_limit_reason?: string | null
+  window?: string | null
   commits: GitCommitItem[]
   hotspots: GitHotspotItem[]
   bus_factor: GitBusFactorArea[]
   change_coupling: GitChangeCouplingPair[]
+  cochange?: CochangeResult | null
   snapshots?: ArchSnapshotSummary[]
   rewind_timeline?: GitRewindSnapshotItem[]
   stats?: GitHistoryStats

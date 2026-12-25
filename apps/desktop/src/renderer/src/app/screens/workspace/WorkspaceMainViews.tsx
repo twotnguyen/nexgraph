@@ -129,6 +129,7 @@ interface WorkspaceMainViewsProps {
   onSelectView: (view: MainTab) => void
   onOpenTour?: () => void
   onOpenSettings?: (page?: string) => void
+  onOpenDiagnostics?: () => void
   onImpactById: (nodeId: string) => void
   onImpactNode: (node: GraphNode) => void
   onAskNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
@@ -453,6 +454,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           onOpenCode={p.onOpenCode} onOpenProjects={p.onOpenProjects}
           pattern={p.archPattern} initialLayerId={p.archLayerId} onLayerChange={p.onArchLayerChange}
           onOpenTab={openTabOrCrossLink}
+          onOpenDiagnostics={p.onOpenDiagnostics}
           onAskNex={p.onAskNexView}
           onAskDraw={p.onAskDrawView}
           onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}

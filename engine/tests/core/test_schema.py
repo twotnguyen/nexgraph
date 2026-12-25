@@ -203,6 +203,7 @@ def test_schema_sql_packaged():
     assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_11_to_12.sql").is_file()
     assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_12_to_13.sql").is_file()
     assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_app_7_to_8.sql").is_file()
+    assert resources.files("nexgraph_engine.core.schema").joinpath("migrate_app_8_to_9.sql").is_file()
 
 
 def test_v5_has_flow_tables_and_upgrades_v4(tmp_path):
@@ -675,7 +676,7 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c = open_app_db(tmp_path / "app.db")
     try:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 8
+        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
         assert tables == {
@@ -688,6 +689,9 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
             "lo_trinh_hoc",
             "so_dieu_tra",
             "ghi_chu_neo",
+            "luat_kien_truc",
+            "moc_vi_pham_kien_truc",
+            "hunk_da_doc",
         }
         assert triggers == set()
         pid = "1" * 36
@@ -757,7 +761,7 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c4 = open_app_db(v2_path)
     try:
-        assert c4.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert c4.execute("PRAGMA user_version").fetchone()[0] == 9
         assert {r[0] for r in c4.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
             "du_an_da_mo",
             "ai_theo_du_an",
@@ -768,6 +772,9 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
             "lo_trinh_hoc",
             "so_dieu_tra",
             "ghi_chu_neo",
+            "luat_kien_truc",
+            "moc_vi_pham_kien_truc",
+            "hunk_da_doc",
         }
         assert c4.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall() == []
         assert [tuple(r) for r in c4.execute("SELECT ma_du_an, duong_dan_tuyet_doi FROM du_an_da_mo")] == [(pid, "/q")]
@@ -823,7 +830,7 @@ def test_app_v5_upgrades_to_v6_idempotently_and_matches_fresh(tmp_path):
     c6 = open_app_db(v5_path)
     fresh = open_app_db(tmp_path / "fresh_v6.db")
     try:
-        assert c6.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 8
+        assert c6.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
         assert c6.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert c6.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert [tuple(r) for r in c6.execute("SELECT ma_du_an, gia_tri FROM chu_thich_db")] == [(pid, "Người dùng")]
@@ -842,7 +849,7 @@ def test_app_v5_upgrades_to_v6_idempotently_and_matches_fresh(tmp_path):
         _migrate_app_5_to_6(c6)
         c6_reopened = open_app_db(v5_path)
         try:
-            assert c6_reopened.execute("PRAGMA user_version").fetchone()[0] == 8
+            assert c6_reopened.execute("PRAGMA user_version").fetchone()[0] == 9
         finally:
             c6_reopened.close()
     finally:
@@ -1149,7 +1156,7 @@ def test_v12_to_v13_migration_rolls_back_on_mid_transaction_error(tmp_path, monk
 
 def _make_v7_app_db(path: Path, pid: str) -> None:
     sql = load_sql("app")
-    sql_v7 = sql[:sql.index("-- 9. GHI_CHU_NEO")].replace("PRAGMA user_version = 8;", "PRAGMA user_version = 7;")
+    sql_v7 = sql[:sql.index("-- 9. GHI_CHU_NEO")].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 7;")
     c7 = sqlite3.connect(path)
     c7.executescript(sql_v7)
     c7.execute("INSERT INTO du_an_da_mo VALUES (?, '/repo/app_v7', 'app_v7', 'trong_du_an', 100, 0)", (pid,))
@@ -1199,7 +1206,7 @@ def test_app_v7_upgrades_to_v8_with_ghi_chu_neo_idempotently_and_rolls_back(tmp_
     c8 = open_app_db(p)
     fresh = open_app_db(tmp_path / "fresh_app_v8.db")
     try:
-        assert c8.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 8
+        assert c8.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
         assert c8.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert c8.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
@@ -1237,7 +1244,98 @@ def test_app_v7_upgrades_to_v8_with_ghi_chu_neo_idempotently_and_rolls_back(tmp_
 
     reopened = open_app_db(p)
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 9
+    finally:
+        reopened.close()
+
+
+def _make_v8_app_db(path: Path, pid: str) -> None:
+    sql = load_sql("app")
+    sql_v8 = sql[:sql.index("-- 10. LUAT_KIEN_TRUC")].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 8;")
+    c8 = sqlite3.connect(path)
+    c8.executescript(sql_v8)
+    c8.execute("INSERT INTO du_an_da_mo VALUES (?, '/repo/app_v8', 'app_v8', 'trong_du_an', 100, 0)", (pid,))
+    c8.execute(
+        "INSERT INTO ghi_chu_neo (id, project_id, rel_path, line, node_id, content_digest, body, author, created_at, updated_at)"
+        " VALUES ('n-v8', ?, 'src/app.py', 5, NULL, ?, 'Ghi chú v8', 'user', 100, 100)",
+        (pid, "b" * 64),
+    )
+    c8.commit()
+    c8.close()
+
+
+def test_app_v8_upgrades_to_v9_with_m4_tables_idempotently_and_rolls_back(tmp_path, monkeypatch):
+    """M4.0: app.db v8 → v9 thêm luat_kien_truc, moc_vi_pham_kien_truc, hunk_da_doc; rollback khi lỗi; luỹ đẳng."""
+    from nexgraph_engine.core.schema import db as schema_db
+    from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION
+
+    pid = "4" * 36
+    p = tmp_path / "app_v8.db"
+    _make_v8_app_db(p, pid)
+
+    orig_split = schema_db._split_statements
+
+    def broken_split(sql: str) -> list[str]:
+        stmts = orig_split(sql)
+        if "luat_kien_truc" in sql:
+            return [*stmts[:-1], "INSERT INTO bang_khong_ton_tai VALUES (1);"]
+        return stmts
+
+    monkeypatch.setattr(schema_db, "_split_statements", broken_split)
+    with pytest.raises(sqlite3.OperationalError, match="bang_khong_ton_tai"):
+        open_app_db(p)
+
+    monkeypatch.setattr(schema_db, "_split_statements", orig_split)
+    raw = sqlite3.connect(p)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'luat_kien_truc'").fetchone() is None
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'moc_vi_pham_kien_truc'").fetchone() is None
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'hunk_da_doc'").fetchone() is None
+    finally:
+        raw.close()
+
+    c9 = open_app_db(p)
+    fresh = open_app_db(tmp_path / "fresh_app_v9.db")
+    try:
+        assert c9.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
+        assert c9.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert c9.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+        def shape(c):
+            tbls = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+            idxs = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"))
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tbls}, idxs
+
+        assert shape(c9) == shape(fresh)
+        assert c9.execute("SELECT body FROM ghi_chu_neo WHERE id = 'n-v8'").fetchone()[0] == "Ghi chú v8"
+
+        c9.execute(
+            "INSERT INTO luat_kien_truc (id, project_id, rule_set_hash, version, payload_json, created_at, updated_at)"
+            " VALUES ('r1', ?, ?, 1, '{\"rules\":[]}', 1, 1)",
+            (pid, "a" * 64),
+        )
+        c9.execute(
+            "INSERT INTO moc_vi_pham_kien_truc (id, project_id, rule_set_hash, scope_digest, scope_json, violations_json, created_at, updated_at)"
+            " VALUES ('b1', ?, ?, ?, '{}', '[]', 1, 1)",
+            (pid, "a" * 64, "b" * 64),
+        )
+        c9.execute(
+            "INSERT INTO hunk_da_doc (project_id, repo_key, base_sha, head_sha, file_path, hunk_digest, read_at)"
+            " VALUES (?, 'origin/main', ?, ?, 'src/a.py', ?, 1)",
+            (pid, "a" * 40, "b" * 40, "c" * 64),
+        )
+        c9.execute("DELETE FROM du_an_da_mo WHERE ma_du_an = ?", (pid,))
+        assert c9.execute("SELECT count(*) FROM luat_kien_truc WHERE id = 'r1'").fetchone()[0] == 1
+        assert c9.execute("SELECT count(*) FROM moc_vi_pham_kien_truc WHERE id = 'b1'").fetchone()[0] == 1
+        assert c9.execute("SELECT count(*) FROM hunk_da_doc WHERE project_id = ?", (pid,)).fetchone()[0] == 1
+    finally:
+        c9.close()
+        fresh.close()
+
+    reopened = open_app_db(p)
+    try:
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         reopened.close()
 

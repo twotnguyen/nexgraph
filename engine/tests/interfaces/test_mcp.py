@@ -15,6 +15,7 @@ from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, build_serve
 from support import call, payload
 
 TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pattern", "get_architecture_delta",
+         "check_arch_rules", "dead_code",
          "get_evidence", "get_impact", "verify_changes", "get_diagnostics", "read_code",
          "query_graph", "shortest_path", "god_nodes", "graph_stats", "get_community", "list_flows", "trace_flow", "get_context",
          "get_section", "get_callers", "tests_for", "find", "remember", "recall",

@@ -24,7 +24,7 @@ from support import call, payload
 
 SNAPSHOT = Path(__file__).parent / "__snapshots__" / "mcp_tools_cc3323df.json"
 MODES = {"default": {}, "global": {"global_graph": True}, "compact": {"compact_tools": True}}
-COUNTS = {"default": 42, "global": 43, "compact": 1}
+COUNTS = {"default": 44, "global": 45, "compact": 1}
 MODEL_HEADERS = {"X-NexGraph-Audience": "model"}
 
 
@@ -74,7 +74,7 @@ def test_mode_tool_sets_do_not_leak_out_of_scope(indexed_flow):
     compact_srv = build_server(root, app_dir, compact_tools=True)
     compact = {t.name: t for t in _tools(compact_srv)}
 
-    assert (len(default), len(global_), len(compact)) == (42, 43, 1)
+    assert (len(default), len(global_), len(compact)) == (44, 45, 1)
     assert set(compact) == {"nexgraph_explore"}
     assert set(default) - set(global_) == set()
     assert set(global_) - set(default) == {"list_repositories"}
@@ -107,7 +107,7 @@ def test_annotations_read_only_except_remember(indexed_flow):
                 read_only.append(tool.name)
     assert set(writes) == {"remember"}
     assert "remember" in {t.name for t in _tools(build_server(root, app_dir))}
-    assert len(read_only) == sum(COUNTS.values()) - 2  # default 41 đọc + global 42 đọc (thêm list_repositories) + compact 1
+    assert len(read_only) == sum(COUNTS.values()) - 2  # default 43 đọc + global 44 đọc (thêm list_repositories) + compact 1
 
 
 def test_remember_writes_memory_not_project_files(api, indexed_flow):
@@ -1092,3 +1092,475 @@ def test_wave1_http_and_mcp_parity_and_source_policy(api, tmp_path):
         assert http_seq.status_code == 200
         assert mcp_seq["route"]["id"] == http_seq.json()["route"]["id"] == rid
         assert "contract" in mcp_seq and "contract" in http_seq.json()
+
+
+def test_m4_wave1_http_and_mcp_parity_and_source_policy(api, tmp_path):
+    """M4.1a: đối chiếu parity HTTP /v1 ↔ MCP và SourcePolicy cho G035 & G036."""
+    import subprocess
+
+    def _git(cwd, *args):
+        subprocess.run(
+            ["git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    root = tmp_path / "m4_w1_repo"
+    (root / "UI").mkdir(parents=True)
+    (root / "Service").mkdir(parents=True)
+    (root / "DB").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+
+    _git(root, "init")
+    (root / "UI" / "page.py").write_text(
+        "from Service.order_svc import place_order\n"
+        "from DB.order_repo import fetch_order\n\n"
+        "def render():\n    return place_order(1) + fetch_order(1)\n",
+        encoding="utf-8",
+    )
+    (root / "Service" / "order_svc.py").write_text(
+        "from DB.order_repo import fetch_order\n\n"
+        "def place_order(x):\n    return fetch_order(x)\n",
+        encoding="utf-8",
+    )
+    (root / "DB" / "order_repo.py").write_text(
+        "def fetch_order(x):\n    return x\n\n"
+        "def _dead_helper(x):\n    a = x + 1\n    b = a * 2\n    return b\n",
+        encoding="utf-8",
+    )
+    (root / "DB" / "extra.py").write_text(
+        "def _dead_clone(y):\n    u = y + 1\n    v = u * 2\n    return v\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "vault.py").write_text(
+        "def read_secret():\n    return 'TOP_SECRET'\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c1: initial")
+
+    # 3 commits touching UI/page.py + DB/order_repo.py together for co-change >= 3 & coupling >= 0.3
+    for idx in (2, 3, 4):
+        (root / "UI" / "page.py").write_text(
+            "from Service.order_svc import place_order\n"
+            "from DB.order_repo import fetch_order\n\n"
+            f"def render():\n    return place_order({idx}) + fetch_order({idx})\n",
+            encoding="utf-8",
+        )
+        (root / "DB" / "order_repo.py").write_text(
+            f"def fetch_order(x):\n    return x + {idx}\n\n"
+            "def _dead_helper(x):\n    a = x + 1\n    b = a * 2\n    return b\n",
+            encoding="utf-8",
+        )
+        _git(root, "add", "UI/page.py", "DB/order_repo.py")
+        _git(root, "commit", "-m", f"c{idx}: update ui and db")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    # Sau khi index mới thêm .gitignore để kiểm chứng lọc SourcePolicy/ModelGraph khi DB vẫn chứa nút secret/
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+    server_no_data = build_server(root, None)
+
+    # 1. check_arch_rules: fail-closed khi chưa có rule (kể cả rt.data_dir is None)
+    unconf_mcp = payload(call(server_no_data, "check_arch_rules", {}))
+    assert unconf_mcp["configured"] is False
+    assert unconf_mcp["status"] == "unconfigured"
+    assert unconf_mcp["passed"] is False
+    assert unconf_mcp["total_violations"] == 0
+
+    unconf_http = api.post(f"/v1/projects/{pid}/architecture/rules/check", json={}, headers=MODEL_HEADERS)
+    assert unconf_http.status_code == 200
+    assert unconf_http.json()["configured"] is False
+    assert unconf_http.json()["passed"] is False
+
+    # 2. Lưu rule_set qua PUT /architecture/rules (chặn model 403, chặn ReDoS 400)
+    rule_set = {
+        "version": 1,
+        "rules": [
+            {
+                "id": "no-ui-to-db",
+                "version": 1,
+                "kind": "forbidden",
+                "severity": "error",
+                "direct_only": True,
+                "from": {"path": "^UI/"},
+                "to": {"path": "^(DB|secret)/"},
+            }
+        ],
+    }
+    assert api.client.put(
+        f"/v1/projects/{pid}/architecture/rules",
+        json=rule_set,
+        headers={**api.headers, **MODEL_HEADERS},
+    ).status_code == 403
+    assert api.client.put(
+        f"/v1/projects/{pid}/architecture/rules",
+        json={
+            "version": 1,
+            "rules": [{"id": "redos", "version": 1, "kind": "required", "module": {"path": "(a+)+$"}}],
+        },
+        headers=api.headers,
+    ).status_code == 400
+
+    saved_rules = api.client.put(
+        f"/v1/projects/{pid}/architecture/rules",
+        json=rule_set,
+        headers=api.headers,
+    )
+    assert saved_rules.status_code == 200, saved_rules.text
+    assert saved_rules.json()["version"] == 1
+    got_rules = api.get(f"/v1/projects/{pid}/architecture/rules")
+    assert got_rules.status_code == 200 and got_rules.json()["rules"][0]["id"] == "no-ui-to-db"
+
+    # Thêm cạnh UI -> secret/vault.py trong working tree? Không cần: test check inline với rule bắt cả secret/
+    # Lưu baseline (UI -> DB) trước khi thêm vi phạm hoặc kiểm so sánh UI vs Model audience:
+    # Ở trên DB không có cạnh UI->secret, nên hãy thêm 1 cạnh trong graph.db hoặc test baseline + check_arch_rules:
+    # Chạy check_arch_rules từ app.db (không truyền rule_set inline)
+    mcp_chk = payload(call(server, "check_arch_rules", {"scope": {"granularity": ["file", "folder", "block"]}}))
+    http_chk = api.post(
+        f"/v1/projects/{pid}/architecture/rules/check",
+        json={"scope": {"granularity": ["file", "folder", "block"]}},
+        headers=MODEL_HEADERS,
+    )
+    assert http_chk.status_code == 200
+    assert mcp_chk["configured"] is True
+    assert mcp_chk["total_violations"] == http_chk.json()["total_violations"] == len(mcp_chk["violations"])
+    assert mcp_chk["total_violations"] >= 1
+    assert mcp_chk["passed"] is False
+
+    # Lưu baseline qua POST /architecture/baseline & GET /architecture/baseline
+    assert api.client.post(
+        f"/v1/projects/{pid}/architecture/baseline",
+        json={
+            "rule_set_hash": mcp_chk["rule_set_hash"],
+            "scope_digest": mcp_chk["scope_digest"],
+            "scope": mcp_chk["scope"],
+            "violations": mcp_chk["violations"],
+        },
+        headers={**api.headers, **MODEL_HEADERS},
+    ).status_code == 403
+    saved_bl = api.post(
+        f"/v1/projects/{pid}/architecture/baseline",
+        json={
+            "rule_set_hash": mcp_chk["rule_set_hash"],
+            "scope_digest": mcp_chk["scope_digest"],
+            "scope": mcp_chk["scope"],
+            "violations": mcp_chk["violations"],
+        },
+    )
+    assert saved_bl.status_code == 200, saved_bl.text
+    got_bl = api.get(f"/v1/projects/{pid}/architecture/baseline")
+    assert got_bl.status_code == 200 and got_bl.json()["id"] == saved_bl.json()["id"]
+
+    # Gọi lại check_arch_rules (đọc cả rule & baseline từ app.db): new=[], existing=violations
+    mcp_chk2 = payload(call(server, "check_arch_rules", {"scope": {"granularity": ["file", "folder", "block"]}}))
+    assert mcp_chk2["baseline"]["stale"] is False
+    assert mcp_chk2["baseline"]["new"] == []
+    assert len(mcp_chk2["baseline"]["existing"]) == mcp_chk2["total_violations"]
+
+    # Inline rule_set vẫn chạy khi rt.data_dir is None
+    inline_chk = payload(call(server_no_data, "check_arch_rules", {"rule_set": rule_set}))
+    assert inline_chk["configured"] is True and inline_chk["total_violations"] >= 1
+
+    # Kiểm tra lọc & tính lại total_violations khi có vi phạm chạm tệp bị .gitignore chặn:
+    # Tạo thêm project nơi UI/page.py gọi thẳng secret/vault.py TRƯỚC khi chặn bằng .gitignore
+    pol_root = tmp_path / "m4_w1_policy_recount"
+    (pol_root / "UI").mkdir(parents=True)
+    (pol_root / "DB").mkdir(parents=True)
+    (pol_root / "secret").mkdir(parents=True)
+    (pol_root / "UI" / "page.py").write_text(
+        "from DB.repo import get_db\nfrom secret.vault import get_key\n"
+        "def run():\n    return get_db() + get_key()\n",
+        encoding="utf-8",
+    )
+    (pol_root / "DB" / "repo.py").write_text("def get_db():\n    return 'db'\n", encoding="utf-8")
+    (pol_root / "secret" / "vault.py").write_text("def get_key():\n    return 'k'\n", encoding="utf-8")
+    pol_pid = api.open(pol_root)["project_id"]
+    assert api.index(pol_pid)["state"] == "done"
+    (pol_root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    pol_rule_set = {
+        "version": 1,
+        "rules": [
+            {
+                "id": "no-ui-direct",
+                "version": 1,
+                "kind": "forbidden",
+                "direct_only": True,
+                "from": {"path": "^UI/"},
+                "to": {"path": "^(DB|secret)/"},
+            }
+        ],
+    }
+    ui_chk = api.post(
+        f"/v1/projects/{pol_pid}/architecture/rules/check",
+        json={"rule_set": pol_rule_set, "scope": {"granularity": ["file"]}},
+    )
+    model_chk = api.post(
+        f"/v1/projects/{pol_pid}/architecture/rules/check",
+        json={"rule_set": pol_rule_set, "scope": {"granularity": ["file"]}},
+        headers=MODEL_HEADERS,
+    )
+    assert ui_chk.status_code == 200 and model_chk.status_code == 200
+    assert ui_chk.json()["total_violations"] == 2
+    assert model_chk.json()["total_violations"] == 1
+    assert len(model_chk.json()["violations"]) == 1
+    assert model_chk.json()["violations"][0]["to_file"] == "DB/repo.py"
+    assert "secret/vault.py" not in json.dumps(model_chk.json())
+
+    pol_server = build_server(pol_root, app_dir)
+    pol_mcp = payload(call(pol_server, "check_arch_rules", {"rule_set": pol_rule_set, "scope": {"granularity": ["file"]}}))
+    assert pol_mcp["total_violations"] == 1
+    assert "secret/vault.py" not in json.dumps(pol_mcp)
+
+    # 3. dead_code MCP ↔ GET /report/dead-code + SourcePolicy
+    mcp_dead = payload(call(server, "dead_code", {"mode": "summary", "include_exempted": True, "include_clones": True}))
+    http_dead = api.get(
+        f"/v1/projects/{pid}/report/dead-code",
+        params={"mode": "summary", "include_exempted": "true", "include_clones": "true"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_dead.status_code == 200
+    assert mcp_dead == http_dead.json()
+    assert "secret/vault.py" not in json.dumps(mcp_dead)
+    assert len(mcp_dead["cloneClusters"]) >= 1
+
+    # 4. get_impact(include_cochange=...) giữ nguyên key khi False, ghép cochange/missing_partners khi True
+    ui_node = "UI/page.py::render#function"
+    imp_default = payload(call(server, "get_impact", {"node_id": ui_node}))
+    assert "cochange" not in imp_default and "missing_partners" not in imp_default
+    imp_co = payload(call(server, "get_impact", {"node_id": ui_node, "include_cochange": True}))
+    http_imp_co = api.post(
+        f"/v1/projects/{pid}/impact",
+        json={"node": ui_node, "include_cochange": True},
+        headers=MODEL_HEADERS,
+    )
+    assert http_imp_co.status_code == 200
+    assert imp_co["cochange"] == http_imp_co.json()["cochange"]
+    assert imp_co["missing_partners"] == http_imp_co.json()["missing_partners"]
+    assert any(m["partner_file"] == "DB/order_repo.py" for m in imp_co["missing_partners"])
+    assert "secret/vault.py" not in json.dumps(imp_co)
+
+    # POST /impact với files + include_cochange=True (khớp history-delta-ipc.ts) & GET/POST /cochange
+    http_files_imp = api.post(
+        f"/v1/projects/{pid}/impact",
+        json={"files": ["UI/page.py"], "include_cochange": True},
+        headers=MODEL_HEADERS,
+    )
+    assert http_files_imp.status_code == 200
+    assert any(m["partner_file"] == "DB/order_repo.py" for m in http_files_imp.json()["missing_partners"])
+    http_co_get = api.get(f"/v1/projects/{pid}/cochange", params={"files": "UI/page.py"}, headers=MODEL_HEADERS)
+    assert http_co_get.status_code == 200
+    assert http_co_get.json()["missing_partners"] == http_files_imp.json()["missing_partners"]
+
+    # 5. get_architecture_delta(scope, base, head) ↔ GET /architecture/delta
+    mcp_delta = payload(call(server, "get_architecture_delta", {"base": "HEAD~1", "head": "HEAD", "scope": "folder"}))
+    http_delta = api.get(
+        f"/v1/projects/{pid}/architecture/delta",
+        params={"base": "HEAD~1", "head": "HEAD", "scope": "folder"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_delta.status_code == 200
+    assert mcp_delta == http_delta.json()
+    assert "secret/vault.py" not in json.dumps(mcp_delta)
+
+    # 6. git_hotspots(scope, window) ↔ GET /git/hotspots
+    mcp_hs = payload(call(server, "git_hotspots", {"scope": "DB", "window": "all", "lang": "en"}))
+    http_hs = api.get(
+        f"/v1/projects/{pid}/git/hotspots",
+        params={"scope": "DB", "window": "all", "lang": "en"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_hs.status_code == 200
+    assert mcp_hs == http_hs.json()
+    assert all(h["file"].startswith("DB/") for h in mcp_hs["hotspots"])
+    assert "secret/vault.py" not in json.dumps(mcp_hs)
+
+
+def test_mcp_arch_delta_filters_excluded_changes_and_recomputes_summary(api, tmp_path):
+    """[Wave1 Security #1] get_architecture_delta lọc triệt để block/link/rename/symbol_change bị loại và tính lại summary."""
+    import subprocess
+
+    def _git(cwd: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    root = tmp_path / "delta_policy_repo"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    _git(root, "init")
+
+    (root / "src" / "core.py").write_text("def core_fn():\n    return 1\n", encoding="utf-8")
+    (root / "secret" / "vault.py").write_text("def old_secret():\n    return 0\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c1: base")
+
+    # Commit HEAD: sửa src/core.py, thêm src_extra/helper.py, thêm secret_aux/gate.py + chu trình src <-> secret
+    (root / "src_extra").mkdir()
+    (root / "secret_aux").mkdir()
+    (root / "src_extra" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "src_extra" / "helper.py").write_text("def helper():\n    return 2\n", encoding="utf-8")
+    (root / "src" / "core.py").write_text(
+        "from src_extra.helper import helper\nfrom secret.vault import new_secret\n\n"
+        "def core_fn():\n    return helper() + new_secret()\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "vault.py").write_text(
+        "from secret_aux.gate import check_gate\nfrom src.core import core_fn\n\n"
+        "def new_secret():\n    return check_gate() + core_fn()\n",
+        encoding="utf-8",
+    )
+    (root / "secret_aux" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "secret_aux" / "gate.py").write_text(
+        "from secret.vault import new_secret\n\ndef check_gate():\n    return 1\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c2: add src_extra and secret_aux cycle")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    # Sau khi index mới ghi .gitignore để mô phỏng DB còn dữ liệu cũ nhưng SourcePolicy phải chặn
+    (root / ".gitignore").write_text("secret/\nsecret_aux/\n", encoding="utf-8")
+
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+
+    for scope_val in ("files", "folder"):
+        ui_delta = api.get(
+            f"/v1/projects/{pid}/architecture/delta",
+            params={"base": "HEAD~1", "head": "HEAD", "scope": scope_val},
+        )
+        assert ui_delta.status_code == 200
+        ui_body = ui_delta.json()
+        assert "secret" in json.dumps(ui_body)
+
+        http_model_delta = api.get(
+            f"/v1/projects/{pid}/architecture/delta",
+            params={"base": "HEAD~1", "head": "HEAD", "scope": scope_val},
+            headers=MODEL_HEADERS,
+        )
+        assert http_model_delta.status_code == 200
+        mcp_delta = payload(
+            call(server, "get_architecture_delta", {"base": "HEAD~1", "head": "HEAD", "scope": scope_val})
+        )
+        assert mcp_delta == http_model_delta.json()
+        dumped = json.dumps(mcp_delta)
+        assert "secret/" not in dumped
+        assert "secret_aux/" not in dumped
+        assert "vault.py" not in dumped
+        assert "gate.py" not in dumped
+        for key in (
+            "added_blocks",
+            "removed_blocks",
+            "changed_blocks",
+            "added_links",
+            "removed_links",
+            "changed_links",
+            "new_reverse_links",
+            "new_cycle_links",
+        ):
+            assert mcp_delta["summary"][key] == len(mcp_delta[key]), (scope_val, key)
+        assert mcp_delta["new_cycle_link"] == (len(mcp_delta["new_cycle_links"]) > 0)
+        assert ui_body["summary"]["added_blocks"] > mcp_delta["summary"]["added_blocks"]
+        assert ui_body["summary"]["added_links"] > mcp_delta["summary"]["added_links"]
+        assert ui_body["new_cycle_link"] is True
+        assert mcp_delta["new_cycle_link"] is False
+
+
+def test_mcp_check_arch_rules_distinguishes_app_db_error_from_unconfigured(api, tmp_path):
+    """[Wave1 Silent #7] app.db lỗi/hỏng phải trả status='error', reason='app_db_read_error' (trừ khi truyền đủ inline rule_set)."""
+    root = tmp_path / "arch_db_err_repo"
+    (root / "UI").mkdir(parents=True)
+    (root / "DB").mkdir(parents=True)
+    (root / "UI" / "page.py").write_text("from DB.repo import f\ndef run():\n    return f()\n", encoding="utf-8")
+    (root / "DB" / "repo.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+
+    # Mở và lập chỉ mục dự án bằng app_dir chính để có graph.db hợp lệ
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    # 1. app.db là tệp hỏng (không phải thiếu tệp)
+    corrupt_app_dir = tmp_path / "corrupt_appdata"
+    corrupt_app_dir.mkdir(parents=True)
+    (corrupt_app_dir / "app.db").write_bytes(b"NOT_A_VALID_SQLITE_FILE_CORRUPT")
+
+    # Sao chép graph.db vào corrupt_app_dir? build_server nhận app_dir nơi chứa graph.db nếu storage='app_dir'
+    # hoặc nhận chính app_dir nơi đặt app.db; kiểm tra đường dẫn graph.db đang dùng:
+    main_app_dir = Path(api.client.app.state.services.data_dir)
+    # Copy thư mục dự án con (nếu graph.db lưu theo project_id) sang corrupt_app_dir
+    for sub in main_app_dir.iterdir():
+        if sub.is_dir():
+            import shutil
+            shutil.copytree(sub, corrupt_app_dir / sub.name, dirs_exist_ok=True)
+
+    srv_corrupt = build_server(root, corrupt_app_dir)
+    err_res = payload(call(srv_corrupt, "check_arch_rules", {}))
+    assert err_res["configured"] is False
+    assert err_res["status"] == "error"
+    assert err_res["passed"] is False
+    assert err_res["reason"] == "app_db_read_error"
+    assert isinstance(err_res.get("error"), str) and err_res["error"]
+    assert str(corrupt_app_dir) not in err_res["error"]
+
+    # Inline rule_set + baseline_id (cần đọc app.db để lấy baseline) cũng phải báo app_db_read_error chứ không giả missing_baseline
+    inline_rule_set = {
+        "version": 1,
+        "rules": [
+            {
+                "id": "no-ui-to-db",
+                "version": 1,
+                "kind": "forbidden",
+                "direct_only": True,
+                "from": {"path": "^UI/"},
+                "to": {"path": "^DB/"},
+            }
+        ],
+    }
+    err_bl_res = payload(call(srv_corrupt, "check_arch_rules", {"rule_set": inline_rule_set, "baseline": "bl-1"}))
+    assert err_bl_res["configured"] is False
+    assert err_bl_res["status"] == "error"
+    assert err_bl_res["passed"] is False
+    assert err_bl_res["reason"] == "app_db_read_error"
+
+    # Truyền đủ inline rule_set (không yêu cầu baseline từ app.db) vẫn đánh giá bình thường
+    ok_inline = payload(call(srv_corrupt, "check_arch_rules", {
+        "rule_set": inline_rule_set,
+        "scope": {"granularity": ["file"]},
+    }))
+    assert ok_inline["configured"] is True
+    assert ok_inline["status"] == "ok"
+    assert ok_inline["total_violations"] == 1
+
+    # 2. app.db mở được nhưng bảng luat_kien_truc thiếu cột (lỗi schema SQLite) -> cũng trả app_db_read_error
+    import sqlite3 as _sqlite3
+
+    schema_err_dir = tmp_path / "schema_err_appdata"
+    schema_err_dir.mkdir(parents=True)
+    for sub in main_app_dir.iterdir():
+        if sub.is_dir():
+            import shutil
+            shutil.copytree(sub, schema_err_dir / sub.name, dirs_exist_ok=True)
+    conn_bad = _sqlite3.connect(schema_err_dir / "app.db")
+    try:
+        conn_bad.execute("CREATE TABLE luat_kien_truc (id TEXT)")
+        conn_bad.commit()
+    finally:
+        conn_bad.close()
+    srv_bad_schema = build_server(root, schema_err_dir)
+    err_schema_res = payload(call(srv_bad_schema, "check_arch_rules", {}))
+    assert err_schema_res["configured"] is False
+    assert err_schema_res["status"] == "error"
+    assert err_schema_res["passed"] is False
+    assert err_schema_res["reason"] == "app_db_read_error"
+    assert "OperationalError" in err_schema_res["error"]

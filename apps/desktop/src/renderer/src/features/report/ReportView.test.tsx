@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { GraphNode, GraphReport } from '@nexgraph/contracts/graph-types'
+import type { DeadCodeReport, GraphNode, GraphReport } from '@nexgraph/contracts/graph-types'
+import type { DeadCodeResult } from '@nexgraph/contracts/m4-review'
 import { installNexgraph } from '../../test-utils'
 import { setLocale } from '../../shared/lib/locale'
 import { ReportView } from './ReportView'
@@ -353,5 +354,171 @@ describe('ReportView', () => {
     expect(detail).toHaveTextContent('Trừ 30')
     await userEvent.click(screen.getByRole('button', { name: 'src/a.py:1' }))
     expect(onOpenCode).toHaveBeenCalledWith('src/a.py', 1)
+  })
+
+  it('G035 F09: bảng ứng viên mã ít dùng, bật/tắt Miễn trừ (Exempted) kèm lý do và so sánh 2 đoạn AST clone', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const m4DeadCode: DeadCodeResult = {
+      candidates: [
+        {
+          node_id: 'src/legacy.ts::unusedHelper#function',
+          label: 'unusedHelper',
+          qualified_name: 'unusedHelper',
+          kind: 'function',
+          file: 'src/legacy.ts',
+          line_start: 10,
+          line_end: 22,
+          reason: 'zero_callers',
+          reachability_score: 0.0,
+          complexity: 7,
+          confidence: 'INFERRED'
+        }
+      ],
+      exempted: [
+        {
+          node_id: 'src/hooks.ts::onDynamicCallback#function',
+          label: 'onDynamicCallback',
+          qualified_name: 'onDynamicCallback',
+          kind: 'function',
+          file: 'src/hooks.ts',
+          line_start: 5,
+          line_end: 12,
+          reason: 'callback',
+          exemption_reason: 'callback',
+          detail: 'Đăng ký qua bảng sự kiện reflection'
+        }
+      ],
+      cloneClusters: [
+        {
+          cluster_id: 'clone-1',
+          similarity: 0.91,
+          exact: false,
+          token_count: 42,
+          members: [
+            {
+              node_id: 'src/a.ts::computeA#function',
+              label: 'computeA',
+              file: 'src/a.ts',
+              line_start: 1,
+              line_end: 8,
+              snippet_preview: 'function computeA(x: number) {\n  return x * 2 + 1;\n}'
+            },
+            {
+              node_id: 'src/b.ts::computeB#function',
+              label: 'computeB',
+              file: 'src/b.ts',
+              line_start: 12,
+              line_end: 19,
+              snippet_preview: 'function computeB(y: number) {\n  return y * 2 + 1;\n}'
+            }
+          ]
+        }
+      ],
+      total: 1,
+      scanned_symbols: 48,
+      mode: 'full',
+      filtered_out: {
+        tests_and_entrypoints: 5,
+        exported: 8,
+        overrides: 2,
+        implements_and_builtins: 1
+      }
+    }
+
+    installNexgraph({
+      graph: { report: vi.fn(async () => report()) },
+      report: {
+        deadCode: vi.fn(async () => m4DeadCode as unknown as DeadCodeReport)
+      }
+    })
+    render(<ReportView {...props()} onOpenCode={onOpenCode} />)
+
+    const panel = await screen.findByRole('region', { name: 'Mã ít dùng & Clone AST' })
+    expect(within(panel).getByRole('button', { name: 'unusedHelper' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('region', { name: 'Danh sách miễn trừ (Exempted)' })).not.toBeInTheDocument()
+
+    // Bật bộ lọc Miễn trừ (Exempted)
+    const exemptToggle = within(panel).getByRole('checkbox', { name: /Miễn trừ \(Exempted\)/ })
+    await user.click(exemptToggle)
+    const exemptRegion = await within(panel).findByRole('region', { name: 'Danh sách miễn trừ (Exempted)' })
+    expect(exemptRegion).toHaveTextContent('Callback')
+    expect(exemptRegion).toHaveTextContent('onDynamicCallback')
+    expect(exemptRegion).toHaveTextContent('Đăng ký qua bảng sự kiện reflection')
+
+    // Kiểm tra cụm clone AST & khung so sánh 2 đoạn
+    const clonesRegion = within(panel).getByRole('region', { name: 'Cụm clone AST & So sánh 2 đoạn' })
+    expect(clonesRegion).toHaveTextContent('Tương đồng cấu trúc 91%')
+    const compareBox = within(clonesRegion).getByLabelText('So sánh 2 đoạn AST clone')
+    expect(compareBox).toHaveTextContent('computeA')
+    expect(compareBox).toHaveTextContent('computeB')
+    expect(compareBox).toHaveTextContent('function computeA(x: number)')
+    expect(compareBox).toHaveTextContent('function computeB(y: number)')
+
+    await user.click(within(compareBox).getByRole('button', { name: 'computeA' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/a.ts', 1)
+  })
+
+  it('G035 F09: hiển thị role="alert" khi report.deadCode lỗi và cuộn gọn khi có 50+ cụm clone AST', async () => {
+    const user = userEvent.setup()
+    installNexgraph({
+      graph: { report: vi.fn(async () => report()) },
+      report: {
+        deadCode: vi.fn(async () => {
+          throw new Error('dead-code endpoint unavailable')
+        })
+      }
+    })
+    const { unmount } = render(<ReportView {...props()} />)
+    const errPanel = await screen.findByRole('region', { name: 'Mã ít dùng & Clone AST' })
+    expect(await within(errPanel).findByRole('alert')).toHaveTextContent('dead-code endpoint unavailable')
+    unmount()
+
+    const manyClusters: DeadCodeResult = {
+      candidates: [],
+      exempted: [],
+      cloneClusters: Array.from({ length: 52 }, (_, i) => ({
+        cluster_id: `cluster-${i + 1}`,
+        similarity: i === 51 ? 1.0 : 0.85,
+        exact: i === 51,
+        token_count: 24,
+        members: [
+          {
+            node_id: `src/f${i}.ts::fnA${i + 1}#function`,
+            label: `fnA${i + 1}`,
+            file: `src/f${i}.ts`,
+            line_start: 1,
+            line_end: 5,
+            snippet_preview: `export function fnA${i + 1}() { return ${i + 1}; }`
+          },
+          {
+            node_id: `src/g${i}.ts::fnB${i + 1}#function`,
+            label: `fnB${i + 1}`,
+            file: `src/g${i}.ts`,
+            line_start: 10,
+            line_end: 14,
+            snippet_preview: `export function fnB${i + 1}() { return ${i + 1}; }`
+          }
+        ]
+      })),
+      total: 0,
+      scanned_symbols: 200
+    }
+    installNexgraph({
+      graph: { report: vi.fn(async () => report()) },
+      report: {
+        deadCode: vi.fn(async () => manyClusters as unknown as DeadCodeReport)
+      }
+    })
+    render(<ReportView {...props()} />)
+    const panel = await screen.findByRole('region', { name: 'Mã ít dùng & Clone AST' })
+    const clusterList = within(panel).getByLabelText('Danh sách cụm clone AST')
+    expect(clusterList.style.maxHeight).toBe('136px')
+    expect(clusterList.style.overflowY).toBe('auto')
+    const select = within(panel).getByRole('combobox', { name: 'Chọn cụm clone AST' })
+    await user.selectOptions(select, 'cluster-52')
+    const compareBox = within(panel).getByLabelText('So sánh 2 đoạn AST clone')
+    expect(compareBox).toHaveTextContent('fnA52')
+    expect(compareBox).toHaveTextContent('fnB52')
   })
 })

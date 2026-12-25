@@ -1,4 +1,4 @@
-"""Kho lưu trữ cá nhân trên `app.db` v8: tuỳ chọn thẻ (`tuy_chon_the`), báo cáo ghim (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`), lộ trình học (`lo_trinh_hoc`), sổ điều tra (`so_dieu_tra`) và ghi chú neo (`ghi_chu_neo`)."""
+"""Kho lưu trữ cá nhân trên `app.db` v9: tuỳ chọn thẻ (`tuy_chon_the`), báo cáo ghim (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`), lộ trình học (`lo_trinh_hoc`), sổ điều tra (`so_dieu_tra`), ghi chú neo (`ghi_chu_neo`), luật kiến trúc (`luat_kien_truc`), mốc vi phạm (`moc_vi_pham_kien_truc`) và hunk PR đã đọc (`hunk_da_doc`)."""
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +29,13 @@ MAX_ANNOTATION_REL_PATH = 1024
 MAX_ANNOTATION_BODY = 8000
 ANNOTATION_AUTHORS = ("user", "nex_pinned")
 ANNOTATION_REBIND_STATUSES = ("bound", "ambiguous", "unbound")
+MAX_ARCH_RULE_ID = 128
+MAX_ARCH_BASELINE_ID = 128
+MAX_PR_REPO_KEY = 255
+MAX_PR_FILE_PATH = 1024
+ARCH_BASELINE_GRANULARITIES = ("file", "folder", "block")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_GIT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 INVESTIGATION_ROLES = ("supporting", "contradicting", "unknown")
 INVESTIGATION_STATUSES = ("open", "inconclusive", "resolved", "verified", "closed")
 _DB_INVESTIGATION_STATUS_MAP = {
@@ -62,6 +68,14 @@ class InvestigationConflictError(ValueError):
         super().__init__(message)
         self.existing = existing
         self.draft = draft
+
+
+class ArchRuleConflictError(ValueError):
+    """Xung đột phiên bản (`version`) khi cập nhật tập luật kiến trúc `luat_kien_truc`."""
+
+    def __init__(self, message: str, *, existing: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.existing = existing
 
 
 def _now_ms() -> int:
@@ -1229,3 +1243,435 @@ class AppPrefsStore:
         )
         self.conn.commit()
         return cur.rowcount == 1
+
+    # --- Luật kiến trúc & mốc vi phạm (`luat_kien_truc`, `moc_vi_pham_kien_truc`, G035) ---
+    @staticmethod
+    def _validate_strict_hex64(value: object, label: str) -> str:
+        if not isinstance(value, str) or not _HEX64_RE.match(value):
+            raise ValueError(f"{label} phải là chuỗi SHA-256 hex thường 64 ký tự")
+        return value
+
+    @staticmethod
+    def _validate_git_sha(value: object, label: str) -> str:
+        if not isinstance(value, str) or not _GIT_SHA_RE.match(value):
+            raise ValueError(f"{label} phải là Git SHA hex thường 40 đến 64 ký tự")
+        return value
+
+    @staticmethod
+    def _validate_posix_rel_path(value: object, label: str = "file_path") -> str:
+        if not isinstance(value, str):
+            raise ValueError(f"{label} phải là chuỗi")
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) > MAX_PR_FILE_PATH:
+            raise ValueError(f"{label} phải dài 1 đến {MAX_PR_FILE_PATH} ký tự")
+        if cleaned == "." or cleaned.startswith("/") or "\\" in cleaned or "\x00" in cleaned:
+            raise ValueError(f"{label} phải là đường dẫn tương đối POSIX hợp lệ")
+        parts = PurePosixPath(cleaned).parts
+        if ".." in parts:
+            raise ValueError(f"{label} không được chứa '..'")
+        return cleaned
+
+    @staticmethod
+    def _canonical_json_digest(data: object) -> str:
+        encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _arch_rules_from_row(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+        payload = json.loads(row[4])
+        return {
+            "id": str(row[0]),
+            "project_id": str(row[1]),
+            "rule_set_hash": str(row[2]),
+            "version": int(row[3]),
+            "payload": payload,
+            "created_at": int(row[5]),
+            "updated_at": int(row[6]),
+        }
+
+    def get_arch_rules(self, project_id: str, rule_id: str | None = None) -> dict[str, Any] | None:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "luat_kien_truc"):
+            return None
+        if rule_id is not None:
+            clean_id = _validate_non_empty_text(rule_id, "rule_id", MAX_ARCH_RULE_ID)
+            row = self.conn.execute(
+                "SELECT id, project_id, rule_set_hash, version, payload_json, created_at, updated_at"
+                " FROM luat_kien_truc WHERE id = ? AND project_id = ?",
+                (clean_id, pid),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT id, project_id, rule_set_hash, version, payload_json, created_at, updated_at"
+                " FROM luat_kien_truc WHERE project_id = ? ORDER BY updated_at DESC, id ASC LIMIT 1",
+                (pid,),
+            ).fetchone()
+        return self._arch_rules_from_row(row) if row is not None else None
+
+    def save_arch_rules(
+        self,
+        project_id: str,
+        rule_set: dict[str, Any],
+        *,
+        rule_id: str | None = None,
+        rule_set_hash: str | None = None,
+        expected_version: int | None = None,
+    ) -> dict[str, Any]:
+        pid = _validate_project_id(project_id)
+        if not isinstance(rule_set, dict):
+            raise ValueError("Tập luật kiến trúc phải là object JSON")
+        raw_id = rule_id if rule_id is not None else rule_set.get("id")
+        clean_id = (
+            _validate_non_empty_text(raw_id, "rule_id", MAX_ARCH_RULE_ID)
+            if raw_id is not None
+            else f"arch-rules-{pid}"
+        )
+        if expected_version is not None and (
+            isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0
+        ):
+            raise ValueError("expected_version phải là số nguyên >= 0")
+
+        nested_payload = rule_set.get("payload")
+        raw_payload = nested_payload if isinstance(nested_payload, dict) else rule_set
+        payload_dict = {
+            k: v
+            for k, v in raw_payload.items()
+            if k not in {"id", "project_id", "rule_set_hash", "version", "created_at", "updated_at"}
+        }
+        try:
+            payload_str = json.dumps(payload_dict, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"payload tập luật không tuần tự hoá JSON được: {exc}") from exc
+
+        raw_hash = rule_set_hash if rule_set_hash is not None else rule_set.get("rule_set_hash")
+        clean_hash = (
+            self._validate_strict_hex64(raw_hash, "rule_set_hash")
+            if raw_hash is not None
+            else self._canonical_json_digest(payload_dict)
+        )
+
+        row = self.conn.execute(
+            "SELECT id, project_id, rule_set_hash, version, payload_json, created_at, updated_at"
+            " FROM luat_kien_truc WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        now_ms = _now_ms()
+
+        if row is not None:
+            if str(row[1]) != pid:
+                raise ValueError(f"Tập luật kiến trúc {clean_id!r} thuộc về dự án khác")
+            existing = self._arch_rules_from_row(row)
+            if expected_version is not None and existing["version"] != expected_version:
+                raise ArchRuleConflictError(
+                    f"Tập luật đã thay đổi (version={existing['version']}, expected={expected_version})",
+                    existing=existing,
+                )
+            next_ver = existing["version"] + 1
+            created_at = existing["created_at"]
+            self.conn.execute(
+                "UPDATE luat_kien_truc SET rule_set_hash = ?, version = ?, payload_json = ?, updated_at = ?"
+                " WHERE id = ? AND project_id = ?",
+                (clean_hash, next_ver, payload_str, now_ms, clean_id, pid),
+            )
+            self.conn.commit()
+            return self._arch_rules_from_row(
+                (clean_id, pid, clean_hash, next_ver, payload_str, created_at, now_ms)
+            )
+
+        if expected_version is not None and expected_version > 0:
+            raise ArchRuleConflictError(f"Không tìm thấy tập luật {clean_id!r} để cập nhật", existing=None)
+
+        self.conn.execute(
+            "INSERT INTO luat_kien_truc (id, project_id, rule_set_hash, version, payload_json, created_at, updated_at)"
+            " VALUES (?, ?, ?, 1, ?, ?, ?)",
+            (clean_id, pid, clean_hash, payload_str, now_ms, now_ms),
+        )
+        self.conn.commit()
+        return self._arch_rules_from_row((clean_id, pid, clean_hash, 1, payload_str, now_ms, now_ms))
+
+    def delete_arch_rules(self, project_id: str, rule_id: str | None = None) -> bool:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "luat_kien_truc"):
+            return False
+        if rule_id is not None:
+            clean_id = _validate_non_empty_text(rule_id, "rule_id", MAX_ARCH_RULE_ID)
+            cur = self.conn.execute(
+                "DELETE FROM luat_kien_truc WHERE id = ? AND project_id = ?",
+                (clean_id, pid),
+            )
+        else:
+            cur = self.conn.execute("DELETE FROM luat_kien_truc WHERE project_id = ?", (pid,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _normalize_arch_baseline_violations(raw_violations: object) -> list[dict[str, Any]]:
+        if not isinstance(raw_violations, list):
+            raise ValueError("violations của mốc kiến trúc phải là mảng")
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_violations):
+            if not isinstance(item, dict):
+                raise ValueError(f"Mỗi vi phạm mốc kiến trúc (#{idx}) phải là object")
+            granularity = item.get("granularity")
+            if granularity not in ARCH_BASELINE_GRANULARITIES:
+                raise ValueError(f"granularity vi phạm không hợp lệ: {granularity!r}")
+            stable_id = _validate_non_empty_text(item.get("stable_id"), "stable_id", 1024)
+            normalized = dict(item)
+            normalized["granularity"] = granularity
+            normalized["stable_id"] = stable_id
+            out.append(normalized)
+        return out
+
+    @staticmethod
+    def _arch_baseline_from_row(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "id": str(row[0]),
+            "project_id": str(row[1]),
+            "rule_set_hash": str(row[2]),
+            "scope_digest": str(row[3]),
+            "scope": json.loads(row[4]),
+            "violations": json.loads(row[5]),
+            "created_at": int(row[6]),
+            "updated_at": int(row[7]),
+        }
+
+    def get_arch_baseline(
+        self,
+        project_id: str,
+        baseline_id: str | None = None,
+        *,
+        rule_set_hash: str | None = None,
+        scope_digest: str | None = None,
+    ) -> dict[str, Any] | None:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "moc_vi_pham_kien_truc"):
+            return None
+        clauses = ["project_id = ?"]
+        params: list[Any] = [pid]
+        if baseline_id is not None:
+            clauses.append("id = ?")
+            params.append(_validate_non_empty_text(baseline_id, "baseline_id", MAX_ARCH_BASELINE_ID))
+        if rule_set_hash is not None:
+            clauses.append("rule_set_hash = ?")
+            params.append(self._validate_strict_hex64(rule_set_hash, "rule_set_hash"))
+        if scope_digest is not None:
+            clauses.append("scope_digest = ?")
+            params.append(self._validate_strict_hex64(scope_digest, "scope_digest"))
+        sql = (
+            "SELECT id, project_id, rule_set_hash, scope_digest, scope_json, violations_json, created_at, updated_at"
+            f" FROM moc_vi_pham_kien_truc WHERE {' AND '.join(clauses)}"
+            " ORDER BY updated_at DESC, id ASC LIMIT 1"
+        )
+        row = self.conn.execute(sql, params).fetchone()
+        return self._arch_baseline_from_row(row) if row is not None else None
+
+    def list_arch_baselines(
+        self,
+        project_id: str,
+        *,
+        rule_set_hash: str | None = None,
+    ) -> list[dict[str, Any]]:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "moc_vi_pham_kien_truc"):
+            return []
+        clauses = ["project_id = ?"]
+        params: list[Any] = [pid]
+        if rule_set_hash is not None:
+            clauses.append("rule_set_hash = ?")
+            params.append(self._validate_strict_hex64(rule_set_hash, "rule_set_hash"))
+        sql = (
+            "SELECT id, project_id, rule_set_hash, scope_digest, scope_json, violations_json, created_at, updated_at"
+            f" FROM moc_vi_pham_kien_truc WHERE {' AND '.join(clauses)}"
+            " ORDER BY updated_at DESC, id ASC"
+        )
+        return [self._arch_baseline_from_row(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def save_arch_baseline(self, project_id: str, baseline: dict[str, Any]) -> dict[str, Any]:
+        pid = _validate_project_id(project_id)
+        if not isinstance(baseline, dict):
+            raise ValueError("Mốc vi phạm kiến trúc phải là object")
+        raw_id = baseline.get("id")
+        clean_id = (
+            _validate_non_empty_text(raw_id, "baseline_id", MAX_ARCH_BASELINE_ID)
+            if raw_id is not None
+            else f"baseline-{uuid.uuid4().hex[:12]}"
+        )
+        clean_rule_hash = self._validate_strict_hex64(baseline.get("rule_set_hash"), "rule_set_hash")
+
+        raw_scope = baseline.get("scope") if "scope" in baseline else baseline.get("scope_json")
+        if raw_scope is None:
+            raw_scope = {}
+        if not isinstance(raw_scope, dict):
+            raise ValueError("scope của mốc kiến trúc phải là object JSON")
+        try:
+            scope_str = json.dumps(raw_scope, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"scope không tuần tự hoá JSON được: {exc}") from exc
+
+        raw_scope_digest = baseline.get("scope_digest")
+        clean_scope_digest = (
+            self._validate_strict_hex64(raw_scope_digest, "scope_digest")
+            if raw_scope_digest is not None
+            else self._canonical_json_digest(raw_scope)
+        )
+
+        raw_violations = baseline.get("violations") if "violations" in baseline else baseline.get("violations_json", [])
+        violations = self._normalize_arch_baseline_violations(raw_violations)
+        try:
+            violations_str = json.dumps(violations, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"violations không tuần tự hoá JSON được: {exc}") from exc
+
+        row = self.conn.execute(
+            "SELECT id, project_id, created_at FROM moc_vi_pham_kien_truc WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        now_ms = _now_ms()
+        if row is not None:
+            if str(row[1]) != pid:
+                raise ValueError(f"Mốc vi phạm {clean_id!r} thuộc về dự án khác")
+            created_at = int(row[2])
+            self.conn.execute(
+                "UPDATE moc_vi_pham_kien_truc"
+                " SET rule_set_hash = ?, scope_digest = ?, scope_json = ?, violations_json = ?, updated_at = ?"
+                " WHERE id = ? AND project_id = ?",
+                (clean_rule_hash, clean_scope_digest, scope_str, violations_str, now_ms, clean_id, pid),
+            )
+        else:
+            created_at = now_ms
+            self.conn.execute(
+                "INSERT INTO moc_vi_pham_kien_truc"
+                " (id, project_id, rule_set_hash, scope_digest, scope_json, violations_json, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (clean_id, pid, clean_rule_hash, clean_scope_digest, scope_str, violations_str, created_at, now_ms),
+            )
+        self.conn.commit()
+        return self._arch_baseline_from_row(
+            (clean_id, pid, clean_rule_hash, clean_scope_digest, scope_str, violations_str, created_at, now_ms)
+        )
+
+    # --- Trạng thái hunk PR đã đọc (`hunk_da_doc`, G038 G11) -------------------------
+    @staticmethod
+    def _read_pr_hunk_from_row(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "project_id": str(row[0]),
+            "repo_key": str(row[1]),
+            "base_sha": str(row[2]),
+            "head_sha": str(row[3]),
+            "file_path": str(row[4]),
+            "hunk_digest": str(row[5]),
+            "read_at": int(row[6]),
+        }
+
+    def list_read_pr_hunks(
+        self,
+        project_id: str,
+        *,
+        repo_key: str | None = None,
+        base_sha: str | None = None,
+        head_sha: str | None = None,
+        file_path: str | None = None,
+    ) -> list[dict[str, Any]]:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "hunk_da_doc"):
+            return []
+        clauses = ["project_id = ?"]
+        params: list[Any] = [pid]
+        if repo_key is not None:
+            clauses.append("repo_key = ?")
+            params.append(_validate_non_empty_text(repo_key, "repo_key", MAX_PR_REPO_KEY))
+        if base_sha is not None:
+            clauses.append("base_sha = ?")
+            params.append(self._validate_git_sha(base_sha, "base_sha"))
+        if head_sha is not None:
+            clauses.append("head_sha = ?")
+            params.append(self._validate_git_sha(head_sha, "head_sha"))
+        if file_path is not None:
+            clauses.append("file_path = ?")
+            params.append(self._validate_posix_rel_path(file_path, "file_path"))
+        sql = (
+            "SELECT project_id, repo_key, base_sha, head_sha, file_path, hunk_digest, read_at"
+            f" FROM hunk_da_doc WHERE {' AND '.join(clauses)}"
+            " ORDER BY read_at DESC, file_path ASC, hunk_digest ASC"
+        )
+        return [self._read_pr_hunk_from_row(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def mark_pr_hunk_read(
+        self,
+        project_id: str,
+        repo_key: str,
+        base_sha: str,
+        head_sha: str,
+        file_path: str,
+        hunk_digest: str,
+    ) -> dict[str, Any]:
+        pid = _validate_project_id(project_id)
+        clean_repo = _validate_non_empty_text(repo_key, "repo_key", MAX_PR_REPO_KEY)
+        clean_base = self._validate_git_sha(base_sha, "base_sha")
+        clean_head = self._validate_git_sha(head_sha, "head_sha")
+        clean_path = self._validate_posix_rel_path(file_path, "file_path")
+        clean_digest = self._validate_strict_hex64(hunk_digest, "hunk_digest")
+        now_ms = _now_ms()
+        self.conn.execute(
+            "INSERT INTO hunk_da_doc (project_id, repo_key, base_sha, head_sha, file_path, hunk_digest, read_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (project_id, repo_key, base_sha, head_sha, file_path, hunk_digest)"
+            " DO UPDATE SET read_at = excluded.read_at",
+            (pid, clean_repo, clean_base, clean_head, clean_path, clean_digest, now_ms),
+        )
+        self.conn.commit()
+        return self._read_pr_hunk_from_row(
+            (pid, clean_repo, clean_base, clean_head, clean_path, clean_digest, now_ms)
+        )
+
+    def unmark_pr_hunk_read(
+        self,
+        project_id: str,
+        repo_key: str,
+        base_sha: str,
+        head_sha: str,
+        file_path: str,
+        hunk_digest: str,
+    ) -> bool:
+        pid = _validate_project_id(project_id)
+        clean_repo = _validate_non_empty_text(repo_key, "repo_key", MAX_PR_REPO_KEY)
+        clean_base = self._validate_git_sha(base_sha, "base_sha")
+        clean_head = self._validate_git_sha(head_sha, "head_sha")
+        clean_path = self._validate_posix_rel_path(file_path, "file_path")
+        clean_digest = self._validate_strict_hex64(hunk_digest, "hunk_digest")
+        if not _has_table(self.conn, "hunk_da_doc"):
+            return False
+        cur = self.conn.execute(
+            "DELETE FROM hunk_da_doc"
+            " WHERE project_id = ? AND repo_key = ? AND base_sha = ? AND head_sha = ?"
+            " AND file_path = ? AND hunk_digest = ?",
+            (pid, clean_repo, clean_base, clean_head, clean_path, clean_digest),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def clear_read_pr_hunks(
+        self,
+        project_id: str,
+        *,
+        repo_key: str | None = None,
+        base_sha: str | None = None,
+        head_sha: str | None = None,
+    ) -> int:
+        pid = _validate_project_id(project_id)
+        if not _has_table(self.conn, "hunk_da_doc"):
+            return 0
+        clauses = ["project_id = ?"]
+        params: list[Any] = [pid]
+        if repo_key is not None:
+            clauses.append("repo_key = ?")
+            params.append(_validate_non_empty_text(repo_key, "repo_key", MAX_PR_REPO_KEY))
+        if base_sha is not None:
+            clauses.append("base_sha = ?")
+            params.append(self._validate_git_sha(base_sha, "base_sha"))
+        if head_sha is not None:
+            clauses.append("head_sha = ?")
+            params.append(self._validate_git_sha(head_sha, "head_sha"))
+        cur = self.conn.execute(f"DELETE FROM hunk_da_doc WHERE {' AND '.join(clauses)}", params)
+        self.conn.commit()
+        return int(cur.rowcount)

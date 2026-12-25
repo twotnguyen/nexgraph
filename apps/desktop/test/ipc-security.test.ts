@@ -183,6 +183,101 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
         destination_preserved: false
       }
     }
+    getArchRules() { return null }
+    saveArchRules(pid: string, ruleSet: Record<string, unknown>) {
+      return { id: 'default', project_id: pid, version: 1, rule_set_hash: 'a'.repeat(64), rules: ruleSet.rules ?? [] }
+    }
+    checkArchRules() {
+      return { rule_set_hash: 'a'.repeat(64), scope_digest: 'b'.repeat(64), scope: {}, violations: [] }
+    }
+    getArchBaseline() { return null }
+    saveArchBaseline(pid: string, baseline: Record<string, unknown>) {
+      return {
+        id: 'base-1',
+        project_id: pid,
+        rule_set_hash: baseline.rule_set_hash,
+        scope_digest: baseline.scope_digest ?? 'c'.repeat(64),
+        scope: baseline.scope ?? {},
+        violations: baseline.violations ?? [],
+        created_at: 1,
+        updated_at: 1
+      }
+    }
+    reportDeadCode() {
+      return { items: [], candidates: [], exempted: [], cloneClusters: [], total: 0, scanned_symbols: 0, mode: 'full', filtered_out: { tests_and_entrypoints: 0, exported: 0, overrides: 0, implements_and_builtins: 0 } }
+    }
+    archDelta(_pid: string, opts?: { base?: string; head?: string; scope?: string }) {
+      const ext = opts as ({ base?: string; head?: string; scope?: string; _testRaw?: Record<string, unknown> } | undefined)
+      if (ext?._testRaw) return ext._testRaw
+      const isIncomparable = opts?.base === 'shallow_base'
+      return {
+        base_commit: opts?.base ?? null,
+        head_commit: opts?.head ?? null,
+        base_sha: opts?.base ?? null,
+        head_sha: opts?.head ?? null,
+        status: isIncomparable ? 'shallow_clone' : 'ok',
+        comparable: !isIncomparable,
+        scope: opts?.scope ?? null,
+        base_source: 'empty',
+        head_source: 'current',
+        added_blocks: [
+          { id: 'dir:src', label: 'src', kind: 'directory', size: 1, symbols: 2, drillable: true, files: ['src/a.ts', '.env'] },
+          { id: 'dir:.env', label: '.env', kind: 'directory', size: 1, symbols: 0, drillable: false },
+          { id: 'file:config/.env.local', label: '.env.local', kind: 'file', size: 1, symbols: 0, drillable: false }
+        ],
+        removed_blocks: [],
+        changed_blocks: [],
+        added_links: [
+          { from: 'dir:src', to: 'dir:db', count: 1, types: { CALLS: 1 }, is_reverse: false, creates_cycle: false },
+          { from: 'dir:.env', to: 'dir:src', count: 1, types: { CALLS: 1 }, is_reverse: false, creates_cycle: false }
+        ],
+        removed_links: [{ from: 'dir:src', to: 'file:.git/config', count: 1, types: { READS: 1 } }],
+        changed_links: [{ from: 'dir:src', to: 'dir:.env', old_count: 1, new_count: 2, delta: 1, types: {} }],
+        new_reverse_links: [{ from: 'dir:.env', to: 'dir:db', count: 1, types: {}, is_reverse: true, creates_cycle: false }],
+        new_cycle_link: true,
+        new_cycle_links: [{ from: 'dir:.env', to: 'dir:src', count: 1, types: {}, is_reverse: false, creates_cycle: true }],
+        summary: {
+          added_blocks: 3,
+          removed_blocks: 0,
+          changed_blocks: 0,
+          added_links: 2,
+          removed_links: 1,
+          changed_links: 1,
+          new_reverse_links: 1,
+          new_cycle_links: 1
+        }
+      }
+    }
+    getGitHotspots() {
+      return {
+        has_git: true,
+        head_sha: 'a'.repeat(40),
+        branch: 'main',
+        shallow_clone: true,
+        history_limited: true,
+        history_limit_reason: 'shallow',
+        timeline: [],
+        hotspots: [
+          { file: 'src/a.ts', commits_count: 3, churn: 5, complexity: 2, hotspot_score: 6, last_modified: '2026-12-01', top_authors: ['An'] },
+          { file: '.env', commits_count: 9, churn: 1, complexity: 1, hotspot_score: 9, last_modified: '', top_authors: ['Eve'] }
+        ],
+        bus_factor: [],
+        change_coupling: [],
+        snapshots: []
+      }
+    }
+    getCochange() {
+      return {
+        status: 'ok',
+        pairs: [{ file_a: 'src/a.ts', file_b: '.env', co_changes: 3, changes_a: 3, changes_b: 3, coupling_max: 1 }],
+        missing_partners: [
+          { changed_file: 'src/a.ts', partner_file: 'src/b.ts', co_changes: 3, changes_changed: 4, changes_partner: 3, max_denom: 4, coupling_max: 0.75, shared_commits: [], is_graph_edge: false },
+          { changed_file: 'src/a.ts', partner_file: '.env', co_changes: 3, changes_changed: 3, changes_partner: 3, max_denom: 3, coupling_max: 1, shared_commits: [], is_graph_edge: false }
+        ],
+        coupling_max: 0.75,
+        commits: []
+      }
+    }
   }
   return { ...actual, EngineApi: FakeEngineApi }
 })
@@ -1197,5 +1292,81 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
       .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
     expect(await invokeAs(appEvent, 'export:cancel', 'p1'))
       .toMatchObject({ ok: true, data: false })
+  })
+
+  it('M4.1-int: kiểm tra ranh giới sender, unknown_project, Git ref injection và lọc protected_path cho G035/G036', async () => {
+    expect(await invokeAs({}, 'graph:arch-rules:get', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'graph:arch-rules:get', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'graph:arch-rules:check', 'p1', { scope: { files: ['../secret.ts'] } }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:arch-baseline:save', 'p1', { rule_set_hash: 'bad-hash', scope: {}, violations: [] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:arch-baseline:get', 'p1', { rule_set_hash: 'a'.repeat(64) }))
+      .toMatchObject({ ok: true, data: null })
+    expect(await invokeAs(appEvent, 'report:dead-code', 'p1', { mode: 'invalid' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'report:dead-code', 'p1', { mode: 'full', include_exempted: true, include_clones: true }))
+      .toMatchObject({ ok: true, data: { mode: 'full' } })
+
+    expect(await invokeAs({}, 'git:hotspots', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'git:hotspots', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'git:arch-delta', 'p1', { base: '--upload-pack=evil' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_ref' } })
+    expect(await invokeAs(appEvent, 'arch:delta', 'p1', { head: '-bad' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_ref' } })
+    expect(await invokeAs(appEvent, 'git:arch-delta', 'p1', { base: 'main', head: 'HEAD', scope: 'src' }))
+      .toMatchObject({
+        ok: true,
+        data: {
+          status: 'ok',
+          comparable: true,
+          scope: 'src',
+          new_cycle_link: false,
+          summary: {
+            added_blocks: 1,
+            removed_blocks: 0,
+            changed_blocks: 0,
+            added_links: 1,
+            removed_links: 0,
+            changed_links: 0,
+            new_reverse_links: 0,
+            new_cycle_links: 0
+          }
+        }
+      })
+
+    const archDeltaRes = await invokeAs(appEvent, 'arch:delta', 'p1', { base: 'main', head: 'HEAD', scope: 'src' })
+    expect(archDeltaRes).toMatchObject({
+      ok: true,
+      data: {
+        comparable: true,
+        new_cycle_link: false,
+        summary: { added_blocks: 1, added_links: 1, removed_links: 0, changed_links: 0, new_reverse_links: 0, new_cycle_links: 0 }
+      }
+    })
+    const archDeltaData = dataOf<{ added_blocks: Array<{ id: string; files?: string[] }>; added_links: Array<{ from: string; to: string }> }>(archDeltaRes)
+    expect(archDeltaData.added_blocks.map((b) => b.id)).toEqual(['dir:src'])
+    expect(archDeltaData.added_blocks[0].files).toEqual(['src/a.ts'])
+    expect(archDeltaData.added_links.map((l) => `${l.from}->${l.to}`)).toEqual(['dir:src->dir:db'])
+    expect(await invokeAs(appEvent, 'arch:delta', 'nope', { base: 'main', head: 'HEAD' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'git:arch-delta', 'p1', { base: 'shallow_base', head: 'HEAD' }))
+      .toMatchObject({ ok: true, data: { status: 'shallow_clone', comparable: false } })
+    expect(await invokeAs(appEvent, 'arch:delta', 'p1', { base: 'shallow_base', head: 'HEAD' }))
+      .toMatchObject({ ok: true, data: { status: 'shallow_clone', comparable: false } })
+
+    const hsRes = await invokeAs(appEvent, 'git:hotspots', 'p1', { scope: 'src', window: '90d' })
+    expect(hsRes).toMatchObject({ ok: true, data: { shallow_clone: true, history_limited: true } })
+    expect((dataOf<{ hotspots: Array<{ file: string }> }>(hsRes)).hotspots.map((x) => x.file)).toEqual(['src/a.ts'])
+
+    expect(await invokeAs(appEvent, 'git:cochange-partners', 'p1', { files: ['.env'] }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    const ccRes = await invokeAs(appEvent, 'git:cochange-partners', 'p1', { files: ['src/a.ts'], minCoChanges: 2 })
+    expect(ccRes).toMatchObject({ ok: true })
+    expect((dataOf<{ missing_partners: Array<{ partner_file: string }> }>(ccRes)).missing_partners.map((x) => x.partner_file)).toEqual(['src/b.ts'])
   })
 })

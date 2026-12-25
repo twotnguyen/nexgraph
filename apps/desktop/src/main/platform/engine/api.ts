@@ -100,7 +100,17 @@ import type {
 } from '@nexgraph/contracts/m3-screens'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem, ViewConfidence, ViewEvidenceItem } from '@nexgraph/contracts/view-shell'
 import type {
+  ArchBaselineRecord,
+  ArchRuleScope,
+  ArchRuleSetPayload,
+  ArchRuleViolation,
+  ArchRulesCheckResult,
+  CochangeResult,
+  DeadCodeResult
+} from '@nexgraph/contracts/m4-review'
+import type {
   BehaviorChallenge,
+  GitRewindSnapshotItem,
   GradeChallengeResult,
   InvestigationClaimItem,
   InvestigationEvidenceItem,
@@ -134,8 +144,14 @@ import type {
 /** Payload thô từ endpoint `/v1/projects/{id}/git/hotspots` của Engine (M4). */
 export interface EngineGitHotspotsPayload {
   has_git: boolean
+  reason?: string | null
   head_sha: string | null
   branch?: string | null
+  shallow_clone?: boolean
+  history_limited?: boolean
+  history_limit_reason?: string | null
+  scope?: string | null
+  window?: string | null
   timeline: Array<{
     sha: string
     short_sha: string
@@ -146,6 +162,7 @@ export interface EngineGitHotspotsPayload {
     files_changed: number
     insertions?: number
     deletions?: number
+    files?: string[]
   }>
   hotspots: Array<{
     file: string
@@ -158,6 +175,16 @@ export interface EngineGitHotspotsPayload {
     insertions?: number
     deletions?: number
     authors_count?: number
+    shallow_clone?: boolean
+    history_limited?: boolean
+    history_limit_reason?: string | null
+    coupling_max?: number | null
+    max_denom?: number | null
+    role_summary?: Record<string, number>
+    session_edits?: number
+    community_id?: number | null
+    community_label?: string | null
+    trend?: 'up' | 'down' | 'flat' | null
   }>
   bus_factor: Array<{
     area: string
@@ -178,7 +205,13 @@ export interface EngineGitHotspotsPayload {
     commits_a?: number
     commits_b?: number
     coupling_pct?: number
+    max_denom?: number
+    coupling_max?: number
+    cross_cluster?: boolean
+    hidden_dependency?: boolean
+    shared_commits?: Array<{ sha: string; subject?: string; message?: string; timestamp?: number | string }>
   }>
+  cochange?: Record<string, unknown> | null
   snapshots: Array<{
     id: number
     commit_sha: string
@@ -188,6 +221,7 @@ export interface EngineGitHotspotsPayload {
     links_count: number
     delta_from_previous?: ArchDelta | null
   }>
+  rewind_timeline?: GitRewindSnapshotItem[]
   stats?: Record<string, number>
   evidence?: ViewEvidenceItem[]
 }
@@ -434,13 +468,61 @@ export class EngineApi {
   archPattern(pid: string, lang?: 'vi' | 'en'): Promise<ArchPattern> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/pattern${langQuery(lang)}`)
   }
-  archDelta(pid: string, o?: ArchDeltaOptions): Promise<ArchDelta> {
+  archDelta(pid: string, o?: ArchDeltaOptions & { parent?: string }): Promise<ArchDelta> {
     const params = new URLSearchParams()
     if (o?.base?.trim()) params.set('base', o.base.trim())
     if (o?.head?.trim()) params.set('head', o.head.trim())
+    if (o?.parent?.trim()) params.set('parent', o.parent.trim())
+    if (o?.scope?.trim()) params.set('scope', o.scope.trim())
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/delta${q ? `?${q}` : ''}`,
       undefined, AbortSignal.timeout(30_000))
+  }
+  getArchRules(pid: string, ruleId?: string): Promise<ArchRuleSetPayload | null> {
+    const params = new URLSearchParams()
+    if (ruleId?.trim()) params.set('rule_id', ruleId.trim())
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/rules${q ? `?${q}` : ''}`,
+      undefined, AbortSignal.timeout(15_000))
+  }
+  saveArchRules(pid: string, body: ArchRuleSetPayload & { expected_version?: number }): Promise<ArchRuleSetPayload> {
+    return this.request('PUT', `/v1/projects/${encodeURIComponent(pid)}/architecture/rules`, body, AbortSignal.timeout(15_000))
+  }
+  checkArchRules(
+    pid: string,
+    body?: {
+      scope?: ArchRuleScope
+      rule_set?: ArchRuleSetPayload
+      baseline?: ArchBaselineRecord
+      baseline_id?: string
+      reduce_debt_only?: boolean
+    }
+  ): Promise<ArchRulesCheckResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/architecture/rules/check`, body ?? {}, AbortSignal.timeout(30_000))
+  }
+  getArchBaseline(
+    pid: string,
+    opts?: { baseline_id?: string; rule_set_hash?: string; scope_digest?: string }
+  ): Promise<ArchBaselineRecord | null> {
+    const params = new URLSearchParams()
+    if (opts?.baseline_id?.trim()) params.set('baseline_id', opts.baseline_id.trim())
+    if (opts?.rule_set_hash?.trim()) params.set('rule_set_hash', opts.rule_set_hash.trim())
+    if (opts?.scope_digest?.trim()) params.set('scope_digest', opts.scope_digest.trim())
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/baseline${q ? `?${q}` : ''}`,
+      undefined, AbortSignal.timeout(15_000))
+  }
+  saveArchBaseline(
+    pid: string,
+    body: {
+      id?: string
+      rule_set_hash: string
+      scope_digest?: string
+      scope?: ArchRuleScope
+      violations: ArchRuleViolation[]
+    }
+  ): Promise<ArchBaselineRecord> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/architecture/baseline`, body, AbortSignal.timeout(15_000))
   }
   dbSchema(pid: string): Promise<DbSchemaGraph> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/schema`, undefined, AbortSignal.timeout(30_000))
@@ -498,10 +580,16 @@ export class EngineApi {
   refresh(pid: string): Promise<RefreshResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/refresh`)
   }
-  changes(pid: string, o?: { refresh?: boolean; includeHttp?: boolean }): Promise<Changes> {
+  changes(
+    pid: string,
+    o?: { refresh?: boolean; includeHttp?: boolean; includeCochange?: boolean; scope?: string; window?: string }
+  ): Promise<Changes> {
     const params = new URLSearchParams()
     if (o?.refresh === false) params.set('refresh', 'false')
     if (o?.includeHttp === false) params.set('include_http', 'false')
+    if (o?.includeCochange !== undefined) params.set('include_cochange', String(o.includeCochange))
+    if (o?.scope?.trim()) params.set('scope', o.scope.trim())
+    if (o?.window?.trim()) params.set('window', o.window.trim())
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/changes${q ? `?${q}` : ''}`)
   }
@@ -589,8 +677,18 @@ export class EngineApi {
   reportHealth(pid: string): Promise<HealthScore> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report/health`, undefined, AbortSignal.timeout(30_000))
   }
-  reportDeadCode(pid: string): Promise<DeadCodeReport> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report/dead-code`, undefined, AbortSignal.timeout(30_000))
+  reportDeadCode(
+    pid: string,
+    opts?: { limit?: number; mode?: 'summary' | 'full'; include_exempted?: boolean; include_clones?: boolean }
+  ): Promise<DeadCodeReport & Partial<DeadCodeResult>> {
+    const params = new URLSearchParams()
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
+    if (opts?.mode) params.set('mode', opts.mode)
+    if (opts?.include_exempted !== undefined) params.set('include_exempted', String(opts.include_exempted))
+    if (opts?.include_clones !== undefined) params.set('include_clones', String(opts.include_clones))
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report/dead-code${q ? `?${q}` : ''}`,
+      undefined, AbortSignal.timeout(30_000))
   }
   paths(pid: string, nodeIds: string[], o?: PathsOptions): Promise<PathResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/paths`, {
@@ -602,13 +700,59 @@ export class EngineApi {
       ...(o?.direction !== undefined ? { direction: o.direction } : {})
     })
   }
-  impactOf(pid: string, nodeId?: string, opts?: ImpactOfOptions): Promise<NodeImpact> {
+  impactOf(
+    pid: string,
+    nodeId?: string,
+    opts?: ImpactOfOptions & {
+      includeCochange?: boolean
+      scope?: string
+      window?: string
+      files?: string[]
+      minCoChanges?: number
+      minCoupling?: number
+    }
+  ): Promise<NodeImpact> {
     const p = new URLSearchParams()
     if (nodeId) p.set('node', nodeId)
     if (opts?.anchor) p.set('anchor', JSON.stringify(opts.anchor))
     if (opts?.diffScope) p.set('diff_scope', opts.diffScope)
-    if (!p.has('node') && !p.has('anchor') && !p.has('diff_scope')) p.set('node', nodeId ?? '')
+    if (opts?.includeCochange !== undefined) p.set('include_cochange', String(opts.includeCochange))
+    if (opts?.scope?.trim()) p.set('scope', opts.scope.trim())
+    if (opts?.window?.trim()) p.set('window', opts.window.trim())
+    if (opts?.files?.length) p.set('files', opts.files.join(','))
+    if (opts?.minCoChanges !== undefined) p.set('min_co_changes', String(opts.minCoChanges))
+    if (opts?.minCoupling !== undefined) p.set('min_coupling', String(opts.minCoupling))
+    if (!p.has('node') && !p.has('anchor') && !p.has('diff_scope') && !p.has('include_cochange')) {
+      p.set('node', nodeId ?? '')
+    }
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/impact?${p}`)
+  }
+  getCochange(
+    pid: string,
+    opts?: {
+      files?: string[]
+      scope?: string
+      window?: string
+      minCoChanges?: number
+      minCoupling?: number
+      maxCommits?: number
+      limit?: number
+    }
+  ): Promise<CochangeResult> {
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/cochange`,
+      {
+        ...(opts?.files?.length ? { files: opts.files } : {}),
+        ...(opts?.scope?.trim() ? { scope: opts.scope.trim() } : {}),
+        ...(opts?.window?.trim() ? { window: opts.window.trim() } : {}),
+        ...(opts?.minCoChanges !== undefined ? { min_co_changes: opts.minCoChanges } : {}),
+        ...(opts?.minCoupling !== undefined ? { min_coupling: opts.minCoupling } : {}),
+        ...(opts?.maxCommits !== undefined ? { max_commits: opts.maxCommits } : {}),
+        ...(opts?.limit !== undefined ? { limit: opts.limit } : {})
+      },
+      AbortSignal.timeout(30_000)
+    )
   }
   async affected(pid: string, opts: AffectedOptions): Promise<AffectedResult> {
     if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
@@ -1461,11 +1605,13 @@ export class EngineApi {
   // ----- Lịch sử Git, Học dự án & Báo cáo tổng hợp (M4) -----
   getGitHotspots(
     pid: string,
-    opts?: { maxCommits?: number; lang?: 'vi' | 'en' }
+    opts?: { maxCommits?: number; lang?: 'vi' | 'en'; scope?: string; window?: string }
   ): Promise<EngineGitHotspotsPayload> {
     const params = new URLSearchParams()
     if (opts?.maxCommits != null) params.set('max_commits', String(opts.maxCommits))
     if (opts?.lang) params.set('lang', opts.lang)
+    if (opts?.scope?.trim()) params.set('scope', opts.scope.trim())
+    if (opts?.window?.trim()) params.set('window', opts.window.trim())
     const q = params.toString()
     return this.request(
       'GET',

@@ -1,19 +1,68 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, Field
 
-from nexgraph_engine.analysis.changes.coupling import git_coupling_json
+from nexgraph_engine.analysis.changes.coupling import git_coupling_json, git_coupling_report
 from nexgraph_engine.analysis.changes.model import read_changes
 from nexgraph_engine.analysis.changes.structural_delta import fallback_live_delta, get_last_delta
 from nexgraph_engine.analysis.impact.analyze import analyze
 from nexgraph_engine.analysis.impact.risk import summarize_risk
-from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
 from nexgraph_engine.pipeline.job_manager import UnknownProject
 from nexgraph_engine.storage.store.json_v1 import node_json
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
+
+
+class CochangeBody(BaseModel):
+    files: list[str] | None = Field(default=None, max_length=200)
+    scope: str | None = Field(default=None, max_length=512)
+    window: str | None = Field(default=None, max_length=64)
+    min_co_changes: int = Field(default=3, ge=1, le=100)
+    min_coupling: float = Field(default=0.3, ge=0.0, le=1.0)
+    max_commits: int = Field(default=2000, ge=1, le=5000)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+def _filter_cochange_result(raw: dict[str, Any], source: SourcePolicy | None) -> dict[str, Any]:
+    if source is None:
+        return raw
+    pairs = [
+        p for p in raw.get("pairs") or []
+        if source.allows(str(p.get("file_a") or "")) and source.allows(str(p.get("file_b") or ""))
+    ]
+    missing = [
+        m for m in raw.get("missing_partners") or []
+        if source.allows(str(m.get("changed_file") or "")) and source.allows(str(m.get("partner_file") or ""))
+    ]
+    commits = [
+        {**c, "files": [str(f) for f in c.get("files") or [] if source.allows(str(f))]}
+        for c in raw.get("commits") or []
+    ]
+    return {
+        **raw,
+        "pairs": pairs,
+        "missing_partners": missing,
+        "commits": commits,
+        "coupling_max": pairs[0].get("coupling_max") if pairs else None,
+    }
+
+
+def _sanitize_rel_files(files: list[str] | None, source: SourcePolicy | None) -> list[str] | None:
+    if files is None:
+        return None
+    out: list[str] = []
+    for raw in files:
+        cleaned = str(raw).strip().replace("\\", "/").lstrip("./")
+        if not cleaned or cleaned == "." or cleaned.startswith("/") or "\0" in cleaned or ".." in cleaned.split("/"):
+            raise ApiError(400, "bad_param", f"Đường dẫn tệp không hợp lệ: {raw}")
+        if source is not None and not source.allows(cleaned):
+            raise protected_source()
+        out.append(cleaned)
+    return out
 
 
 @router.post("/refresh")
@@ -56,6 +105,9 @@ def changes(
     request: Request,
     refresh: Annotated[bool, Query()] = True,
     include_http: Annotated[bool, Query()] = True,
+    include_cochange: Annotated[bool, Query()] = False,
+    scope: Annotated[str | None, Query(max_length=512)] = None,
+    window: Annotated[str | None, Query(max_length=64)] = None,
 ) -> dict:
     if refresh:
         try:
@@ -75,7 +127,7 @@ def changes(
             structural_delta = fallback_live_delta(store.conn, cs.files).to_dict()
         else:
             structural_delta = None
-        payload = {
+        payload: dict[str, Any] = {
             "base": cs.base,
             "base_commit": cs.base_commit,
             "note": cs.note,
@@ -89,11 +141,80 @@ def changes(
             "risk_summary": risk.to_dict(),
             "git_coupling": coupling,
         }
-        if for_model(request):
-            source = SourcePolicy(info.path, store.last_exclude())
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if include_cochange:
+            raw_co = git_coupling_report(
+                info.path,
+                target_files=touched_paths or None,
+                scope=scope,
+                window=window,
+            )
+            filtered_co = _filter_cochange_result(raw_co, source)
+            payload["cochange"] = filtered_co
+            payload["missing_partners"] = list(filtered_co["missing_partners"])
+        if source is not None:
             payload["structural_delta"] = _filter_structural_delta(structural_delta, source)
             payload["git_coupling"] = [
                 p for p in coupling if source.allows(str(p["file_a"])) and source.allows(str(p["file_b"]))
             ]
         return model_payload(request, store, info, payload)
+
+
+@router.get("/cochange")
+def get_cochange(
+    project_id: str,
+    request: Request,
+    files: Annotated[list[str] | None, Query()] = None,
+    scope: Annotated[str | None, Query(max_length=512)] = None,
+    window: Annotated[str | None, Query(max_length=64)] = None,
+    min_co_changes: Annotated[int, Query(ge=1, le=100)] = 3,
+    min_coupling: Annotated[float, Query(ge=0.0, le=1.0)] = 0.3,
+    max_commits: Annotated[int, Query(ge=1, le=5000)] = 2000,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict[str, Any]:
+    expanded_files: list[str] | None = None
+    if files is not None:
+        expanded_files = [
+            part.strip()
+            for entry in files
+            for part in entry.split(",")
+            if part.strip()
+        ]
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        safe_files = _sanitize_rel_files(expanded_files, source)
+        raw = git_coupling_report(
+            info.path,
+            target_files=safe_files,
+            scope=scope,
+            window=window,
+            max_commits=max_commits,
+            min_co_changes=min_co_changes,
+            min_coupling=min_coupling,
+            limit=limit,
+        )
+        return model_payload(request, store, info, _filter_cochange_result(raw, source))
+
+
+@router.post("/cochange")
+def post_cochange(
+    project_id: str,
+    request: Request,
+    body: CochangeBody | None = None,
+) -> dict[str, Any]:
+    req = body or CochangeBody()
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        safe_files = _sanitize_rel_files(req.files, source)
+        raw = git_coupling_report(
+            info.path,
+            target_files=safe_files,
+            scope=req.scope,
+            window=req.window,
+            max_commits=req.max_commits,
+            min_co_changes=req.min_co_changes,
+            min_coupling=req.min_coupling,
+            limit=req.limit,
+        )
+        return model_payload(request, store, info, _filter_cochange_result(raw, source))
 

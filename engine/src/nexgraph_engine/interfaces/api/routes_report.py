@@ -1,4 +1,4 @@
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 
@@ -83,11 +83,26 @@ def report_dead_code(
     project_id: str,
     request: Request,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    mode: Literal["summary", "full"] = Query("full"),
+    include_exempted: bool = Query(True),
+    include_clones: bool = Query(True),
 ) -> dict:
     with open_store(request, project_id) as (store, info):
-        payload = detect_dead_code(store.conn, limit=limit)
-        if not for_model(request):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        payload = detect_dead_code(
+            store.conn,
+            limit=limit,
+            root=info.path,
+            source=source,
+            mode=mode,
+            include_exempted=include_exempted,
+            include_clones=include_clones,
+        )
+        if source is None:
             return payload
-        source = SourcePolicy(info.path, store.last_exclude())
-        items = [it for it in payload["items"] if source.allows(it["file"])]
-        return {**payload, "items": items, "total": len(items)}
+        filtered = ModelGraph(store, info.path, source=source).filter(payload)
+        filtered["items"] = list(filtered.get("items") or [])
+        filtered["candidates"] = list(filtered.get("candidates") or filtered["items"])
+        if len(filtered["items"]) != len(payload.get("items") or []):
+            filtered["total"] = len(filtered["items"])
+        return filtered

@@ -12,9 +12,11 @@ import type { C4Level } from '@nexgraph/contracts/m2-views'
 import { app, dialog } from 'electron'
 import { EngineApiError } from '../../platform/engine/api'
 import type { IpcContext } from '../../platform/ipc-context'
-import { resolveInside } from '../../platform/project-fs'
+import { isProtectedRel, resolveInside } from '../../platform/project-fs'
+import { normalizeArchDeltaPayload } from '../git/history-delta-ipc'
 import { collectProjectLspDiagnostics } from '../lsp/ipc'
 import { registerArchMetricsIpc } from './arch-metrics'
+import { registerArchRulesIpc, sanitizeDeadCodeOpts } from './arch-rules-ipc'
 import { registerMemoryG030Ipc } from './memory-ipc'
 import { registerTaintIpc } from './taint-ipc'
 
@@ -122,11 +124,45 @@ function sanitizeAffectedOpts(opts: unknown): AffectedOptions {
   }
 }
 
+const SAFE_DELTA_REF_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/+\-~^]{1,256}$/
+
+function sanitizeArchDeltaRef(raw: unknown, label: string): string {
+  if (typeof raw !== 'string') throw new EngineApiError(400, 'invalid_ref', `${label} không hợp lệ`)
+  const trimmed = raw.trim()
+  if (
+    !trimmed ||
+    trimmed.includes('\0') ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.endsWith('.') ||
+    trimmed.endsWith('.lock') ||
+    !SAFE_DELTA_REF_RE.test(trimmed)
+  ) {
+    throw new EngineApiError(400, 'invalid_ref', `${label} không hợp lệ hoặc có ký tự bị cấm`)
+  }
+  return trimmed
+}
+
 function sanitizeArchDeltaOpts(opts?: ArchDeltaOptions): ArchDeltaOptions | undefined {
-  if (!opts || typeof opts !== 'object') return undefined
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) return undefined
   const out: ArchDeltaOptions = {}
-  if (typeof opts.base === 'string' && opts.base.trim()) out.base = opts.base.trim().slice(0, 256)
-  if (typeof opts.head === 'string' && opts.head.trim()) out.head = opts.head.trim().slice(0, 256)
+  if (opts.base !== undefined && opts.base !== null && (typeof opts.base !== 'string' || opts.base.trim())) {
+    out.base = sanitizeArchDeltaRef(opts.base, 'Mốc base')
+  }
+  if (opts.head !== undefined && opts.head !== null && (typeof opts.head !== 'string' || opts.head.trim())) {
+    out.head = sanitizeArchDeltaRef(opts.head, 'Mốc head')
+  }
+  if (opts.scope !== undefined && opts.scope !== null) {
+    if (typeof opts.scope !== 'string') throw new EngineApiError(400, 'bad_param', 'Phạm vi scope không hợp lệ')
+    const sc = opts.scope.trim()
+    if (sc) {
+      if (sc.length > 512 || sc.includes('\0') || sc.replace(/\\/g, '/').split('/').some((s) => s === '..')) {
+        throw new EngineApiError(400, 'bad_param', 'Phạm vi scope không hợp lệ')
+      }
+      out.scope = sc
+    }
+  }
   return Object.keys(out).length ? out : undefined
 }
 
@@ -894,13 +930,22 @@ function sanitizeCallersOpts(raw: unknown): CallersOptions {
   return out
 }
 
-function sanitizeImpactOpts(raw: unknown): ImpactOfOptions | undefined {
+type SanitizedImpactOpts = ImpactOfOptions & {
+  includeCochange?: boolean
+  scope?: string
+  window?: string
+  files?: string[]
+  minCoChanges?: number
+  minCoupling?: number
+}
+
+function sanitizeImpactOpts(raw: unknown): SanitizedImpactOpts | undefined {
   if (raw === undefined || raw === null) return undefined
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn impact không hợp lệ')
   }
   const rec = raw as Record<string, unknown>
-  const out: ImpactOfOptions = {}
+  const out: SanitizedImpactOpts = {}
   if (rec.anchor !== undefined && rec.anchor !== null) {
     if (typeof rec.anchor !== 'object' || Array.isArray(rec.anchor)) {
       throw new EngineApiError(400, 'bad_param', 'anchor impact không hợp lệ')
@@ -936,6 +981,49 @@ function sanitizeImpactOpts(raw: unknown): ImpactOfOptions | undefined {
       throw new EngineApiError(400, 'bad_param', 'diffScope không hợp lệ')
     }
     out.diffScope = rec.diffScope as ImpactDiffScope
+  }
+  const incCo = rec.includeCochange ?? rec.include_cochange
+  if (incCo !== undefined) {
+    if (typeof incCo !== 'boolean') throw new EngineApiError(400, 'bad_param', 'includeCochange không hợp lệ')
+    out.includeCochange = incCo
+  }
+  if (rec.scope !== undefined && rec.scope !== null) {
+    const sc = assertNonEmptyString(rec.scope, 'scope', 512)
+    if (sc.replace(/\\/g, '/').split('/').some((s) => s === '..')) {
+      throw new EngineApiError(400, 'bad_param', 'Phạm vi scope không hợp lệ')
+    }
+    out.scope = sc
+  }
+  if (rec.window !== undefined && rec.window !== null) {
+    const w = assertNonEmptyString(rec.window, 'window', 64)
+    if (w.startsWith('-')) throw new EngineApiError(400, 'bad_param', 'window không hợp lệ')
+    out.window = w
+  }
+  if (rec.files !== undefined && rec.files !== null) {
+    if (!Array.isArray(rec.files) || rec.files.length > 200) {
+      throw new EngineApiError(400, 'bad_param', 'files impact không hợp lệ')
+    }
+    out.files = rec.files.map((item) => {
+      const cleaned = assertNonEmptyString(item, 'files', 1024).replace(/\\/g, '/').replace(/^\.\//, '')
+      if (!cleaned || cleaned.startsWith('/') || cleaned.split('/').some((s) => s === '..' || s === '.') || isProtectedRel(cleaned)) {
+        throw new EngineApiError(403, 'protected_path', 'Đường dẫn tệp bị từ chối')
+      }
+      return cleaned
+    })
+  }
+  const minCo = rec.minCoChanges ?? rec.min_co_changes
+  if (minCo !== undefined && minCo !== null) {
+    if (typeof minCo !== 'number' || !Number.isSafeInteger(minCo) || minCo < 1 || minCo > 100) {
+      throw new EngineApiError(400, 'bad_param', 'minCoChanges không hợp lệ')
+    }
+    out.minCoChanges = minCo
+  }
+  const minCpl = rec.minCoupling ?? rec.min_coupling
+  if (minCpl !== undefined && minCpl !== null) {
+    if (typeof minCpl !== 'number' || !Number.isFinite(minCpl) || minCpl < 0 || minCpl > 1) {
+      throw new EngineApiError(400, 'bad_param', 'minCoupling không hợp lệ')
+    }
+    out.minCoupling = minCpl
   }
   return Object.keys(out).length ? out : undefined
 }
@@ -988,6 +1076,7 @@ function sanitizeVerifyFiles(files: unknown): string[] | undefined {
 export function registerGraphIpc(ctx: IpcContext): void {
   const { on, onFrom, onTrusted, api, getWindow, rootOf } = ctx
   registerArchMetricsIpc(ctx)
+  registerArchRulesIpc(ctx)
   registerTaintIpc(ctx)
   registerMemoryG030Ipc(ctx)
   on('graph:stats', (pid: string, opts?: unknown) => {
@@ -1032,7 +1121,12 @@ export function registerGraphIpc(ctx: IpcContext): void {
   })
   on('graph:arch-evidence', (pid: string, from: string, to: string, limit?: number) => api().archEvidence(pid, from, to, limit))
   on('graph:arch-pattern', (pid: string, lang?: 'vi' | 'en') => api().archPattern(pid, lang))
-  on('arch:delta', (pid: string, opts?: ArchDeltaOptions) => api().archDelta(pid, sanitizeArchDeltaOpts(opts)))
+  on('arch:delta', async (pid: string, opts?: ArchDeltaOptions) => {
+    const safePid = assertProjectId(pid)
+    await rootOf(safePid)
+    const raw = await api().archDelta(safePid, sanitizeArchDeltaOpts(opts))
+    return normalizeArchDeltaPayload(raw as unknown as Record<string, unknown>)
+  })
   onTrusted('arch:pattern-compare', (pid: string, lang?: unknown) => {
     const safeLang: 'vi' | 'en' = lang === 'en' ? 'en' : 'vi'
     return api().getPatternCompare(pid, safeLang)
@@ -1040,7 +1134,9 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('engine:tools', () => api().tools())
   on('graph:report', (pid: string, lang?: 'vi' | 'en') => api().report(pid, lang))
   on('report:health', (pid: string) => api().reportHealth(pid))
-  on('report:dead-code', (pid: string) => api().reportDeadCode(pid))
+  on('report:dead-code', (pid: string, opts?: unknown) =>
+    api().reportDeadCode(assertProjectId(pid), opts !== undefined ? sanitizeDeadCodeOpts(opts) : undefined)
+  )
   onFrom('verify:run', async (owner, pid: string, opts?: VerifyOptions) => {
     const files = sanitizeVerifyFiles(opts?.files)
     const lspDiagnostics = collectProjectLspDiagnostics(pid, owner)
@@ -1078,7 +1174,7 @@ export function registerGraphIpc(ctx: IpcContext): void {
     const safeOpts = sanitizeImpactOpts(opts)
     if (!safeOpts) return api().impactOf(pid, nodeId)
     const safeNodeId = typeof nodeId === 'string' && nodeId.trim() ? nodeId.trim() : undefined
-    if (!safeNodeId && !safeOpts.anchor) {
+    if (!safeNodeId && !safeOpts.anchor && !safeOpts.includeCochange && !safeOpts.files?.length) {
       throw new EngineApiError(400, 'bad_param', 'Thiếu nút hoặc neo impact')
     }
     return api().impactOf(assertProjectId(pid), safeNodeId, safeOpts)

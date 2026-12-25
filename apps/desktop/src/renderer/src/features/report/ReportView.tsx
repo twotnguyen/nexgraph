@@ -1,10 +1,11 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import type { DeadCodeReport, GraphReport, HealthBreakdownAxis, HealthScore } from '@nexgraph/contracts/graph-types'
+import type { GraphReport, HealthBreakdownAxis, HealthScore } from '@nexgraph/contracts/graph-types'
 import { vi, tr } from '../../i18n/strings'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
+import { DeadCodeClonesPanel, type DeadCodeData } from './DeadCodeClonesPanel'
 import { LessonsSection } from './LessonsSection'
 import { PinnedReportBundle } from './PinnedReportBundle'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -168,7 +169,8 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
   const [report, setReport] = useState<GraphReport | null>(null)
   const [health, setHealth] = useState<ExtendedHealthScore | null>(null)
   const [selectedAxis, setSelectedAxis] = useState<HealthAxisKey | null>(null)
-  const [deadCode, setDeadCode] = useState<DeadCodeReport | null>(null)
+  const [deadCode, setDeadCode] = useState<DeadCodeData | null>(null)
+  const [deadCodeError, setDeadCodeError] = useState<Message | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const [showAllCommunities, setShowAllCommunities] = useState(false)
@@ -188,6 +190,7 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
     setReport(null)
     setHealth(null)
     setDeadCode(null)
+    setDeadCodeError(null)
     setError(null)
     window.nexgraph.graph
       .report(projectId, locale)
@@ -196,9 +199,17 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
     window.nexgraph.report?.health?.(projectId)
       .then((h) => alive && setHealth(h))
       .catch(() => {})
-    window.nexgraph.report?.deadCode?.(projectId)
-      .then((d) => alive && setDeadCode(d))
-      .catch(() => {})
+    window.nexgraph.report?.deadCode?.(projectId, { mode: 'full', include_exempted: true, include_clones: true })
+      .then((d) => {
+        if (!alive) return
+        setDeadCode(d)
+        setDeadCodeError(null)
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        setDeadCode(null)
+        setDeadCodeError(errorMsg(e))
+      })
     return () => {
       alive = false
     }
@@ -678,40 +689,15 @@ export function ReportView({ projectId, projectName, revision = 0, onOpenNode, o
         </section>
       )}
 
-      {deadCode && deadCode.items.length > 0 && (
-        <section aria-label={tr('Mã chết tiềm năng')}>
-          <details className="report-ambiguous-details">
-            <summary>
-              {tr('Mã chết tiềm năng ({n} / {total} symbol quét)', {
-                n: formatNumber(deadCode.total),
-                total: formatNumber(deadCode.scanned_symbols)
-              })}
-            </summary>
-            <ul className="report-list">
-              {deadCode.items.map((item) => (
-                <li key={item.node_id}>
-                  <button
-                    type="button"
-                    className="link mono"
-                    onClick={() => {
-                      if (onOpenCode && item.file) onOpenCode(item.file, item.line_start ?? 1)
-                      else onOpenNode(item.node_id)
-                    }}
-                  >
-                    {item.qualified_name || item.label}
-                  </button>
-                  {item.file && (
-                    <span className="mono muted small">
-                      {item.file}{item.line_start ? `:${item.line_start}` : ''}
-                    </span>
-                  )}
-                  <span className="muted small">{item.reason}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        </section>
-      )}
+      <DeadCodeClonesPanel
+        projectId={projectId}
+        report={deadCode}
+        error={deadCodeError}
+        onRetry={() => setRetry((n) => n + 1)}
+        onOpenNode={onOpenNode}
+        onOpenCode={onOpenCode}
+        onAsk={onAsk}
+      />
     </div>
   )
 }

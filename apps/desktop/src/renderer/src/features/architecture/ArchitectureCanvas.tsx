@@ -15,6 +15,7 @@ import type {
 } from '@nexgraph/contracts/graph-types'
 import type { PatternCompareData } from '@nexgraph/contracts/m2-views'
 import type { CouplingReport, HyperedgeDetail, HyperedgeLayerData } from '@nexgraph/contracts/m3-analysis'
+import type { ArchRuleSetPayload, ArchRulesCheckResult } from '@nexgraph/contracts/m4-review'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
 import { Background, Controls, type Edge, type Node, ReactFlow, useReactFlow, useStore, type Viewport } from '@xyflow/react'
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -30,6 +31,7 @@ import { BOX_H, BOX_W, type DotData, dotEdge, dotEdgeTypes, dotNodeTypes } from 
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import type { ViewAskContext } from '../../shared/ui/ViewShell'
 import { isBlockInLayer, layerColor, useArchPattern } from './archPatternModel'
+import { ArchRulesPanel } from './ArchRulesPanel'
 import { blockColor } from './blockStyle'
 import { buildCapabilityProjection, CapabilityLens, canonicalBlockId } from './CapabilityLens'
 import { CouplingDsmMatrix } from './CouplingDsmMatrix'
@@ -277,6 +279,7 @@ interface Props {
   initialLayerId?: string | null
   onLayerChange?: (layerId: string | null) => void
   onOpenTab?: (tabId: string) => void
+  onOpenDiagnostics?: () => void
   onAskNex?: (context: ViewAskContext) => void
   onAskDraw?: (context: ViewAskContext) => void
   onPinReport?: (item: CreatePinnedReportInput) => void | Promise<void>
@@ -291,6 +294,10 @@ interface Props {
   couplingReport?: CouplingReport | null
   /** Dữ liệu siêu cạnh B11 truyền sẵn (tùy chọn). */
   hyperedgeData?: HyperedgeLayerData | null
+  /** Bộ luật kiến trúc G035 truyền sẵn (tùy chọn). */
+  archRuleSet?: ArchRuleSetPayload | null
+  /** Kết quả kiểm luật kiến trúc G035 truyền sẵn (tùy chọn). */
+  archRulesResult?: ArchRulesCheckResult | null
 }
 
 interface OptionalHyperedgesApi {
@@ -373,6 +380,7 @@ export function ArchitectureCanvas({
   initialLayerId,
   onLayerChange,
   onOpenTab,
+  onOpenDiagnostics,
   onAskNex,
   onAskDraw,
   onPinReport,
@@ -383,12 +391,14 @@ export function ArchitectureCanvas({
   topoScope: initialTopoScope,
   topoExcludeEdges,
   couplingReport,
-  hyperedgeData
+  hyperedgeData,
+  archRuleSet,
+  archRulesResult
 }: Props) {
   const theme = useTheme()
   // Nhãn tiếng Việt/Anh đọc lúc render: không chốt nhãn đã dịch trong state hay deps của effect tải dữ liệu.
   const locale = useLocale()
-  const [archMode, setArchMode] = useState<'blocks' | 'compare' | 'coupling'>('blocks')
+  const [archMode, setArchMode] = useState<'blocks' | 'compare' | 'coupling' | 'rules'>('blocks')
   const [archLens, setArchLens] = useState<ArchLensMode>('folder')
   const fetchedPattern = useArchPattern(projectId, revision, pattern === undefined)
   const resolvedPattern = pattern === undefined ? fetchedPattern.pattern : pattern
@@ -1185,6 +1195,14 @@ export function ArchitectureCanvas({
             >
               {tr('Ma trận DSM')}
             </button>
+            <button
+              type="button"
+              className="arch-mode-btn"
+              aria-pressed={archMode === 'rules'}
+              onClick={() => setArchMode('rules')}
+            >
+              {tr('Luật kiến trúc')}
+            </button>
           </div>
           {archMode === 'blocks' && (
             <nav className="breadcrumb" aria-label={vi.arch.breadcrumb}>
@@ -1469,6 +1487,22 @@ export function ArchitectureCanvas({
               onClose={() => setEvidence(null)}
             />
           )}
+        </div>
+      ) : archMode === 'rules' ? (
+        <div className="arch-compare-host">
+          <ArchRulesPanel
+            projectId={projectId}
+            revision={revision}
+            blocks={laid?.view.blocks ?? []}
+            links={laid?.view.links ?? []}
+            pattern={resolvedPattern}
+            onOpenNode={onOpenNode}
+            onOpenCode={onOpenCode}
+            onOpenTab={onOpenTab}
+            onOpenDiagnostics={onOpenDiagnostics}
+            initialRuleSet={archRuleSet}
+            initialResult={archRulesResult}
+          />
         </div>
       ) : (
       <div className="arch-stage">

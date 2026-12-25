@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,6 +14,13 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from nexgraph_engine.adapters.graphify.analysis import god_nodes as vendor_god_nodes
 from nexgraph_engine.analysis import memory
+from nexgraph_engine.analysis.arch.arch_rules import (
+    check_arch_rules as eval_arch_rules,
+    compare_with_baseline,
+    compute_rule_set_hash,
+    compute_scope_digest,
+    normalize_scope,
+)
 from nexgraph_engine.analysis.arch.builder import (
     ARCH_VIEWS,
     UnknownBlock,
@@ -40,6 +48,7 @@ from nexgraph_engine.analysis.arch.metrics_m3 import (
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.c4.builder import build_c4
+from nexgraph_engine.analysis.changes.coupling import git_coupling_report
 from nexgraph_engine.analysis.db.crud_matrix import get_crud_matrix
 from nexgraph_engine.analysis.db.service import ProtectedTableError, get_table_usage
 from nexgraph_engine.analysis.diagnostics.traceback import investigate_traceback
@@ -78,6 +87,7 @@ from nexgraph_engine.analysis.query.paths import impact_of
 from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.build import audit_json, report_json, report_markdown
+from nexgraph_engine.analysis.report.dead_code import detect_dead_code
 from nexgraph_engine.analysis.report.health import compute_health
 from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, models_root
 from nexgraph_engine.analysis.semantic_search.index import retrieval_health, vectors_db_path
@@ -99,7 +109,7 @@ from nexgraph_engine.analysis.verify.runner import run_verify
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import UnsafeProjectPathError
-from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.db import open_app_db, open_graph_db
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.interfaces.mcp.runtime import (
     READ_ONLY,
@@ -108,6 +118,7 @@ from nexgraph_engine.interfaces.mcp.runtime import (
     community_json,
     offload,
 )
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 from nexgraph_engine.storage.store.db_store import DbStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -250,6 +261,15 @@ def _enforce_impact_budget(result: dict[str, Any], token_budget: int) -> dict[st
         core_payload["tests"] = []
     if "test_gaps" in core_payload:
         core_payload["test_gaps"] = []
+    if "missing_partners" in core_payload:
+        core_payload["missing_partners"] = []
+    if "cochange" in core_payload and isinstance(core_payload["cochange"], dict):
+        core_payload["cochange"] = {
+            **core_payload["cochange"],
+            "pairs": [],
+            "missing_partners": [],
+            "commits": [],
+        }
     if has_incompat:
         core_payload["incompatible_calls"] = core_incompat
 
@@ -269,7 +289,7 @@ def _enforce_impact_budget(result: dict[str, Any], token_budget: int) -> dict[st
                 cur = cand
             else:
                 break
-    for list_key in ("tests", "test_gaps"):
+    for list_key in ("tests", "test_gaps", "missing_partners"):
         if list_key in result:
             for item in result.get(list_key) or []:
                 cand = {**cur, list_key: [*cur[list_key], item]}
@@ -277,6 +297,10 @@ def _enforce_impact_budget(result: dict[str, Any], token_budget: int) -> dict[st
                     cur = cand
                 else:
                     break
+    if isinstance(result.get("cochange"), dict):
+        cand_co = {**cur, "cochange": result["cochange"]}
+        if _estimate_tokens(cand_co) <= token_budget:
+            cur = cand_co
     for item in outer_impacted:
         cand = {**cur, "impacted": [*cur["impacted"], item]}
         if _estimate_tokens(cand) <= token_budget:
@@ -1114,24 +1138,347 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("tests_for", body, (node_id,))
 
 
+def _recompute_arch_delta_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    out = dict(payload)
+    if isinstance(out.get("summary"), dict):
+        summary_keys = (
+            "added_blocks", "removed_blocks", "changed_blocks",
+            "added_links", "removed_links", "changed_links",
+            "new_reverse_links", "new_cycle_links",
+        )
+        out["summary"] = {k: len(out.get(k) or []) for k in summary_keys}
+        out["new_cycle_link"] = len(out.get("new_cycle_links") or []) > 0
+    return out
+
+
+def _filter_arch_delta_result(
+    res: dict[str, Any],
+    policy: SourcePolicy,
+    model: ModelGraph | None = None,
+) -> dict[str, Any]:
+    out = dict(res)
+    if isinstance(out.get("renames"), list):
+        out["renames"] = [
+            r for r in out["renames"]
+            if (not r.get("old_path") or policy.allows(str(r["old_path"])))
+            and (not r.get("new_path") or policy.allows(str(r["new_path"])))
+        ]
+    if isinstance(out.get("symbol_changes"), list):
+        out["symbol_changes"] = [
+            item for item in out["symbol_changes"]
+            if (not item.get("file") or policy.allows(str(item["file"])))
+            and (not item.get("old_file") or policy.allows(str(item["old_file"])))
+        ]
+    if model is not None:
+        out = model.filter(out)
+    else:
+        def _block_allowed(bid: object) -> bool:
+            if not isinstance(bid, str) or not bid:
+                return True
+            kind, _, val = bid.partition(":")
+            if kind in ("file", "dir"):
+                return policy.allows(val, directory=kind == "dir")
+            if kind == "more" and val:
+                return _block_allowed(val)
+            return True
+
+        for bkey in ("added_blocks", "removed_blocks", "changed_blocks"):
+            if isinstance(out.get(bkey), list):
+                out[bkey] = [b for b in out[bkey] if not isinstance(b, dict) or _block_allowed(b.get("id"))]
+        for lkey in ("added_links", "removed_links", "changed_links", "new_reverse_links", "new_cycle_links"):
+            if isinstance(out.get(lkey), list):
+                out[lkey] = [
+                    lk for lk in out[lkey]
+                    if not isinstance(lk, dict)
+                    or (_block_allowed(lk.get("from")) and _block_allowed(lk.get("to")))
+                ]
+    return _recompute_arch_delta_summary(out)
+
+
+def _safe_app_db_error_detail(exc: Exception) -> str:
+    if isinstance(exc, ValueError):
+        return "ValueError: dữ liệu cấu hình kiến trúc trong app.db không hợp lệ"
+    if isinstance(exc, sqlite3.Error):
+        return f"{type(exc).__name__}: lỗi SQLite khi đọc app.db"
+    return f"{type(exc).__name__}: không thể mở hoặc đọc app.db"
+
+
+def _load_app_arch_state(
+    rt: McpRuntime,
+    store: GraphStore,
+    *,
+    need_rules: bool,
+    baseline_arg: dict[str, Any] | str | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+    inline_baseline = baseline_arg if isinstance(baseline_arg, dict) else None
+    baseline_id = baseline_arg if isinstance(baseline_arg, str) and baseline_arg.strip() else None
+    need_baseline = inline_baseline is None
+    if not need_rules and not need_baseline:
+        return None, inline_baseline, None
+    pid = store.project_id() or rt.project_id()
+    if not pid or rt.data_dir is None:
+        return None, inline_baseline, None
+    app_db_path = Path(rt.data_dir) / "app.db"
+    if not app_db_path.is_file():
+        return None, inline_baseline, None
+    try:
+        with closing(open_app_db(app_db_path, read_only=True)) as app_conn:
+            prefs = AppPrefsStore(app_conn)
+            loaded_rules = prefs.get_arch_rules(pid) if need_rules else None
+            loaded_baseline = (
+                prefs.get_arch_baseline(pid, baseline_id)
+                if need_baseline
+                else inline_baseline
+            )
+            return loaded_rules, loaded_baseline, None
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        logger.warning("Không đọc được app.db cho check_arch_rules tại %s", app_db_path, exc_info=True)
+        return None, inline_baseline, _safe_app_db_error_detail(exc)
+
+
+def _arch_path_token_allowed(token: object, policy: SourcePolicy, model: ModelGraph) -> bool:
+    if not isinstance(token, str) or not token.strip():
+        return True
+    s = token.strip()
+    if s == EXTERNAL_FILE:
+        return True
+    if s.startswith(("file:", "dir:", "com:", "more:")):
+        return model._allows_ref(s)
+    if "/" in s or "." in s:
+        return policy.allows(s)
+    return True
+
+
+def _filter_arch_edge(edge: dict[str, Any], policy: SourcePolicy, model: ModelGraph) -> bool:
+    ev_file = edge.get("file")
+    if isinstance(ev_file, str) and ev_file and ev_file != EXTERNAL_FILE and not policy.allows(ev_file):
+        return False
+    for k in ("from", "to"):
+        if not _arch_path_token_allowed(edge.get(k), policy, model):
+            return False
+    return True
+
+
+def _filter_arch_violation(
+    v: dict[str, Any],
+    policy: SourcePolicy,
+    model: ModelGraph,
+) -> dict[str, Any] | None:
+    for fkey in ("from_file", "to_file"):
+        fval = v.get(fkey)
+        if isinstance(fval, str) and fval and fval != EXTERNAL_FILE and not policy.allows(fval):
+            return None
+    for dkey in ("from_folder", "to_folder"):
+        dval = v.get(dkey)
+        if isinstance(dval, str) and dval and dval != "." and not policy.allows(dval, directory=True):
+            return None
+    for rkey in ("from_id", "to_id"):
+        rval = v.get(rkey)
+        if isinstance(rval, str) and rval and not _arch_path_token_allowed(rval, policy, model):
+            return None
+    for item in v.get("evidence_path") or []:
+        if not _arch_path_token_allowed(item, policy, model):
+            return None
+    raw_edges = v.get("evidence_edges")
+    if isinstance(raw_edges, list) and raw_edges:
+        kept_edges = [
+            e for e in raw_edges
+            if isinstance(e, dict) and _filter_arch_edge(e, policy, model)
+        ]
+        if not kept_edges:
+            return None
+        return {**v, "evidence_edges": kept_edges}
+    return v
+
+
+def _filter_arch_violation_list(
+    items: list[dict[str, Any]],
+    policy: SourcePolicy,
+    model: ModelGraph,
+) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        filtered = _filter_arch_violation(item, policy, model)
+        if filtered is not None:
+            kept.append(filtered)
+    return kept
+
+
+def _filter_arch_rules_result(
+    result: dict[str, Any],
+    policy: SourcePolicy,
+    model: ModelGraph,
+) -> dict[str, Any]:
+    out = dict(result)
+    if isinstance(out.get("scope"), dict) and isinstance(out["scope"].get("files"), list):
+        out["scope"] = {
+            **out["scope"],
+            "files": [f for f in out["scope"]["files"] if policy.allows(str(f))],
+        }
+    violations = _filter_arch_violation_list(list(out.get("violations") or []), policy, model)
+    out["violations"] = violations
+    out["total_violations"] = len(violations)
+
+    baseline = out.get("baseline")
+    if isinstance(baseline, dict):
+        out["baseline"] = {
+            **baseline,
+            "new": _filter_arch_violation_list(list(baseline.get("new") or []), policy, model),
+            "existing": _filter_arch_violation_list(list(baseline.get("existing") or []), policy, model),
+            "resolved": _filter_arch_violation_list(list(baseline.get("resolved") or []), policy, model),
+        }
+
+    regex_errors = list(out.get("regex_errors") or [])
+    configured = bool(out.get("configured", True))
+    out["configured"] = configured
+    if out.get("status") == "error":
+        out["status"] = "error"
+        out["passed"] = False
+    elif not configured:
+        out["status"] = "unconfigured"
+        out["passed"] = False
+    elif regex_errors:
+        out["status"] = "regex_error"
+        out["passed"] = False
+    else:
+        out["status"] = "ok"
+        out["passed"] = len(violations) == 0
+    return model.filter(out)
+
+
+def _run_check_arch_rules_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    scope: dict[str, Any] | None,
+    rule_set: dict[str, Any] | list[dict[str, Any]] | None,
+    baseline: dict[str, Any] | str | None,
+) -> dict[str, Any]:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    model = ModelGraph(s, rt.root, source=policy)
+    stored_rules, resolved_baseline, app_db_error = _load_app_arch_state(
+        rt,
+        s,
+        need_rules=rule_set is None,
+        baseline_arg=baseline,
+    )
+    if app_db_error is not None and (rule_set is None or isinstance(baseline, str)):
+        try:
+            norm_scope = normalize_scope(scope)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        empty_hash = compute_rule_set_hash({"rules": []})
+        s_digest = compute_scope_digest(norm_scope)
+        return _filter_arch_rules_result(
+            {
+                "configured": False,
+                "status": "error",
+                "passed": False,
+                "reason": "app_db_read_error",
+                "error": app_db_error,
+                "rule_set_hash": empty_hash,
+                "scope_digest": s_digest,
+                "scope": norm_scope,
+                "violations": [],
+                "baseline": None,
+                "regex_errors": [],
+                "filtered_by_policy": True,
+            },
+            policy,
+            model,
+        )
+
+    effective_rules: dict[str, Any] | list[dict[str, Any]] | None = rule_set
+    if effective_rules is None and stored_rules is not None:
+        effective_rules = stored_rules.get("payload") or stored_rules
+
+    if effective_rules is None:
+        try:
+            norm_scope = normalize_scope(scope)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        empty_hash = compute_rule_set_hash({"rules": []})
+        s_digest = compute_scope_digest(norm_scope)
+        baseline_cmp = (
+            compare_with_baseline(
+                current_violations=[],
+                rule_set_hash=empty_hash,
+                scope_digest=s_digest,
+                scope=norm_scope,
+                baseline=resolved_baseline,
+            )
+            if resolved_baseline is not None or baseline is not None
+            else None
+        )
+        return _filter_arch_rules_result(
+            {
+                "configured": False,
+                "status": "unconfigured",
+                "passed": False,
+                "reason": "no_rules_configured",
+                "rule_set_hash": empty_hash,
+                "scope_digest": s_digest,
+                "scope": norm_scope,
+                "violations": [],
+                "baseline": baseline_cmp,
+                "regex_errors": [],
+                "filtered_by_policy": True,
+            },
+            policy,
+            model,
+        )
+
+    try:
+        raw = eval_arch_rules(
+            s.conn,
+            effective_rules,
+            scope=scope,
+            baseline=resolved_baseline,
+            compare_baseline=resolved_baseline is not None or baseline is not None,
+            source=policy,
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    return _filter_arch_rules_result({**raw, "configured": True}, policy, model)
+
+
+def _register_arch_rules_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def check_arch_rules(
+        scope: dict[str, Any] | None = None,
+        rule_set: dict[str, Any] | list[dict[str, Any]] | None = None,
+        baseline: dict[str, Any] | str | None = None,
+    ) -> dict[str, Any]:
+        """Kiểm tra luật kiến trúc khai báo (`allowed`, `forbidden`, `required`, `orphan`, `reachable`, ngưỡng)
+        ở 3 cấp (`file`, `folder`, `block`) và đối chiếu baseline vi phạm. Chỉ đọc; fail-closed khi chưa cấu hình luật."""
+        if baseline is not None and not isinstance(baseline, (dict, str)):
+            raise ToolError("baseline phải là dict, chuỗi baseline_id hoặc None")
+
+        return await rt.run(
+            "check_arch_rules",
+            lambda s: _run_check_arch_rules_body(
+                s, rt, scope=scope, rule_set=rule_set, baseline=baseline,
+            ),
+        )
+
+
 def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
-    async def get_architecture_delta(base: str | None = None, head: str | None = None) -> dict:
+    async def get_architecture_delta(
+        base: str | None = None,
+        head: str | None = None,
+        scope: str | None = None,
+    ) -> dict:
         """So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)
-        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`)."""
-        res = await rt.run(
-            "get_architecture_delta",
-            lambda s: arch_delta_for_project(s, rt.root, base=base, head=head),
-        )
-        if isinstance(res, dict) and isinstance(res.get("summary"), dict):
-            summary_keys = (
-                "added_blocks", "removed_blocks", "changed_blocks",
-                "added_links", "removed_links", "changed_links",
-                "new_reverse_links", "new_cycle_links",
-            )
-            res["summary"] = {k: len(res.get(k) or []) for k in summary_keys}
-            res["new_cycle_link"] = len(res.get("new_cycle_links") or []) > 0
-        return res
+        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`, tuỳ chọn `scope`)."""
+        def body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            raw = arch_delta_for_project(s, rt.root, base=base, head=head, scope=scope)
+            return _filter_arch_delta_result(raw, policy, ModelGraph(s, rt.root, source=policy))
+
+        return await rt.run("get_architecture_delta", body)
 
     @mcp.tool(annotations=READ_ONLY)
     async def verify_changes(
@@ -1476,6 +1823,44 @@ def _parse_mcp_json_or_str(raw: str | None) -> str | dict[str, Any] | None:
     return raw
 
 
+def _filter_cochange_payload(raw: dict[str, Any], policy: SourcePolicy) -> dict[str, Any]:
+    pairs = [
+        p for p in raw.get("pairs") or []
+        if policy.allows(str(p.get("file_a") or "")) and policy.allows(str(p.get("file_b") or ""))
+    ]
+    missing_partners = [
+        m for m in raw.get("missing_partners") or []
+        if policy.allows(str(m.get("changed_file") or "")) and policy.allows(str(m.get("partner_file") or ""))
+    ]
+    commits = []
+    for c in raw.get("commits") or []:
+        c_files = [str(f) for f in c.get("files") or [] if policy.allows(str(f))]
+        commits.append({**c, "files": c_files})
+    return {
+        **raw,
+        "pairs": pairs,
+        "missing_partners": missing_partners,
+        "commits": commits,
+        "coupling_max": pairs[0].get("coupling_max") if pairs else None,
+    }
+
+
+def _attach_cochange_to_impact(
+    res: dict[str, Any],
+    root: Path,
+    policy: SourcePolicy,
+    target_files: list[str],
+) -> dict[str, Any]:
+    safe_targets = [f for f in target_files if f and f != EXTERNAL_FILE and policy.allows(f)]
+    raw_cochange = git_coupling_report(root, target_files=safe_targets)
+    filtered = _filter_cochange_payload(raw_cochange, policy)
+    return {
+        **res,
+        "cochange": filtered,
+        "missing_partners": list(filtered["missing_partners"]),
+    }
+
+
 async def _run_get_impact(
     rt: McpRuntime,
     node_id: str | None,
@@ -1484,12 +1869,13 @@ async def _run_get_impact(
     token_budget: int | None,
     anchor: str | None = None,
     diff_scope: str | None = None,
+    include_cochange: bool = False,
 ) -> dict:
     budget = _validate_token_budget(token_budget)
     if anchor is not None or diff_scope is not None:
         def anchor_body(s: GraphStore) -> dict:
             policy = SourcePolicy(rt.root, s.last_exclude())
-            return impact_for_anchor(
+            res = impact_for_anchor(
                 s,
                 anchor=_parse_mcp_json_or_str(anchor),
                 diff_scope=_parse_mcp_json_or_str(diff_scope),
@@ -1500,6 +1886,15 @@ async def _run_get_impact(
                 db_path=rt.graph_db,
                 source=policy,
             )
+            if not include_cochange:
+                return res
+            targets: list[str] = []
+            cur_file = (res.get("cursor") or {}).get("file") if isinstance(res.get("cursor"), dict) else None
+            node_file = (res.get("node") or {}).get("file") if isinstance(res.get("node"), dict) else None
+            for cand in (cur_file, node_file):
+                if isinstance(cand, str) and cand and cand not in targets:
+                    targets.append(cand)
+            return _attach_cochange_to_impact(res, rt.root, policy, targets)
 
         guard = (node_id,) if node_id else ()
         res = await rt.run("get_impact", anchor_body, guard)
@@ -1522,23 +1917,32 @@ async def _run_get_impact(
                     source=policy,
                     expand_containers=False,
                 )
-            return res
+            if not include_cochange:
+                return res
+            targets = [str(f["path"]) for f in res.get("changed_files") or [] if isinstance(f, dict) and f.get("path")]
+            return _attach_cochange_to_impact(res, rt.root, policy, targets)
 
         res = await rt.run("get_impact", changes_body)
         return _enforce_impact_budget(res, budget) if budget is not None else res
 
     def body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
         try:
-            return impact_of(
+            res = impact_of(
                 s,
                 node_id,
                 include_http=include_http,
                 incompatible_calls=incompatible_calls,
                 root=rt.root,
-                source=SourcePolicy(rt.root, s.last_exclude()),
+                source=policy,
             )
         except KeyError as exc:
             raise ToolError(f"Không có nút {node_id}") from exc
+        if not include_cochange:
+            return res
+        nfile = (res.get("node") or {}).get("file") if isinstance(res.get("node"), dict) else None
+        targets = [str(nfile)] if isinstance(nfile, str) and nfile else []
+        return _attach_cochange_to_impact(res, rt.root, policy, targets)
 
     res = await rt.run("get_impact", body, (node_id,))
     return _enforce_impact_budget(res, budget) if budget is not None else res
@@ -1940,15 +2344,26 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         token_budget: int | None = None,
         anchor: str | None = None,
         diff_scope: str | None = None,
+        include_cochange: bool = False,
     ) -> dict:
         """Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),
         vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:
         vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.
         `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.
         `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.
+        `include_cochange=True` ghép thêm `cochange` và `missing_partners` từ lịch sử đồng thay đổi Git.
         `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.
         Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại."""
-        return await _run_get_impact(rt, node_id, include_http, incompatible_calls, token_budget, anchor, diff_scope)
+        return await _run_get_impact(
+            rt,
+            node_id,
+            include_http,
+            incompatible_calls,
+            token_budget,
+            anchor,
+            diff_scope,
+            include_cochange=include_cochange,
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def affected(
@@ -2688,7 +3103,12 @@ def _register_screen_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
 def _register_history_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
-    async def git_hotspots(max_commits: int = 200, lang: Literal["vi", "en"] = "vi") -> dict:
+    async def git_hotspots(
+        max_commits: int = 200,
+        lang: Literal["vi", "en"] = "vi",
+        scope: str | None = None,
+        window: str | None = None,
+    ) -> dict:
         """Lịch sử commit Git, điểm nóng thay đổi (tần suất × độ phức tạp), Bus Factor, Change Coupling và ảnh chụp kiến trúc."""
         def work() -> dict:
             try:
@@ -2706,6 +3126,8 @@ def _register_history_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     keep_file=policy.allows,
                     max_commits=max(1, min(int(max_commits), 1000)),
                     lang=lang,
+                    scope=scope,
+                    window=window,
                 )
                 rt.guard_state["consulted"] = True
                 return result
@@ -2715,6 +3137,41 @@ def _register_history_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                 conn.close()
 
         return await offload("git_hotspots", work)
+
+
+def _register_report_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def dead_code(
+        mode: Literal["summary", "full"] = "summary",
+        include_exempted: bool = True,
+        include_clones: bool = True,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Rà soát 5 lượt ứng viên mã ít dùng kèm danh sách miễn trừ có lý do (`include_exempted`)
+        và cụm mã trùng cấu trúc AST (`include_clones`), luôn lọc qua `SourcePolicy`."""
+        if mode not in ("summary", "full"):
+            raise ToolError(f"mode không hợp lệ: {mode!r}")
+        cap = max(1, min(int(limit), 500))
+
+        def body(s: GraphStore) -> dict[str, Any]:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            raw = detect_dead_code(
+                s.conn,
+                limit=cap,
+                root=rt.root,
+                source=policy,
+                mode=mode,
+                include_exempted=include_exempted,
+                include_clones=include_clones,
+            )
+            filtered = ModelGraph(s, rt.root, source=policy).filter(raw)
+            filtered["items"] = list(filtered.get("items") or [])
+            filtered["candidates"] = list(filtered.get("candidates") or filtered["items"])
+            if len(filtered["items"]) != len(raw.get("items") or []):
+                filtered["total"] = len(filtered["items"])
+            return filtered
+
+        return await rt.run("dead_code", body)
 
 
 def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
@@ -2847,6 +3304,7 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_node_and_neighbor_tools(mcp, rt)
     _register_path_and_arch_tools(mcp, rt)
+    _register_arch_rules_tools(mcp, rt)
     _register_verify_and_delta_tools(mcp, rt)
     _register_summary_and_flow_tools(mcp, rt)
     _register_taint_tools(mcp, rt)
@@ -2854,6 +3312,7 @@ def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_stack_tools(mcp, rt)
     _register_screen_tools(mcp, rt)
     _register_history_tools(mcp, rt)
+    _register_report_tools(mcp, rt)
     _register_memory_and_pr_tools(mcp, rt)
 
 

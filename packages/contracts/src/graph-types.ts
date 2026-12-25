@@ -333,7 +333,120 @@ export interface CallersResult {
   [key: string]: unknown
 }
 
-/** Tuỳ chọn tìm kiếm cấu trúc AST (W4.1) và chế độ CST/Rules (G023): chỉ đọc, không bao giờ rewrite mã nguồn. */
+export type AstRewriteAction = 'rewrite' | 'rename' | 'move'
+
+export interface AstRewriteRuleRef {
+  id: string
+  version?: number
+  kind: 'allowed' | 'forbidden' | 'required' | 'orphan' | 'reachable' | string
+  [key: string]: unknown
+}
+
+export interface AstRewriteRuleSetInput {
+  id?: string
+  version?: number
+  rule_set_hash?: string
+  rules: readonly AstRewriteRuleRef[] | readonly object[]
+}
+
+export interface AstRewriteArchViolation {
+  stable_id: string
+  rule_id: string
+  rule_kind: 'allowed' | 'forbidden' | 'required' | 'orphan' | 'reachable' | string
+  severity: 'error' | 'warning' | 'info' | string
+  granularity: 'file' | 'folder' | 'block'
+  message: string
+  reason?: string | null
+  from_id?: string | null
+  to_id?: string | null
+  from_file?: string | null
+  to_file?: string | null
+  from_folder?: string | null
+  to_folder?: string | null
+  from_block?: string | null
+  to_block?: string | null
+  edge_id?: number | string | null
+  line?: number | null
+}
+
+export interface AstRewritePreviewHunk {
+  hunk_id: string
+  file: string
+  start_line: number
+  end_line: number
+  old_lines: string[]
+  new_lines: string[]
+  hunk_digest: string
+  eol: 'CRLF' | 'LF' | 'MIXED' | string
+  group_id: string
+  before_sha256: string
+  after_sha256: string
+  diff_text?: string
+  ambiguity_reason?: string | null
+}
+
+export interface AstRewriteRequiredGroup {
+  group_id: string
+  reason: string
+  hunk_ids: string[]
+  files: string[]
+  must_apply_together: true
+  dependent_on?: string[]
+}
+
+export interface AstRewriteConflictWarning {
+  kind:
+    | 'name_collision'
+    | 'ambiguous_match'
+    | 'ambiguous_reference'
+    | 'stale_revision'
+    | 'protected_path'
+    | 'cycle_introduced'
+    | 'unverified_reference'
+    | string
+  file?: string | null
+  line?: number | null
+  symbol?: string | null
+  detail: string
+  blocking: boolean
+}
+
+export interface AstRewriteParseIssue {
+  file: string
+  line: number
+  column?: number | null
+  message: string
+  kind: 'syntax_error' | 'unresolved_import' | 'placeholder_leftover' | string
+}
+
+export interface AstRewritePreviewResult {
+  /** Xem trước tái cấu trúc chỉ chạy trong RAM, tuyệt đối không ghi lên đĩa. */
+  in_memory_only: true
+  files_written: 0
+  action: AstRewriteAction
+  base_revision: string | null
+  target: string
+  replacement?: string | null
+  new_name?: string | null
+  move_to?: string | null
+  blocked: boolean
+  block_reason?: string | null
+  hunks: AstRewritePreviewHunk[]
+  required_groups: AstRewriteRequiredGroup[]
+  file_hashes_before: Record<string, { sha256: string; eol: 'CRLF' | 'LF' | 'MIXED' | string }>
+  parse_issues: AstRewriteParseIssue[]
+  arch_violations: AstRewriteArchViolation[]
+  new_cycles: { files: string[]; size: number }[]
+  warnings: AstRewriteConflictWarning[]
+  summary: {
+    files_touched: number
+    hunks_count: number
+    groups_count: number
+    blocking_issues: number
+  }
+}
+
+/** Tuỳ chọn tìm kiếm cấu trúc AST (W4.1), CST/Rules (G023) và xem trước tái cấu trúc trong RAM (G039 G08). */
 export interface AstSearchOptions {
   /** Ngôn ngữ đích (tên engine chấp nhận); vắng = suy từ mẫu/tệp. */
   lang?: string | null
@@ -342,7 +455,15 @@ export interface AstSearchOptions {
   captures?: boolean
   context?: number
   excludePattern?: string | null
-  mode?: 'pattern' | 'cst' | 'rules'
+  mode?: 'pattern' | 'ast' | 'cst' | 'rules' | 'rewrite_preview'
+  action?: AstRewriteAction
+  target?: string
+  replacement?: string
+  new_name?: string
+  move_to?: string
+  rule_set?: AstRewriteRuleSetInput
+  scope_files?: string[]
+  expected_revision?: string
 }
 
 export interface AstSearchMatch {
@@ -362,7 +483,8 @@ export interface AstSearchResult {
   truncated: boolean
   lang: string | null
   elapsed_s: number
-  mode?: 'pattern' | 'cst' | 'rules'
+  mode?: 'pattern' | 'ast' | 'cst' | 'rules' | 'rewrite_preview'
+  rewrite_preview?: AstRewritePreviewResult | null
 }
 
 export type BlockKind = 'directory' | 'package' | 'community' | 'file' | 'group'
@@ -477,6 +599,16 @@ export interface CommunityViewResult {
 export interface ArchDeltaOptions {
   base?: string
   head?: string
+  scope?: string
+}
+
+export interface ArchDeltaRenameCandidate {
+  old_path: string
+  new_path: string
+  old_symbol?: string | null
+  new_symbol?: string | null
+  confidence: 'unique' | 'ambiguous' | string
+  evidence?: string | null
 }
 
 export interface ArchDeltaLink {
@@ -518,12 +650,18 @@ export interface ArchDeltaSummary {
   new_cycle_links: number
 }
 
-/** Khác biệt kiến trúc tất định giữa hai mốc commit/snapshot (W2.5). */
+/** Khác biệt kiến trúc tất định giữa hai mốc commit/snapshot (W2.5 / M4 G036 G07). */
 export interface ArchDelta {
   base_commit: string | null
   head_commit: string | null
+  base_sha?: string | null
+  head_sha?: string | null
+  status?: 'ok' | 'no_git' | 'not_repo' | 'partial' | 'missing_snapshot' | string
+  partial_reason?: string | null
+  scope?: string | null
   base_source: 'snapshot' | 'git_show' | 'empty'
   head_source: 'current' | 'snapshot'
+  renames?: ArchDeltaRenameCandidate[]
   added_blocks: ArchBlock[]
   removed_blocks: ArchBlock[]
   changed_blocks: ArchDeltaChangedBlock[]
@@ -533,6 +671,19 @@ export interface ArchDelta {
   new_reverse_links: ArchDeltaLink[]
   new_cycle_link: boolean
   new_cycle_links?: ArchDeltaLink[]
+  symbol_changes?: Array<{
+    status: 'added' | 'removed' | 'modified' | 'moved' | 'renamed'
+    label: string
+    qualified_name?: string
+    file?: string | null
+    old_file?: string | null
+    block_id?: string | null
+  }>
+  capability_changes?: Array<{
+    capability: string
+    status: 'added' | 'removed' | 'changed'
+    detail?: string
+  }>
   summary: ArchDeltaSummary
 }
 
@@ -758,7 +909,7 @@ export interface RiskSummary {
   unused_axes: string[]
 }
 
-/** Cặp tệp thường sửa cùng nhau theo lịch sử Git (Zimmermann 2005, W2.4). */
+/** Cặp tệp thường sửa cùng nhau theo lịch sử Git (Zimmermann 2005, W2.4 / M4 G036 G03). */
 export interface GitCouplingPair {
   file_a: string
   file_b: string
@@ -766,6 +917,11 @@ export interface GitCouplingPair {
   changes_a: number
   changes_b: number
   coupling: number
+  max_denom?: number
+  coupling_max?: number
+  cross_cluster?: boolean
+  window?: string | null
+  shared_commits?: Array<{ sha: string; subject: string; timestamp?: number | string }>
 }
 
 /** Kết quả `GET /changes`: vùng đổi, vùng ảnh hưởng, test liên quan, test gap, structural delta, rủi ro và git coupling. */
@@ -782,6 +938,7 @@ export interface Changes {
   structural_delta?: StructuralDelta | null
   risk_summary?: RiskSummary | null
   git_coupling?: GitCouplingPair[]
+  cochange_status?: 'ok' | 'no_git' | 'not_repo' | 'insufficient_history' | 'shallow_clone' | string
 }
 
 /** Bí danh tương thích cho `Changes` (Wave 2). */
@@ -805,6 +962,11 @@ export interface VerifyOptions {
   files?: string[]
   includeHttp?: boolean
   claims?: (Record<string, unknown> | string)[]
+  include_hunks?: boolean
+  sections?: ('doc_drift' | 'taint_delta' | 'caller_snapshots' | 'signature_diff' | string)[] | string
+  scope?: 'working' | 'session' | string
+  base?: string
+  head?: string
 }
 
 /** Báo cáo Deterministic Verification 4 lớp (`POST /v1/projects/{id}/verify`, 2D). */
@@ -997,7 +1159,7 @@ export interface DeadCodeItem {
   reason: string
 }
 
-/** Báo cáo mã chết 5 lượt lọc (`GET /report/dead-code`, W2.4). */
+/** Báo cáo mã chết 5 lượt lọc (`GET /report/dead-code`, W2.4 / M4 G035 F09). */
 export interface DeadCodeReport {
   items: DeadCodeItem[]
   total: number
@@ -1008,6 +1170,24 @@ export interface DeadCodeReport {
     overrides: number
     implements_and_builtins: number
   }
+  candidates?: DeadCodeItem[]
+  exempted?: Array<DeadCodeItem & { exemption_reason: string; detail?: string | null }>
+  cloneClusters?: Array<{
+    cluster_id: string
+    similarity: number
+    exact: boolean
+    normalized_hash?: string
+    token_count?: number
+    members: Array<{
+      node_id: string
+      label: string
+      file: string | null
+      line_start: number | null
+      line_end: number | null
+      snippet_preview?: string | null
+    }>
+  }>
+  mode?: 'summary' | 'full' | string
 }
 
 export interface GraphReport {
@@ -1924,7 +2104,15 @@ export interface PrInfo {
 }
 export interface PrListItem extends PrInfo { files: string[]; nodes_affected: number }
 /** Xung đột = cùng tệp hoặc cùng nút đổi; `related` = số nút chung trong vùng ảnh hưởng (chỉ để xếp hạng). */
-export interface PrConflict { a: number; b: number; files: string[]; nodes: number; related: number }
+export interface PrConflict {
+  a: number
+  b: number
+  files: string[]
+  nodes: number
+  related: number
+  sameCluster?: boolean
+  sharedHunks?: number
+}
 export interface PrFilterOptions {
   state?: 'open' | 'closed' | 'all'
   base?: string

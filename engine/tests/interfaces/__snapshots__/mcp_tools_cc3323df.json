@@ -7,7 +7,7 @@
   "fixture": "flow_app",
   "modes": {
     "default": {
-      "count": 42,
+      "count": 44,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -1781,7 +1781,7 @@
         },
         {
           "name": "get_impact",
-          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:\n        vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:\n        vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `include_cochange=True` ghép thêm `cochange` và `missing_partners` từ lịch sử đồng thay đổi Git.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1849,6 +1849,11 @@
                 ],
                 "default": null,
                 "title": "Diff Scope"
+              },
+              "include_cochange": {
+                "default": false,
+                "title": "Include Cochange",
+                "type": "boolean"
               }
             },
             "title": "get_impactArguments",
@@ -2093,8 +2098,80 @@
           }
         },
         {
+          "name": "check_arch_rules",
+          "description": "Kiểm tra luật kiến trúc khai báo (`allowed`, `forbidden`, `required`, `orphan`, `reachable`, ngưỡng)\n        ở 3 cấp (`file`, `folder`, `block`) và đối chiếu baseline vi phạm. Chỉ đọc; fail-closed khi chưa cấu hình luật.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "scope": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
+              },
+              "rule_set": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rule Set"
+              },
+              "baseline": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Baseline"
+              }
+            },
+            "title": "check_arch_rulesArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "title": "check_arch_rulesDictOutput",
+            "type": "object"
+          }
+        },
+        {
           "name": "get_architecture_delta",
-          "description": "So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)\n        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`).",
+          "description": "So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)\n        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`, tuỳ chọn `scope`).",
           "required": [],
           "annotations": {
             "title": null,
@@ -2128,6 +2205,18 @@
                 ],
                 "default": null,
                 "title": "Head"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
               }
             },
             "title": "get_architecture_deltaArguments",
@@ -3290,12 +3379,83 @@
                 ],
                 "title": "Lang",
                 "type": "string"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
+              },
+              "window": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Window"
               }
             },
             "title": "git_hotspotsArguments",
             "type": "object"
           },
           "outputSchema": null
+        },
+        {
+          "name": "dead_code",
+          "description": "Rà soát 5 lượt ứng viên mã ít dùng kèm danh sách miễn trừ có lý do (`include_exempted`)\n        và cụm mã trùng cấu trúc AST (`include_clones`), luôn lọc qua `SourcePolicy`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "mode": {
+                "default": "summary",
+                "enum": [
+                  "summary",
+                  "full"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "include_exempted": {
+                "default": true,
+                "title": "Include Exempted",
+                "type": "boolean"
+              },
+              "include_clones": {
+                "default": true,
+                "title": "Include Clones",
+                "type": "boolean"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "dead_codeArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "title": "dead_codeDictOutput",
+            "type": "object"
+          }
         },
         {
           "name": "remember",
@@ -3898,7 +4058,7 @@
       ]
     },
     "global": {
-      "count": 43,
+      "count": 45,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -5547,7 +5707,7 @@
         },
         {
           "name": "get_impact",
-          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:\n        vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:\n        vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `include_cochange=True` ghép thêm `cochange` và `missing_partners` từ lịch sử đồng thay đổi Git.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
           "required": [],
           "annotations": {
             "title": null,
@@ -5615,6 +5775,11 @@
                 ],
                 "default": null,
                 "title": "Diff Scope"
+              },
+              "include_cochange": {
+                "default": false,
+                "title": "Include Cochange",
+                "type": "boolean"
               }
             },
             "title": "get_impactArguments",
@@ -5859,8 +6024,80 @@
           }
         },
         {
+          "name": "check_arch_rules",
+          "description": "Kiểm tra luật kiến trúc khai báo (`allowed`, `forbidden`, `required`, `orphan`, `reachable`, ngưỡng)\n        ở 3 cấp (`file`, `folder`, `block`) và đối chiếu baseline vi phạm. Chỉ đọc; fail-closed khi chưa cấu hình luật.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "scope": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
+              },
+              "rule_set": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rule Set"
+              },
+              "baseline": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Baseline"
+              }
+            },
+            "title": "check_arch_rulesArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "title": "check_arch_rulesDictOutput",
+            "type": "object"
+          }
+        },
+        {
           "name": "get_architecture_delta",
-          "description": "So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)\n        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`).",
+          "description": "So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)\n        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`, tuỳ chọn `scope`).",
           "required": [],
           "annotations": {
             "title": null,
@@ -5894,6 +6131,18 @@
                 ],
                 "default": null,
                 "title": "Head"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
               }
             },
             "title": "get_architecture_deltaArguments",
@@ -7056,12 +7305,83 @@
                 ],
                 "title": "Lang",
                 "type": "string"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope"
+              },
+              "window": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Window"
               }
             },
             "title": "git_hotspotsArguments",
             "type": "object"
           },
           "outputSchema": null
+        },
+        {
+          "name": "dead_code",
+          "description": "Rà soát 5 lượt ứng viên mã ít dùng kèm danh sách miễn trừ có lý do (`include_exempted`)\n        và cụm mã trùng cấu trúc AST (`include_clones`), luôn lọc qua `SourcePolicy`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "mode": {
+                "default": "summary",
+                "enum": [
+                  "summary",
+                  "full"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "include_exempted": {
+                "default": true,
+                "title": "Include Exempted",
+                "type": "boolean"
+              },
+              "include_clones": {
+                "default": true,
+                "title": "Include Clones",
+                "type": "boolean"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "dead_codeArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "title": "dead_codeDictOutput",
+            "type": "object"
+          }
         },
         {
           "name": "remember",

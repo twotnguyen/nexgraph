@@ -4,7 +4,9 @@ from typing import Annotated, Any, Literal, cast
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
+from nexgraph_engine.analysis.changes.coupling import git_coupling_report
 from nexgraph_engine.analysis.impact.analyze import impact_for_anchor, tests_for_with_fallback
+from nexgraph_engine.analysis.query.contracts import changes_json
 from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
@@ -23,6 +25,7 @@ from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected
 from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL
 from nexgraph_engine.analysis.semantic_search.index import inspect_chunks, vectors_db_path
 from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, paginated_search
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.indexing.docs.holders import section_contributions
 from nexgraph_engine.indexing.sources import sources_root
 
@@ -132,6 +135,12 @@ class ImpactBody(BaseModel):
     incompatible_calls: bool = False
     anchor: str | dict[str, Any] | None = None
     diff_scope: str | dict[str, Any] | None = None
+    include_cochange: bool = False
+    scope: str | None = Field(default=None, max_length=512)
+    window: str | None = Field(default=None, max_length=64)
+    files: list[str] | None = Field(default=None, max_length=200)
+    min_co_changes: int = Field(default=3, ge=1, le=100)
+    min_coupling: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
 @router.get("/ai/source-scope")
@@ -180,6 +189,75 @@ def _parse_json_or_str(raw: str | None) -> str | dict[str, Any] | None:
     return raw
 
 
+def _filter_impact_cochange(raw: dict[str, Any], source: SourcePolicy | None) -> dict[str, Any]:
+    if source is None:
+        return raw
+    pairs = [
+        p for p in raw.get("pairs") or []
+        if source.allows(str(p.get("file_a") or "")) and source.allows(str(p.get("file_b") or ""))
+    ]
+    missing = [
+        m for m in raw.get("missing_partners") or []
+        if source.allows(str(m.get("changed_file") or "")) and source.allows(str(m.get("partner_file") or ""))
+    ]
+    commits = [
+        {**c, "files": [str(f) for f in c.get("files") or [] if source.allows(str(f))]}
+        for c in raw.get("commits") or []
+    ]
+    return {
+        **raw,
+        "pairs": pairs,
+        "missing_partners": missing,
+        "commits": commits,
+        "coupling_max": pairs[0].get("coupling_max") if pairs else None,
+    }
+
+
+def _sanitize_impact_files(files: list[str] | None, source: SourcePolicy | None) -> list[str] | None:
+    if files is None:
+        return None
+    out: list[str] = []
+    for raw in files:
+        cleaned = str(raw).strip().replace("\\", "/").lstrip("./")
+        if not cleaned or cleaned == "." or cleaned.startswith("/") or "\0" in cleaned or ".." in cleaned.split("/"):
+            raise ApiError(400, "bad_param", f"Đường dẫn tệp không hợp lệ: {raw}")
+        if source is not None and not source.allows(cleaned):
+            raise protected_source()
+        out.append(cleaned)
+    return out
+
+
+def _attach_impact_cochange(
+    payload: dict[str, Any],
+    root: Any,
+    source: SourcePolicy | None,
+    *,
+    target_files: list[str],
+    scope: str | None,
+    window: str | None,
+    min_co_changes: int,
+    min_coupling: float,
+) -> dict[str, Any]:
+    safe_targets = [
+        f for f in target_files
+        if f and f != EXTERNAL_FILE and (source is None or source.allows(f))
+    ]
+    raw_co = git_coupling_report(
+        root,
+        target_files=safe_targets,
+        scope=scope,
+        window=window,
+        min_co_changes=min_co_changes,
+        min_coupling=min_coupling,
+    )
+    filtered = _filter_impact_cochange(raw_co, source)
+    return {
+        **payload,
+        "cochange": filtered,
+        "missing_partners": list(filtered["missing_partners"]),
+    }
+
+
 def _run_impact(
     project_id: str,
     request: Request,
@@ -189,28 +267,75 @@ def _run_impact(
     incompatible_calls: bool,
     anchor: str | dict[str, Any] | None,
     diff_scope: str | dict[str, Any] | None,
+    include_cochange: bool = False,
+    scope: str | None = None,
+    window: str | None = None,
+    files: list[str] | None = None,
+    min_co_changes: int = 3,
+    min_coupling: float = 0.3,
 ) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        safe_files = _sanitize_impact_files(files, source)
         if anchor is None and diff_scope is None:
             if not node:
-                raise ApiError(400, "bad_param", "Cần tham số node hoặc anchor")
+                if not include_cochange and not safe_files:
+                    raise ApiError(400, "bad_param", "Cần tham số node hoặc anchor")
+                if safe_files:
+                    targets = safe_files
+                    payload: dict[str, Any] = {
+                        "node": None,
+                        "changed_files": [{"path": f, "status": "M", "old_path": None} for f in targets],
+                        "impacted": [],
+                        "tests": [],
+                        "truncated": False,
+                    }
+                else:
+                    payload = changes_json(store, info.path, include_http=include_http, source=source)
+                    targets = [
+                        str(f["path"])
+                        for f in payload.get("changed_files") or []
+                        if isinstance(f, dict) and f.get("path")
+                    ]
+                if include_cochange:
+                    payload = _attach_impact_cochange(
+                        payload,
+                        info.path,
+                        source,
+                        target_files=targets,
+                        scope=scope,
+                        window=window,
+                        min_co_changes=min_co_changes,
+                        min_coupling=min_coupling,
+                    )
+                return model_payload(request, store, info, payload)
             try:
-                return model_payload(
-                    request,
+                payload = impact_of(
                     store,
-                    info,
-                    impact_of(
-                        store,
-                        node,
-                        include_http=include_http,
-                        incompatible_calls=incompatible_calls,
-                        root=info.path,
-                        source=source,
-                    ),
+                    node,
+                    include_http=include_http,
+                    incompatible_calls=incompatible_calls,
+                    root=info.path,
+                    source=source,
                 )
             except KeyError as exc:
                 raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
+            if include_cochange:
+                targets = list(safe_files or [])
+                nfile = (payload.get("node") or {}).get("file") if isinstance(payload.get("node"), dict) else None
+                if isinstance(nfile, str) and nfile and nfile not in targets:
+                    targets.insert(0, nfile)
+                payload = _attach_impact_cochange(
+                    payload,
+                    info.path,
+                    source,
+                    target_files=targets,
+                    scope=scope,
+                    window=window,
+                    min_co_changes=min_co_changes,
+                    min_coupling=min_coupling,
+                )
+            return model_payload(request, store, info, payload)
         parsed_anchor = _parse_json_or_str(anchor) if isinstance(anchor, str) else anchor
         parsed_scope = _parse_json_or_str(diff_scope) if isinstance(diff_scope, str) else diff_scope
         payload = impact_for_anchor(
@@ -224,6 +349,23 @@ def _run_impact(
             db_path=info.graph_db,
             source=source,
         )
+        if include_cochange:
+            targets = list(safe_files or [])
+            cur_file = (payload.get("cursor") or {}).get("file") if isinstance(payload.get("cursor"), dict) else None
+            node_file = (payload.get("node") or {}).get("file") if isinstance(payload.get("node"), dict) else None
+            for cand in (cur_file, node_file):
+                if isinstance(cand, str) and cand and cand not in targets:
+                    targets.append(cand)
+            payload = _attach_impact_cochange(
+                payload,
+                info.path,
+                source,
+                target_files=targets,
+                scope=scope,
+                window=window,
+                min_co_changes=min_co_changes,
+                min_coupling=min_coupling,
+            )
         return model_payload(request, store, info, payload)
 
 
@@ -236,7 +378,21 @@ def impact(
     incompatible_calls: bool = Query(False),
     anchor: str | None = Query(None),
     diff_scope: str | None = Query(None),
+    include_cochange: bool = Query(False),
+    scope: str | None = Query(None, max_length=512),
+    window: str | None = Query(None, max_length=64),
+    files: Annotated[list[str] | None, Query()] = None,
+    min_co_changes: int = Query(3, ge=1, le=100),
+    min_coupling: float = Query(0.3, ge=0.0, le=1.0),
 ) -> dict:
+    expanded_files: list[str] | None = None
+    if files is not None:
+        expanded_files = [
+            part.strip()
+            for entry in files
+            for part in entry.split(",")
+            if part.strip()
+        ]
     return _run_impact(
         project_id,
         request,
@@ -245,6 +401,12 @@ def impact(
         incompatible_calls=incompatible_calls,
         anchor=anchor,
         diff_scope=diff_scope,
+        include_cochange=include_cochange,
+        scope=scope,
+        window=window,
+        files=expanded_files,
+        min_co_changes=min_co_changes,
+        min_coupling=min_coupling,
     )
 
 
@@ -258,6 +420,12 @@ def impact_post(project_id: str, request: Request, body: ImpactBody) -> dict:
         incompatible_calls=body.incompatible_calls,
         anchor=body.anchor,
         diff_scope=body.diff_scope,
+        include_cochange=body.include_cochange,
+        scope=body.scope,
+        window=body.window,
+        files=body.files,
+        min_co_changes=body.min_co_changes,
+        min_coupling=body.min_coupling,
     )
 
 

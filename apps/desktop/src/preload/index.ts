@@ -124,11 +124,16 @@ const api: NexGraphApi = {
     archStory: (pid, opts) => call('graph:arch-story', pid, opts),
     taintTrace: (pid, opts) => call('graph:taint-trace', pid, opts),
     taintSlice: (pid, opts) => call('graph:taint-slice', pid, opts),
-    taintSimulate: (pid, opts) => call('graph:taint-simulate', pid, opts)
+    taintSimulate: (pid, opts) => call('graph:taint-simulate', pid, opts),
+    getArchRules: (pid, ruleId) => call('graph:arch-rules:get', pid, ruleId),
+    saveArchRules: (pid, ruleSet) => call('graph:arch-rules:save', pid, ruleSet),
+    checkArchRules: (pid, opts) => call('graph:arch-rules:check', pid, opts),
+    getArchBaseline: (pid, opts) => call('graph:arch-baseline:get', pid, opts),
+    saveArchBaseline: (pid, baseline) => call('graph:arch-baseline:save', pid, baseline)
   },
   report: {
     health: (pid) => call('report:health', pid),
-    deadCode: (pid) => call('report:dead-code', pid),
+    deadCode: (pid, opts) => call('report:dead-code', pid, opts),
     pins: (pid) => call('report:pins', pid),
     pin: (pid, input) => call('report:pin', pid, input),
     unpin: (pid, pinId) => call('report:unpin', pid, pinId),
@@ -297,7 +302,10 @@ const api: NexGraphApi = {
     worktrees: (pid) => call('git:worktrees', pid),
     worktreeAdd: (pid, branch, existing) => call('git:worktree-add', pid, branch, existing),
     worktreeRemove: (pid, path) => call('git:worktree-remove', pid, path),
-    permalink: (pid, file, start, end, text) => call('git:permalink', pid, file, start, end, text)
+    permalink: (pid, file, start, end, text) => call('git:permalink', pid, file, start, end, text),
+    archDelta: (pid, opts) => call('git:arch-delta', pid, opts),
+    hotspots: (pid, opts) => call('git:hotspots', pid, opts),
+    cochangePartners: (pid, opts) => call('git:cochange-partners', pid, opts)
   },
   debug: {
     adapterStatus: () => call('debug:adapter-status'),

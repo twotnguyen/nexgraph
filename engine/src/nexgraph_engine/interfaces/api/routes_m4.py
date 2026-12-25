@@ -130,6 +130,8 @@ def project_git_hotspots(
     request: Request,
     max_commits: int = Query(200, ge=1, le=2000),
     lang: Literal["vi", "en"] = Query("vi"),
+    scope: Annotated[str | None, Query(max_length=512)] = None,
+    window: Annotated[str | None, Query(max_length=64)] = None,
 ) -> dict[str, Any]:
     """Phân tích lịch sử Git, điểm nóng thay đổi, bus factor, change coupling và ảnh chụp kiến trúc."""
     with open_store(request, project_id) as (store, info):
@@ -140,6 +142,8 @@ def project_git_hotspots(
             keep_file=keep,
             max_commits=max_commits,
             lang=lang,
+            scope=scope,
+            window=window,
         )
         return model_payload(request, store, info, payload)
 

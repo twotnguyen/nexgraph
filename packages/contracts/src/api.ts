@@ -95,6 +95,15 @@ import type { AdvisorAnalyzeOptions, AdvisorReport, UpgradeStatus } from './advi
 import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from './overview-api'
 import type { C4Level, C4ModelData, InfraConfigData, PatternCompareData, TechStackData } from './m2-views'
 import type {
+  ArchBaselineRecord,
+  ArchRuleScope,
+  ArchRuleSetPayload,
+  ArchRuleViolation,
+  ArchRulesCheckResult,
+  CochangeResult,
+  DeadCodeResult
+} from './m4-review'
+import type {
   GitHistoryData,
   GradeChallengeResult,
   ReportBundleExportFormat,
@@ -329,13 +338,24 @@ export interface NexGraphApi {
     archEvidence(projectId: string, from: string, to: string, limit?: number): Promise<ArchEvidence[]>
     archPattern(projectId: string, lang?: 'vi' | 'en'): Promise<ArchPattern>
     /** `refresh: false` chỉ đọc, không cập nhật đồ thị trước; `includeHttp` mặc định `true` (W2.6). */
-    changes(projectId: string, opts?: { refresh?: boolean; includeHttp?: boolean }): Promise<Changes>
+    changes(projectId: string, opts?: { refresh?: boolean; includeHttp?: boolean; includeCochange?: boolean; scope?: string; window?: string }): Promise<Changes>
     /** `lang` là ngôn ngữ UI hiện tại: câu hỏi/lý do do engine sinh theo ngôn ngữ đó. */
     report(projectId: string, lang?: 'vi' | 'en'): Promise<GraphReport>
     explain(projectId: string, nodeId: string, opts?: ExplainOptions): Promise<NodeExplain>
     section(projectId: string, nodeId: string, opts?: { includeContributions?: boolean }): Promise<DocSection>
     paths(projectId: string, nodeIds: string[], opts?: PathsOptions): Promise<PathResult>
-    impactOf(projectId: string, nodeId?: string, opts?: ImpactOfOptions): Promise<NodeImpact>
+    impactOf(
+      projectId: string,
+      nodeId?: string,
+      opts?: ImpactOfOptions & {
+        includeCochange?: boolean
+        scope?: string
+        window?: string
+        files?: string[]
+        minCoChanges?: number
+        minCoupling?: number
+      }
+    ): Promise<NodeImpact>
     affected(projectId: string, opts: AffectedOptions): Promise<AffectedResult>
     testsFor(projectId: string, nodeId: string, opts?: { includePaths?: boolean }): Promise<TestsForResult>
     ask(projectId: string, question: string, opts?: AskOptions): Promise<AskResult>
@@ -401,12 +421,11 @@ export interface NexGraphApi {
       scopeNodeIds?: string[]
       limit?: number
     }): Promise<unknown>
-    /** Tìm kiếm cấu trúc AST/CST/Rules chỉ đọc (W4.1 / M3); kết quả đã lọc qua SourcePolicy phía engine. */
+    /** Tìm kiếm cấu trúc AST/CST/Rules chỉ đọc (W4.1 / M3) và xem trước tái cấu trúc trong RAM (G039 G08); kết quả đã lọc qua SourcePolicy phía engine. */
     astSearch(
       projectId: string,
       pattern: string,
-      opts?: Omit<AstSearchOptions, 'mode'> & {
-        mode?: 'pattern' | 'ast' | 'cst' | 'rules'
+      opts?: AstSearchOptions & {
         file?: string
         line?: number
         utf16Col?: number
@@ -535,11 +554,41 @@ export interface NexGraphApi {
         text_overrides?: Record<string, string> | null
       }
     ): Promise<TaintSimulationResult>
+    /** G035 (B09, B10): Đọc/lưu/kiểm tra luật kiến trúc & baseline lưu trong `app.db`. */
+    getArchRules?(projectId: string, ruleId?: string): Promise<ArchRuleSetPayload | null>
+    saveArchRules?(projectId: string, ruleSet: ArchRuleSetPayload & { expected_version?: number }): Promise<ArchRuleSetPayload>
+    checkArchRules?(
+      projectId: string,
+      opts?: {
+        scope?: ArchRuleScope
+        rule_set?: ArchRuleSetPayload
+        baseline?: ArchBaselineRecord
+        baseline_id?: string
+        reduce_debt_only?: boolean
+      }
+    ): Promise<ArchRulesCheckResult>
+    getArchBaseline?(
+      projectId: string,
+      opts?: { baseline_id?: string; rule_set_hash?: string; scope_digest?: string }
+    ): Promise<ArchBaselineRecord | null>
+    saveArchBaseline?(
+      projectId: string,
+      baseline: {
+        id?: string
+        rule_set_hash: string
+        scope_digest?: string
+        scope: ArchRuleScope
+        violations: ArchRuleViolation[]
+      }
+    ): Promise<ArchBaselineRecord>
   }
-  /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100), Dead Code 5 lượt (W2.4) và các mục ghim vào Báo cáo (M0, M4). */
+  /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100), Dead Code 5 lượt (W2.4 / F09) và các mục ghim vào Báo cáo (M0, M4). */
   report: {
     health(projectId: string): Promise<HealthScore>
-    deadCode(projectId: string): Promise<DeadCodeReport>
+    deadCode(
+      projectId: string,
+      opts?: { mode?: 'summary' | 'full'; include_exempted?: boolean; include_clones?: boolean; limit?: number }
+    ): Promise<DeadCodeReport & Partial<DeadCodeResult>>
     pins?(projectId: string): Promise<{ items: PinnedReportItem[] }>
     pin?(projectId: string, input: CreatePinnedReportInput): Promise<PinnedReportItem>
     unpin?(projectId: string, pinId: number): Promise<{ deleted: true; id: number }>
@@ -551,7 +600,7 @@ export interface NexGraphApi {
   }
   /** Lịch sử Git, Hotspot, Bus Factor, Change Coupling & Tua lại Kiến trúc (M4). */
   history?: {
-    get(projectId: string, opts?: { maxCommits?: number; lang?: 'vi' | 'en' }): Promise<GitHistoryData>
+    get(projectId: string, opts?: { maxCommits?: number; lang?: 'vi' | 'en'; scope?: string; window?: string }): Promise<GitHistoryData>
   }
   /** Lộ trình học dự án, quiz tất định, tiến độ & bảng thuật ngữ (M4). */
   study?: {
@@ -851,6 +900,22 @@ export interface NexGraphApi {
     worktreeRemove(projectId: string, path: string): Promise<void>
     /** URL web của tệp tại commit HEAD (có `#L…` khi có dòng); `text` là nội dung đang soạn, để ánh xạ đúng cả khi chưa lưu. `published` false khi remote chưa có HEAD. */
     permalink(projectId: string, file: string, start?: number, end?: number, text?: string): Promise<{ url: string; published: boolean }>
+    /** G036 (G03, G07, G10): So sánh kiến trúc 2 mốc, Hotspot có giới hạn lịch sử và cặp đồng thay đổi. */
+    archDelta?(projectId: string, opts?: ArchDeltaOptions): Promise<ArchDelta>
+    hotspots?(projectId: string, opts?: { maxCommits?: number; lang?: 'vi' | 'en'; scope?: string; window?: string }): Promise<GitHistoryData>
+    cochangePartners?(
+      projectId: string,
+      opts?: {
+        scope?: string
+        window?: string
+        node?: string
+        diffScope?: string
+        files?: string[]
+        minCoChanges?: number
+        minCoupling?: number
+        includeHttp?: boolean
+      }
+    ): Promise<CochangeResult>
   }
   /** Gỡ lỗi (DAP): js-debug cho Node, debugpy cho Python; adapter tải về khi người dùng đồng ý. */
   debug?: {

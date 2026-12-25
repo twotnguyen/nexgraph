@@ -140,11 +140,20 @@ def test_dead_code_5_pass_filter_and_health_score(tmp_path):
     # 5-pass Dead Code: ONLY `_unused_private` survives all 5 passes!
     dead = detect_dead_code(store.conn)
     assert [it["label"] for it in dead["items"]] == ["_unused_private"]
+    assert [it["label"] for it in dead["candidates"]] == ["_unused_private"]
     assert dead["total"] == 1
     assert dead["filtered_out"]["tests_and_entrypoints"] >= 2  # main + test_something
     assert dead["filtered_out"]["exported"] >= 1               # public_api in __init__.py
     assert dead["filtered_out"]["overrides"] >= 1              # Sub.process
     assert dead["filtered_out"]["implements_and_builtins"] >= 2  # JobImpl.execute + Sub.toString
+    exempt_reasons = {it["label"]: it["exempt_reason"] for it in dead["exempted"]}
+    assert exempt_reasons["main"] == "entrypoint"
+    assert exempt_reasons["test_something"] == "test"
+    assert exempt_reasons["public_api"] == "public_api"
+    assert exempt_reasons["process"] == "override"
+    assert exempt_reasons["execute"] == "interface"
+    assert exempt_reasons["toString"] == "callback"
+    assert dead["cloneClusters"] == []
 
     # Health Score 0-100 detects cycle, orphan module (`src/orphan.py`), and dead code with file:line
     health = compute_health(store.conn)
@@ -579,5 +588,46 @@ def test_instability_has_real_denominator(tmp_path):
         assert (v["from"], v["to"]) == ("r", "p")
         assert v["sdp_violation"] is True
         assert math.isclose(v["instability_delta"], 0.25 - (2.0 / 3.0))
+    finally:
+        conn.close()
+
+
+def test_dead_code_surfaces_unresolved_ref_query_error_and_unreadable_file_warnings(tmp_path, caplog):
+    """[Wave1 Silent #6] detect_dead_code ghi nhận warning & logger.warning khi truy vấn SQLite hoặc đọc tệp lỗi."""
+    import logging
+
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "src" / "alive.py").write_text("def _dead_one():\n    return 1\n", encoding="utf-8")
+
+    conn = open_graph_db(tmp_path / "dc_warn.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("dc-warn", False, project_id="00000000-0000-0000-0000-000000000103")
+        rid = store.begin_run(files_total=2)
+        store.add_file(rid, FileRec("src/alive.py", "python", 40, 2, "a" * 64))
+        store.add_file(rid, FileRec("src/deleted.py", "python", 40, 2, "b" * 64))
+        store.add_nodes([
+            Node(file_node_id("src/alive.py"), NodeKind.FILE, "alive.py", "src/alive.py", file="src/alive.py"),
+            Node(node_id("src/alive.py", "_dead_one", NodeKind.FUNCTION), NodeKind.FUNCTION, "_dead_one", "_dead_one", file="src/alive.py", line_start=1, line_end=2),
+            Node(file_node_id("src/deleted.py"), NodeKind.FILE, "deleted.py", "src/deleted.py", file="src/deleted.py"),
+            Node(node_id("src/deleted.py", "_dead_two", NodeKind.FUNCTION), NodeKind.FUNCTION, "_dead_two", "_dead_two", file="src/deleted.py", line_start=1, line_end=2),
+        ])
+        store.set_run_state(rid, "hoan_tat", files_done=2, files_total=2)
+        store.commit()
+
+        # Xóa bảng tham_chieu_chua_phan_giai để kích hoạt sqlite3.Error ở nhánh truy vấn tham chiếu chưa phân giải
+        conn.execute("DROP TABLE tham_chieu_chua_phan_giai")
+        conn.commit()
+
+        with caplog.at_level(logging.WARNING):
+            dead = detect_dead_code(conn, root=tmp_path, include_clones=False)
+
+        assert [it["label"] for it in dead["items"]] == ["_dead_one", "_dead_two"]
+        assert dead["total"] == 2
+        assert any(w["code"] == "unresolved_refs_query_failed" for w in dead["warnings"])
+        assert any(w["code"] == "file_read_error" and w["file"] == "src/deleted.py" for w in dead["scan_warnings"])
+        assert any(s["file"] == "src/deleted.py" and s["reason"] == "file_not_found" for s in dead["skipped_files"])
+        assert any("tham_chieu_chua_phan_giai" in rec.message for rec in caplog.records)
+        assert any("src/deleted.py" in rec.message for rec in caplog.records)
     finally:
         conn.close()

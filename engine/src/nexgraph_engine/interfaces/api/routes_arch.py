@@ -1,9 +1,22 @@
 import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
+from nexgraph_engine.analysis.arch.arch_rules import (
+    check_arch_rules as eval_arch_rules,
+    compare_with_baseline,
+    compute_rule_set_hash,
+    compute_scope_digest,
+    normalize_rule_item,
+    normalize_scope,
+    validate_arch_rule_set,
+)
 from nexgraph_engine.analysis.arch.builder import (
     ARCH_VIEWS,
     UnknownBlock,
@@ -28,8 +41,11 @@ from nexgraph_engine.analysis.infra.scanner import build_deployment_view
 from nexgraph_engine.analysis.query.contracts import evidence_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore, ArchRuleConflictError
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
 
@@ -375,6 +391,19 @@ def community_detail(
         return model_payload(request, store, info, payload)
 
 
+def _recompute_arch_delta_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    out = dict(payload)
+    if isinstance(out.get("summary"), dict):
+        summary_keys = (
+            "added_blocks", "removed_blocks", "changed_blocks",
+            "added_links", "removed_links", "changed_links",
+            "new_reverse_links", "new_cycle_links",
+        )
+        out["summary"] = {k: len(out.get(k) or []) for k in summary_keys}
+        out["new_cycle_link"] = len(out.get("new_cycle_links") or []) > 0
+    return out
+
+
 @router.get("/architecture/delta")
 def architecture_delta(
     project_id: str,
@@ -382,13 +411,424 @@ def architecture_delta(
     base: Annotated[str | None, Query(max_length=128)] = None,
     head: Annotated[str | None, Query(max_length=128)] = None,
     parent: Annotated[str | None, Query(max_length=1024)] = None,
+    scope: Annotated[str | None, Query(max_length=512)] = None,
 ) -> dict:
     with open_store(request, project_id) as (store, info):
         try:
-            payload = arch_delta_for_project(store, info.path, base=base, head=head, parent=parent)
+            payload = arch_delta_for_project(store, info.path, base=base, head=head, parent=parent, scope=scope)
         except UnknownBlock as exc:
             raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
-        return model_payload(request, store, info, payload)
+        if for_model(request):
+            policy = SourcePolicy(info.path, store.last_exclude())
+            if isinstance(payload.get("renames"), list):
+                payload["renames"] = [
+                    r for r in payload["renames"]
+                    if (not r.get("old_path") or policy.allows(str(r["old_path"])))
+                    and (not r.get("new_path") or policy.allows(str(r["new_path"])))
+                ]
+            if isinstance(payload.get("symbol_changes"), list):
+                payload["symbol_changes"] = [
+                    item for item in payload["symbol_changes"]
+                    if (not item.get("file") or policy.allows(str(item["file"])))
+                    and (not item.get("old_file") or policy.allows(str(item["old_file"])))
+                ]
+            filtered = model_payload(request, store, info, payload)
+            return _recompute_arch_delta_summary(filtered)
+        return payload
+
+
+class ArchRulesPutBody(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=128)
+    version: int = Field(default=1, ge=1)
+    rule_set_hash: str | None = Field(default=None, min_length=64, max_length=64)
+    scope: dict[str, Any] | None = None
+    rules: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+    expected_version: int | None = Field(default=None, ge=0)
+
+
+class ArchRulesCheckBody(BaseModel):
+    scope: dict[str, Any] | None = None
+    rule_set: dict[str, Any] | list[dict[str, Any]] | None = None
+    baseline: dict[str, Any] | str | None = None
+    baseline_id: str | None = Field(default=None, min_length=1, max_length=128)
+    reduce_debt_only: bool = False
+
+
+class ArchBaselinePostBody(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=128)
+    rule_set_hash: str = Field(min_length=64, max_length=64)
+    scope_digest: str | None = Field(default=None, min_length=64, max_length=64)
+    scope: dict[str, Any] = Field(default_factory=dict)
+    violations: list[dict[str, Any]] = Field(default_factory=list, max_length=5000)
+
+
+def _resolve_arch_app_db(request: Request, project_id: str) -> Path:
+    services = getattr(request.app.state, "services", None)
+    if services is not None:
+        if services.registry.get(project_id) is None:
+            raise ApiError(404, "unknown_project", f"Không có dự án {project_id}")
+        return Path(services.data_dir) / "app.db"
+    app_db = getattr(request.app.state, "app_db", None)
+    if app_db is None:
+        raise ApiError(500, "internal_error", "Thiếu cấu hình app_db")
+    return Path(app_db)
+
+
+@contextmanager
+def _open_arch_prefs(
+    request: Request,
+    project_id: str,
+    *,
+    read_only: bool = False,
+) -> Iterator[AppPrefsStore | None]:
+    app_db_path = _resolve_arch_app_db(request, project_id)
+    if read_only and not app_db_path.exists():
+        yield None
+        return
+    conn = open_app_db(app_db_path, read_only=read_only)
+    try:
+        yield AppPrefsStore(conn)
+    finally:
+        conn.close()
+
+
+def _flatten_arch_rule_set_record(rec: dict[str, Any]) -> dict[str, Any]:
+    raw_payload = rec.get("payload")
+    payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
+    out: dict[str, Any] = {
+        "id": rec["id"],
+        "project_id": rec["project_id"],
+        "rule_set_hash": rec["rule_set_hash"],
+        "version": rec["version"],
+        "rules": list(payload.get("rules") or []),
+        "created_at": rec["created_at"],
+        "updated_at": rec["updated_at"],
+    }
+    if isinstance(payload.get("scope"), dict):
+        out["scope"] = payload["scope"]
+    return out
+
+
+def _arch_token_allowed(token: object, policy: SourcePolicy, model: ModelGraph) -> bool:
+    if not isinstance(token, str) or not token.strip():
+        return True
+    s = token.strip()
+    if s == EXTERNAL_FILE:
+        return True
+    if s.startswith(("file:", "dir:", "com:", "more:")):
+        return model._allows_ref(s)
+    if "/" in s or "." in s:
+        return policy.allows(s)
+    return True
+
+
+def _filter_arch_violation_http(
+    v: dict[str, Any],
+    policy: SourcePolicy,
+    model: ModelGraph,
+) -> dict[str, Any] | None:
+    for fkey in ("from_file", "to_file"):
+        fval = v.get(fkey)
+        if isinstance(fval, str) and fval and fval != EXTERNAL_FILE and not policy.allows(fval):
+            return None
+    for dkey in ("from_folder", "to_folder"):
+        dval = v.get(dkey)
+        if isinstance(dval, str) and dval and dval != "." and not policy.allows(dval, directory=True):
+            return None
+    for rkey in ("from_id", "to_id"):
+        rval = v.get(rkey)
+        if isinstance(rval, str) and rval and not _arch_token_allowed(rval, policy, model):
+            return None
+    for item in v.get("evidence_path") or []:
+        if not _arch_token_allowed(item, policy, model):
+            return None
+    raw_edges = v.get("evidence_edges")
+    if isinstance(raw_edges, list) and raw_edges:
+        kept_edges = [
+            e for e in raw_edges
+            if isinstance(e, dict)
+            and (not e.get("file") or e["file"] == EXTERNAL_FILE or policy.allows(str(e["file"])))
+            and _arch_token_allowed(e.get("from"), policy, model)
+            and _arch_token_allowed(e.get("to"), policy, model)
+        ]
+        if not kept_edges:
+            return None
+        return {**v, "evidence_edges": kept_edges}
+    return v
+
+
+def _filter_arch_violation_list_http(
+    items: list[dict[str, Any]],
+    policy: SourcePolicy,
+    model: ModelGraph,
+) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        filtered = _filter_arch_violation_http(item, policy, model)
+        if filtered is not None:
+            kept.append(filtered)
+    return kept
+
+
+def _finalize_arch_check_payload(
+    raw: dict[str, Any],
+    *,
+    configured: bool,
+    policy: SourcePolicy | None,
+    model: ModelGraph | None,
+    reduce_debt_only: bool = False,
+) -> dict[str, Any]:
+    out = dict(raw)
+    if policy is not None and model is not None:
+        if isinstance(out.get("scope"), dict) and isinstance(out["scope"].get("files"), list):
+            out["scope"] = {
+                **out["scope"],
+                "files": [f for f in out["scope"]["files"] if policy.allows(str(f))],
+            }
+        out["violations"] = _filter_arch_violation_list_http(
+            list(out.get("violations") or []), policy, model
+        )
+        baseline = out.get("baseline")
+        if isinstance(baseline, dict):
+            out["baseline"] = {
+                **baseline,
+                "new": _filter_arch_violation_list_http(list(baseline.get("new") or []), policy, model),
+                "existing": _filter_arch_violation_list_http(list(baseline.get("existing") or []), policy, model),
+                "resolved": _filter_arch_violation_list_http(list(baseline.get("resolved") or []), policy, model),
+            }
+
+    violations = list(out.get("violations") or [])
+    regex_errors = list(out.get("regex_errors") or [])
+    out["configured"] = configured
+    out["total_violations"] = len(violations)
+    if not configured:
+        out["status"] = "unconfigured"
+        out["passed"] = False
+    elif regex_errors:
+        out["status"] = "regex_error"
+        out["passed"] = False
+    else:
+        out["status"] = "ok"
+        if reduce_debt_only and isinstance(out.get("baseline"), dict) and not out["baseline"].get("stale"):
+            out["passed"] = len(out["baseline"].get("new") or []) == 0
+        else:
+            out["passed"] = len(violations) == 0
+    if reduce_debt_only:
+        out["reduce_debt_only"] = True
+    return model.filter(out) if model is not None else out
+
+
+@router.get("/architecture/rules")
+def get_architecture_rules(
+    project_id: str,
+    request: Request,
+    rule_id: Annotated[str | None, Query(max_length=128)] = None,
+) -> dict[str, Any] | None:
+    try:
+        with _open_arch_prefs(request, project_id, read_only=True) as prefs:
+            rec = prefs.get_arch_rules(project_id, rule_id) if prefs is not None else None
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+    if rec is None:
+        return None
+    flat = _flatten_arch_rule_set_record(rec)
+    if for_model(request) and isinstance(flat.get("scope"), dict) and isinstance(flat["scope"].get("files"), list):
+        with open_store(request, project_id) as (store, info):
+            policy = SourcePolicy(info.path, store.last_exclude())
+            flat["scope"] = {
+                **flat["scope"],
+                "files": [f for f in flat["scope"]["files"] if policy.allows(str(f))],
+            }
+    return flat
+
+
+@router.put("/architecture/rules")
+def put_architecture_rules(
+    project_id: str,
+    body: ArchRulesPutBody,
+    request: Request,
+) -> dict[str, Any]:
+    if for_model(request):
+        raise protected_source()
+    try:
+        normalized_rules = [normalize_rule_item(r) for r in body.rules]
+        norm_scope = normalize_scope(body.scope) if body.scope is not None else None
+        payload_dict: dict[str, Any] = {"rules": normalized_rules}
+        if norm_scope is not None:
+            payload_dict["scope"] = norm_scope
+        regex_errors = validate_arch_rule_set(payload_dict)
+        if regex_errors:
+            first = regex_errors[0]
+            raise ApiError(400, "bad_param", f"Regex không hợp lệ ở {first['rule_id']}.{first['field']}: {first['reason']}")
+        rule_hash = compute_rule_set_hash(payload_dict)
+        with _open_arch_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            saved = prefs.save_arch_rules(
+                project_id,
+                payload_dict,
+                rule_id=body.id,
+                rule_set_hash=rule_hash,
+                expected_version=body.expected_version,
+            )
+    except ArchRuleConflictError as exc:
+        raise ApiError(409, "arch_rule_conflict", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+    return _flatten_arch_rule_set_record(saved)
+
+
+@router.post("/architecture/rules/check")
+def check_architecture_rules(
+    project_id: str,
+    request: Request,
+    body: ArchRulesCheckBody | None = None,
+) -> dict[str, Any]:
+    req = body or ArchRulesCheckBody()
+    with open_store(request, project_id) as (store, info):
+        model_audience = for_model(request)
+        policy = SourcePolicy(info.path, store.last_exclude()) if model_audience else None
+        model = ModelGraph(store, info.path, source=policy) if policy is not None else None
+
+        stored_rules: dict[str, Any] | None = None
+        resolved_baseline: dict[str, Any] | None = req.baseline if isinstance(req.baseline, dict) else None
+        baseline_id = req.baseline_id or (req.baseline if isinstance(req.baseline, str) and req.baseline.strip() else None)
+        if req.rule_set is None or resolved_baseline is None:
+            try:
+                with _open_arch_prefs(request, project_id, read_only=True) as prefs:
+                    if prefs is not None:
+                        if req.rule_set is None:
+                            stored_rules = prefs.get_arch_rules(project_id)
+                        if resolved_baseline is None:
+                            resolved_baseline = prefs.get_arch_baseline(project_id, baseline_id)
+            except (sqlite3.Error, ValueError) as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+
+        effective_rules: dict[str, Any] | list[dict[str, Any]] | None = req.rule_set
+        if effective_rules is None and stored_rules is not None:
+            effective_rules = stored_rules.get("payload") or stored_rules
+
+        want_baseline = resolved_baseline is not None or req.baseline is not None or req.baseline_id is not None
+        if effective_rules is None:
+            try:
+                norm_scope = normalize_scope(req.scope)
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+            empty_hash = compute_rule_set_hash({"rules": []})
+            s_digest = compute_scope_digest(norm_scope)
+            baseline_cmp = (
+                compare_with_baseline(
+                    current_violations=[],
+                    rule_set_hash=empty_hash,
+                    scope_digest=s_digest,
+                    scope=norm_scope,
+                    baseline=resolved_baseline,
+                )
+                if want_baseline
+                else None
+            )
+            return _finalize_arch_check_payload(
+                {
+                    "reason": "no_rules_configured",
+                    "rule_set_hash": empty_hash,
+                    "scope_digest": s_digest,
+                    "scope": norm_scope,
+                    "violations": [],
+                    "baseline": baseline_cmp,
+                    "regex_errors": [],
+                    "filtered_by_policy": policy is not None,
+                },
+                configured=False,
+                policy=policy,
+                model=model,
+                reduce_debt_only=req.reduce_debt_only,
+            )
+
+        try:
+            raw = eval_arch_rules(
+                store.conn,
+                effective_rules,
+                scope=req.scope,
+                baseline=resolved_baseline,
+                compare_baseline=want_baseline,
+                source=policy,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return _finalize_arch_check_payload(
+            raw,
+            configured=True,
+            policy=policy,
+            model=model,
+            reduce_debt_only=req.reduce_debt_only,
+        )
+
+
+@router.get("/architecture/baseline")
+def get_architecture_baseline(
+    project_id: str,
+    request: Request,
+    baseline_id: Annotated[str | None, Query(max_length=128)] = None,
+    rule_set_hash: Annotated[str | None, Query(min_length=64, max_length=64)] = None,
+    scope_digest: Annotated[str | None, Query(min_length=64, max_length=64)] = None,
+) -> dict[str, Any] | None:
+    try:
+        with _open_arch_prefs(request, project_id, read_only=True) as prefs:
+            rec = (
+                prefs.get_arch_baseline(
+                    project_id,
+                    baseline_id,
+                    rule_set_hash=rule_set_hash,
+                    scope_digest=scope_digest,
+                )
+                if prefs is not None
+                else None
+            )
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+    if rec is None:
+        return None
+    if for_model(request):
+        with open_store(request, project_id) as (store, info):
+            policy = SourcePolicy(info.path, store.last_exclude())
+            model = ModelGraph(store, info.path, source=policy)
+            out = dict(rec)
+            out["violations"] = _filter_arch_violation_list_http(
+                list(rec.get("violations") or []), policy, model
+            )
+            if isinstance(out.get("scope"), dict) and isinstance(out["scope"].get("files"), list):
+                out["scope"] = {
+                    **out["scope"],
+                    "files": [f for f in out["scope"]["files"] if policy.allows(str(f))],
+                }
+            return out
+    return rec
+
+
+@router.post("/architecture/baseline")
+def post_architecture_baseline(
+    project_id: str,
+    body: ArchBaselinePostBody,
+    request: Request,
+) -> dict[str, Any]:
+    if for_model(request):
+        raise protected_source()
+    try:
+        norm_scope = normalize_scope(body.scope)
+        s_digest = body.scope_digest or compute_scope_digest(norm_scope)
+        payload: dict[str, Any] = {
+            **({"id": body.id} if body.id else {}),
+            "rule_set_hash": body.rule_set_hash,
+            "scope_digest": s_digest,
+            "scope": norm_scope,
+            "violations": body.violations,
+        }
+        with _open_arch_prefs(request, project_id, read_only=False) as prefs:
+            assert prefs is not None
+            return prefs.save_arch_baseline(project_id, payload)
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
 
 
 @router.get("/architecture/evidence")

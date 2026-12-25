@@ -312,7 +312,7 @@ export type AgentContextItem =
   | { kind: 'investigation'; investigationId?: string; label?: string }
   | { kind: 'playbook_preview'; playbookKind?: PlaybookKind; label?: string; symbolQuery?: string; selectedSymbolId?: string }
   | { kind: 'tools_policy' }
-  | { kind: 'approval_preview'; requestId?: string; feedback?: string }
+  | { kind: 'approval_preview'; requestId?: string; feedback?: string; hunkIds?: string[]; taskId?: string }
   | { kind: 'diagram_validate'; source: string; title?: string }
   | { kind: 'runtime_capabilities'; label?: string }
   | { kind: 'session_usage'; sessionId?: string; label?: string }
@@ -1068,4 +1068,84 @@ export interface ExportPreviewMentionPayload {
   mention: '@export.preview'
   readOnly: true
   manifest: OfflineExportManifest
+}
+
+// =================================================================================================
+// G039 (K06) · Xem trước & phục hồi theo từng hunk giữ nguyên sửa xen kẽ của người dùng và EOL
+// =================================================================================================
+
+export type HunkRollbackConflictReason =
+  | 'interleaved_user_edit'
+  | 'dependent_hunk_unselected'
+  | 'outside_project'
+  | 'protected_path'
+  | 'symlink_blocked'
+  | 'missing_checkpoint'
+  | 'write_error'
+  | string
+
+export interface HunkRollbackConflict {
+  hunk_id: string
+  checkpoint_id?: string
+  path: string
+  reason: HunkRollbackConflictReason
+  detail: string
+  user_file_preserved: true
+  expected_after_sha256?: string | null
+  actual_sha256?: string | null
+  manual_diff?: string | null
+}
+
+export interface HunkRollbackPreviewItem {
+  hunk_id: string
+  checkpoint_id: string
+  path: string
+  old_start: number
+  old_lines: number
+  new_start: number
+  new_lines: number
+  before_sha256: string
+  after_sha256: string
+  current_sha256?: string | null
+  eol: 'CRLF' | 'LF' | 'MIXED' | string
+  has_bom?: boolean
+  group_id?: string | null
+  dependent_hunk_ids?: string[]
+  can_restore: boolean
+  conflict_reason?: string | null
+  preview_diff?: string
+}
+
+export interface HunkRollbackPreview {
+  sessionId: string
+  taskId?: string
+  selectedHunkIds?: string[]
+  hunks: HunkRollbackPreviewItem[]
+  requiredGroups: Array<{
+    group_id: string
+    hunk_ids: string[]
+    reason: string
+  }>
+  conflicts: HunkRollbackConflict[]
+  can_apply: boolean
+  preserved_preview: true
+  post_write_checks?: {
+    syntax_ok: boolean
+    placeholders_found: string[]
+    dangling_refs: number
+    targeted_tests: string[]
+  }
+}
+
+export interface HunkRollbackResult {
+  sessionId?: string
+  taskId?: string
+  applied_hunks: string[]
+  conflicted_hunks: HunkRollbackConflict[]
+  files_not_restored: Array<{ path: string; reason: string }>
+  preserved_preview: HunkRollbackPreview | boolean
+  eol_preserved: boolean
+  restored_files?: string[]
+  untouched_files_verified?: string[]
+  atomic_aborted?: boolean
 }

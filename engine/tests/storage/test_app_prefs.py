@@ -10,6 +10,7 @@ from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION, load_sql, open_ap
 from nexgraph_engine.storage.store.app_prefs_store import (
     MAX_STAGE_ID,
     AppPrefsStore,
+    ArchRuleConflictError,
     DEFAULT_PROJECT_ID,
     InvestigationConflictError,
     TrailConflictError,
@@ -202,9 +203,9 @@ def test_store_works_without_row_factory_and_handles_readonly_v5(tmp_path):
     finally:
         ro.close()
 
-    # Mở đọc-ghi để nâng cấp v5 → v7 rồi kiểm tra với kết nối thuần không đặt row_factory.
+    # Mở đọc-ghi để nâng cấp v5 → v9 rồi kiểm tra với kết nối thuần không đặt row_factory.
     upgraded = open_app_db(v5_db)
-    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 8
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
     upgraded.close()
 
     raw = sqlite3.connect(v5_db)
@@ -331,7 +332,7 @@ def test_app_v6_migrates_to_v7_matches_fresh_and_is_idempotent(tmp_path):
     upgraded = open_app_db(v6_path)
     fresh = open_app_db(tmp_path / "fresh_v7.db")
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 8
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 9
         assert upgraded.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert upgraded.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -359,7 +360,7 @@ def test_app_v6_migrates_to_v7_matches_fresh_and_is_idempotent(tmp_path):
     # Mở lại lần 2 không lỗi (luỹ đẳng)
     reopened = open_app_db(v6_path)
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         reopened.close()
 
@@ -714,3 +715,183 @@ def test_investigations_crud_revisions_optimistic_lock_and_isolation(tmp_path):
         assert rw_store.get_investigation(p_a, "inv-enroll") is None
     finally:
         rw.close()
+
+
+def test_arch_rules_and_baselines_crud_validation_and_persistence(tmp_path):
+    appdata = tmp_path / "appdata"
+    reg = ProjectRegistry(appdata)
+    root_a = tmp_path / "arch_a"
+    root_b = tmp_path / "arch_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    p_a = reg.open_project(root_a).project_id
+    p_b = reg.open_project(root_b).project_id
+
+    conn = open_app_db(appdata / "app.db")
+    try:
+        store = AppPrefsStore(conn)
+        assert store.get_arch_rules(p_a) is None
+        assert store.list_arch_baselines(p_a) == []
+        assert store.get_arch_baseline(p_a) is None
+
+        rules_v1 = store.save_arch_rules(
+            p_a,
+            {
+                "rules": [
+                    {"id": "no-ui-db", "kind": "forbidden", "from": {"block": "UI"}, "to": {"block": "DB"}}
+                ]
+            },
+        )
+        assert rules_v1["project_id"] == p_a
+        assert rules_v1["version"] == 1
+        assert len(rules_v1["rule_set_hash"]) == 64
+        assert store.get_arch_rules(p_a) == rules_v1
+        assert store.get_arch_rules(p_b) is None
+        assert store.delete_arch_rules(p_b, rules_v1["id"]) is False
+
+        # Đổi luật -> tăng version và cập nhật rule_set_hash
+        rules_v2 = store.save_arch_rules(
+            p_a,
+            {
+                "rules": [
+                    {"id": "no-ui-db", "kind": "forbidden", "from": {"block": "UI"}, "to": {"block": "DB"}},
+                    {"id": "require-svc", "kind": "required", "module": {"path": "src/service/"}},
+                ]
+            },
+            rule_id=rules_v1["id"],
+            expected_version=1,
+        )
+        assert rules_v2["version"] == 2
+        assert rules_v2["rule_set_hash"] != rules_v1["rule_set_hash"]
+
+        with pytest.raises(ArchRuleConflictError):
+            store.save_arch_rules(p_a, {"rules": []}, rule_id=rules_v1["id"], expected_version=1)
+        with pytest.raises(ValueError):
+            store.save_arch_rules(p_b, {"rules": []}, rule_id=rules_v1["id"])
+        for bad_hash in ("short", "A" * 64, "g" * 64):
+            with pytest.raises(ValueError):
+                store.save_arch_rules(p_a, {"rules": []}, rule_set_hash=bad_hash)
+
+        # Lưu mốc vi phạm đủ 3 cấp (file, folder, block)
+        baseline = store.save_arch_baseline(
+            p_a,
+            {
+                "id": "base-main",
+                "rule_set_hash": rules_v2["rule_set_hash"],
+                "scope": {"blocks": ["UI", "Service", "DB"]},
+                "violations": [
+                    {"granularity": "file", "stable_id": "src/ui/a.ts->src/db/x.ts"},
+                    {"granularity": "folder", "stable_id": "src/ui->src/db"},
+                    {"granularity": "block", "stable_id": "UI->DB"},
+                ],
+            },
+        )
+        assert baseline["project_id"] == p_a
+        assert len(baseline["violations"]) == 3
+        assert store.get_arch_baseline(p_a, "base-main") == baseline
+        assert store.get_arch_baseline(p_a, rule_set_hash=rules_v2["rule_set_hash"], scope_digest=baseline["scope_digest"]) == baseline
+        assert len(store.list_arch_baselines(p_a, rule_set_hash=rules_v2["rule_set_hash"])) == 1
+        assert store.list_arch_baselines(p_b) == []
+
+        for bad_baseline in (
+            {"rule_set_hash": "BAD", "scope": {}, "violations": []},
+            {"rule_set_hash": rules_v2["rule_set_hash"], "scope": [], "violations": []},
+            {"rule_set_hash": rules_v2["rule_set_hash"], "scope": {}, "violations": "not-list"},
+            {
+                "rule_set_hash": rules_v2["rule_set_hash"],
+                "scope": {},
+                "violations": [{"granularity": "line", "stable_id": "x"}],
+            },
+            {
+                "rule_set_hash": rules_v2["rule_set_hash"],
+                "scope": {},
+                "violations": [{"granularity": "file", "stable_id": "   "}],
+            },
+        ):
+            with pytest.raises(ValueError):
+                store.save_arch_baseline(p_a, bad_baseline)
+    finally:
+        conn.close()
+
+    # Sống qua gỡ/mở lại dự án
+    assert reg.remove(p_a) is True
+    assert reg.open_project(root_a).project_id == p_a
+    ro = open_app_db(appdata / "app.db", read_only=True)
+    try:
+        ro_store = AppPrefsStore(ro)
+        assert ro_store.get_arch_rules(p_a)["version"] == 2
+        assert ro_store.get_arch_baseline(p_a, "base-main") is not None
+    finally:
+        ro.close()
+
+    rw = open_app_db(appdata / "app.db")
+    try:
+        assert AppPrefsStore(rw).delete_arch_rules(p_a) is True
+        assert AppPrefsStore(rw).get_arch_rules(p_a) is None
+    finally:
+        rw.close()
+
+
+def test_pr_read_hunks_crud_validation_idempotency_and_persistence(tmp_path):
+    appdata = tmp_path / "appdata"
+    reg = ProjectRegistry(appdata)
+    root_a = tmp_path / "pr_a"
+    root_b = tmp_path / "pr_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    p_a = reg.open_project(root_a).project_id
+    p_b = reg.open_project(root_b).project_id
+
+    base_sha = "a" * 40
+    head_sha = "b" * 40
+    head_sha_2 = "c" * 40
+    digest_1 = "1" * 64
+    digest_2 = "2" * 64
+
+    conn = open_app_db(appdata / "app.db")
+    try:
+        store = AppPrefsStore(conn)
+        assert store.list_read_pr_hunks(p_a) == []
+
+        h1 = store.mark_pr_hunk_read(p_a, "owner/repo", base_sha, head_sha, "src/orders.ts", digest_1)
+        h1_again = store.mark_pr_hunk_read(p_a, "owner/repo", base_sha, head_sha, "src/orders.ts", digest_1)
+        assert h1["hunk_digest"] == digest_1
+        assert h1_again["hunk_digest"] == digest_1 and h1_again["read_at"] >= h1["read_at"]
+        assert len(store.list_read_pr_hunks(p_a, repo_key="owner/repo", base_sha=base_sha, head_sha=head_sha)) == 1
+
+        store.mark_pr_hunk_read(p_a, "owner/repo", base_sha, head_sha, "src/auth.ts", digest_2)
+        store.mark_pr_hunk_read(p_a, "owner/repo", base_sha, head_sha_2, "src/orders.ts", digest_1)
+        assert len(store.list_read_pr_hunks(p_a, head_sha=head_sha)) == 2
+        assert len(store.list_read_pr_hunks(p_a, file_path="src/orders.ts")) == 2
+        assert store.list_read_pr_hunks(p_b) == []
+
+        assert store.unmark_pr_hunk_read(p_b, "owner/repo", base_sha, head_sha, "src/orders.ts", digest_1) is False
+        assert store.unmark_pr_hunk_read(p_a, "owner/repo", base_sha, head_sha, "src/orders.ts", digest_1) is True
+        assert len(store.list_read_pr_hunks(p_a, head_sha=head_sha)) == 1
+
+        for bad_call in (
+            ("short", "owner/repo", base_sha, head_sha, "src/a.ts", digest_1),
+            (p_a, "   ", base_sha, head_sha, "src/a.ts", digest_1),
+            (p_a, "owner/repo", "short", head_sha, "src/a.ts", digest_1),
+            (p_a, "owner/repo", base_sha, "Z" * 40, "src/a.ts", digest_1),
+            (p_a, "owner/repo", base_sha, head_sha, "/abs/a.ts", digest_1),
+            (p_a, "owner/repo", base_sha, head_sha, "src\\a.ts", digest_1),
+            (p_a, "owner/repo", base_sha, head_sha, "../escape.ts", digest_1),
+            (p_a, "owner/repo", base_sha, head_sha, "src/a.ts", "BAD"),
+        ):
+            with pytest.raises(ValueError):
+                store.mark_pr_hunk_read(*bad_call)
+
+        assert store.clear_read_pr_hunks(p_a, head_sha=head_sha) == 1
+        assert len(store.list_read_pr_hunks(p_a)) == 1
+    finally:
+        conn.close()
+
+    assert reg.remove(p_a) is True
+    assert reg.open_project(root_a).project_id == p_a
+    ro = open_app_db(appdata / "app.db", read_only=True)
+    try:
+        kept = AppPrefsStore(ro).list_read_pr_hunks(p_a)
+        assert len(kept) == 1 and kept[0]["head_sha"] == head_sha_2
+    finally:
+        ro.close()

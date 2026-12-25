@@ -3,6 +3,7 @@
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ArchEvidence, ArchView } from '@nexgraph/contracts/graph-types'
 import type { CouplingReport, HyperedgeLayerData } from '@nexgraph/contracts/m3-analysis'
+import type { ArchRulesCheckResult } from '@nexgraph/contracts/m4-review'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
@@ -834,5 +835,247 @@ describe('ArchitectureCanvas', () => {
     const heRegion = await screen.findByRole('region', { name: 'Lớp siêu cạnh' })
     expect(await within(heRegion).findByRole('alert')).toHaveTextContent('hyperedges architecture error')
     expect(within(heRegion).queryByText(/Chưa có siêu cạnh nào/)).toBeNull()
+  })
+
+  it('G035 B09/B10: tab Luật kiến trúc phân nhóm 3 cấp (Tệp/Thư mục/Khối), đối chiếu baseline 4 nhóm và cảnh báo khi stale', async () => {
+    const user = userEvent.setup()
+    const hashA = 'a'.repeat(64)
+    const scopeDigestA = 'b'.repeat(64)
+    const validResult: ArchRulesCheckResult = {
+      rule_set_hash: hashA,
+      scope_digest: scopeDigestA,
+      scope: { granularity: ['file', 'folder', 'block'] },
+      violations: [
+        {
+          stable_id: 'v-file-1',
+          rule_id: 'forbid-ui-to-db-direct',
+          rule_kind: 'forbidden',
+          severity: 'error',
+          granularity: 'file',
+          message: 'src/ui/home.ts → src/db/repo.ts vi phạm luật cấm',
+          from_file: 'src/ui/home.ts',
+          to_file: 'src/db/repo.ts'
+        },
+        {
+          stable_id: 'v-folder-1',
+          rule_id: 'forbid-ui-to-db-direct',
+          rule_kind: 'forbidden',
+          severity: 'warning',
+          granularity: 'folder',
+          message: 'src/ui → src/db vi phạm luật cấm',
+          from_folder: 'src/ui',
+          to_folder: 'src/db'
+        },
+        {
+          stable_id: 'v-block-1',
+          rule_id: 'forbid-ui-to-db-direct',
+          rule_kind: 'forbidden',
+          severity: 'error',
+          granularity: 'block',
+          message: 'UI2 → DB vi phạm luật cấm mới',
+          from_block: 'UI2',
+          to_block: 'DB'
+        }
+      ],
+      baseline: {
+        baseline_id: 'base-1',
+        new: [
+          {
+            stable_id: 'v-block-1',
+            rule_id: 'forbid-ui-to-db-direct',
+            rule_kind: 'forbidden',
+            severity: 'error',
+            granularity: 'block',
+            message: 'UI2 → DB vi phạm luật cấm mới',
+            from_block: 'UI2',
+            to_block: 'DB'
+          }
+        ],
+        existing: [
+          {
+            stable_id: 'v-file-1',
+            rule_id: 'forbid-ui-to-db-direct',
+            rule_kind: 'forbidden',
+            severity: 'error',
+            granularity: 'file',
+            message: 'src/ui/home.ts → src/db/repo.ts vi phạm luật cấm',
+            from_file: 'src/ui/home.ts',
+            to_file: 'src/db/repo.ts'
+          }
+        ],
+        resolved: [
+          {
+            stable_id: 'v-old-1',
+            rule_id: 'forbid-ui-to-db-direct',
+            rule_kind: 'forbidden',
+            severity: 'info',
+            granularity: 'folder',
+            message: 'src/legacy → src/db đã được gỡ',
+            from_folder: 'src/legacy',
+            to_folder: 'src/db'
+          }
+        ],
+        stale: false,
+        invalidatedReason: null,
+        can_reduce_debt: true
+      }
+    }
+    const staleResult: ArchRulesCheckResult = {
+      ...validResult,
+      baseline: {
+        baseline_id: 'base-1',
+        new: [],
+        existing: [],
+        resolved: [],
+        stale: true,
+        invalidatedReason: 'scope_narrowed',
+        can_reduce_debt: false
+      },
+      regex_errors: [
+        {
+          rule_id: 'bad-req',
+          field: 'via.pathNot',
+          pattern: '(a+)+$',
+          reason: 'Nguy cơ ReDoS'
+        }
+      ]
+    }
+    const onOpenCode = vi.fn()
+    const checkArchRules = vi.fn()
+      .mockResolvedValueOnce(validResult)
+      .mockResolvedValueOnce(staleResult)
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async () => ROOT),
+        archEvidence: vi.fn(async () => []),
+        checkArchRules
+      } as unknown as Partial<NexGraphApi['graph']>
+    })
+
+    render(
+      <div style={{ width: 1024, height: 700 }}>
+        <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} onOpenCode={onOpenCode} />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+
+    await user.click(screen.getByRole('button', { name: 'Luật kiến trúc' }))
+    const panel = await screen.findByRole('region', { name: 'Luật kiến trúc & Baseline' })
+    await user.click(within(panel).getByRole('button', { name: 'Chạy thử luật' }))
+
+    const groups4 = await within(panel).findByRole('group', { name: 'So sánh baseline 4 nhóm' })
+    expect(within(groups4).getByRole('button', { name: /Mới/ })).toHaveTextContent('1')
+    expect(within(groups4).getByRole('button', { name: /Tồn đọng/ })).toHaveTextContent('1')
+    expect(within(groups4).getByRole('button', { name: /Đã hết/ })).toHaveTextContent('1')
+    expect(within(groups4).getByRole('button', { name: /Lỗi thời/ })).toHaveTextContent('Không')
+
+    const granBar = within(panel).getByRole('group', { name: 'Lọc theo cấp độ vi phạm' })
+    expect(within(granBar).getByRole('button', { name: /Tệp/ })).toHaveTextContent('1')
+    expect(within(granBar).getByRole('button', { name: /Thư mục/ })).toHaveTextContent('1')
+    expect(within(granBar).getByRole('button', { name: /Khối/ })).toHaveTextContent('1')
+
+    await user.click(within(panel).getByRole('button', { name: 'src/ui/home.ts' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/ui/home.ts', 1)
+
+    // Lần kiểm thứ 2: baseline bị thu hẹp scope -> stale + regex_errors -> không được báo "0 vi phạm mới"
+    await user.click(within(panel).getByRole('button', { name: 'Chạy thử luật' }))
+    const staleWarn = await within(panel).findByRole('alert', { name: 'Cảnh báo baseline lỗi thời' })
+    expect(staleWarn).toHaveTextContent('scope_narrowed')
+    expect(within(groups4).getByRole('button', { name: /Mới/ })).toHaveTextContent('Chưa so được')
+    expect(within(groups4).getByRole('button', { name: /Mới/ })).not.toHaveTextContent(/^Mới0$/)
+    expect(within(panel).getByRole('alert', { name: 'Cảnh báo RegExp / ReDoS' })).toHaveTextContent('via.pathNot')
+    expect(within(panel).getByRole('button', { name: 'Lưu baseline' })).toBeDisabled()
+  })
+
+  it('G035 B09/B10: hoạt động an toàn ở chế độ xem trước cục bộ khi chưa nối checkArchRules IPC', async () => {
+    const user = userEvent.setup()
+    const archView: ArchView = {
+      parent: null,
+      blocks: [
+        block('dir:ui', 'ui', 'directory', 2),
+        block('dir:service', 'service', 'directory', 2),
+        block('dir:db', 'db', 'directory', 2)
+      ],
+      links: [
+        { from: 'dir:ui', to: 'dir:service', count: 1, types: { CALLS: 1 } },
+        { from: 'dir:service', to: 'dir:db', count: 1, types: { CALLS: 1 } },
+        { from: 'dir:ui', to: 'dir:db', count: 1, types: { CALLS: 1 } }
+      ]
+    }
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async () => archView),
+        archEvidence: vi.fn(async () => [])
+      }
+    })
+
+    render(
+      <div style={{ width: 960, height: 640 }}>
+        <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(3))
+
+    await user.click(screen.getByRole('button', { name: 'Luật kiến trúc' }))
+    const panel = await screen.findByRole('region', { name: 'Luật kiến trúc & Baseline' })
+    await user.click(within(panel).getByRole('button', { name: 'Chạy thử luật' }))
+
+    expect(await within(panel).findByText(/chế độ xem trước cục bộ/)).toBeInTheDocument()
+    const list = within(panel).getByRole('list', { name: 'Danh sách vi phạm luật kiến trúc' })
+    expect(list).toHaveTextContent('ui → db vi phạm luật cấm')
+  })
+
+  it('G035: hiện cảnh báo khi getArchRules lỗi, gọi onOpenDiagnostics khi bấm Mở chẩn đoán và bắt ReDoS trong from.block', async () => {
+    const user = userEvent.setup()
+    const onOpenDiagnostics = vi.fn()
+    const onOpenTab = vi.fn()
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async () => ROOT),
+        archEvidence: vi.fn(async () => []),
+        getArchRules: vi.fn(async () => {
+          throw new Error('Không đọc được luat_kien_truc')
+        })
+      } as unknown as Partial<NexGraphApi['graph']>
+    })
+
+    render(
+      <div style={{ width: 960, height: 640 }}>
+        <ArchitectureCanvas
+          projectId="p1"
+          onOpenNode={vi.fn()}
+          onOpenTab={onOpenTab}
+          onOpenDiagnostics={onOpenDiagnostics}
+          archRuleSet={{
+            version: 1,
+            rules: [
+              {
+                id: 'redos-block-rule',
+                version: 1,
+                kind: 'forbidden',
+                severity: 'error',
+                name: 'Kiểm ReDoS từ block',
+                from: { block: '(a+)+$' },
+                to: { folder: 'db' }
+              }
+            ]
+          }}
+        />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+
+    await user.click(screen.getByRole('button', { name: 'Luật kiến trúc' }))
+    const panel = await screen.findByRole('region', { name: 'Luật kiến trúc & Baseline' })
+    const loadAlert = await within(panel).findByRole('alert', { name: 'Lỗi tải bộ luật đã lưu' })
+    expect(loadAlert).toHaveTextContent('Không đọc được luat_kien_truc')
+
+    await user.click(within(panel).getByRole('button', { name: 'Mở chẩn đoán' }))
+    expect(onOpenDiagnostics).toHaveBeenCalledTimes(1)
+    expect(onOpenTab).not.toHaveBeenCalled()
+
+    await user.click(within(panel).getByRole('button', { name: 'Chạy thử luật' }))
+    const regexAlert = await within(panel).findByRole('alert', { name: 'Cảnh báo RegExp / ReDoS' })
+    expect(regexAlert).toHaveTextContent('from.block')
   })
 })

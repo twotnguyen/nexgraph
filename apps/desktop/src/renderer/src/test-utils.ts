@@ -1606,7 +1606,43 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       narrative: vi.fn(async () => ({ target: 'overview_narrative', lang: 'vi', commit_sha: null, cached: false, text: '', sections: [], labels: {}, citations: [], evidence_ratio: { verified: 0, total: 0 } })),
       getModelRouting: vi.fn(async () => ({ chatModel: null, backgroundModel: null, ollamaWarning: null })),
       setModelRouting: vi.fn(async (c: { chatModel: string | null; backgroundModel: string | null }) => ({ ...c, ollamaWarning: null })),
-      ...over.semantic }
+      ...over.semantic },
+    ...(over.git ? {
+      git: {
+        archDelta: vi.fn(async () => emptyArchDelta()),
+        hotspots: vi.fn(async () => ({
+          has_git: false,
+          head_sha: null,
+          branch: null,
+          commits: [],
+          hotspots: [],
+          bus_factor: [],
+          change_coupling: [],
+          snapshots: [],
+          rewind_timeline: [],
+          stats: {
+            total_commits: 0,
+            total_authors: 0,
+            total_files: 0,
+            hotspot_count: 0,
+            at_risk_areas: 0,
+            coupling_pairs: 0,
+            snapshots_count: 0
+          },
+          confidence: 'EXTRACTED' as const,
+          evidence: []
+        })),
+        cochangePartners: vi.fn(async () => ({
+          status: 'ok',
+          reason: null,
+          pairs: [],
+          missing_partners: [],
+          coupling_max: null,
+          commits: []
+        })),
+        ...over.git
+      } as NexGraphApi['git']
+    } : {})
   }
   ;(window as unknown as { nexgraph: unknown }).nexgraph = api
   return { api, emit: (e: EngineEvent) => handlers.forEach((h) => h(e)), emitAgent: (pid: string, e: AgentEvent) => agentHandlers.forEach((h) => h(pid, e)),

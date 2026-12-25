@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 
 from nexgraph_engine.analysis.query.model_view import MODEL_AUDIENCE_HEADER
-from nexgraph_engine.interfaces.api import routes_m4, routes_projects, routes_workspace
+from nexgraph_engine.interfaces.api import routes_arch, routes_m4, routes_projects, routes_workspace
 from nexgraph_engine.interfaces.api.errors import ApiError, error_response
 from nexgraph_engine.interfaces.api.services import Services
 
@@ -62,6 +62,7 @@ def _build_test_app(*, services: Services | None = None, app_db: Path | None = N
     if services is not None:
         app.include_router(routes_projects.router)
     app.include_router(routes_workspace.router)
+    app.include_router(routes_arch.router)
     app.include_router(routes_m4.router)
     return app
 
@@ -213,6 +214,16 @@ def test_git_hotspots_git_and_non_git_and_validation(m4_api: _M4Api, tmp_path: P
     res_one = m4_api.client.get(f"/v1/projects/{git_pid}/git/hotspots", params={"max_commits": 1, "lang": "en"})
     assert res_one.status_code == 200, res_one.text
     assert len(res_one.json()["timeline"]) == 1
+
+    # scope & window filter
+    res_scoped = m4_api.client.get(
+        f"/v1/projects/{git_pid}/git/hotspots",
+        params={"scope": "src", "window": "all", "lang": "vi"},
+    )
+    assert res_scoped.status_code == 200, res_scoped.text
+    assert res_scoped.json()["scope"] == "src"
+    assert res_scoped.json()["window"] == "all"
+    assert all(h["file"].startswith("src/") for h in res_scoped.json()["hotspots"])
 
     # Validation & unknown project
     assert m4_api.client.get(f"/v1/projects/{git_pid}/git/hotspots", params={"max_commits": 0}).status_code == 400
@@ -516,3 +527,79 @@ def test_standalone_app_db_v5_migration_for_study_progress(tmp_path: Path) -> No
     assert res.json()["understood_pct"] == 20.0
     assert res.json()["items"][0]["stage_id"] == "tong_quan"
     assert res.json()["items"][0]["quiz_score"] == 85
+
+
+def test_architecture_delta_recomputes_summary_and_cycle_flag_after_model_filter(
+    m4_api: _M4Api, tmp_path: Path
+) -> None:
+    """[Wave1 Security #1] GET /architecture/delta model audience phải lọc .gitignore/.nexgraphignore và tính lại summary."""
+    root = tmp_path / "api_delta_policy"
+    root.mkdir(parents=True)
+    _git(root, "init")
+
+    _write(root, "src/app.py", "def app_entry():\n    return 1\n")
+    _write(root, "secret/vault.py", "def secret_v1():\n    return 0\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c1: base", name="Alice", email="alice@example.com")
+
+    _write(
+        root,
+        "src/app.py",
+        "from src_extra.helper import run_helper\nfrom secret.vault import secret_v2\n\ndef app_entry():\n    return run_helper() + secret_v2()\n",
+    )
+    _write(root, "src_extra/__init__.py", "")
+    _write(root, "src_extra/helper.py", "def run_helper():\n    return 2\n")
+    _write(
+        root,
+        "secret/vault.py",
+        "from secret_aux.gate import check\nfrom src.app import app_entry\n\ndef secret_v2():\n    return check() + app_entry()\n",
+    )
+    _write(root, "secret_aux/__init__.py", "")
+    _write(
+        root,
+        "secret_aux/gate.py",
+        "from secret.vault import secret_v2\n\ndef check():\n    return secret_v2()\n",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "c2: add src_extra and secret_aux cycle", name="Bob", email="bob@example.com")
+
+    pid = m4_api.open_and_index(root)
+    # Thêm .gitignore sau khi index để kiểm tra lọc động khi DB vẫn chứa bản ghi cũ
+    _write(root, ".gitignore", "secret/\nsecret_aux/\n")
+
+    for scope_val in ("files", "folder"):
+        ui_res = m4_api.client.get(
+            f"/v1/projects/{pid}/architecture/delta",
+            params={"base": "HEAD~1", "head": "HEAD", "scope": scope_val},
+        )
+        assert ui_res.status_code == 200, ui_res.text
+        ui_data = ui_res.json()
+        assert ui_data["new_cycle_link"] is True
+        assert ui_data["summary"]["new_cycle_links"] >= 1
+
+        model_res = m4_api.client.get(
+            f"/v1/projects/{pid}/architecture/delta",
+            params={"base": "HEAD~1", "head": "HEAD", "scope": scope_val},
+            headers={MODEL_AUDIENCE_HEADER: "model"},
+        )
+        assert model_res.status_code == 200, model_res.text
+        model_data = model_res.json()
+        dumped = json.dumps(model_data, ensure_ascii=False)
+        assert "secret/" not in dumped
+        assert "secret_aux/" not in dumped
+        assert "vault.py" not in dumped
+        assert "gate.py" not in dumped
+        assert model_data["new_cycle_links"] == []
+        assert model_data["new_cycle_link"] is False
+        for key in (
+            "added_blocks",
+            "removed_blocks",
+            "changed_blocks",
+            "added_links",
+            "removed_links",
+            "changed_links",
+            "new_reverse_links",
+            "new_cycle_links",
+        ):
+            assert model_data["summary"][key] == len(model_data[key]), (scope_val, key)
+        assert model_data["summary"]["added_blocks"] < ui_data["summary"]["added_blocks"]

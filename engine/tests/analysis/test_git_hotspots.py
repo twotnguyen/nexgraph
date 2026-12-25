@@ -36,8 +36,14 @@ def test_non_git_directory_returns_empty_structure(tmp_path: Path, index_project
     res = build_git_history(store, root)
     assert res == {
         "has_git": False,
+        "reason": "not_repo",
         "head_sha": None,
         "branch": None,
+        "shallow_clone": False,
+        "history_limited": True,
+        "history_limit_reason": "not_repo",
+        "scope": None,
+        "window": None,
         "timeline": [],
         "hotspots": [],
         "bus_factor": [],
@@ -234,3 +240,74 @@ def test_git_history_subfolder_project_uses_relative_paths_and_rich_fields(
     assert pair["co_changes"] == 3
     assert pair["commits_a"] == pair["commits_b"] == 3
     assert pair["coupling_pct"] == 100.0
+    assert pair["max_denom"] == 3
+    assert pair["coupling_max"] == 1.0
+
+
+def test_git_hotspots_shallow_clone_scope_window_and_no_git(
+    tmp_path: Path, monkeypatch, index_project
+) -> None:
+    import nexgraph_engine.analysis.history.hotspots as hotspots_mod
+
+    origin = tmp_path / "origin_hs"
+    origin.mkdir(parents=True)
+    _git(origin, "init", "-q")
+
+    _write(origin, "core/a.py", "def a(): return 1\n")
+    _write(origin, "core/b.py", "def b(): return 1\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "feat: c1")
+
+    _write(origin, "core/a.py", "def a(): return 2\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "fix: c2")
+
+    _write(origin, "core/a.py", "def a(): return 3\n")
+    _write(origin, "core/b.py", "def b(): return 2\n")
+    _write(origin, "ui/view.py", "def v(): return 1\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "feat: c3")
+
+    store, _, _ = index_project(origin)
+    full = build_git_history(store, origin, scope="core", window="30d")
+    assert full["has_git"] is True
+    assert full["shallow_clone"] is False
+    assert full["history_limited"] is False
+    assert full["scope"] == "core"
+    assert full["window"] == "30d"
+    assert {h["file"] for h in full["hotspots"]} == {"core/a.py", "core/b.py"}
+    pair = full["change_coupling"][0]
+    assert pair["co_changes"] == 2
+    assert pair["max_denom"] == 3
+    assert pair["coupling_max"] == 0.6667
+
+    # Shallow clone (--depth=1) gắn nhãn `shallow_clone=True`, `history_limited=True`
+    shallow = tmp_path / "shallow_hs"
+    subprocess.run(
+        ["git", "clone", "--depth=1", origin.as_uri(), str(shallow)],
+        check=True,
+        capture_output=True,
+    )
+    sh_store, _, _ = index_project(shallow)
+    sh_res = build_git_history(sh_store, shallow)
+    assert sh_res["has_git"] is True
+    assert sh_res["shallow_clone"] is True
+    assert sh_res["history_limited"] is True
+    assert sh_res["history_limit_reason"] == "shallow_clone"
+    assert all(h["shallow_clone"] is True and h["history_limited"] is True for h in sh_res["hotspots"])
+
+    # Tham số window/scope độc hại bị chặn fail-closed
+    bad_win = build_git_history(store, origin, window="--bad")
+    assert bad_win["has_git"] is False and bad_win["history_limit_reason"] == "invalid_window"
+    bad_scope = build_git_history(store, origin, scope="../secret")
+    assert bad_scope["has_git"] is False and bad_scope["history_limit_reason"] == "invalid_scope"
+
+    # Giả lập thiếu lệnh git (`FileNotFoundError`)
+    def _missing_git(*args, **kwargs):
+        raise FileNotFoundError("git missing")
+
+    monkeypatch.setattr(hotspots_mod, "run_captured", _missing_git)
+    no_git_res = build_git_history(store, origin)
+    assert no_git_res["has_git"] is False
+    assert no_git_res["history_limited"] is True
+    assert no_git_res["history_limit_reason"] == "no_git"

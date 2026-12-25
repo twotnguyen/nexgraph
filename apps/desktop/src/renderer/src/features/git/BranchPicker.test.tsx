@@ -79,4 +79,55 @@ describe('BranchPicker', () => {
     expect(onClose).not.toHaveBeenCalled()
     expect(onChanged).not.toHaveBeenCalled()
   })
+
+  it('G036 G07: compare mode picks 2 milestones (base/head) from branches or commits and invokes onCompare', async () => {
+    const branches = vi.fn(async () => ['main', 'feat/arch-v2'])
+    const onCompare = vi.fn()
+    const onClose = vi.fn()
+    Object.assign(window, { nexgraph: { git: { branches, switchBranch: vi.fn() } } })
+
+    render(
+      <BranchPicker
+        projectId="p1"
+        mode="compare"
+        commits={[{ sha: '1111111222222233333334444444555555566666', short_sha: '1111111', subject: 'base commit' }]}
+        onClose={onClose}
+        onCompare={onCompare}
+      />
+    )
+
+    // Pick Base = 1111111, then auto-advances to Head and pick feat/arch-v2
+    fireEvent.click(await screen.findByRole('option', { name: /1111111/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /feat\/arch-v2/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'So sánh kiến trúc' }))
+
+    expect(onCompare).toHaveBeenCalledWith({
+      base: '1111111222222233333334444444555555566666',
+      head: 'feat/arch-v2'
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('G036 G07: compare mode rejects unsafe ref starting with "-"', async () => {
+    const branches = vi.fn(async () => ['main'])
+    const onCompare = vi.fn()
+    Object.assign(window, { nexgraph: { git: { branches, switchBranch: vi.fn() } } })
+
+    render(
+      <BranchPicker
+        projectId="p1"
+        mode="compare"
+        onClose={vi.fn()}
+        onCompare={onCompare}
+      />
+    )
+
+    await screen.findByRole('option', { name: /main/ })
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: '-bad' } })
+    fireEvent.click(await screen.findByRole('option', { name: /-bad/ }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('không hợp lệ')
+    expect(onCompare).not.toHaveBeenCalled()
+  })
 })

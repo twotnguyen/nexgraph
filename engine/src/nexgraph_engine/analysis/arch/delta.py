@@ -1,13 +1,17 @@
-"""Deterministic Architecture Delta comparison between two snapshots or Git refs (W2.5).
+"""Deterministic Architecture Delta comparison between two snapshots or Git refs (W2.5 / M4 G036 G07).
 
 Clean-room design inspired by Archify (Apache-2.0 / MIT): compares `ArchView`
 blocks and directed links to surface added/removed/changed components, newly
-reversed dependency directions (`new_reverse_links`), and newly created
-block-level cycles (`new_cycle_link`). Falls back to fast read-only
-`git show <sha>:<file>` import scanning when no saved snapshot exists for a PR base.
+reversed dependency directions (`new_reverse_links`), newly created
+block-level cycles (`new_cycle_links`), unique-only rename candidates (`renames`),
+symbol changes, and capability changes. Falls back to fast read-only
+`git show <sha>:<file>` import scanning when no saved snapshot exists, and
+fails closed on missing `git`, non-Git repos, invalid refs, or shallow clones.
 """
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import posixpath
 import re
@@ -21,16 +25,24 @@ from typing import Any
 
 import networkx as nx
 
-from nexgraph_engine.analysis.arch.builder import ArchView, Block, Link, build_view
+from nexgraph_engine.analysis.arch.builder import CAPABILITY_RULES, ArchView, Block, Link, build_view
 from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, GENERATED_SUFFIXES, SKIP_DIRS, language_of
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 _GIT_TIMEOUT = 10
 _MAX_FALLBACK_FILES = 400
-_PY_IMPORT_RE = re.compile(r"(?m)^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))")
+_MAX_SYMBOL_DIFF_FILES = 120
+_SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/^~@{}][A-Za-z0-9._/^~@{}-]{0,127}$")
+_SAFE_SCOPE_PREFIX_RE = re.compile(r"^[A-Za-z0-9._/-]{1,256}$")
+_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+_PY_IMPORT_RE = re.compile(r"(?m)^\s*(?:from\s+(\.{0,3}[\w.]*)\s+import|import\s+([\w.]+))")
 _JS_IMPORT_RE = re.compile(r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)""")
 _DART_IMPORT_RE = re.compile(r"""(?m)^\s*import\s+['"]([^'"]+)['"]""")
+_GENERIC_SYM_RE = re.compile(
+    r"(?m)^\s*(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|enum|def|func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\([^)]*\))?"
+)
+_VALID_SCOPE_MODES = frozenset({"folder", "blocks", "cluster", "community", "files", "file", "capability"})
 
 
 @dataclass(frozen=True)
@@ -47,6 +59,13 @@ class ArchDelta:
     changed_links: list[dict[str, Any]] = field(default_factory=list)
     new_reverse_links: list[dict[str, Any]] = field(default_factory=list)
     new_cycle_links: list[dict[str, Any]] = field(default_factory=list)
+    status: str = "ok"
+    comparable: bool = True
+    partial_reason: str | None = None
+    scope: str | None = None
+    renames: list[dict[str, Any]] = field(default_factory=list)
+    symbol_changes: list[dict[str, Any]] = field(default_factory=list)
+    capability_changes: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def new_cycle_link(self) -> bool:
@@ -56,8 +75,15 @@ class ArchDelta:
         return {
             "base_commit": self.base_commit,
             "head_commit": self.head_commit,
+            "base_sha": self.base_commit,
+            "head_sha": self.head_commit,
+            "status": self.status,
+            "comparable": self.comparable,
+            "partial_reason": self.partial_reason,
+            "scope": self.scope,
             "base_source": self.base_source,
             "head_source": self.head_source,
+            "renames": list(self.renames),
             "added_blocks": list(self.added_blocks),
             "removed_blocks": list(self.removed_blocks),
             "changed_blocks": list(self.changed_blocks),
@@ -67,6 +93,8 @@ class ArchDelta:
             "new_reverse_links": list(self.new_reverse_links),
             "new_cycle_link": self.new_cycle_link,
             "new_cycle_links": list(self.new_cycle_links),
+            "symbol_changes": list(self.symbol_changes),
+            "capability_changes": list(self.capability_changes),
             "summary": {
                 "added_blocks": len(self.added_blocks),
                 "removed_blocks": len(self.removed_blocks),
@@ -116,6 +144,52 @@ def _scc_pairs(links: list[Link]) -> set[tuple[str, str]]:
                 if v in comp:
                     in_cycle.add((u, v))
     return in_cycle
+
+
+def _compute_capability_changes(base_view: ArchView, head_view: ArchView) -> list[dict[str, Any]]:
+    def _caps_for(view: ArchView) -> dict[str, tuple[str, set[str], int]]:
+        caps: dict[str, tuple[str, set[str], int]] = {}
+        for rule_id, label_vi, _label_en, pattern in CAPABILITY_RULES:
+            matched_ids = {b.id for b in view.blocks if pattern.search(f"{b.id} {b.label}")}
+            if not matched_ids:
+                continue
+            link_weight = sum(
+                l.count for l in view.links if l.source in matched_ids or l.target in matched_ids
+            )
+            caps[rule_id] = (label_vi, matched_ids, link_weight)
+        return caps
+
+    base_caps = _caps_for(base_view)
+    head_caps = _caps_for(head_view)
+    changes: list[dict[str, Any]] = []
+    for cap_id in sorted(set(base_caps) | set(head_caps)):
+        if cap_id not in base_caps:
+            label, ids, _ = head_caps[cap_id]
+            changes.append({
+                "capability": cap_id,
+                "label": label,
+                "status": "added",
+                "detail": f"+{len(ids)} khối",
+            })
+        elif cap_id not in head_caps:
+            label, ids, _ = base_caps[cap_id]
+            changes.append({
+                "capability": cap_id,
+                "label": label,
+                "status": "removed",
+                "detail": f"-{len(ids)} khối",
+            })
+        else:
+            label, b_ids, b_w = base_caps[cap_id]
+            _, h_ids, h_w = head_caps[cap_id]
+            if b_ids != h_ids or b_w != h_w:
+                changes.append({
+                    "capability": cap_id,
+                    "label": label,
+                    "status": "changed",
+                    "detail": f"khối {len(b_ids)}→{len(h_ids)}, liên kết {b_w}→{h_w}",
+                })
+    return changes
 
 
 def arch_view_to_json(view: ArchView, commit_sha: str | None = None) -> str:
@@ -168,6 +242,13 @@ def compute_arch_delta(
     head_commit: str | None = None,
     base_source: str = "snapshot",
     head_source: str = "current",
+    status: str = "ok",
+    comparable: bool = True,
+    partial_reason: str | None = None,
+    scope: str | None = None,
+    renames: list[dict[str, Any]] | None = None,
+    symbol_changes: list[dict[str, Any]] | None = None,
+    capability_changes: list[dict[str, Any]] | None = None,
 ) -> ArchDelta:
     """Pure deterministic delta between two `ArchView` snapshots."""
     b_commit = base_commit or getattr(base_view, "commit_sha", None)
@@ -228,6 +309,12 @@ def compute_arch_delta(
                 "types": dict(hl.types),
             })
 
+    cap_changes = (
+        list(capability_changes)
+        if capability_changes is not None
+        else _compute_capability_changes(base_view, head_view)
+    )
+
     return ArchDelta(
         base_commit=b_commit,
         head_commit=h_commit,
@@ -241,12 +328,84 @@ def compute_arch_delta(
         changed_links=changed_links,
         new_reverse_links=new_reverse_links,
         new_cycle_links=new_cycle_links,
+        status=status,
+        comparable=comparable,
+        partial_reason=partial_reason,
+        scope=scope,
+        renames=list(renames or []),
+        symbol_changes=list(symbol_changes or []),
+        capability_changes=cap_changes,
     )
 
 
+def _is_safe_git_ref(ref: str | None) -> bool:
+    if not isinstance(ref, str) or not ref:
+        return False
+    if "\0" in ref or "\n" in ref or "\r" in ref:
+        return False
+    if ref.startswith("-") or ".." in ref or ":" in ref:
+        return False
+    return bool(_SAFE_GIT_REF_RE.fullmatch(ref))
+
+
+def _parse_scope(scope: str | None) -> tuple[str, str | None, str | None]:
+    """Return `(scope_mode, scope_prefix, normalized_scope_label)` or raise `ValueError`."""
+    if scope is None:
+        return "folder", None, None
+    if not isinstance(scope, str) or "\0" in scope or "\n" in scope or "\r" in scope:
+        raise ValueError("Phạm vi scope không hợp lệ")
+    cleaned = scope.strip().replace("\\", "/")
+    if not cleaned:
+        return "folder", None, None
+    if cleaned.startswith("-"):
+        raise ValueError("Phạm vi scope không hợp lệ")
+    low = cleaned.lower()
+    if low in _VALID_SCOPE_MODES:
+        if low in ("folder", "blocks"):
+            return "folder", None, low
+        if low in ("cluster", "community"):
+            return "cluster", None, low
+        if low in ("files", "file"):
+            return "files", None, low
+        return "capability", None, "capability"
+    rel = cleaned.strip("/")
+    if not rel or ".." in rel.split("/") or not _SAFE_SCOPE_PREFIX_RE.fullmatch(rel):
+        raise ValueError("Phạm vi scope không hợp lệ")
+    return "prefix", rel, rel
+
+
+def _git_probe(root: Path) -> tuple[str, bool]:
+    """Return `(git_status, is_shallow)` where `git_status` in `{'ok', 'no_git', 'not_repo'}`."""
+    try:
+        proc = run_captured(
+            safe_git_cmd("rev-parse", "--is-inside-work-tree", config=("core.quotepath=off",)),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=_GIT_TIMEOUT,
+        )
+    except FileNotFoundError:
+        return "no_git", False
+    except (OSError, subprocess.SubprocessError):
+        return "not_repo", False
+    if proc.returncode != 0 or proc.stdout.decode("utf-8", "replace").strip() != "true":
+        return "not_repo", False
+
+    try:
+        sh = run_captured(
+            safe_git_cmd("rev-parse", "--is-shallow-repository", config=("core.quotepath=off",)),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=_GIT_TIMEOUT,
+        )
+    except FileNotFoundError:
+        return "no_git", False
+    except (OSError, subprocess.SubprocessError):
+        return "ok", False
+    is_shallow = sh.returncode == 0 and sh.stdout.decode("utf-8", "replace").strip().lower() == "true"
+    return "ok", is_shallow
+
+
 def _git_output(root: Path, *args: str) -> str | None:
-    if not (root / ".git").exists():
-        return None
     try:
         proc = run_captured(
             safe_git_cmd(*args, config=("core.quotepath=off",)),
@@ -262,9 +421,11 @@ def _git_output(root: Path, *args: str) -> str | None:
 
 
 def resolve_git_commit(root: Path, ref: str = "HEAD") -> str | None:
-    out = _git_output(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    if not _is_safe_git_ref(ref):
+        return None
+    out = _git_output(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
     sha = out.strip() if out else ""
-    return sha if len(sha) >= 40 else None
+    return sha if len(sha) >= 40 and _HEX_SHA_RE.fullmatch(sha) else None
 
 
 def _is_code_file(path: str) -> bool:
@@ -275,6 +436,12 @@ def _is_code_file(path: str) -> bool:
         return False
     lang = language_of(path)
     return lang is not None and lang not in CONFIG_LANGUAGES
+
+
+def _matches_scope_prefix(path: str, prefix: str | None) -> bool:
+    if not prefix:
+        return True
+    return path == prefix or path.startswith(prefix + "/")
 
 
 def _block_key_for_path(path: str, prefix: str) -> tuple[str, str, str]:
@@ -294,11 +461,22 @@ def _extract_import_targets(path: str, content: str, all_files_set: set[str], st
             mod = (m.group(1) or m.group(2) or "").strip()
             if not mod:
                 continue
+            if mod.startswith("."):
+                dots = len(mod) - len(mod.lstrip("."))
+                rel_mod = mod.lstrip(".")
+                base_dir = cur_dir
+                for _ in range(max(0, dots - 1)):
+                    base_dir = posixpath.dirname(base_dir)
+                cand_rel = posixpath.normpath(posixpath.join(base_dir, rel_mod.replace(".", "/"))) if rel_mod else base_dir
+                for ext in (".py", "/__init__.py"):
+                    if cand_rel + ext in all_files_set:
+                        targets.append(cand_rel + ext)
+                        break
+                continue
             cand = mod.replace(".", "/")
             if cand in stem_index:
                 targets.append(stem_index[cand])
             else:
-                # Match suffix segments (e.g. `from pkg.mod import x`)
                 tail = cand.rsplit("/", 1)[-1]
                 if tail in stem_index:
                     targets.append(stem_index[tail])
@@ -323,44 +501,127 @@ def _extract_import_targets(path: str, content: str, all_files_set: set[str], st
     return targets
 
 
-def build_view_from_git(root: Path, ref: str) -> tuple[ArchView | None, str | None]:
-    """Fast read-only fallback: reconstruct an `ArchView` at `ref` via `git ls-tree` + `git show`."""
-    sha = resolve_git_commit(root, ref)
-    if not sha:
-        return None, None
-    tree_out = _git_output(root, "ls-tree", "-r", "--name-only", sha)
-    if tree_out is None:
-        return None, sha
-    files = sorted(p for p in tree_out.splitlines() if _is_code_file(p))
-    if not files:
-        return ArchView(parent=None, blocks=[], links=[]), sha
+def _community_map_from_store(store: GraphStore | None) -> tuple[dict[str, str], dict[str, str]]:
+    if store is None:
+        return {}, {}
+    file_to_comm: dict[str, str] = {}
+    comm_labels: dict[str, str] = {}
+    try:
+        names = {int(r[0]): str(r[1]) for r in store.conn.execute("SELECT ma_khoi, ten FROM khoi_kien_truc")}
+        for rel, cid in store.conn.execute(
+            "SELECT t.duong_dan_tuong_doi, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.loai_nut = 'file' AND n.ma_khoi IS NOT NULL"
+        ):
+            cid_i = int(cid)
+            bid = f"com:{cid_i}"
+            file_to_comm[str(rel)] = bid
+            comm_labels[bid] = names.get(cid_i, f"Cluster {cid_i}")
+    except sqlite3.OperationalError:
+        return {}, {}
+    return file_to_comm, comm_labels
 
-    # Collapse single-child root prefix identically to ArchBuilder._partition
-    prefix = ""
-    while True:
-        dirs: set[str] = set()
-        loose = False
-        for f in files:
-            rest = f[len(prefix) + 1 :] if prefix else f
-            seg, sep, _ = rest.partition("/")
-            if sep:
-                dirs.add(seg)
-            else:
-                loose = True
-        if not loose and len(dirs) == 1:
-            seg = next(iter(dirs))
-            prefix = f"{prefix}/{seg}" if prefix else seg
-            continue
-        break
 
+def _assign_git_blocks(
+    files: list[str],
+    *,
+    scope_mode: str,
+    scope_prefix: str | None,
+    store: GraphStore | None,
+) -> tuple[dict[str, list[str]], dict[str, tuple[str, str]], dict[str, str]]:
     block_files: dict[str, list[str]] = defaultdict(list)
     block_meta: dict[str, tuple[str, str]] = {}
     file_to_block: dict[str, str] = {}
+
+    if scope_mode == "files":
+        for f in files:
+            bid = f"file:{f}"
+            block_files[bid].append(f)
+            block_meta[bid] = (posixpath.basename(f), "file")
+            file_to_block[f] = bid
+        return block_files, block_meta, file_to_block
+
+    if scope_mode == "capability":
+        for f in files:
+            matched_cap: tuple[str, str] | None = None
+            for rule_id, label_vi, _en, pattern in CAPABILITY_RULES:
+                if pattern.search(f):
+                    matched_cap = (rule_id, label_vi)
+                    break
+            bid, label = matched_cap or ("cap:other", "Khác")
+            block_files[bid].append(f)
+            block_meta[bid] = (label, "capability")
+            file_to_block[f] = bid
+        return block_files, block_meta, file_to_block
+
+    if scope_mode == "cluster":
+        file_to_comm, comm_labels = _community_map_from_store(store)
+        for f in files:
+            if f in file_to_comm:
+                bid = file_to_comm[f]
+                block_files[bid].append(f)
+                block_meta[bid] = (comm_labels.get(bid, bid), "community")
+                file_to_block[f] = bid
+            else:
+                top_seg = f.partition("/")[0] if "/" in f else f
+                bid = f"dir:{top_seg}" if "/" in f else f"file:{f}"
+                kind = "directory" if "/" in f else "file"
+                block_files[bid].append(f)
+                block_meta[bid] = (top_seg, kind)
+                file_to_block[f] = bid
+        return block_files, block_meta, file_to_block
+
+    # Default folder / prefix mode
+    prefix = scope_prefix or ""
+    if not scope_prefix:
+        while True:
+            dirs: set[str] = set()
+            loose = False
+            for f in files:
+                rest = f[len(prefix) + 1 :] if prefix else f
+                seg, sep, _ = rest.partition("/")
+                if sep:
+                    dirs.add(seg)
+                else:
+                    loose = True
+            if not loose and len(dirs) == 1:
+                seg = next(iter(dirs))
+                prefix = f"{prefix}/{seg}" if prefix else seg
+                continue
+            break
+
     for f in files:
         bid, label, kind = _block_key_for_path(f, prefix)
         block_files[bid].append(f)
         block_meta[bid] = (label, kind)
         file_to_block[f] = bid
+    return block_files, block_meta, file_to_block
+
+
+def build_view_from_git(
+    root: Path,
+    ref: str,
+    *,
+    scope_mode: str = "folder",
+    scope_prefix: str | None = None,
+    store: GraphStore | None = None,
+) -> tuple[ArchView | None, str | None]:
+    """Fast read-only fallback: reconstruct an `ArchView` at `ref` via `git ls-tree` + `git show`."""
+    sha = resolve_git_commit(root, ref)
+    if not sha:
+        return None, None
+    tree_out = _git_output(root, "ls-tree", "-r", "--name-only", "-z", sha, "--")
+    if tree_out is None:
+        return None, sha
+    files = sorted(
+        p for p in tree_out.split("\0")
+        if p and _is_code_file(p) and _matches_scope_prefix(p, scope_prefix)
+    )
+    if not files:
+        return ArchView(parent=None, blocks=[], links=[]), sha
+
+    block_files, block_meta, file_to_block = _assign_git_blocks(
+        files, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+    )
 
     all_files_set = set(files)
     stem_index: dict[str, str] = {}
@@ -371,7 +632,7 @@ def build_view_from_git(root: Path, ref: str) -> tuple[ArchView | None, str | No
 
     edge_counts: Counter[tuple[str, str]] = Counter()
     for f in files[:_MAX_FALLBACK_FILES]:
-        content = _git_output(root, "show", f"{sha}:{f}")
+        content = _git_output(root, "show", "--end-of-options", f"{sha}:{f}")
         if not content:
             continue
         src_b = file_to_block[f]
@@ -391,7 +652,408 @@ def build_view_from_git(root: Path, ref: str) -> tuple[ArchView | None, str | No
     return ArchView(parent=None, blocks=blocks, links=links), sha
 
 
+def _build_scoped_view_from_store(
+    conn: sqlite3.Connection,
+    root: Path,
+    *,
+    scope_mode: str,
+    scope_prefix: str | None,
+    commit_sha: str | None,
+) -> ArchView:
+    if scope_mode == "folder" and scope_prefix is None:
+        return build_view(conn, None, root=root, commit_sha=commit_sha)
+
+    files = [
+        str(r[0])
+        for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep ORDER BY duong_dan_tuong_doi")
+        if _is_code_file(str(r[0])) and _matches_scope_prefix(str(r[0]), scope_prefix)
+    ]
+    if not files:
+        return ArchView(parent=None, blocks=[], links=[], commit_sha=commit_sha)
+
+    symbols = Counter(dict(conn.execute(
+        "SELECT t.duong_dan_tuong_doi, count(*) FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE n.loai_nut <> 'file' GROUP BY 1"
+    ).fetchall()))
+
+    store = GraphStore(conn)
+    block_files, block_meta, file_to_block = _assign_git_blocks(
+        files, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+    )
+
+    agg: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+    for src_f, dst_f, etype, cnt in conn.execute(
+        "SELECT ts.duong_dan_tuong_doi, td.duong_dan_tuong_doi, c.loai_canh, count(*)"
+        " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " JOIN tep ts ON ts.ma_tep = ns.ma_tep JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE c.loai_canh IN ('IMPORTS', 'CALLS') AND ns.ma_tep <> nd.ma_tep GROUP BY 1, 2, 3"
+    ):
+        sb, db = file_to_block.get(str(src_f)), file_to_block.get(str(dst_f))
+        if sb and db and sb != db:
+            agg[(sb, db)][str(etype)] += int(cnt)
+
+    blocks = [
+        Block(
+            bid,
+            block_meta[bid][0],
+            block_meta[bid][1],
+            len(fs),
+            sum(symbols[f] for f in fs),
+            block_meta[bid][1] != "file",
+        )
+        for bid, fs in sorted(block_files.items(), key=lambda kv: (-len(kv[1]), block_meta[kv[0]][0]))
+    ]
+    links = [
+        Link(s, d, sum(c.values()), dict(sorted(c.items())))
+        for (s, d), c in sorted(agg.items(), key=lambda kv: (-sum(kv[1].values()), kv[0][0], kv[0][1]))
+    ]
+    return ArchView(parent=None, blocks=blocks, links=links, commit_sha=commit_sha)
+
+
+def _extract_file_symbols(path: str, content: str) -> dict[str, tuple[str, str]]:
+    """Return `{symbol_name: (signature, body_hash)}` deterministically without executing code."""
+    syms: dict[str, tuple[str, str]] = {}
+    if path.endswith(".py"):
+        try:
+            tree = ast.parse(content)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    args = [a.arg for a in node.args.posonlyargs + node.args.args]
+                    if node.args.vararg:
+                        args.append(f"*{node.args.vararg.arg}")
+                    args.extend(a.arg for a in node.args.kwonlyargs)
+                    if node.args.kwarg:
+                        args.append(f"**{node.args.kwarg.arg}")
+                    prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+                    sig = f"{prefix}({', '.join(args)})"
+                    body_dump = ast.dump(ast.Module(body=node.body, type_ignores=[]))
+                    bhash = hashlib.sha256(body_dump.encode("utf-8")).hexdigest()[:16]
+                    syms[node.name] = (sig, bhash)
+                elif isinstance(node, ast.ClassDef):
+                    bases = [ast.unparse(b) if hasattr(ast, "unparse") else "" for b in node.bases]
+                    sig = f"class({', '.join(bases)})"
+                    body_dump = ast.dump(ast.Module(body=node.body, type_ignores=[]))
+                    bhash = hashlib.sha256(body_dump.encode("utf-8")).hexdigest()[:16]
+                    syms[node.name] = (sig, bhash)
+            return syms
+
+    for m in _GENERIC_SYM_RE.finditer(content):
+        name = m.group(1)
+        sig = m.group(2) or ""
+        syms[name] = (sig, hashlib.sha256(sig.encode("utf-8")).hexdigest()[:16])
+    return syms
+
+
+def _parse_diff_tree_z(raw: str, scope_prefix: str | None) -> tuple[list[tuple[str, str, str]], list[str], list[str], list[str]]:
+    tokens = [t for t in raw.split("\0") if t]
+    git_renames: list[tuple[str, str, str]] = []
+    added: list[str] = []
+    deleted: list[str] = []
+    modified: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        code = status[0]
+        if code in ("R", "C"):
+            if idx + 1 >= len(tokens):
+                break
+            old_p, new_p = tokens[idx], tokens[idx + 1]
+            idx += 2
+            if (
+                code == "R"
+                and (_is_code_file(old_p) or _is_code_file(new_p))
+                and (_matches_scope_prefix(old_p, scope_prefix) or _matches_scope_prefix(new_p, scope_prefix))
+            ):
+                git_renames.append((status, old_p, new_p))
+        else:
+            if idx >= len(tokens):
+                break
+            path = tokens[idx]
+            idx += 1
+            if not _is_code_file(path) or not _matches_scope_prefix(path, scope_prefix):
+                continue
+            if code == "A":
+                added.append(path)
+            elif code == "D":
+                deleted.append(path)
+            elif code in ("M", "T"):
+                modified.append(path)
+    return git_renames, added, deleted, modified
+
+
+def _pair_renames(
+    git_renames: list[tuple[str, str, str]],
+    added: list[str],
+    deleted: list[str],
+    base_syms_by_file: dict[str, dict[str, tuple[str, str]]],
+    head_syms_by_file: dict[str, dict[str, tuple[str, str]]],
+    base_hashes: dict[str, str],
+    head_hashes: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]], set[str], set[str]]:
+    renames: list[dict[str, Any]] = []
+    base_hash_freq = Counter(base_hashes.values())
+    head_hash_freq = Counter(head_hashes.values())
+
+    unique_renamed_pairs: list[tuple[str, str]] = []
+    for status, old_p, new_p in git_renames:
+        score = status[1:] or "100"
+        bh = base_hashes.get(old_p, "")
+        hh = head_hashes.get(new_p, "")
+        ambiguous = (bool(bh) and base_hash_freq[bh] > 1) or (bool(hh) and head_hash_freq[hh] > 1)
+        conf = "ambiguous" if ambiguous else "unique"
+        b_names = sorted(base_syms_by_file.get(old_p, {}))
+        h_names = sorted(head_syms_by_file.get(new_p, {}))
+        renames.append({
+            "old_path": old_p,
+            "new_path": new_p,
+            "old_symbol": b_names[0] if len(b_names) == 1 else None,
+            "new_symbol": h_names[0] if len(h_names) == 1 else None,
+            "confidence": conf,
+            "evidence": f"git_rename:{score}%" if conf == "unique" else f"ambiguous_duplicate:{score}%",
+        })
+        if conf == "unique":
+            unique_renamed_pairs.append((old_p, new_p))
+
+    paired_del: set[str] = set()
+    paired_add: set[str] = set()
+    if deleted and added:
+        cand_scores: dict[tuple[str, str], int] = {}
+        for dp in deleted:
+            dsyms = set(base_syms_by_file.get(dp, {}))
+            if not dsyms:
+                continue
+            for ap in added:
+                overlap = len(dsyms & set(head_syms_by_file.get(ap, {})))
+                if overlap > 0:
+                    cand_scores[(dp, ap)] = overlap
+        for dp in deleted:
+            matches = [(ap, sc) for (d_k, ap), sc in cand_scores.items() if d_k == dp]
+            if not matches:
+                continue
+            max_sc = max(sc for _, sc in matches)
+            best_aps = [ap for ap, sc in matches if sc == max_sc]
+            if len(best_aps) == 1:
+                ap = best_aps[0]
+                rev_matches = [d_k for (d_k, a_k), sc in cand_scores.items() if a_k == ap and sc == max_sc]
+                if len(rev_matches) == 1:
+                    paired_del.add(dp)
+                    paired_add.add(ap)
+                    unique_renamed_pairs.append((dp, ap))
+                    renames.append({
+                        "old_path": dp,
+                        "new_path": ap,
+                        "old_symbol": None,
+                        "new_symbol": None,
+                        "confidence": "unique",
+                        "evidence": f"symbol_overlap:{max_sc}",
+                    })
+                    continue
+            for ap in best_aps:
+                renames.append({
+                    "old_path": dp,
+                    "new_path": ap,
+                    "old_symbol": None,
+                    "new_symbol": None,
+                    "confidence": "ambiguous",
+                    "evidence": "ambiguous_symbol_candidates",
+                })
+    renames.sort(key=lambda item: (str(item["old_path"]), str(item["new_path"]), str(item["confidence"])))
+    return renames, unique_renamed_pairs, paired_del, paired_add
+
+
+def _collect_symbol_changes(
+    unique_renamed_pairs: list[tuple[str, str]],
+    modified: list[str],
+    deleted: list[str],
+    added: list[str],
+    paired_del: set[str],
+    paired_add: set[str],
+    base_syms_by_file: dict[str, dict[str, tuple[str, str]]],
+    head_syms_by_file: dict[str, dict[str, tuple[str, str]]],
+) -> list[dict[str, Any]]:
+    symbol_changes: list[dict[str, Any]] = []
+    for old_p, new_p in unique_renamed_pairs:
+        bs = base_syms_by_file.get(old_p, {})
+        hs = head_syms_by_file.get(new_p, {})
+        for name in sorted(set(bs) & set(hs)):
+            symbol_changes.append({
+                "status": "moved",
+                "label": name,
+                "qualified_name": f"{new_p}::{name}",
+                "file": new_p,
+                "old_file": old_p,
+                "block_id": f"file:{new_p}",
+            })
+        for name in sorted(set(bs) - set(hs)):
+            symbol_changes.append({
+                "status": "removed",
+                "label": name,
+                "qualified_name": f"{old_p}::{name}",
+                "file": old_p,
+                "old_file": old_p,
+                "block_id": f"file:{old_p}",
+            })
+        for name in sorted(set(hs) - set(bs)):
+            symbol_changes.append({
+                "status": "added",
+                "label": name,
+                "qualified_name": f"{new_p}::{name}",
+                "file": new_p,
+                "old_file": old_p,
+                "block_id": f"file:{new_p}",
+            })
+
+    for p in modified:
+        bs = base_syms_by_file.get(p, {})
+        hs = head_syms_by_file.get(p, {})
+        removed_names = sorted(set(bs) - set(hs))
+        added_names = sorted(set(hs) - set(bs))
+        renamed_old: set[str] = set()
+        renamed_new: set[str] = set()
+        if len(removed_names) == 1 and len(added_names) == 1:
+            rn, an = removed_names[0], added_names[0]
+            if bs[rn] == hs[an]:
+                renamed_old.add(rn)
+                renamed_new.add(an)
+                symbol_changes.append({
+                    "status": "renamed",
+                    "label": f"{rn} -> {an}",
+                    "qualified_name": f"{p}::{an}",
+                    "file": p,
+                    "old_file": p,
+                    "block_id": f"file:{p}",
+                })
+        for name in sorted(set(bs) & set(hs)):
+            if bs[name] != hs[name]:
+                symbol_changes.append({
+                    "status": "modified",
+                    "label": name,
+                    "qualified_name": f"{p}::{name}",
+                    "file": p,
+                    "old_file": p,
+                    "block_id": f"file:{p}",
+                })
+        for name in removed_names:
+            if name not in renamed_old:
+                symbol_changes.append({
+                    "status": "removed",
+                    "label": name,
+                    "qualified_name": f"{p}::{name}",
+                    "file": p,
+                    "old_file": p,
+                    "block_id": f"file:{p}",
+                })
+        for name in added_names:
+            if name not in renamed_new:
+                symbol_changes.append({
+                    "status": "added",
+                    "label": name,
+                    "qualified_name": f"{p}::{name}",
+                    "file": p,
+                    "old_file": p,
+                    "block_id": f"file:{p}",
+                })
+
+    for p in deleted:
+        if p not in paired_del:
+            for name in sorted(base_syms_by_file.get(p, {})):
+                symbol_changes.append({
+                    "status": "removed",
+                    "label": name,
+                    "qualified_name": f"{p}::{name}",
+                    "file": p,
+                    "old_file": p,
+                    "block_id": f"file:{p}",
+                })
+    for p in added:
+        if p not in paired_add:
+            for name in sorted(head_syms_by_file.get(p, {})):
+                symbol_changes.append({
+                    "status": "added",
+                    "label": name,
+                    "qualified_name": f"{p}::{name}",
+                    "file": p,
+                    "old_file": None,
+                    "block_id": f"file:{p}",
+                })
+    return symbol_changes
+
+
+def _detect_renames_and_symbols(
+    root: Path,
+    base_sha: str,
+    head_sha: str,
+    *,
+    scope_prefix: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    diff_raw = _git_output(
+        root,
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-M80%",
+        "--name-status",
+        "-z",
+        base_sha,
+        head_sha,
+        "--",
+    )
+    if diff_raw is None:
+        return [], []
+    git_renames, added, deleted, modified = _parse_diff_tree_z(diff_raw, scope_prefix)
+
+    base_syms_by_file: dict[str, dict[str, tuple[str, str]]] = {}
+    head_syms_by_file: dict[str, dict[str, tuple[str, str]]] = {}
+    base_hashes: dict[str, str] = {}
+    head_hashes: dict[str, str] = {}
+
+    def _load_side(sha: str, path: str, syms_map: dict[str, dict[str, tuple[str, str]]], hash_map: dict[str, str]) -> None:
+        if path in syms_map:
+            return
+        text = _git_output(root, "show", "--end-of-options", f"{sha}:{path}") or ""
+        syms_map[path] = _extract_file_symbols(path, text)
+        hash_map[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    for _, old_p, new_p in git_renames[:_MAX_SYMBOL_DIFF_FILES]:
+        _load_side(base_sha, old_p, base_syms_by_file, base_hashes)
+        _load_side(head_sha, new_p, head_syms_by_file, head_hashes)
+    for p in deleted[:_MAX_SYMBOL_DIFF_FILES]:
+        _load_side(base_sha, p, base_syms_by_file, base_hashes)
+    for p in added[:_MAX_SYMBOL_DIFF_FILES]:
+        _load_side(head_sha, p, head_syms_by_file, head_hashes)
+    for p in modified[:_MAX_SYMBOL_DIFF_FILES]:
+        _load_side(base_sha, p, base_syms_by_file, base_hashes)
+        _load_side(head_sha, p, head_syms_by_file, head_hashes)
+
+    renames, unique_renamed_pairs, paired_del, paired_add = _pair_renames(
+        git_renames,
+        added,
+        deleted,
+        base_syms_by_file,
+        head_syms_by_file,
+        base_hashes,
+        head_hashes,
+    )
+    symbol_changes = _collect_symbol_changes(
+        unique_renamed_pairs,
+        modified,
+        deleted,
+        added,
+        paired_del,
+        paired_add,
+        base_syms_by_file,
+        head_syms_by_file,
+    )
+    return renames, symbol_changes
+
+
 def _load_snapshot_by_sha(conn: sqlite3.Connection, ref: str) -> tuple[ArchView, str] | None:
+    if not _is_safe_git_ref(ref):
+        return None
     try:
         row = conn.execute(
             "SELECT commit_sha, kien_truc_json FROM anh_chup_kien_truc"
@@ -440,6 +1102,193 @@ def persist_arch_snapshot(
     return store.save_arch_snapshot(sha, arch_view_to_json(view, sha), max_keep=max_keep)
 
 
+def _fail_closed_delta(
+    *,
+    status: str,
+    reason: str,
+    base_commit: str | None = None,
+    head_commit: str | None = None,
+    base_source: str = "unavailable",
+    head_source: str = "unavailable",
+    scope: str | None = None,
+) -> dict[str, Any]:
+    return ArchDelta(
+        base_commit=base_commit,
+        head_commit=head_commit,
+        base_source=base_source,
+        head_source=head_source,
+        status=status,
+        comparable=False,
+        partial_reason=reason,
+        scope=scope,
+    ).to_dict()
+
+
+def _resolve_head_side(
+    store: GraphStore,
+    root_path: Path,
+    *,
+    head: str | None,
+    parent: str | None,
+    git_status: str,
+    current_git_head: str | None,
+    scope_mode: str,
+    scope_prefix: str | None,
+    scope_label: str | None,
+) -> tuple[ArchView | None, str | None, str, dict[str, Any] | None]:
+    conn = store.conn
+    default_folder = scope_mode == "folder" and scope_prefix is None and parent is None
+    if head is not None:
+        resolved_head = resolve_git_commit(root_path, head) if git_status == "ok" else None
+        snap = _load_snapshot_by_sha(conn, resolved_head or head)
+        if snap is not None and (default_folder or git_status != "ok"):
+            return snap[0], snap[1], "snapshot", None
+        if git_status != "ok":
+            return None, None, "unavailable", _fail_closed_delta(
+                status=git_status,
+                reason="Thiếu git hoặc không phải kho Git" if git_status == "no_git" else "Không phải kho Git",
+                scope=scope_label,
+            )
+        if resolved_head is None:
+            return None, None, "unavailable", _fail_closed_delta(
+                status="invalid_ref",
+                reason=f"Không tìm thấy ref head: {head}",
+                scope=scope_label,
+            )
+        if current_git_head is not None and resolved_head == current_git_head and parent is None:
+            return (
+                _build_scoped_view_from_store(
+                    conn, root_path, scope_mode=scope_mode, scope_prefix=scope_prefix, commit_sha=resolved_head,
+                ),
+                resolved_head,
+                "current",
+                None,
+            )
+        if parent is not None and (current_git_head is None or resolved_head == current_git_head):
+            return build_view(conn, parent, root=root_path, commit_sha=resolved_head), resolved_head, "current", None
+        hv, _ = build_view_from_git(
+            root_path, resolved_head, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+        )
+        return hv, resolved_head, "git_show", None
+
+    if git_status == "ok" and current_git_head is not None:
+        hv = (
+            _build_scoped_view_from_store(
+                conn, root_path, scope_mode=scope_mode, scope_prefix=scope_prefix, commit_sha=current_git_head,
+            )
+            if parent is None
+            else build_view(conn, parent, root=root_path, commit_sha=current_git_head)
+        )
+        return hv, current_git_head, "current", None
+
+    latest = _load_previous_snapshot(conn, None)
+    if latest is not None and scope_mode == "folder" and scope_prefix is None:
+        return latest[0], latest[1], "snapshot", None
+    if git_status != "ok":
+        return None, None, "unavailable", _fail_closed_delta(
+            status=git_status,
+            reason="Thiếu công cụ git" if git_status == "no_git" else "Không phải kho Git",
+            scope=scope_label,
+        )
+    return None, None, "unavailable", _fail_closed_delta(
+        status="invalid_ref",
+        reason="Kho Git chưa có commit HEAD",
+        scope=scope_label,
+    )
+
+
+def _resolve_base_side(
+    store: GraphStore,
+    root_path: Path,
+    *,
+    base: str | None,
+    head_commit: str | None,
+    head_source: str,
+    parent: str | None,
+    git_status: str,
+    is_shallow: bool,
+    scope_mode: str,
+    scope_prefix: str | None,
+    scope_label: str | None,
+) -> tuple[ArchView | None, str | None, str, dict[str, Any] | None]:
+    conn = store.conn
+    default_folder = scope_mode == "folder" and scope_prefix is None and parent is None
+    if base is not None:
+        resolved_base = resolve_git_commit(root_path, base) if git_status == "ok" else None
+        snap = _load_snapshot_by_sha(conn, resolved_base or base)
+        if snap is not None and (default_folder or git_status != "ok"):
+            return snap[0], snap[1], "snapshot", None
+        if git_status != "ok":
+            return None, None, "unavailable", _fail_closed_delta(
+                status=git_status,
+                reason="Thiếu công cụ git" if git_status == "no_git" else "Không phải kho Git",
+                head_commit=head_commit,
+                head_source=head_source,
+                scope=scope_label,
+            )
+        if is_shallow:
+            return None, None, "unavailable", _fail_closed_delta(
+                status="shallow_clone",
+                reason="Kho Git là shallow clone, thiếu lịch sử để so sánh kiến trúc",
+                head_commit=head_commit,
+                head_source=head_source,
+                scope=scope_label,
+            )
+        if resolved_base is None:
+            return None, None, "unavailable", _fail_closed_delta(
+                status="invalid_ref",
+                reason=f"Không tìm thấy ref base: {base}",
+                head_commit=head_commit,
+                head_source=head_source,
+                scope=scope_label,
+            )
+        gv, gsha = build_view_from_git(
+            root_path, resolved_base, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+        )
+        if gv is None:
+            return None, None, "unavailable", _fail_closed_delta(
+                status="invalid_ref",
+                reason=f"Không đọc được cây Git tại base: {base}",
+                head_commit=head_commit,
+                head_source=head_source,
+                scope=scope_label,
+            )
+        return gv, gsha, "git_show", None
+
+    snap = _load_previous_snapshot(conn, head_commit)
+    if snap is not None and default_folder:
+        return snap[0], snap[1], "snapshot", None
+    if git_status != "ok":
+        return None, None, "unavailable", _fail_closed_delta(
+            status=git_status,
+            reason="Thiếu công cụ git" if git_status == "no_git" else "Không phải kho Git",
+            head_commit=head_commit,
+            head_source=head_source,
+            scope=scope_label,
+        )
+    if is_shallow:
+        return None, None, "unavailable", _fail_closed_delta(
+            status="shallow_clone",
+            reason="Kho Git là shallow clone, thiếu lịch sử để so sánh với mốc trước",
+            head_commit=head_commit,
+            head_source=head_source,
+            scope=scope_label,
+        )
+    parent_ref = f"{head_commit}~1" if head_commit and _is_safe_git_ref(head_commit) else "HEAD~1"
+    gv, gsha = build_view_from_git(
+        root_path, parent_ref, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+    )
+    if gv is None:
+        return None, None, "unavailable", _fail_closed_delta(
+            status="missing_snapshot",
+            reason="Không có bản chụp trước hoặc commit cha để so sánh",
+            head_commit=head_commit,
+            head_source=head_source,
+            scope=scope_label,
+        )
+    return gv, gsha, "git_show", None
+
+
 def arch_delta_for_project(
     store: GraphStore,
     root: Path,
@@ -447,51 +1296,75 @@ def arch_delta_for_project(
     base: str | None = None,
     head: str | None = None,
     parent: str | None = None,
+    scope: str | None = None,
 ) -> dict[str, Any]:
     """Compute Architecture Delta for a project using saved snapshots or fast `git show` fallback."""
-    conn = store.conn
-    head_commit = resolve_git_commit(root, head) if head else resolve_git_commit(root, "HEAD")
+    root_path = Path(root)
 
-    head_source = "current"
-    if head:
-        snap = _load_snapshot_by_sha(conn, head_commit or head)
-        if snap is not None:
-            head_view, head_commit = snap
-            head_source = "snapshot"
-        else:
-            head_view = build_view(conn, parent, root=root, commit_sha=head_commit)
-    else:
-        head_view = build_view(conn, parent, root=root, commit_sha=head_commit)
+    try:
+        scope_mode, scope_prefix, scope_label = _parse_scope(scope)
+    except ValueError as exc:
+        return _fail_closed_delta(status="invalid_scope", reason=str(exc))
 
-    base_view: ArchView | None = None
-    base_commit: str | None = None
-    base_source = "empty"
+    if base is not None and not _is_safe_git_ref(base):
+        return _fail_closed_delta(status="invalid_ref", reason="Ref base không hợp lệ", scope=scope_label)
+    if head is not None and not _is_safe_git_ref(head):
+        return _fail_closed_delta(status="invalid_ref", reason="Ref head không hợp lệ", scope=scope_label)
 
-    if base:
-        resolved_base = resolve_git_commit(root, base) or base
-        snap = _load_snapshot_by_sha(conn, resolved_base)
-        if snap is not None:
-            base_view, base_commit = snap
-            base_source = "snapshot"
-        else:
-            gv, gsha = build_view_from_git(root, base)
-            if gv is not None:
-                base_view, base_commit = gv, gsha
-                base_source = "git_show"
-    else:
-        snap = _load_previous_snapshot(conn, head_commit)
-        if snap is not None:
-            base_view, base_commit = snap
-            base_source = "snapshot"
-        else:
-            gv, gsha = build_view_from_git(root, "HEAD~1")
-            if gv is not None:
-                base_view, base_commit = gv, gsha
-                base_source = "git_show"
+    git_status, is_shallow = _git_probe(root_path)
+    current_git_head = resolve_git_commit(root_path, "HEAD") if git_status == "ok" else None
 
-    if base_view is None:
-        base_view = ArchView(parent=None, blocks=[], links=[])
-        base_source = "empty"
+    head_view, head_commit, head_source, head_err = _resolve_head_side(
+        store,
+        root_path,
+        head=head,
+        parent=parent,
+        git_status=git_status,
+        current_git_head=current_git_head,
+        scope_mode=scope_mode,
+        scope_prefix=scope_prefix,
+        scope_label=scope_label,
+    )
+    if head_err is not None:
+        return head_err
+    if head_view is None:
+        return _fail_closed_delta(
+            status="missing_snapshot",
+            reason="Không dựng được kiến trúc tại mốc head",
+            head_commit=head_commit,
+            scope=scope_label,
+        )
+
+    base_view, base_commit, base_source, base_err = _resolve_base_side(
+        store,
+        root_path,
+        base=base,
+        head_commit=head_commit,
+        head_source=head_source,
+        parent=parent,
+        git_status=git_status,
+        is_shallow=is_shallow,
+        scope_mode=scope_mode,
+        scope_prefix=scope_prefix,
+        scope_label=scope_label,
+    )
+    if base_err is not None:
+        return base_err
+    assert base_view is not None
+
+    renames: list[dict[str, Any]] = []
+    symbol_changes: list[dict[str, Any]] = []
+    if (
+        git_status == "ok"
+        and base_commit
+        and head_commit
+        and not is_shallow
+        and resolve_git_commit(root_path, base_commit)
+        and resolve_git_commit(root_path, head_commit)
+    ):
+        renames, symbol_changes = _detect_renames_and_symbols(
+            root_path, base_commit, head_commit, scope_prefix=scope_prefix,
+        )
 
     delta = compute_arch_delta(
         base_view,
@@ -500,5 +1373,11 @@ def arch_delta_for_project(
         head_commit=head_commit,
         base_source=base_source,
         head_source=head_source,
+        status="ok",
+        comparable=True,
+        partial_reason=None,
+        scope=scope_label,
+        renames=renames,
+        symbol_changes=symbol_changes,
     )
     return delta.to_dict()

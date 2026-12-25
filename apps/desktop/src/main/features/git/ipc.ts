@@ -8,6 +8,7 @@ import type {
 } from '@nexgraph/contracts/m4-views'
 import { shell } from 'electron'
 import { gitCommitDiff, gitCommitFiles, gitHistory } from './history'
+import { normalizeCochangePayload, registerHistoryDeltaIpc, sanitizeGitHotspotsOpts } from './history-delta-ipc'
 import { gitApplyHunk, gitHunks } from './hunks'
 import { gitPermalink } from './permalink'
 import { gitBranches, gitRemote, gitRestore, gitStashAction, gitStashes, gitStashSave, gitSwitchBranch } from './operations'
@@ -61,7 +62,17 @@ const EMPTY_HISTORY: GitHistoryData = {
  * đường dẫn nhạy cảm bằng `isProtectedRel` làm lớp bảo vệ thứ hai.
  */
 export function mapEngineGitHistory(engine: EngineGitHotspotsPayload | null): GitHistoryData {
-  if (!engine?.has_git) return { ...EMPTY_HISTORY, branch: engine?.branch ?? null }
+  if (!engine?.has_git) {
+    return {
+      ...EMPTY_HISTORY,
+      reason: engine?.reason ?? null,
+      branch: engine?.branch ?? null,
+      ...(engine?.shallow_clone !== undefined ? { shallow_clone: engine.shallow_clone } : {}),
+      ...(engine?.history_limited !== undefined ? { history_limited: engine.history_limited } : {}),
+      ...(engine?.history_limit_reason !== undefined ? { history_limit_reason: engine.history_limit_reason } : {}),
+      ...(engine?.window !== undefined ? { window: engine.window } : {})
+    }
+  }
   const allowed = (rel: string | undefined | null): rel is string => Boolean(rel) && !isProtectedRel(rel as string)
 
   const commits: GitCommitItem[] = engine.timeline.map((t) => ({
@@ -72,7 +83,8 @@ export function mapEngineGitHistory(engine: EngineGitHotspotsPayload | null): Gi
     subject: t.message,
     files_changed: t.files_changed,
     insertions: t.insertions,
-    deletions: t.deletions
+    deletions: t.deletions,
+    ...(Array.isArray(t.files) ? { files: t.files.filter(allowed) } : {})
   }))
 
   const hotspots: GitHotspotItem[] = engine.hotspots
@@ -89,7 +101,17 @@ export function mapEngineGitHistory(engine: EngineGitHotspotsPayload | null): Gi
       primary_author: h.top_authors?.[0] ?? null,
       last_changed_at: h.last_modified || null,
       line: 1,
-      confidence: 'EXTRACTED' as const
+      confidence: 'EXTRACTED' as const,
+      ...(h.shallow_clone !== undefined ? { shallow_clone: h.shallow_clone } : engine.shallow_clone !== undefined ? { shallow_clone: engine.shallow_clone } : {}),
+      ...(h.history_limited !== undefined ? { history_limited: h.history_limited } : engine.history_limited !== undefined ? { history_limited: engine.history_limited } : {}),
+      ...(h.history_limit_reason !== undefined ? { history_limit_reason: h.history_limit_reason } : engine.history_limit_reason !== undefined ? { history_limit_reason: engine.history_limit_reason } : {}),
+      ...(h.coupling_max !== undefined ? { coupling_max: h.coupling_max } : {}),
+      ...(h.max_denom !== undefined ? { max_denom: h.max_denom } : {}),
+      ...(h.role_summary ? { role_summary: h.role_summary } : {}),
+      ...(h.session_edits !== undefined ? { session_edits: h.session_edits } : {}),
+      ...(h.community_id !== undefined ? { community_id: h.community_id } : {}),
+      ...(h.community_label !== undefined ? { community_label: h.community_label } : {}),
+      ...(h.trend !== undefined ? { trend: h.trend } : {})
     }))
 
   const busFactor: GitBusFactorArea[] = engine.bus_factor.map((a) => ({
@@ -113,26 +135,52 @@ export function mapEngineGitHistory(engine: EngineGitHotspotsPayload | null): Gi
       commits_a: p.commits_a,
       commits_b: p.commits_b,
       coupling_pct: p.coupling_pct ?? p.support_pct,
+      ...(p.max_denom !== undefined ? { max_denom: p.max_denom } : {}),
+      ...(p.coupling_max !== undefined ? { coupling_max: p.coupling_max } : {}),
+      ...(p.cross_cluster !== undefined ? { cross_cluster: p.cross_cluster } : {}),
+      ...(p.hidden_dependency !== undefined ? { hidden_dependency: p.hidden_dependency } : {}),
+      ...(Array.isArray(p.shared_commits)
+        ? {
+            shared_commits: p.shared_commits.map((c) => ({
+              sha: c.sha,
+              subject: c.subject ?? c.message ?? '',
+              ...(c.timestamp !== undefined ? { timestamp: c.timestamp } : {})
+            }))
+          }
+        : {}),
       confidence: 'EXTRACTED' as const
     }))
 
   const snapshots = engine.snapshots.map((s) => ({ id: s.id, commit_sha: s.commit_sha, created_at: s.created_at }))
-  const rewindTimeline: GitRewindSnapshotItem[] = engine.snapshots.map((s) => ({
-    snapshot: { id: s.id, commit_sha: s.commit_sha, created_at: s.created_at },
-    label: s.short_sha,
-    blocks_count: s.blocks_count,
-    links_count: s.links_count,
-    delta: s.delta_from_previous ?? null
-  }))
+  const rewindTimeline: GitRewindSnapshotItem[] = engine.rewind_timeline?.length
+    ? engine.rewind_timeline
+    : engine.snapshots.map((s) => ({
+        snapshot: { id: s.id, commit_sha: s.commit_sha, created_at: s.created_at },
+        label: s.short_sha,
+        blocks_count: s.blocks_count,
+        links_count: s.links_count,
+        delta: s.delta_from_previous ?? null
+      }))
+
+  const cochange =
+    engine.cochange && typeof engine.cochange === 'object'
+      ? normalizeCochangePayload(engine.cochange)
+      : undefined
 
   return {
     has_git: true,
+    ...(engine.reason !== undefined ? { reason: engine.reason } : {}),
     head_sha: engine.head_sha,
     branch: engine.branch ?? null,
+    ...(engine.shallow_clone !== undefined ? { shallow_clone: engine.shallow_clone } : {}),
+    ...(engine.history_limited !== undefined ? { history_limited: engine.history_limited } : {}),
+    ...(engine.history_limit_reason !== undefined ? { history_limit_reason: engine.history_limit_reason } : {}),
+    ...(engine.window !== undefined ? { window: engine.window } : {}),
     commits,
     hotspots,
     bus_factor: busFactor,
     change_coupling: changeCoupling,
+    ...(cochange ? { cochange } : {}),
     snapshots,
     rewind_timeline: rewindTimeline,
     stats: {
@@ -152,11 +200,20 @@ export function mapEngineGitHistory(engine: EngineGitHotspotsPayload | null): Gi
 /** Source control trong gốc dự án. Viết thông điệp commit bằng AI nằm ở tính năng agent (`git:suggest-message`). */
 export function registerGitIpc(ctx: IpcContext): void {
   const { on, onTrusted, api, rootOf } = ctx
-  onTrusted('history:get', async (pid: string, opts?: { maxCommits?: number; lang?: 'vi' | 'en' }) => {
+  registerHistoryDeltaIpc(ctx)
+  onTrusted('history:get', async (pid: string, opts?: { maxCommits?: number; lang?: 'vi' | 'en'; scope?: string; window?: string }) => {
     const safePid = assertProjectId(pid)
-    const maxCommits = safeMaxCommits(opts?.maxCommits)
-    const lang = opts?.lang === 'en' ? 'en' : 'vi'
-    return mapEngineGitHistory(await api().getGitHotspots(safePid, { maxCommits, lang }))
+    const safe = sanitizeGitHotspotsOpts(opts)
+    const maxCommits = safe.maxCommits ?? safeMaxCommits(opts?.maxCommits)
+    const lang = safe.lang ?? (opts?.lang === 'en' ? 'en' : 'vi')
+    return mapEngineGitHistory(
+      await api().getGitHotspots(safePid, {
+        ...(maxCommits !== undefined ? { maxCommits } : {}),
+        lang,
+        ...(safe.scope ? { scope: safe.scope } : {}),
+        ...(safe.window ? { window: safe.window } : {})
+      })
+    )
   })
   on('git:status', async (pid: string) => gitStatus(await rootOf(pid)))
   on('git:stage', async (pid: string, files: string[]) => gitStage(await rootOf(pid), files))

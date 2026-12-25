@@ -161,3 +161,142 @@ def test_git_show_fallback_and_architecture_delta_route(api, tmp_path):
     res_snap = arch_delta_for_project(store, repo, base=sha1, head=sha2)
     assert res_snap["head_source"] == "snapshot"
     conn.close()
+
+
+def test_arch_delta_unique_vs_ambiguous_rename_reversal_scope_and_dirty_tree(tmp_path, index_project):
+    repo = tmp_path / "delta_m4"
+    (repo / "auth").mkdir(parents=True)
+    (repo / "core").mkdir(parents=True)
+    (repo / "dup").mkdir(parents=True)
+
+    (repo / "auth" / "login.py").write_text(
+        "from core.db import query_user\n\ndef authenticate(name):\n    return query_user(name)\n",
+        encoding="utf-8",
+    )
+    (repo / "core" / "db.py").write_text(
+        "def query_user(name):\n    return {'user': name}\n",
+        encoding="utf-8",
+    )
+    # Hai tệp giống hệt nhau để kiểm chứng rename không đoán bừa khi trùng lặp
+    dup_code = "def identical_helper(v):\n    return v + 1\n"
+    (repo / "dup" / "d1.py").write_text(dup_code, encoding="utf-8")
+    (repo / "dup" / "d2.py").write_text(dup_code, encoding="utf-8")
+
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "test@nexgraph.local")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "tag", "v1")
+    sha1 = _git(repo, "rev-parse", "HEAD")
+
+    # v2: rename duy nhất auth/login.py -> auth/session.py; đảo cạnh core -> auth; thêm billing/pay.py;
+    # xóa cả dup/d1.py và dup/d2.py rồi thêm dup/x1.py và dup/x2.py giống hệt nhau (mơ hồ không duy nhất).
+    (repo / "auth" / "login.py").unlink()
+    (repo / "auth" / "session.py").write_text(
+        "from core.db import query_user\n\ndef authenticate(name):\n    return query_user(name)\n",
+        encoding="utf-8",
+    )
+    (repo / "core" / "db.py").write_text(
+        "from auth.session import authenticate\n\ndef query_user(name):\n    return {'user': name}\n",
+        encoding="utf-8",
+    )
+    (repo / "billing").mkdir()
+    (repo / "billing" / "pay.py").write_text("def checkout(amount):\n    return amount > 0\n", encoding="utf-8")
+    (repo / "dup" / "d1.py").unlink()
+    (repo / "dup" / "d2.py").unlink()
+    (repo / "dup" / "x1.py").write_text(dup_code, encoding="utf-8")
+    (repo / "dup" / "x2.py").write_text(dup_code, encoding="utf-8")
+
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "head")
+    sha2 = _git(repo, "rev-parse", "HEAD")
+
+    # Tạo sửa đổi chưa commit trên working tree để bảo đảm delta KHÔNG chạm working tree
+    dirty_text = "# dirty uncommitted change\n"
+    (repo / "billing" / "pay.py").write_text(dirty_text, encoding="utf-8")
+
+    store, _, _ = index_project(repo)
+    res = arch_delta_for_project(store, repo, base="v1", head="HEAD")
+    assert res["status"] == "ok"
+    assert res["comparable"] is True
+    assert res["base_sha"] == sha1
+    assert res["head_sha"] == sha2
+    assert any(l["from"] == "dir:core" and l["to"] == "dir:auth" for l in res["new_reverse_links"])
+    assert any(c["capability"] == "cap:payment" and c["status"] == "added" for c in res["capability_changes"])
+
+    # Rename duy nhất được ghép `unique`; các cặp trùng lặp giống hệt nhau bị đánh dấu `ambiguous`
+    renames = {(r["old_path"], r["new_path"]): r for r in res["renames"]}
+    assert ("auth/login.py", "auth/session.py") in renames
+    assert renames[("auth/login.py", "auth/session.py")]["confidence"] == "unique"
+    dup_renames = [r for r in res["renames"] if r["old_path"].startswith("dup/")]
+    assert dup_renames and all(r["confidence"] == "ambiguous" for r in dup_renames)
+
+    # Kiểm chứng `scope` (`files`, `capability`, `cluster`)
+    files_delta = arch_delta_for_project(store, repo, base="v1", head="HEAD", scope="files")
+    assert files_delta["scope"] == "files"
+    assert any(b["id"] == "file:billing/pay.py" for b in files_delta["added_blocks"])
+
+    cap_delta = arch_delta_for_project(store, repo, base="v1", head="HEAD", scope="capability")
+    assert cap_delta["scope"] == "capability"
+    assert any(b["id"] == "cap:payment" for b in cap_delta["added_blocks"])
+
+    cluster_delta = arch_delta_for_project(store, repo, base="v1", head="HEAD", scope="cluster")
+    assert cluster_delta["scope"] == "cluster"
+    assert cluster_delta["comparable"] is True
+
+    # Working tree giữ nguyên nội dung chưa commit
+    assert (repo / "billing" / "pay.py").read_text(encoding="utf-8") == dirty_text
+
+
+def test_arch_delta_fail_closed_invalid_ref_shallow_no_git_and_not_repo(tmp_path, monkeypatch, index_project):
+    import nexgraph_engine.analysis.arch.delta as delta_mod
+
+    # 1. Thư mục thường (not_repo) không có snapshot -> fail-closed, không trả delta=0 giả
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    plain_store, _, _ = index_project(plain)
+    plain_res = arch_delta_for_project(plain_store, plain)
+    assert plain_res["comparable"] is False
+    assert plain_res["status"] == "not_repo"
+
+    # 2. Repo Git thật: ref `-bad` / `--evil` / newline / không tồn tại -> fail-closed `invalid_ref`
+    repo = tmp_path / "valid_repo"
+    (repo / "a").mkdir(parents=True)
+    (repo / "a" / "m.py").write_text("def m():\n    return 1\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@nexgraph.local")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "c1")
+    (repo / "a" / "m.py").write_text("def m():\n    return 2\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "c2")
+
+    store, _, _ = index_project(repo)
+    for bad in ("-bad", "--upload-pack=evil", "bad\nref", "a..b", "ref:path", "missing-branch-xyz"):
+        bad_res = arch_delta_for_project(store, repo, base=bad, head="HEAD")
+        assert bad_res["comparable"] is False
+        assert bad_res["status"] == "invalid_ref"
+
+    # 3. Shallow clone (--depth=1) -> fail-closed `shallow_clone`
+    shallow = tmp_path / "shallow_repo"
+    subprocess.run(
+        ["git", "clone", "--depth=1", repo.as_uri(), str(shallow)],
+        check=True,
+        capture_output=True,
+    )
+    sh_store, _, _ = index_project(shallow)
+    sh_res = arch_delta_for_project(sh_store, shallow)
+    assert sh_res["comparable"] is False
+    assert sh_res["status"] == "shallow_clone"
+
+    # 4. Giả lập thiếu `git` (`FileNotFoundError`) -> fail-closed `no_git`
+    def _missing_git(*args, **kwargs):
+        raise FileNotFoundError("git missing")
+
+    monkeypatch.setattr(delta_mod, "run_captured", _missing_git)
+    no_git_res = arch_delta_for_project(store, repo, base="HEAD~1", head="HEAD")
+    assert no_git_res["comparable"] is False
+    assert no_git_res["status"] == "no_git"
