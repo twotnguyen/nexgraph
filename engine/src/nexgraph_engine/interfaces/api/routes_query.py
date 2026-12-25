@@ -1,4 +1,8 @@
+from contextlib import closing
 import json
+import logging
+from pathlib import Path
+import sqlite3
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request
@@ -26,8 +30,12 @@ from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL
 from nexgraph_engine.analysis.semantic_search.index import inspect_chunks, vectors_db_path
 from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, paginated_search
 from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.indexing.docs.holders import section_contributions
 from nexgraph_engine.indexing.sources import sources_root
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
+
+_logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
 
@@ -117,7 +125,7 @@ class AstSearchBody(BaseModel):
     captures: bool = False
     context: int = Field(0, ge=0, le=20)
     exclude_pattern: str | None = Field(None, max_length=2000)
-    mode: Literal["ast", "cst", "rules"] = "ast"
+    mode: Literal["pattern", "ast", "cst", "rules", "rewrite_preview"] = "ast"
     file: str | None = None
     line: int | None = Field(None, ge=1)
     utf16_col: int | None = Field(None, ge=0)
@@ -127,6 +135,14 @@ class AstSearchBody(BaseModel):
     run_tests: bool = True
     category: str | None = None
     text_override: str | None = None
+    action: Literal["rewrite", "rename", "move"] | None = None
+    target: str | None = Field(None, max_length=2000)
+    replacement: str | None = Field(None, max_length=4000)
+    new_name: str | None = Field(None, max_length=512)
+    move_to: str | None = Field(None, max_length=1024)
+    rule_set: dict[str, Any] | list[dict[str, Any]] | None = None
+    scope_files: list[str] | None = Field(None, max_length=500)
+    expected_revision: str | None = Field(None, max_length=128)
 
 
 class ImpactBody(BaseModel):
@@ -728,10 +744,34 @@ def explain(project_id: str, request: Request, node: str = Query(...), limit: in
         return model_payload(request, store, info, explain_json(store, node, limit))
 
 
+def _load_arch_rules_for_rewrite(request: Request, project_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    services = getattr(request.app.state, "services", None)
+    data_dir = getattr(services, "data_dir", None) if services is not None else None
+    app_db_override = getattr(request.app.state, "app_db", None)
+    app_db_path = Path(data_dir) / "app.db" if data_dir is not None else (Path(app_db_override) if app_db_override else None)
+    if app_db_path is None or not app_db_path.is_file():
+        return None, None
+    try:
+        with closing(open_app_db(app_db_path, read_only=True)) as app_conn:
+            rec = AppPrefsStore(app_conn).get_arch_rules(project_id)
+            if rec is None:
+                return None, None
+            payload = rec.get("payload")
+            return (payload if isinstance(payload, dict) else rec), None
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        _logger.warning("Không đọc được luat_kien_truc từ app.db cho rewrite_preview", exc_info=True)
+        return None, type(exc).__name__
+
+
 @router.post("/search/ast")
+@router.post("/ast-search")
 def search_ast(project_id: str, request: Request, body: AstSearchBody) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        effective_rule_set = body.rule_set
+        arch_rules_err: str | None = None
+        if body.mode == "rewrite_preview" and effective_rule_set is None:
+            effective_rule_set, arch_rules_err = _load_arch_rules_for_rewrite(request, project_id)
         try:
             payload = ast_search(
                 store,
@@ -754,7 +794,28 @@ def search_ast(project_id: str, request: Request, body: AstSearchBody) -> dict:
                 run_tests=body.run_tests,
                 category=body.category,
                 text_override=body.text_override,
+                action=body.action,
+                target=body.target,
+                replacement=body.replacement,
+                new_name=body.new_name,
+                move_to=body.move_to,
+                rule_set=effective_rule_set,
+                scope_files=body.scope_files,
+                expected_revision=body.expected_revision,
             )
+            if arch_rules_err is not None and isinstance(payload.get("rewrite_preview"), dict):
+                pv = payload["rewrite_preview"]
+                pv["arch_rules_unavailable"] = True
+                warnings = list(pv.get("warnings") or [])
+                warnings.append({
+                    "kind": "app_db_read_error",
+                    "file": None,
+                    "line": None,
+                    "symbol": None,
+                    "detail": f"app_db_read_error: không đọc được luật kiến trúc G035 từ app.db ({arch_rules_err})",
+                    "blocking": False,
+                })
+                pv["warnings"] = warnings
             return model_payload(request, store, info, payload)
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc

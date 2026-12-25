@@ -2,7 +2,7 @@ import type { ArchDelta } from '@nexgraph/contracts/m4-review'
 import { useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
-import { type Message, msgText } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
 import { breakablePath } from '../../shared/ui/ViewShell'
 
@@ -561,7 +561,7 @@ export function ArchDeltaCompareView({
   const [internalHead, setInternalHead] = useState(controlledHead ?? 'HEAD')
   const [internalScope, setInternalScope] = useState(controlledScope ?? '')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [refError, setRefError] = useState<string | null>(null)
+  const [refError, setRefError] = useState<Message | null>(null)
 
   useEffect(() => {
     if (controlledBase !== undefined) setInternalBase(controlledBase)
@@ -604,11 +604,11 @@ export function ArchDeltaCompareView({
     const cleanBase = baseVal.trim()
     const cleanHead = headVal.trim()
     if (cleanBase && !SAFE_CLIENT_REF_RE.test(cleanBase)) {
-      setRefError(tr('Mốc trước (base) không hợp lệ — không dùng tiền tố "-" hoặc ký tự đặc biệt.'))
+      setRefError(msg('Mốc trước (base) không hợp lệ — không dùng tiền tố "-" hoặc ký tự đặc biệt.'))
       return
     }
     if (cleanHead && !SAFE_CLIENT_REF_RE.test(cleanHead)) {
-      setRefError(tr('Mốc sau (head) không hợp lệ — không dùng tiền tố "-" hoặc ký tự đặc biệt.'))
+      setRefError(msg('Mốc sau (head) không hợp lệ — không dùng tiền tố "-" hoặc ký tự đặc biệt.'))
       return
     }
     setRefError(null)
@@ -752,7 +752,7 @@ export function ArchDeltaCompareView({
 
         {refError && (
           <p role="alert" className="arch-delta-alert">
-            {refError}
+            {msgText(refError)}
           </p>
         )}
       </div>

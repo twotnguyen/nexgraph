@@ -440,7 +440,10 @@ const api: NexGraphApi = {
     getExecution: (pid) => call('agent:get-execution', pid),
     projectCommands: (pid) => call('agent:project-commands', pid),
     checkpoints: (pid, taskId) => call('agent:checkpoints', pid, taskId),
-    rollback: (pid, taskId) => call('agent:rollback', pid, taskId),
+    rollback: ((pid: string, taskId: string, opts?: unknown) =>
+      opts === undefined ? call('agent:rollback', pid, taskId) : call('agent:rollback', pid, taskId, opts)) as NexGraphApi['agent']['rollback'],
+    previewHunkRollback: (pid, taskId, opts) => call('agent:preview-hunk-rollback', pid, taskId, opts),
+    rollbackHunks: (pid, taskId, approved, opts) => call('agent:rollback-hunks', pid, taskId, approved, opts),
     editorState: (pid, states) => call('agent:editor-state', pid, states),
     previewContext: (pid, items) => call('agent:preview-context', pid, items),
     readArtifact: (pid, sessionId, artifactId, offset, limitBytes) => call('agent:read-artifact', pid, sessionId, artifactId, offset, limitBytes),
@@ -533,7 +536,11 @@ const api: NexGraphApi = {
   prs: {
     status: (pid) => call('prs:status', pid),
     list: (pid, opts) => call('prs:list', pid, opts),
-    detail: (pid, n) => call('prs:detail', pid, n)
+    detail: (pid, n) => call('prs:detail', pid, n),
+    triage: (pid, opts) => call('prs:triage', pid, opts),
+    impact: (pid, prNumber, opts) => call('prs:impact', pid, prNumber, opts),
+    diffTour: (pid, prNumberOrOpts, opts) => call('prs:diff-tour', pid, prNumberOrOpts, opts),
+    markHunkRead: (pid, input) => call('prs:mark-hunk-read', pid, input)
   },
   semantic: {
     getSettings: (pid) => call('semantic:get-settings', pid),

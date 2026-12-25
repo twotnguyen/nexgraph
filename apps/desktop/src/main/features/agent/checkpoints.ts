@@ -51,6 +51,11 @@ export type CheckpointFile = {
   restored?: boolean
   deleted?: boolean
 }
+export type CheckpointFileDetail = CheckpointFile & {
+  eol: '\n' | '\r\n'
+  bom: boolean
+  afterVersion?: string | null
+}
 type RecordFile = CheckpointFile & {
   eol: '\n' | '\r\n'
   bom: boolean
@@ -88,6 +93,66 @@ export class CheckpointStore {
     return this.snapshot.files.map(({ id, path, before, after, created, deleted, state, createdAt }) => ({
       id, path, before, after, created, deleted, state, createdAt, restored: state === 'restored'
     }))
+  }
+
+  listDetailed(): CheckpointFileDetail[] {
+    return this.snapshot.files.map((item) => ({
+      id: item.id,
+      path: item.path,
+      before: item.before,
+      after: item.after,
+      created: item.created,
+      deleted: item.deleted,
+      state: item.state,
+      createdAt: item.createdAt,
+      restored: item.state === 'restored',
+      eol: item.eol,
+      bom: item.bom,
+      afterVersion: item.afterVersion
+    }))
+  }
+
+  hasPendingCommand(): boolean {
+    return Boolean(this.snapshot.command)
+  }
+
+  getRoot(): string {
+    return this.root
+  }
+
+  getTaskId(): string {
+    return this.snapshot.taskId
+  }
+
+  assertEditablePath(path: string): void {
+    this.assertEditable?.(path)
+  }
+
+  applyHunkUpdates(
+    updates: ReadonlyArray<{
+      path: string
+      state: 'applied' | 'restored'
+      after: string
+      afterVersion: string | null
+      deleted?: boolean
+    }>
+  ): Promise<void> {
+    if (updates.length === 0) return Promise.resolve()
+    return this.enqueue(async () => {
+      const byPath = new Map(updates.map((u) => [u.path, u]))
+      this.snapshot.files = this.snapshot.files.map((rec) => {
+        const u = byPath.get(rec.path)
+        if (!u) return rec
+        return {
+          ...rec,
+          state: u.state,
+          after: u.after,
+          afterVersion: u.afterVersion,
+          ...(u.deleted !== undefined ? { deleted: u.deleted } : {})
+        }
+      })
+      this.save()
+    })
   }
 
   private save(): void {

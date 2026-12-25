@@ -1,6 +1,7 @@
-import { relative, resolve, sep } from 'node:path'
+import { relative, sep } from 'node:path'
 import type { GitCommit, GitFileChange } from '@nexgraph/contracts/api'
-import { fail, git, safePaths } from './repo'
+import { isProtectedRel, resolveInside } from '../../platform/project-fs'
+import { fail, git, gitBytes, gitFilterDisableArgs, isBinaryBuffer, safePaths } from './repo'
 
 export function parseGitLog(raw: string): GitCommit[] {
   if (!raw) return []
@@ -59,20 +60,79 @@ export async function gitCommitFiles(root: string, sha: string): Promise<GitFile
   return changes
 }
 
-async function blobAt(root: string, revision: string, projectPath: string): Promise<string> {
-  const relativePath = relative(resolve(root, '.'), resolve(root, projectPath)).split(sep).join('/')
-  const prefix = (await git(root, ['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '')
-  const spec = `${revision}:${prefix}${relativePath}`
-  const type = await git(root, ['cat-file', '-t', spec]).catch(() => '')
-  if (type.trim() === 'blob') return git(root, ['cat-file', 'blob', spec])
-  if (type.trim() === 'commit') return `Subproject commit ${(await git(root, ['rev-parse', spec])).trim()}\n`
-  return ''
+type CommitBlobResult =
+  | { kind: 'missing'; bytes: null }
+  | { kind: 'blob' | 'commit'; bytes: Buffer }
+
+function isMissingObjectError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = (error as { code?: unknown }).code
+  if (code === 'no_git' || code === 'bad_param' || code === 'outside_project' || code === 'protected_path') return false
+  const msg = error.message
+  return (
+    /^fatal:\s*path\s+.+\s+(?:does not exist in|exists on disk, but not in)\s+/im.test(msg) ||
+    /^fatal:\s*Path\s+.+\s+does not exist/im.test(msg)
+  )
 }
 
-export async function gitCommitDiff(root: string, sha: string, file: string, from?: string): Promise<{ before: string; after: string }> {
+async function blobAt(
+  root: string,
+  revision: string,
+  prefix: string,
+  projectPath: string,
+  filterArgs: string[]
+): Promise<CommitBlobResult> {
+  const relativePath = relative(resolveInside(root, '.'), resolveInside(root, projectPath)).split(sep).join('/')
+  const spec = `${revision}:${prefix}${relativePath}`
+  let type: string
+  try {
+    type = (await git(root, [...filterArgs, 'cat-file', '-t', spec])).trim()
+  } catch (error) {
+    if (isMissingObjectError(error)) return { kind: 'missing', bytes: null }
+    throw error
+  }
+  if (type === 'blob') {
+    const bytes = await gitBytes(root, [...filterArgs, 'cat-file', 'blob', spec])
+    return { kind: 'blob', bytes }
+  }
+  if (type === 'commit') {
+    const subSha = (await git(root, [...filterArgs, 'rev-parse', spec])).trim()
+    return { kind: 'commit', bytes: Buffer.from(`Subproject commit ${subSha}\n`, 'utf8') }
+  }
+  return { kind: 'missing', bytes: null }
+}
+
+export async function gitCommitDiff(
+  root: string,
+  sha: string,
+  file: string,
+  from?: string
+): Promise<{ before: string; after: string; binary?: boolean; deleted?: boolean }> {
   const [path, oldPath] = safePaths(root, [file, from === undefined ? file : from])
-  const { commit, parent } = await commitAndParent(root, sha)
-  const before = parent ? await blobAt(root, parent, oldPath) : ''
-  const after = await blobAt(root, commit, path)
+  if (isProtectedRel(path) || isProtectedRel(oldPath)) throw fail('protected_path', 'Tệp hoặc thư mục được bảo vệ')
+  const [{ commit, parent }, prefixRaw, filterArgs] = await Promise.all([
+    commitAndParent(root, sha),
+    git(root, ['rev-parse', '--show-prefix']),
+    gitFilterDisableArgs(root)
+  ])
+  const prefix = prefixRaw.replace(/\r?\n$/, '')
+  const [beforeEntry, afterEntry] = await Promise.all([
+    parent ? blobAt(root, parent, prefix, oldPath, filterArgs) : Promise.resolve<CommitBlobResult>({ kind: 'missing', bytes: null }),
+    blobAt(root, commit, prefix, path, filterArgs)
+  ])
+  const isDeleted = afterEntry.kind === 'missing' && beforeEntry.kind !== 'missing'
+  const isBinary =
+    (beforeEntry.bytes !== null && isBinaryBuffer(beforeEntry.bytes)) ||
+    (afterEntry.bytes !== null && isBinaryBuffer(afterEntry.bytes))
+  if (isBinary) {
+    return {
+      before: '',
+      after: '',
+      binary: true,
+      ...(isDeleted ? { deleted: true } : {})
+    }
+  }
+  const before = beforeEntry.bytes ? beforeEntry.bytes.toString('utf8') : ''
+  const after = afterEntry.bytes ? afterEntry.bytes.toString('utf8') : ''
   return { before, after }
 }

@@ -1,6 +1,6 @@
 # Mô hình dữ liệu NexGraph
 
-NexGraph sử dụng ba cơ sở dữ liệu SQLite riêng biệt theo phạm vi (**Graph v13**, **App v8**, **Global v2**) kết hợp với kho vector ngữ nghĩa riêng (`semantic` v2) và các kho dữ liệu trên đĩa của ứng dụng desktop và sidecar trợ lý AI **Nex** (OpenCode 2.6.7). Xem [kiến trúc](architecture.md) để theo dõi luồng dữ liệu giữa giao diện, tiến trình chính, engine Python và MCP, cùng hai sơ đồ ERD tại [`erd-do-thi.html`](../design/diagrams/erd-do-thi.html) và [`erd-app-global.html`](../design/diagrams/erd-app-global.html).
+NexGraph sử dụng ba cơ sở dữ liệu SQLite riêng biệt theo phạm vi (**Graph v13**, **App v9**, **Global v2**) kết hợp với kho vector ngữ nghĩa riêng (`semantic` v2) và các kho dữ liệu trên đĩa của ứng dụng desktop và sidecar trợ lý AI **Nex** (OpenCode 2.6.7). Xem [kiến trúc](architecture.md) để theo dõi luồng dữ liệu giữa giao diện, tiến trình chính, engine Python và MCP, cùng hai sơ đồ ERD tại [`erd-do-thi.html`](../design/diagrams/erd-do-thi.html) và [`erd-app-global.html`](../design/diagrams/erd-app-global.html).
 
 ## 1. CSDL đồ thị theo từng dự án (Graph v13)
 
@@ -302,11 +302,11 @@ erDiagram
 
 `loai_canh` thuộc `CALLS | REFERENCES | HTTP_CALLS`, `loai_con` thuộc `member_call | import_symbol | same_type_as | http_route`, `muc_tin_cay` thuộc `INFERRED | AMBIGUOUS`. [Schema Global v2](../engine/src/nexgraph_engine/core/schema/global.sql) · [GlobalStore](../engine/src/nexgraph_engine/analysis/global_graph/store.py) · [Route Global](../engine/src/nexgraph_engine/interfaces/api/routes_global.py)
 
-## 3. CSDL ứng dụng (App v8 — 9 bảng đang hoạt động)
+## 3. CSDL ứng dụng (App v9 — 12 bảng đang hoạt động)
 
-`<engine-data>/app.db` sử dụng lược đồ **App v8** (`PRAGMA user_version = 8`), đồng bộ từng byte giữa bản thiết kế [`design/database/app.sql`](../design/database/app.sql) và bản chạy thực tế [`engine/src/nexgraph_engine/core/schema/app.sql`](../engine/src/nexgraph_engine/core/schema/app.sql), với các hàm di trú luỹ đẳng tới v8 trong [`db.py`](../engine/src/nexgraph_engine/core/schema/db.py) và lớp đọc/ghi [`AppPrefsStore`](../engine/src/nexgraph_engine/storage/store/app_prefs_store.py).
+`<engine-data>/app.db` sử dụng lược đồ **App v9** (`PRAGMA user_version = 9`), đồng bộ từng byte giữa bản thiết kế [`design/database/app.sql`](../design/database/app.sql) và bản chạy thực tế [`engine/src/nexgraph_engine/core/schema/app.sql`](../engine/src/nexgraph_engine/core/schema/app.sql), với các hàm di trú luỹ đẳng tới v9 trong [`db.py`](../engine/src/nexgraph_engine/core/schema/db.py) và lớp đọc/ghi [`AppPrefsStore`](../engine/src/nexgraph_engine/storage/store/app_prefs_store.py).
 
-### Danh sách 9 bảng của `app.sql` (v8)
+### Danh sách 12 bảng của `app.sql` (v9)
 
 | Bảng trong `app.sql` (v8) | Trạng thái lúc chạy | Vai trò và ràng buộc chính |
 | --- | --- | --- |
@@ -319,8 +319,11 @@ erDiagram
 | **`lo_trinh_hoc`** | **Đang dùng** (`v6 → v7`) | Lộ trình học bền vững theo `(project_id, id)`, giữ `payload_json`, `revision`, `user_edited_at` không mất khi rebuild `graph.db`. |
 | **`so_dieu_tra`** | **Đang dùng** (`v6 → v7`) | Sổ điều tra bền vững (`status` ∈ `open\|inconclusive\|verified\|closed`), lưu `payload_json` và `version` độc lập với `graph.db`. |
 | **`ghi_chu_neo`** | **Đang dùng** (`v7 → v8`) | Ghi chú neo theo dòng mã (`rel_path`, `line`, `content_digest` SHA-256, `shared` mặc định `0`, `rebind_status` ∈ `bound\|ambiguous\|unbound`, `author` ∈ `user\|nex_pinned`). |
+| **`luat_kien_truc`** | **Đang dùng** (`v8 → v9`) | Bộ luật kiến trúc tuỳ biến theo dự án (`rule_set_hash` 64 hex, `version >= 1`, `payload_json` JSON object). Không đặt khoá ngoại sang `du_an_da_mo`. |
+| **`moc_vi_pham_kien_truc`** | **Đang dùng** (`v8 → v9`) | Baseline vi phạm luật kiến trúc theo `(project_id, rule_set_hash, scope_digest)` gồm `scope_json` và `violations_json`. Không đặt khoá ngoại sang `du_an_da_mo`. |
+| **`hunk_da_doc`** | **Đang dùng** (`v8 → v9`) | Trạng thái hunk đã đọc trong PR diff tour, khoá chính `(project_id, repo_key, base_sha, head_sha, file_path, hunk_digest)`, kiểm `file_path` tương đối POSIX (`NOT LIKE '/%'`, không `\`). Không đặt khoá ngoại sang `du_an_da_mo`. |
 
-> **Lưu ý thiết kế và lịch sử nâng cấp:** Sáu bảng chết từ Sprint 2 (`ket_noi_ai`, `dong_y_gui_du_lieu`, `phien_chat`, `tin_nhan`, `trich_dan`, `doan_ma_da_gui`) đã được gỡ sạch ở migration `v3 → v4`. Các bảng cá nhân hoá (`chu_thich_db`, `tuy_chon_the`, `bao_cao_ghim`, `tien_do_hoc`, `lo_trinh_hoc`, `so_dieu_tra`, `ghi_chu_neo`) cố ý không đặt khoá ngoại tới `du_an_da_mo` để không mất dữ liệu khi người dùng gỡ rồi mở lại dự án. Hiện [`design/database/kiem_thu.py`](../design/database/kiem_thu.py) bao phủ đầy đủ lược đồ `graph.sql` (v13), `app.sql` (v8) và `global.sql` (v2).
+> **Lưu ý thiết kế và lịch sử nâng cấp:** Sáu bảng chết từ Sprint 2 (`ket_noi_ai`, `dong_y_gui_du_lieu`, `phien_chat`, `tin_nhan`, `trich_dan`, `doan_ma_da_gui`) đã được gỡ sạch ở migration `v3 → v4`. Các bảng cá nhân hoá và review (`chu_thich_db`, `tuy_chon_the`, `bao_cao_ghim`, `tien_do_hoc`, `lo_trinh_hoc`, `so_dieu_tra`, `ghi_chu_neo`, `luat_kien_truc`, `moc_vi_pham_kien_truc`, `hunk_da_doc`) cố ý không đặt khoá ngoại tới `du_an_da_mo` để không mất dữ liệu khi rebuild `graph.db` hoặc người dùng gỡ rồi mở lại dự án. Hiện [`design/database/kiem_thu.py`](../design/database/kiem_thu.py) bao phủ đầy đủ lược đồ `graph.sql` (v13), `app.sql` (v9) và `global.sql` (v2).
 
 ```mermaid
 erDiagram
@@ -370,7 +373,7 @@ erDiagram
     }
 ```
 
-[App v8](../engine/src/nexgraph_engine/core/schema/app.sql) · [AppPrefsStore](../engine/src/nexgraph_engine/storage/store/app_prefs_store.py) · [ERD App & Global](../design/diagrams/erd-app-global.html) · [Kiểm thử ràng buộc SQL](../design/database/kiem_thu.py) · [Danh bạ dự án](../engine/src/nexgraph_engine/storage/store/projects.py)
+[App v9](../engine/src/nexgraph_engine/core/schema/app.sql) · [AppPrefsStore](../engine/src/nexgraph_engine/storage/store/app_prefs_store.py) · [ERD App & Global](../design/diagrams/erd-app-global.html) · [Kiểm thử ràng buộc SQL](../design/database/kiem_thu.py) · [Danh bạ dự án](../engine/src/nexgraph_engine/storage/store/projects.py)
 
 ## 4. Các kho dữ liệu trên đĩa (thực tế khi ứng dụng chạy)
 
@@ -381,7 +384,7 @@ Gốc dữ liệu của ứng dụng desktop là `<userData>` (`app.getPath('use
 | `<project>/.nexgraph/graph.db` | Theo dự án · SQLite v13 (WAL) | **Nguồn sự thật** của đồ thị tri thức (nút, cạnh, siêu cạnh, bằng chứng, cụm, luồng, FTS5, ký ức hai trục thời gian, vết chạy runtime, lược đồ DB). Dự phòng đặt tại `<engine-data>/projects/<projectId>/graph.db` nếu thư mục dự án chỉ đọc. Kèm `.nexgraph/.gitignore` (`*`). |
 | `<project>/.nexgraph/graph.json`, `graph.html`, `<project>-callflow.html`, `GRAPH_TREE.html`, `nex-*.html` | Theo dự án · JSON & HTML tĩnh | Các trang Sơ đồ, luồng gọi, Cây và dữ liệu đồ thị phục vụ thẻ **Sơ đồ** (phục vụ nội bộ qua giao thức `nxpage://<projectId>/` kèm thư viện JS đóng gói sẵn `_libs/`, không gọi CDN ngoài). Trên đường lập chỉ mục mặc định, engine dựng nguyên tử đủ 4 tệp từ SQLite qua cầu nối `build_nx` sau lập chỉ mục và dựng lại nền qua `PageRebuilder` (debounce `1,5 s`) sau `refresh`. Các sơ đồ Mermaid `nex-*.html` do `"Nhờ Nex vẽ thêm"` ghim sẽ ghi vào `.nexgraph/` hoặc thư mục dự phòng `<dataDir>/pages/<projectId>/nex-*.html` nếu `.nexgraph/` chỉ đọc hoặc không an toàn. [Xuất trang](../engine/src/nexgraph_engine/analysis/export/run.py) · [Dựng lại nền](../engine/src/nexgraph_engine/pipeline/pages.py) · [Phục vụ trang](../apps/desktop/src/main/features/graph-pages/pages.ts) · [Ghim sơ đồ Nex](../apps/desktop/src/main/features/graph-pages/pin-diagram.ts) |
 | `<dataDir>/pages/<projectId>/nex-*.html` | Theo dự án · HTML tĩnh dự phòng | Nơi lưu dự phòng cho sơ đồ Mermaid do Nex tạo (`^nex-[a-z0-9-]+\.html$`) khi `<project>/.nexgraph/` chỉ đọc hoặc bị từ chối vì symlink/containment; vẫn phục vụ qua `nxpage://<projectId>/nex-*.html` với CSP chặt và lọc nội dung trước khi lưu. [Ghim sơ đồ Nex](../apps/desktop/src/main/features/graph-pages/pin-diagram.ts) |
-| `<engine-data>/app.db` | Theo máy · SQLite App v8 | Danh bạ dự án (`du_an_da_mo`), phân tích ngữ nghĩa (`ai_theo_du_an`), chú thích thẻ CSDL (`chu_thich_db`), tuỳ chọn thẻ (`tuy_chon_the`), mục ghim báo cáo (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`), lộ trình học (`lo_trinh_hoc`), sổ điều tra (`so_dieu_tra`) và ghi chú neo dòng (`ghi_chu_neo`). |
+| `<engine-data>/app.db` | Theo máy · SQLite App v9 | Danh bạ dự án (`du_an_da_mo`), phân tích ngữ nghĩa (`ai_theo_du_an`), chú thích thẻ CSDL (`chu_thich_db`), tuỳ chọn thẻ (`tuy_chon_the`), mục ghim báo cáo (`bao_cao_ghim`), tiến độ học (`tien_do_hoc`), lộ trình học (`lo_trinh_hoc`), sổ điều tra (`so_dieu_tra`), ghi chú neo dòng (`ghi_chu_neo`), luật & baseline kiến trúc (`luat_kien_truc`, `moc_vi_pham_kien_truc`) và tiến độ đọc hunk PR (`hunk_da_doc`). |
 | `<engine-data>/global.db` | Theo máy · SQLite Global v2 | Danh sách thành viên và cạnh liên repo của **Graph chung** (`du_an_chung`, `canh_lien_repo`). |
 | `<userData>/nex/` và `opencode.db` | Theo máy / dự án · Thư mục cô lập (`0700`) + SQLite (`0600`) | Môi trường `HOME`/`XDG_*`/`OPENCODE_CONFIG_DIR` riêng cho sidecar **Nex (OpenCode 2.6.7)**: `opencode.json` (không chứa API key thật, chỉ tham chiếu `{env:…}`), `nexgraph-instructions.md`, plugin `plugins/nexgraph-read-alias.js` và `plugins/nexgraph-shell-env.js`, tệp PID `pids/*.json` để dọn tiến trình mồ côi, và CSDL `$XDG_DATA_HOME/opencode/opencode.db` (quyền tệp `0600` trên POSIX) lưu phiên hội thoại bền vững (truy xuất qua `ocId`) cùng token OAuth do OpenCode tự quản lý. [NexSidecar](../apps/desktop/src/main/features/agent/nex/sidecar.ts) |
 | `<engine-data>/agent/sessions/<scopeId>/` | Theo dự án + tài khoản · JSONL & Checkpoint | Lịch sử hội thoại riêng của NexGraph: `index.json` (tiêu đề, phiên đang chọn, model, ánh xạ `ocId` tới `opencode.db`), tệp hội thoại `_<id>.jsonl`, `tasks/*.json`, và thư mục `checkpoints/` lưu bản sao tệp trước/sau của từng tác vụ Sửa để **Hoàn tác** không cần Git. `scopeId` là SHA-256 của `(projectId, realRoot, provider, baseUrl, account)`. [SessionStore](../apps/desktop/src/main/features/agent/session-store.ts) · [CheckpointStore](../apps/desktop/src/main/features/agent/checkpoints.ts) |

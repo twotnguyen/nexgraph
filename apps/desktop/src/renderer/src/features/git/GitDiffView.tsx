@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GitCommit, GitHunk } from '@nexgraph/contracts/api'
 import type { GraphNode, NodeImpact, TestsForResult } from '@nexgraph/contracts/graph-types'
+import type { PrDiffTourHunk } from '@nexgraph/contracts/m4-review'
 import { createDiffEditor, languageFor } from '../editor/monaco'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { Icon } from '../../shared/ui/icons'
@@ -27,12 +28,24 @@ export interface GitDiffViewProps {
   onOpenCode?: (file: string, line?: number) => void
   onAskNex?: (text: string) => void
   initialCursor?: { side?: DiffSide; line?: number } | null
+  prHunk?: PrDiffTourHunk | null
+  prRepoKey?: string | null
+  onTogglePrHunkRead?: (hunk: PrDiffTourHunk, nextRead: boolean) => Promise<void> | void
 }
 
 type DiffSidesState = {
   before: string | null
   after: string
+  binary?: boolean
+  deleted?: boolean
   missingBaseSnapshot?: boolean
+}
+
+const PR_KIND_LABELS: Record<PrDiffTourHunk['kind'], string> = {
+  signature: 'Chữ ký',
+  body: 'Thân hàm',
+  format: 'Định dạng',
+  lockfile: 'Lockfile'
 }
 
 const evidenceLabel = (kind: string): string => {
@@ -54,7 +67,10 @@ export function GitDiffView({
   onOpenNode,
   onOpenCode,
   onAskNex,
-  initialCursor
+  initialCursor,
+  prHunk,
+  prRepoKey,
+  onTogglePrHunkRead
 }: GitDiffViewProps) {
   const host = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<Message | null>(null)
@@ -72,11 +88,50 @@ export function GitDiffView({
   const [cursorLoading, setCursorLoading] = useState(false)
   const [cursorError, setCursorError] = useState<Message | null>(null)
   const [cursorResolution, setCursorResolution] = useState<CursorImpactResolution | null>(null)
+  const [prReadBusy, setPrReadBusy] = useState(false)
+  const [prReadState, setPrReadState] = useState<{ key: string; read: boolean } | null>(null)
+  const [prReadError, setPrReadError] = useState<Message | null>(null)
+  const [resolvedRepoState, setResolvedRepoState] = useState<{ projectId: string; repoKey: string | null } | null>(null)
+  const prHunkKey = `${prHunk?.hunk_digest ?? ''}:${String(prHunk?.read ?? false)}`
+  const prReadLocal = prReadState?.key === prHunkKey ? prReadState.read : null
+  const resolvedRepoKey = prRepoKey ?? (resolvedRepoState?.projectId === projectId ? resolvedRepoState.repoKey : null)
   const cursorReqSeq = useRef(0)
   const cursorSideRef = useRef<DiffSide>(cursorSide)
   const initialLineRef = useRef<number | undefined>(initialCursor?.line)
   cursorSideRef.current = cursorSide
   initialLineRef.current = initialCursor?.line
+
+  useEffect(() => {
+    if (prRepoKey || !prHunk) return
+    let live = true
+    const prsApi = window.nexgraph?.prs
+    if (typeof prsApi?.status !== 'function') {
+      setPrReadError(msg('Không xác định được repo_key để đánh dấu hunk PR đã đọc (kênh prs.status không khả dụng).'))
+      return () => { live = false }
+    }
+    void prsApi.status(projectId).then((st) => {
+      if (!live) return
+      if (st.repo) {
+        setResolvedRepoState({ projectId, repoKey: st.repo })
+        setPrReadError(null)
+      } else {
+        setResolvedRepoState({ projectId, repoKey: null })
+        setPrReadError(msg('Không xác định được repo_key của kho GitHub ({reason}) — chưa thể đánh dấu hunk đã đọc.', {
+          reason: st.reason ?? 'missing_repo'
+        }))
+      }
+    }).catch((e: unknown) => {
+      if (!live) return
+      setResolvedRepoState({ projectId, repoKey: null })
+      setPrReadError(errorMsg(e))
+    })
+    return () => { live = false }
+  }, [projectId, prHunk, prRepoKey])
+
+  useEffect(() => {
+    if (initialCursor?.side) setCursorSide(initialCursor.side)
+    if (initialCursor?.line && initialCursor.line >= 1) setCursorLine(Math.trunc(initialCursor.line))
+  }, [initialCursor?.side, initialCursor?.line])
 
   const effectiveRef = useMemo(() => rev ?? baseChoice ?? 'HEAD', [rev, baseChoice])
   const parsedHunks = useMemo(() => hunks.map(parseGitHunkRange), [hunks])
@@ -126,14 +181,18 @@ export function GitDiffView({
     const sides = rev === undefined ? api.diff(projectId, file, staged, baseChoice) : api.commitDiff(projectId, rev, file, from)
     void sides.then((result) => {
       if (!live) return
-      const resExt = result as { before?: string | null; after?: string; missingBaseSnapshot?: boolean }
-      const beforeMissing = resExt.missingBaseSnapshot === true || resExt.before === null || resExt.before === undefined
+      const resExt = result as { before?: string | null; after?: string; binary?: boolean; deleted?: boolean; missingBaseSnapshot?: boolean }
+      const isBinary = resExt.binary === true
+      const isDeleted = resExt.deleted === true
+      const beforeMissing = !isBinary && (resExt.missingBaseSnapshot === true || resExt.before === null || resExt.before === undefined)
       setDiffSides({
         before: typeof resExt.before === 'string' ? resExt.before : null,
         after: resExt.after ?? '',
+        binary: isBinary,
+        deleted: isDeleted,
         missingBaseSnapshot: beforeMissing
       })
-      if (host.current && typeof resExt.before === 'string') {
+      if (!isBinary && host.current && typeof resExt.before === 'string') {
         handle = createDiffEditor(host.current, { before: resExt.before, after: resExt.after ?? '', language: languageFor(file) })
       }
     }).catch((e: unknown) => {
@@ -167,6 +226,13 @@ export function GitDiffView({
     }
 
     // Khi xem bản cũ (`side === 'left'`) mà thiếu snapshot `base`: báo cảnh báo, TUYỆT ĐỐI không thay bằng working tree.
+    if (diffSides?.binary) {
+      if (reqId !== cursorReqSeq.current) return
+      setCursorLoading(false)
+      setCursorError(null)
+      setCursorResolution(null)
+      return
+    }
     if (side === 'left' && diffSides && (diffSides.missingBaseSnapshot || diffSides.before === null)) {
       if (reqId !== cursorReqSeq.current) return
       setCursorLoading(false)
@@ -338,13 +404,52 @@ export function GitDiffView({
     }
   }
 
+  const togglePrRead = async () => {
+    if (!prHunk || prReadBusy) return
+    if (!resolvedRepoKey) {
+      setPrReadError(msg('Thiếu repo_key hợp lệ từ kho GitHub — không thể đánh dấu hunk đã đọc.'))
+      return
+    }
+    const nextRead = !(prReadLocal ?? prHunk.read)
+    setPrReadBusy(true)
+    setPrReadError(null)
+    try {
+      if (onTogglePrHunkRead) {
+        await onTogglePrHunkRead(prHunk, nextRead)
+        setPrReadState({ key: prHunkKey, read: nextRead })
+      } else {
+        const markFn = window.nexgraph?.prs?.markHunkRead
+        if (typeof markFn !== 'function') {
+          setPrReadError(msg('Kênh đánh dấu hunk đã đọc chưa khả dụng.'))
+          return
+        }
+        const res = await markFn(projectId, {
+          project_id: projectId,
+          repo_key: resolvedRepoKey,
+          base_sha: prHunk.base_sha,
+          head_sha: prHunk.head_sha,
+          file_path: prHunk.file_path,
+          hunk_digest: prHunk.hunk_digest,
+          read: nextRead
+        })
+        setPrReadState({ key: prHunkKey, read: res?.read ?? nextRead })
+      }
+    } catch (e) {
+      setPrReadError(errorMsg(e))
+    } finally {
+      setPrReadBusy(false)
+    }
+  }
+
+  const effectivePrRead = prReadLocal ?? prHunk?.read ?? false
+
   return (
-    <div className="code-viewer editor-tab git-diff">
-      <header className="code-head">
+    <div className="code-viewer editor-tab git-diff" style={{ minWidth: 0, overflow: 'hidden' }}>
+      <header className="code-head" style={{ flexWrap: 'wrap', height: 'auto', paddingBlock: 4, gap: 6 }}>
         <span className="editor-path mono" title={file}><FileTypeIcon name={file} size={14} /> {file} <span className="muted">· {rev !== undefined ? `commit ${rev.slice(0, 7)}` : baseChoice !== undefined ? tr('so với {base}', { base: baseChoice.slice(0, 7) }) : staged ? tr('đã stage') : tr('chưa stage')}</span></span>
-        <span className="ws-editor-actions">
+        <span className="ws-editor-actions" style={{ flexWrap: 'wrap', whiteSpace: 'normal', minWidth: 0, gap: 4 }}>
           {rev === undefined && <label className="git-diff-base">{tr('Base')}{' '}
-            <select aria-label={tr('Base để so sánh')} value={baseChoice ?? ''} onChange={(event) => setBaseChoice(event.target.value || undefined)}>
+            <select aria-label={tr('Base để so sánh')} value={baseChoice ?? ''} onChange={(event) => setBaseChoice(event.target.value || undefined)} style={{ maxWidth: 220 }}>
               <option value="">{tr('HEAD')}</option>
               {baseChoice && !baseOptions.some((commit) => commit.sha === baseChoice) && <option value={baseChoice}>{baseChoice.slice(0, 7)}</option>}
               {baseOptions.map((commit) => <option key={commit.sha} value={commit.sha}>{commit.sha.slice(0, 7)} {commit.subject}</option>)}
@@ -362,11 +467,25 @@ export function GitDiffView({
           <button type="button" className="ws-icon-button" aria-label={tr('Đóng diff')} title={tr('Đóng diff')} onClick={onClose}><Icon name="close" size={15} /></button>
         </span>
       </header>
-      <div className="git-cursor-bar" role="region" aria-label={tr('Con trỏ diff hai phía')}>
+      <div
+        className="git-cursor-bar"
+        role="region"
+        aria-label={tr('Con trỏ diff hai phía')}
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: '6px 10px',
+          padding: '6px 10px',
+          borderBottom: '1px solid var(--color-border)',
+          background: 'var(--color-surface)',
+          minWidth: 0
+        }}
+      >
         <span className="mono small" data-testid="git-diff-cursor-coord">
           {file}:{cursorLine} ({cursorSide === 'left' ? tr('bên trái · bản cũ') : tr('bên phải · bản mới')} · {effectiveRef ? effectiveRef.slice(0, 7) : 'HEAD'})
         </span>
-        <span className="git-cursor-controls">
+        <span className="git-cursor-controls" style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <button type="button" aria-pressed={cursorSide === 'left'} onClick={() => switchSide('left')}>
             {tr('Phía cũ (trái)')}
           </button>
@@ -393,6 +512,93 @@ export function GitDiffView({
           </span>
         )}
       </div>
+      {prHunk && (
+        <section
+          className="git-pr-tour-bar"
+          aria-label={tr('Điều khiển hunk tour PR')}
+          data-testid="git-pr-tour-bar"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '6px 10px',
+            padding: '6px 10px',
+            borderBottom: '1px solid var(--color-border)',
+            background: 'var(--panel-raised, var(--color-surface))',
+            minWidth: 0
+          }}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span className="mono small" style={{ fontWeight: 600 }}>#{prHunk.order} · {tr(PR_KIND_LABELS[prHunk.kind])}</span>
+            <span className="small">{prHunk.reason}</span>
+            <span className="mono muted small">
+              base {prHunk.base_sha.slice(0, 7)} · head {prHunk.head_sha.slice(0, 7)}
+            </span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, flex: 'none' }}>
+            <button
+              type="button"
+              className="btn-action"
+              aria-pressed={effectivePrRead}
+              disabled={prReadBusy || (!onTogglePrHunkRead && !resolvedRepoKey)}
+              onClick={() => void togglePrRead()}
+            >
+              {prReadBusy ? tr('Đang lưu…') : effectivePrRead ? tr('Đã đọc') : tr('Đánh dấu đã đọc')}
+            </button>
+            {onOpenCode && (
+              <button
+                type="button"
+                className="btn-action"
+                onClick={() => onOpenCode(prHunk.file_path, Math.max(1, prHunk.new_start))}
+              >
+                {tr('Mở tại dòng {line}', { line: Math.max(1, prHunk.new_start) })}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+      {prReadError && <p role="alert" className="ws-editor-loading error">{msgText(prReadError)}</p>}
+      {diffSides?.binary && (
+        <div
+          role="status"
+          data-testid="git-diff-binary-notice"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 12px',
+            borderBottom: '1px solid var(--color-border)',
+            background: 'var(--color-surface)',
+            fontSize: 12
+          }}
+        >
+          <span>
+            {diffSides.deleted
+              ? tr('Tệp nhị phân đã bị xoá ({file}) — không hiển thị nội dung nhị phân.', { file })
+              : tr('Tệp nhị phân ({file}) — không hiển thị diff dạng văn bản.', { file })}
+          </span>
+        </div>
+      )}
+      {!diffSides?.binary && diffSides?.deleted && (
+        <div
+          role="status"
+          data-testid="git-diff-deleted-notice"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 12px',
+            borderBottom: '1px solid var(--color-border)',
+            background: 'var(--color-surface)',
+            fontSize: 12
+          }}
+        >
+          <span>{tr('Tệp đã bị xoá khỏi working tree — hiển thị nội dung bản cũ ở phía trái.')}</span>
+        </div>
+      )}
       {cursorResolution?.missingBaseSnapshot && (
         <div role="alert" className="ws-editor-loading error git-missing-snapshot">
           <span>
@@ -505,10 +711,10 @@ export function GitDiffView({
         </section>
       )}
       {rev === undefined && baseChoice === undefined && hunks.length > 0 && (
-        <section className="git-hunk-bar" aria-label={tr('Các khối thay đổi')}>
+        <section className="git-hunk-bar" aria-label={tr('Các khối thay đổi')} style={{ flex: 'none', maxHeight: 132, overflow: 'auto', borderBottom: '1px solid var(--color-border)' }}>
           <header className="git-head">{tr('Các khối thay đổi')}</header>
           {hunks.map((hunk, i) => (
-            <div className="git-row git-hunk-row" key={hunk.id}>
+            <div className="git-row git-hunk-row" key={hunk.id} style={{ flexWrap: 'wrap', gap: 6 }}>
               <button
                 type="button"
                 className="link mono git-hunk-header"
@@ -526,7 +732,28 @@ export function GitDiffView({
           ))}
         </section>
       )}
-      <div ref={host} className="editor-host diff-host git-hunk-host" />
+      {!diffSides?.binary && (
+        <>
+          {error && prHunk?.diff_text && (
+            <pre
+              className="mono small"
+              data-testid="git-pr-hunk-patch"
+              style={{
+                margin: 0,
+                padding: '10px 12px',
+                overflow: 'auto',
+                borderBottom: '1px solid var(--color-border)',
+                background: 'var(--panel, var(--color-surface))',
+                whiteSpace: 'pre',
+                maxHeight: 240
+              }}
+            >
+              <code>{prHunk.diff_text}</code>
+            </pre>
+          )}
+          <div ref={host} className="editor-host diff-host git-hunk-host" />
+        </>
+      )}
     </div>
   )
 }

@@ -319,6 +319,58 @@ const assertSafeId = (value: unknown, label: string, max = 128): string => {
   }
   return value.trim()
 }
+
+type SanitizedHunkRollbackOpts = {
+  sessionId?: string
+  hunkIds?: string[]
+  requiredGroups?: Array<{ group_id: string; hunk_ids: string[]; reason: string }>
+}
+
+const sanitizeHunkId = (value: unknown, label = 'Mã hunk'): string => {
+  if (typeof value !== 'string' || !value.trim() || value.length > 512 || value.includes('\0') || value.includes('..')) {
+    throw new AgentError('bad_param', `${label} không hợp lệ`)
+  }
+  return value.trim()
+}
+
+const sanitizeHunkRollbackOpts = (raw: unknown): SanitizedHunkRollbackOpts | undefined => {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new AgentError('bad_param', 'Tuỳ chọn hoàn tác hunk không hợp lệ')
+  }
+  const rec = raw as Record<string, unknown>
+  const out: SanitizedHunkRollbackOpts = {}
+  if (rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== '') {
+    out.sessionId = assertSafeId(rec.sessionId, 'Mã hội thoại', 128)
+  }
+  if (rec.hunkIds !== undefined && rec.hunkIds !== null) {
+    if (!Array.isArray(rec.hunkIds) || rec.hunkIds.length > 500) {
+      throw new AgentError('bad_param', 'Danh sách hunkIds không hợp lệ')
+    }
+    out.hunkIds = rec.hunkIds.map((id) => sanitizeHunkId(id))
+  }
+  if (rec.requiredGroups !== undefined && rec.requiredGroups !== null) {
+    if (!Array.isArray(rec.requiredGroups) || rec.requiredGroups.length > 100) {
+      throw new AgentError('bad_param', 'Danh sách requiredGroups không hợp lệ')
+    }
+    out.requiredGroups = rec.requiredGroups.map((g) => {
+      if (!g || typeof g !== 'object' || Array.isArray(g)) {
+        throw new AgentError('bad_param', 'Phần tử requiredGroups không hợp lệ')
+      }
+      const gr = g as Record<string, unknown>
+      const group_id = assertSafeId(gr.group_id, 'Mã nhóm hunk', 128)
+      if (!Array.isArray(gr.hunk_ids) || gr.hunk_ids.length > 500) {
+        throw new AgentError('bad_param', 'Danh sách hunk_ids trong nhóm không hợp lệ')
+      }
+      const hunk_ids = gr.hunk_ids.map((id) => sanitizeHunkId(id))
+      if (typeof gr.reason !== 'string' || !gr.reason.trim() || gr.reason.includes('\0') || gr.reason.length > 1000) {
+        throw new AgentError('bad_param', 'Lý do nhóm phụ thuộc không hợp lệ')
+      }
+      return { group_id, hunk_ids, reason: gr.reason.trim() }
+    })
+  }
+  return out
+}
 const customProviderArg = (value: unknown): Parameters<AccountService['saveCustomProvider']>[0] => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AgentError('bad_param', 'Tham số không hợp lệ')
   const entries = Object.entries(value)
@@ -1206,9 +1258,39 @@ export function registerAgentIpc(ctx: IpcContext): void {
   agentOn('agent:get-execution', async (pid: string) => agent.getExecution(pid))
   agentOn('agent:project-commands', async (pid: string) => detectProjectCommands(await rootOf(pid)))
   agentOn('agent:checkpoints', (pid: string, taskId: string) => agent.checkpoints(pid, taskId), 'owner')
-  agentOn('agent:rollback', async (pid: string, taskId: string) => {
-    await editorStates.wait(pid)
-    return agent.rollback(pid, taskId)
+  agentOn('agent:rollback', async (pid: string, taskId: string, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const opts = sanitizeHunkRollbackOpts(rawOpts)
+    await editorStates.wait(safePid)
+    return opts ? agent.rollback(safePid, safeTaskId, opts) : agent.rollback(safePid, safeTaskId)
+  }, 'owner')
+  agentOn('agent:preview-hunk-rollback', async (pid: unknown, taskId: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const opts = sanitizeHunkRollbackOpts(rawOpts)
+    return agent.previewHunkRollback(
+      safePid,
+      safeTaskId,
+      opts
+        ? {
+            ...(opts.hunkIds !== undefined ? { hunkIds: opts.hunkIds } : {}),
+            ...(opts.requiredGroups !== undefined ? { requiredGroups: opts.requiredGroups } : {})
+          }
+        : undefined
+    )
+  }, 'owner')
+  agentOn('agent:rollback-hunks', async (pid: unknown, taskId: unknown, approved: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    if (typeof approved !== 'boolean') {
+      throw new AgentError('bad_param', 'Trạng thái duyệt hoàn tác phải là boolean')
+    }
+    const opts = sanitizeHunkRollbackOpts(rawOpts)
+    await editorStates.wait(safePid)
+    return agent.rollbackWithApproval(safePid, safeTaskId, approved, opts)
   }, 'owner')
   agentOn('agent:editor-state', (pid: string, states: AgentEditorState[]) => editorStates.update(pid, states))
   agentOn('agent:preview-context', async (pid: string, rawItems: unknown) => {
@@ -1221,7 +1303,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       projectId: safePid,
       items: rawItems as AgentContextItem[],
       getToolPolicyText: async () => formatToolPolicyMentionText(await buildToolPolicyReport(safePid, root)),
-      getApprovalPreviewText: (requestId, feedback) => agent.previewApprovalForContext(safePid, requestId, feedback),
+      getApprovalPreviewText: (requestId, feedback, opts) => agent.previewApprovalForContext(safePid, requestId, feedback, opts),
       getRuntimeCapabilitiesText: async () =>
         formatRuntimeCapabilitiesForNex(await inspectProjectRuntimeCapabilities(safePid, root)),
       getSessionUsageText: async (sessionId) =>

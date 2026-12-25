@@ -4,6 +4,7 @@ import { Icon } from '../../shared/ui/icons'
 import { tr } from '../../i18n/strings'
 import type { AgentInspection, AgentWorkbench } from './useAgentWorkbench'
 import type { AgentPreviewRequest } from './agentPanelModel'
+import { HunkRollbackPreview } from './HunkRollbackPreview'
 import './agent-history.css'
 import { msgText } from '../../shared/lib/messages'
 import type { Message } from '../../shared/lib/messages'
@@ -300,9 +301,49 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect, onPreview }:
             for (const checkpoint of checkpoints) onInspect?.({ id: checkpoint.id, title: tr('Thay đổi · {path}', { path: checkpoint.path }), file: checkpoint.path, before: checkpoint.before, after: checkpoint.after })
           }).catch((e) => setLocalError(errorMsg(e)))
         }}>{tr('Xem thay đổi')}</button>
-        <button type="button" disabled={work.pending} onClick={() => runConfirmed({ message: tr('Khôi phục mã nguồn đã lưu trong checkpoint của tác vụ? Tệp đã bị sửa thêm sẽ được giữ và báo xung đột.'), confirmLabel: tr('Hoàn tác'), danger: true }, () => { void work.rollback() })}>{tr('Hoàn tác')}</button>
+        <button
+          type="button"
+          disabled={work.pending || work.hunkRollbackBusy}
+          onClick={() => {
+            if (typeof window.nexgraph.agent.previewHunkRollback === 'function') {
+              void work.previewHunkRollback()
+            } else {
+              runConfirmed(
+                {
+                  message: tr('Khôi phục mã nguồn đã lưu trong checkpoint của tác vụ? Tệp đã bị sửa thêm sẽ được giữ và báo xung đột.'),
+                  confirmLabel: tr('Hoàn tác'),
+                  danger: true
+                },
+                () => { void work.rollback() }
+              )
+            }
+          }}
+        >
+          {work.hunkRollbackBusy ? tr('Đang tải xem trước…') : tr('Hoàn tác')}
+        </button>
       </>}
     </div>}
+    {work.hunkRollbackPreview && (
+      <HunkRollbackPreview
+        preview={work.hunkRollbackPreview}
+        result={work.hunkRollbackResult}
+        selectedHunkIds={work.selectedHunkIds}
+        disabled={busy || work.pending}
+        busy={work.hunkRollbackBusy}
+        error={work.hunkRollbackError ? msgText(work.hunkRollbackError) : null}
+        onToggleHunk={work.toggleHunkSelection}
+        onSelectGroup={work.selectHunkGroup}
+        onSelectAll={work.selectAllHunks}
+        onApplyRollback={(ids) => { void work.rollbackHunks(ids, { approved: true }) }}
+        onCancel={work.dismissHunkRollback}
+        onInspectHunk={onInspect ? (item) => onInspect({
+          id: item.hunk_id,
+          title: tr('Hoàn tác hunk · {path}', { path: item.path }),
+          file: item.path,
+          text: item.preview_diff
+        }) : undefined}
+      />
+    )}
     {work.tools.length > 0 && <details className="agent-timeline"><summary>{tr('Công cụ ({count})', { count: work.tools.length })}</summary>{work.tools.map((tool) => {
       const artMatch = /@artifact\.read\(id="([A-Za-z0-9_-]+)",\s*offset=(\d+)\)/.exec(tool.output)
       const hiddenMatch = /đã ẩn\s+(\d+)\s+byte/i.exec(tool.output)

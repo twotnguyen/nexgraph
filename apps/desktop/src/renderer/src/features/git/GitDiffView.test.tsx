@@ -294,4 +294,160 @@ describe('GitDiffView base', () => {
     expect(search).not.toHaveBeenCalled()
     expect(await screen.findByText('oldDeletedFn')).toBeInTheDocument()
   })
+
+  it('M4.3-int: hiển thị an toàn tệp nhị phân/đã xoá và thanh tour hunk PR tách khỏi con trỏ', async () => {
+    const { createDiffEditor } = await import('../editor/monaco')
+    const createDiffMock = vi.mocked(createDiffEditor)
+    createDiffMock.mockClear()
+
+    // 1. Tệp nhị phân đã xoá: không gọi Monaco diff editor, hiện thông báo an toàn
+    const binDiff = vi.fn(async () => ({ before: '', after: '', binary: true, deleted: true }))
+    const binHunks = vi.fn(async () => [])
+    const history = vi.fn(async () => [])
+    Object.assign(window, {
+      nexgraph: {
+        git: { diff: binDiff, hunks: binHunks, history },
+        index: { onEvent: () => () => {} }
+      }
+    })
+    const { unmount } = render(
+      <GitDiffView projectId="p1" file="assets/logo.png" staged={false} onClose={() => {}} onOpenFile={() => {}} />
+    )
+    expect(await screen.findByTestId('git-diff-binary-notice')).toHaveTextContent('Tệp nhị phân đã bị xoá (assets/logo.png)')
+    expect(createDiffMock).not.toHaveBeenCalled()
+    unmount()
+
+    // 2. Tệp văn bản đã xoá: hiện thông báo đã xoá và vẫn tạo diff editor với bản cũ
+    const delDiff = vi.fn(async () => ({ before: 'export const x = 1\n', after: '', deleted: true }))
+    Object.assign(window, {
+      nexgraph: {
+        git: { diff: delDiff, hunks: binHunks, history },
+        index: { onEvent: () => () => {} }
+      }
+    })
+    const delView = render(
+      <GitDiffView projectId="p1" file="src/removed.ts" staged={false} onClose={() => {}} onOpenFile={() => {}} />
+    )
+    expect(await screen.findByTestId('git-diff-deleted-notice')).toHaveTextContent('Tệp đã bị xoá khỏi working tree')
+    expect(createDiffMock).toHaveBeenCalledTimes(1)
+    delView.unmount()
+
+    // 3. Tour hunk PR: tách thanh tour PR khỏi con trỏ, đánh dấu đã đọc qua prs.markHunkRead & fallback patch khi thiếu commit cục bộ
+    const commitDiff = vi.fn(async () => { throw new Error('Chưa fetch commit PR cục bộ') })
+    const markHunkRead = vi.fn(async () => ({
+      project_id: 'p1',
+      repo_key: 'acme/demo',
+      base_sha: oldSha,
+      head_sha: newSha,
+      file_path: 'src/pay.ts',
+      hunk_digest: 'c'.repeat(64),
+      read: true,
+      read_at: 1_700_000_000_000
+    }))
+    const prStatus = vi.fn(async () => ({ available: true, reason: null, repo: 'acme/demo', default_branch: 'main' }))
+    Object.assign(window, {
+      nexgraph: {
+        git: { diff: delDiff, commitDiff, hunks: binHunks, history },
+        prs: { status: prStatus, list: vi.fn(), detail: vi.fn(), markHunkRead },
+        index: { onEvent: () => () => {} }
+      }
+    })
+    const onOpenCode = vi.fn()
+    render(
+      <GitDiffView
+        projectId="p1"
+        file="src/pay.ts"
+        staged={false}
+        rev={newSha}
+        initialCursor={{ side: 'right', line: 12 }}
+        prHunk={{
+          hunk_id: 'h-pr-1',
+          file_path: 'src/pay.ts',
+          kind: 'signature',
+          order: 1,
+          priority_score: 95,
+          reason: 'Đổi chữ ký hàm thanh toán',
+          old_start: 10,
+          old_lines: 2,
+          new_start: 12,
+          new_lines: 3,
+          diff_text: '-export function pay(a: number)\n+export function pay(a: number, b: number)',
+          hunk_digest: 'c'.repeat(64),
+          read: false,
+          base_sha: oldSha,
+          head_sha: newSha
+        }}
+        onClose={() => {}}
+        onOpenFile={() => {}}
+        onOpenCode={onOpenCode}
+      />
+    )
+    const tourBar = await screen.findByTestId('git-pr-tour-bar')
+    expect(tourBar).toHaveTextContent('#1 · Chữ ký')
+    expect(tourBar).toHaveTextContent('Đổi chữ ký hàm thanh toán')
+    expect(await screen.findByTestId('git-pr-hunk-patch')).toHaveTextContent('+export function pay(a: number, b: number)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Đánh dấu đã đọc' }))
+    await waitFor(() => expect(markHunkRead).toHaveBeenCalledWith('p1', {
+      project_id: 'p1',
+      repo_key: 'acme/demo',
+      base_sha: oldSha,
+      head_sha: newSha,
+      file_path: 'src/pay.ts',
+      hunk_digest: 'c'.repeat(64),
+      read: true
+    }))
+    expect(await screen.findByRole('button', { name: 'Đã đọc' })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mở tại dòng 12' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/pay.ts', 12)
+  })
+
+  it('M4.3b: không nuốt lỗi prs.status và không fallback repo_key local khi thiếu prRepoKey', async () => {
+    const binHunks = vi.fn(async () => [])
+    const history = vi.fn(async () => [])
+    const delDiff = vi.fn(async () => ({ before: 'a', after: 'b' }))
+    const commitDiff = vi.fn(async () => ({ before: 'a', after: 'b' }))
+    const markHunkRead = vi.fn()
+    const prStatus = vi.fn(async () => { throw new Error('prs status unavailable') })
+    Object.assign(window, {
+      nexgraph: {
+        git: { diff: delDiff, commitDiff, hunks: binHunks, history },
+        prs: { status: prStatus, list: vi.fn(), detail: vi.fn(), markHunkRead },
+        index: { onEvent: () => () => {} }
+      }
+    })
+    render(
+      <GitDiffView
+        projectId="p1"
+        file="src/pay.ts"
+        staged={false}
+        rev={newSha}
+        prHunk={{
+          hunk_id: 'h-pr-err',
+          file_path: 'src/pay.ts',
+          kind: 'signature',
+          order: 1,
+          priority_score: 90,
+          reason: 'Đổi chữ ký',
+          old_start: 1,
+          old_lines: 1,
+          new_start: 1,
+          new_lines: 1,
+          hunk_digest: 'd'.repeat(64),
+          read: false,
+          base_sha: oldSha,
+          head_sha: newSha
+        }}
+        onClose={() => {}}
+        onOpenFile={() => {}}
+      />
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('prs status unavailable')
+    const markBtn = screen.getByRole('button', { name: 'Đánh dấu đã đọc' })
+    expect(markBtn).toBeDisabled()
+    expect(markHunkRead).not.toHaveBeenCalled()
+  })
 })

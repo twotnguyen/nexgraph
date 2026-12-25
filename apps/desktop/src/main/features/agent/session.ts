@@ -13,19 +13,29 @@ import {type AgentActivityEventInput, type AgentActivityTimeline,
   type AgentExecutionSettings, type AgentMode, type AgentPromptOptions,type AgentRollbackResult,type AgentSessionInfo, type AgentSessionSnapshot,
   type AgentTask, type AgentToolRun, type AgentUsage, type AiConsentTarget, type ApprovalRequest,
   type BranchPreviewResult,
-  createEmptyActivityTimeline, type DeliveryQueueItem, type DeliveryQueueKind, type ForkSessionRequest,normalizeConsentTarget,
+  createEmptyActivityTimeline, type DeliveryQueueItem, type DeliveryQueueKind, type ForkSessionRequest,
+  type HunkRollbackPreview, type HunkRollbackResult, normalizeConsentTarget,
   type SessionDeliveryState, type SessionRewindResult, sameConsentTarget
 } from '@nexgraph/contracts/agent-types'
 import type { EngineApi } from '../../platform/engine/api'
 import { FsError, resolveInside } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
-import { type ApprovalGate, commitApprovedWrite, createApprovalGate, formatApprovalPreviewForNex, toProjectRelative } from './approval'
+import {
+  type ApprovalGate, commitApprovedWrite, createApprovalGate,
+  formatApprovalPreviewForNex, formatHunkRollbackPreviewForNex, toProjectRelative
+} from './approval'
 import { ARTIFACT_THRESHOLD_BYTES, defaultArtifactStore } from './artifacts'
 import { assertCodeRollbackAllowed, buildConversationOnlyRewindResult, CheckpointStore } from './checkpoints'
 import { evaluateCitations, refreshCitationHashes, snapCitationsToSymbols } from './citations'
 import { prepareAgentContext } from './context'
 import { contextTooSmall, smallContextMessage } from './context-window'
 import { formatDeliveryStateForNex, MidTurnSteerTracker, type ReconcileDeliveryResult, SessionDeliveryQueue } from './delivery-queue'
+import {
+  buildHunkRollbackPreview,
+  executeHunkRollback,
+  type HunkRequiredGroupInput,
+  type HunkRollbackOptions
+} from './hunk-rollback'
 import {
   applyInvestigationProposalWithApproval,
   type InvestigationApplyResult,
@@ -339,6 +349,7 @@ export class AgentService {
   private readonly store: SessionStore
   private readonly deliveryQueue = new SessionDeliveryQueue()
   private readonly steerTracker = new MidTurnSteerTracker()
+  private readonly preservedRollbackPreviews = new Map<string, HunkRollbackPreview>()
 
   constructor(private readonly deps: AgentDeps) {
     this.store = new SessionStore(deps.dataDir)
@@ -442,9 +453,27 @@ export class AgentService {
     this.deps.emit(projectId, { type: 'approval', request: reopened })
     return reopened
   }
-  previewApprovalForContext(projectId: string, requestId?: string, feedback?: string): string | null {
+  previewApprovalForContext(
+    projectId: string,
+    requestId?: string,
+    feedback?: string,
+    opts?: { hunkIds?: string[]; taskId?: string }
+  ): string | null {
     const entry = this.entries.get(projectId)
-    if (!entry) return null
+    const targetTaskId = opts?.taskId ?? entry?.task?.id ?? entry?.stored.record.task?.id
+    if (targetTaskId) {
+      const preserved = this.preservedRollbackPreviews.get(`${projectId}:${targetTaskId}`)
+      if (preserved && (opts?.taskId || opts?.hunkIds?.length || requestId === `rollback:${targetTaskId}`)) {
+        return formatHunkRollbackPreviewForNex(preserved, { feedback, hunkIds: opts?.hunkIds })
+      }
+    }
+    if (!entry) {
+      if (targetTaskId) {
+        const preserved = this.preservedRollbackPreviews.get(`${projectId}:${targetTaskId}`)
+        if (preserved) return formatHunkRollbackPreviewForNex(preserved, { feedback, hunkIds: opts?.hunkIds })
+      }
+      return null
+    }
     const rejected = entry.gate.getRejectedProposals?.() ?? []
     const matchedRejected = requestId
       ? rejected.find((r) => r.request.id === requestId)
@@ -452,6 +481,8 @@ export class AgentService {
     if (matchedRejected) {
       return formatApprovalPreviewForNex(matchedRejected.request, {
         sessionId: matchedRejected.binding.sessionId,
+        taskId: matchedRejected.binding.taskId ?? targetTaskId,
+        hunkIds: opts?.hunkIds,
         status: 'rejected',
         feedback: feedback ?? matchedRejected.feedback,
         reason: matchedRejected.reason,
@@ -462,10 +493,18 @@ export class AgentService {
     const matchedPending = requestId
       ? pendingList.find((r) => r.id === requestId)
       : pendingList.at(-1)
-    if (!matchedPending) return null
+    if (!matchedPending) {
+      if (targetTaskId) {
+        const preserved = this.preservedRollbackPreviews.get(`${projectId}:${targetTaskId}`)
+        if (preserved) return formatHunkRollbackPreviewForNex(preserved, { feedback, hunkIds: opts?.hunkIds })
+      }
+      return null
+    }
     const binding = entry.gate.getBinding?.(matchedPending.id)
     return formatApprovalPreviewForNex(matchedPending, {
       sessionId: entry.stored.record.id,
+      taskId: binding?.taskId ?? targetTaskId,
+      hunkIds: opts?.hunkIds,
       status: 'pending',
       feedback,
       fileVersion: binding?.fileVersion
@@ -1167,12 +1206,53 @@ export class AgentService {
     return (await this.checkpointStore(projectId, taskId)).store.list()
   }
 
-  async rollbackWithApproval(projectId: string, taskId: string, approved: boolean): Promise<AgentRollbackResult> {
-    assertCodeRollbackAllowed({ mode: this.getMode(projectId), approved })
-    return this.rollback(projectId, taskId)
+  getPreservedRollbackPreview(projectId: string, taskId: string): HunkRollbackPreview | null {
+    return this.preservedRollbackPreviews.get(`${projectId}:${taskId}`) ?? null
   }
 
-  async rollback(projectId: string, taskId: string): Promise<AgentRollbackResult> {
+  private rememberPreservedPreview(projectId: string, taskId: string, preview: HunkRollbackPreview): void {
+    const key = `${projectId}:${taskId}`
+    this.preservedRollbackPreviews.delete(key)
+    this.preservedRollbackPreviews.set(key, preview)
+    if (this.preservedRollbackPreviews.size > 50) {
+      const oldest = this.preservedRollbackPreviews.keys().next().value
+      if (oldest !== undefined) this.preservedRollbackPreviews.delete(oldest)
+    }
+  }
+
+  async previewHunkRollback(
+    projectId: string,
+    taskId: string,
+    opts?: { hunkIds?: string[]; requiredGroups?: HunkRequiredGroupInput[] }
+  ): Promise<HunkRollbackPreview> {
+    const { store, scope } = await this.checkpointStore(projectId, taskId)
+    const sessionId = this.store.activeSessionId(scope) ?? 'default'
+    const { preview } = buildHunkRollbackPreview(store, {
+      sessionId,
+      selectedHunkIds: opts?.hunkIds,
+      requiredGroups: opts?.requiredGroups
+    })
+    this.rememberPreservedPreview(projectId, taskId, preview)
+    return preview
+  }
+
+  async rollbackWithApproval(
+    projectId: string,
+    taskId: string,
+    approved: boolean,
+    opts?: HunkRollbackOptions
+  ): Promise<HunkRollbackResult> {
+    assertCodeRollbackAllowed({ mode: this.getMode(projectId), approved })
+    return this.runHunkRollback(projectId, taskId, approved, opts)
+  }
+
+  async rollback(projectId: string, taskId: string): Promise<AgentRollbackResult>
+  async rollback(projectId: string, taskId: string, opts: HunkRollbackOptions): Promise<HunkRollbackResult>
+  async rollback(projectId: string, taskId: string, opts?: HunkRollbackOptions): Promise<AgentRollbackResult | HunkRollbackResult> {
+    assertCodeRollbackAllowed({ mode: this.getMode(projectId), approved: true })
+    if (opts && (opts.hunkIds !== undefined || opts.requiredGroups !== undefined || opts.writeHooks !== undefined || opts.sessionId !== undefined)) {
+      return this.runHunkRollback(projectId, taskId, true, opts)
+    }
     this.assertIdle(projectId)
     this.rollbacks.add(projectId)
     try {
@@ -1186,6 +1266,59 @@ export class AgentService {
         this.deps.emit(projectId, { type: 'task', task })
       }
       if (result.restored.length) await this.refreshGraph(projectId)
+      return result
+    } finally {
+      this.rollbacks.delete(projectId)
+    }
+  }
+
+  private async runHunkRollback(
+    projectId: string,
+    taskId: string,
+    approved: boolean,
+    opts?: HunkRollbackOptions
+  ): Promise<HunkRollbackResult> {
+    assertCodeRollbackAllowed({ mode: this.getMode(projectId), approved })
+    this.assertIdle(projectId)
+    this.rollbacks.add(projectId)
+    try {
+      const { store, scope } = await this.checkpointStore(projectId, taskId)
+      const sessionId = opts?.sessionId ?? this.store.activeSessionId(scope) ?? 'default'
+      const { preview } = buildHunkRollbackPreview(store, {
+        sessionId,
+        selectedHunkIds: opts?.hunkIds,
+        requiredGroups: opts?.requiredGroups
+      })
+      this.rememberPreservedPreview(projectId, taskId, preview)
+
+      const result = await executeHunkRollback(store, {
+        ...opts,
+        sessionId,
+        mode: this.getMode(projectId),
+        approved
+      })
+
+      const hasFailureOrConflict = result.files_not_restored.length > 0 || result.conflicted_hunks.length > 0 || result.atomic_aborted
+      if (!hasFailureOrConflict) {
+        const remaining = store.list().filter((item) => !item.restored)
+        if (remaining.length === 0) {
+          this.preservedRollbackPreviews.delete(`${projectId}:${taskId}`)
+        } else {
+          const nextPreview = buildHunkRollbackPreview(store, { sessionId, requiredGroups: opts?.requiredGroups }).preview
+          this.rememberPreservedPreview(projectId, taskId, nextPreview)
+        }
+      }
+
+      const task = this.store.recordRollback(scope, taskId, store.list().filter((item) => !item.restored).map((item) => item.id))
+      const entry = this.entries.get(projectId)
+      if (entry && (entry.task?.id ?? entry.stored.record.task?.id) === taskId) {
+        entry.task = task
+        entry.stored.record.task = task
+        this.deps.emit(projectId, { type: 'task', task })
+      }
+      if ((result.restored_files?.length ?? 0) > 0 && !result.atomic_aborted) {
+        await this.refreshGraph(projectId)
+      }
       return result
     } finally {
       this.rollbacks.delete(projectId)
@@ -1458,6 +1591,9 @@ export class AgentService {
   close(projectId: string): Promise<void> {
     this.invalidate(projectId)
     this.executionSettings.delete(projectId)
+    for (const key of [...this.preservedRollbackPreviews.keys()]) {
+      if (key.startsWith(`${projectId}:`)) this.preservedRollbackPreviews.delete(key)
+    }
     defaultArtifactStore.closeProject(projectId)
     const entry = this.entries.get(projectId)
     return entry ? this.discard(projectId, entry, 'Đã đóng dự án') : Promise.resolve()
@@ -1560,7 +1696,7 @@ export class AgentService {
       pendingApprovals: new Map<string, ApprovalRequest>()
     } as Entry
     entry.gate = createApprovalGate({
-      root, sessionId: stored.record.id, getMode: () => this.getMode(projectId),
+      root, sessionId: stored.record.id, getTaskId: () => entry.task?.id, getMode: () => this.getMode(projectId),
       getPolicy: () => entry.execution?.policy ?? 'review', canRunCommands: () => !!entry.execution?.allowCommands && !entry.stopped,
       ask: (request) => {
         this.assertTaskCurrent(projectId, entry)

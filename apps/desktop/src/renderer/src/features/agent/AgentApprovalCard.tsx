@@ -1,6 +1,13 @@
-import type { ApprovalRequest, RejectedApprovalInfo } from '@nexgraph/contracts/agent-types'
+import type {
+  ApprovalRequest,
+  HunkRollbackPreview as HunkRollbackPreviewType,
+  HunkRollbackPreviewItem,
+  HunkRollbackResult,
+  RejectedApprovalInfo
+} from '@nexgraph/contracts/agent-types'
 import { tr } from '../../i18n/strings'
 import { ApprovalCard } from './ApprovalCard'
+import { HunkRollbackPreview } from './HunkRollbackPreview'
 import type { AgentInspection } from './useAgentWorkbench'
 
 export interface RejectedApprovalItem {
@@ -13,6 +20,17 @@ export interface AgentApprovalCardProps {
   approvals: ApprovalRequest[]
   rejectedApprovals?: RejectedApprovalItem[]
   disabled: boolean
+  hunkRollbackPreview?: HunkRollbackPreviewType | null
+  hunkRollbackResult?: HunkRollbackResult | null
+  selectedHunkIds?: string[]
+  hunkRollbackBusy?: boolean
+  hunkRollbackError?: string | null
+  onToggleHunkSelection?: (hunkId: string, selected: boolean) => void
+  onSelectHunkGroup?: (groupId: string, selected: boolean) => void
+  onSelectAllHunks?: (selected: boolean) => void
+  onApplyHunkRollback?: (selectedHunkIds: string[]) => void
+  onCancelHunkRollback?: () => void
+  onInspectHunk?: (item: HunkRollbackPreviewItem) => void
   onDecide: (id: string, allow: boolean, feedback?: string) => void
   onReopen?: (rejectedRequestId: string) => void
   onInspect?: (inspection: AgentInspection) => void
@@ -23,18 +41,43 @@ export function AgentApprovalCard({
   approvals,
   rejectedApprovals = [],
   disabled,
+  hunkRollbackPreview,
+  hunkRollbackResult,
+  selectedHunkIds,
+  hunkRollbackBusy,
+  hunkRollbackError,
+  onToggleHunkSelection,
+  onSelectHunkGroup,
+  onSelectAllHunks,
+  onApplyHunkRollback,
+  onCancelHunkRollback,
+  onInspectHunk,
   onDecide,
   onReopen,
   onInspect
 }: AgentApprovalCardProps) {
-  if (approvals.length === 0 && rejectedApprovals.length === 0) return null
+  if (approvals.length === 0 && rejectedApprovals.length === 0 && !hunkRollbackPreview) return null
   return (
     <div className="approvals">
-      {approvals.map((request) => (
+      {approvals.map((request, index) => (
         <ApprovalCard
           key={request.id}
           request={request}
           disabled={disabled}
+          {...(index === 0 && hunkRollbackPreview
+            ? {
+                hunkRollbackPreview,
+                hunkRollbackResult,
+                selectedHunkIds,
+                hunkRollbackBusy,
+                hunkRollbackError,
+                onToggleHunkSelection,
+                onSelectHunkGroup,
+                onSelectAllHunks,
+                onApplyHunkRollback,
+                onInspectHunk
+              }
+            : {})}
           onDecide={(allow, feedback) => onDecide(request.id, allow, feedback)}
           onRejectWithFeedback={(feedback) => onDecide(request.id, false, feedback)}
           onInspect={(fileRequest) => onInspect?.({
@@ -46,6 +89,22 @@ export function AgentApprovalCard({
           })}
         />
       ))}
+      {approvals.length === 0 && hunkRollbackPreview && (
+        <HunkRollbackPreview
+          preview={hunkRollbackPreview}
+          result={hunkRollbackResult}
+          selectedHunkIds={selectedHunkIds}
+          disabled={disabled}
+          busy={hunkRollbackBusy}
+          error={hunkRollbackError}
+          onToggleHunk={onToggleHunkSelection}
+          onSelectGroup={onSelectHunkGroup}
+          onSelectAll={onSelectAllHunks}
+          onApplyRollback={onApplyHunkRollback}
+          onCancel={onCancelHunkRollback}
+          onInspectHunk={onInspectHunk}
+        />
+      )}
       {rejectedApprovals.map((item) => {
         const rejectedState: RejectedApprovalInfo = {
           requestId: item.request.id,

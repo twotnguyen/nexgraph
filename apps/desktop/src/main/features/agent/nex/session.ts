@@ -1059,6 +1059,7 @@ export class NexSession implements AgentSession {
       for (const [relPath, approved] of fixups) {
         try {
           const hadBom = approved.startsWith('\uFEFF')
+          const expectedEol = approved.includes('\r\n') ? '\r\n' : '\n'
           const normalizedApproved = approved.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
           if (this.o.readFile || this.o.writeFile) {
             const abs = resolveInside(this.o.root, relPath)
@@ -1068,7 +1069,7 @@ export class NexSession implements AgentSession {
               else {
                 const snap = await readProjectContent(this.o.root, relPath)
                 await writeProjectFile(this.o.root, relPath, normalizedApproved, {
-                  eol: '\r\n', bom: hadBom || snap.bom, expectedVersion: snap.version
+                  eol: expectedEol, bom: hadBom || snap.bom, expectedVersion: snap.version
                 })
               }
             }
@@ -1077,7 +1078,7 @@ export class NexSession implements AgentSession {
             if (rawCurrent !== approved && rawCurrent.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n') === normalizedApproved) {
               const snap = await readProjectContent(this.o.root, relPath)
               await writeProjectFile(this.o.root, relPath, normalizedApproved, {
-                eol: '\r\n', bom: hadBom || snap.bom, expectedVersion: snap.version
+                eol: expectedEol, bom: hadBom || snap.bom, expectedVersion: snap.version
               })
             }
           }
@@ -1307,7 +1308,9 @@ export class NexSession implements AgentSession {
         const fixups = this.crlfFixupsByCall.get(callKey) ?? new Map<string, string>()
         const edits = this.pendingEditsByCall.get(callKey) ?? new Map<string, FileContent | null>()
         for (const { request } of fileEntries) {
-          if (request.before.includes('\r\n')) fixups.set(request.path, request.after)
+          if (request.before.includes('\r\n') || request.before.startsWith('\uFEFF')) {
+            fixups.set(request.path, request.after)
+          }
           if (this.o.getCheckpoints && !edits.has(request.path)) {
             edits.set(request.path, await this.readSnapshot(request.path))
           }

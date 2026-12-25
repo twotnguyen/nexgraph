@@ -24,6 +24,8 @@ from nexgraph_engine.interfaces.api import (
     routes_changes,
     routes_m4,
     routes_projects,
+    routes_prs,
+    routes_query,
     routes_verify,
     routes_workspace,
 )
@@ -71,6 +73,8 @@ def _build_test_app(*, services: Services | None = None, app_db: Path | None = N
     app.include_router(routes_workspace.router)
     app.include_router(routes_arch.router)
     app.include_router(routes_changes.router)
+    app.include_router(routes_prs.router)
+    app.include_router(routes_query.router)
     app.include_router(routes_verify.router)
     app.include_router(routes_m4.router)
     return app
@@ -710,3 +714,194 @@ def test_verify_http_extended_and_doc_drift_and_changes_filter(m4_api: _M4Api, t
     )
     assert r_chg.status_code == 200, r_chg.text
     assert "secret/vault.py" not in json.dumps(r_chg.json())
+
+
+def test_post_ast_search_rewrite_preview_and_verify_session(m4_api: _M4Api, tmp_path: Path) -> None:
+    """M4.3a: kiểm tra POST /ast-search (rewrite_preview 0 ghi đĩa + luat_kien_truc + SourcePolicy) và /verify?scope=session."""
+    root = tmp_path / "m43_http_repo"
+    _write(root, "UI/page.py", "from Service.svc import save_order\n\ndef render(x):\n    return save_order(x)\n")
+    _write(root, "Service/svc.py", "from DB.repo import write_db\n\ndef save_order(x):\n    return write_db(x)\n")
+    _write(root, "DB/repo.py", "def write_db(x):\n    return x\n")
+    _write(root, "secret/vault.py", "def secret_fn(x):\n    return x\n")
+
+    pid = m4_api.open_and_index(root)
+    _write(root, ".gitignore", "secret/\n")
+
+    # Lưu luật G035 UI -> DB bị cấm trong app.db
+    put_rules = m4_api.client.put(
+        f"/v1/projects/{pid}/architecture/rules",
+        json={
+            "version": 1,
+            "rules": [
+                {
+                    "id": "no-ui-to-db",
+                    "version": 1,
+                    "kind": "forbidden",
+                    "direct_only": True,
+                    "from": {"path": "^UI/"},
+                    "to": {"path": "^DB/"},
+                }
+            ],
+        },
+    )
+    assert put_rules.status_code == 200, put_rules.text
+
+    ui_before = (root / "UI" / "page.py").read_bytes()
+    rw_res = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "write_db($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert rw_res.status_code == 200, rw_res.text
+    rw_data = rw_res.json()
+    assert rw_data["mode"] == "rewrite_preview"
+    pv = rw_data["rewrite_preview"]
+    assert pv["in_memory_only"] is True and pv["files_written"] == 0
+    assert pv["blocked"] is True
+    assert any(v["rule_id"] == "no-ui-to-db" for v in pv["arch_violations"])
+    assert (root / "UI" / "page.py").read_bytes() == ui_before
+
+    # Rewrite hợp lệ không vi phạm luật -> blocked=False
+    rw_ok = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert rw_ok.status_code == 200 and rw_ok.json()["rewrite_preview"]["blocked"] is False
+
+    # Model audience bị chặn 403 protected_source khi phạm vi chạm tệp bí mật
+    denied = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rename",
+            "target": "secret/vault.py::secret_fn",
+            "new_name": "public_fn",
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert denied.status_code == 403 and denied.json()["error"]["code"] == "protected_source"
+
+    # mode='pattern' giữ tương thích
+    pat_res = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={"mode": "pattern", "pattern": "save_order($X)", "lang": "python"},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert pat_res.status_code == 200 and len(pat_res.json()["matches"]) == 1
+
+    # verify scope='session' vs default 8 keys
+    v_def = m4_api.client.post(f"/v1/projects/{pid}/verify", json={})
+    assert v_def.status_code == 200
+    assert set(v_def.json()) == {
+        "ok",
+        "status",
+        "elapsed_ms",
+        "structural_delta",
+        "lsp_diagnostics",
+        "architecture_rules",
+        "targeted_tests",
+        "risk_summary",
+    }
+    v_sess = m4_api.client.post(f"/v1/projects/{pid}/verify", json={"scope": "session"})
+    assert v_sess.status_code == 200 and v_sess.json()["scope"] == "session"
+    v_sess_get = m4_api.client.get(f"/v1/projects/{pid}/verify", params={"scope": "session"})
+    assert v_sess_get.status_code == 200 and v_sess_get.json()["scope"] == "session"
+
+
+def test_ast_search_rewrite_preview_surfaces_app_db_read_error(
+    m4_api: _M4Api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[Wave 3 Silent #4] app.db lỗi schema hoặc file hỏng khi rewrite_preview phải báo arch_rules_unavailable + warning."""
+    root = tmp_path / "m43_appdb_err"
+    _write(root, "UI/page.py", "from Service.svc import save_order\n\ndef render(x):\n    return save_order(x)\n")
+    _write(root, "Service/svc.py", "def save_order(x):\n    return x\n")
+    pid = m4_api.open_and_index(root)
+
+    # 1. Lỗi schema trên bảng luat_kien_truc trong app.db -> HTTP POST /ast-search báo cảnh báo rõ ràng
+    data_dir = Path(m4_api.app.state.services.data_dir)
+    app_conn = sqlite3.connect(data_dir / "app.db")
+    try:
+        app_conn.execute("DROP TABLE luat_kien_truc")
+        app_conn.execute("CREATE TABLE luat_kien_truc (id TEXT)")
+        app_conn.commit()
+    finally:
+        app_conn.close()
+
+    res_schema = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert res_schema.status_code == 200, res_schema.text
+    pv_schema = res_schema.json()["rewrite_preview"]
+    assert pv_schema["arch_rules_unavailable"] is True
+    assert any(
+        w["kind"] == "app_db_read_error"
+        and "app_db_read_error:" in w["detail"]
+        and w["blocking"] is False
+        for w in pv_schema["warnings"]
+    )
+    assert str(data_dir) not in json.dumps(pv_schema, ensure_ascii=False)
+
+    # 2. Tệp app.db hỏng hoàn toàn -> _load_arch_rules_for_rewrite cũng bắt và gắn cảnh báo qua HTTP
+    corrupt_dir = tmp_path / "corrupt_appdir"
+    corrupt_dir.mkdir(parents=True)
+    (corrupt_dir / "app.db").write_bytes(b"NOT_A_VALID_SQLITE_FILE_CORRUPT")
+    monkeypatch.setattr(m4_api.app.state.services, "data_dir", corrupt_dir)
+
+    res_corrupt = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert res_corrupt.status_code == 200, res_corrupt.text
+    pv_corrupt = res_corrupt.json()["rewrite_preview"]
+    assert pv_corrupt["arch_rules_unavailable"] is True
+    assert any(
+        w["kind"] == "app_db_read_error" and "DatabaseError" in w["detail"]
+        for w in pv_corrupt["warnings"]
+    )
+    assert str(corrupt_dir) not in json.dumps(pv_corrupt, ensure_ascii=False)
+
+    # 3. Nếu người gọi truyền inline rule_set -> vẫn kiểm được luật mà không gắn cảnh báo app.db
+    res_inline = m4_api.client.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={
+            "mode": "rewrite_preview",
+            "action": "rewrite",
+            "target": "save_order($ARG)",
+            "replacement": "save_order($ARG)",
+            "scope_files": ["UI/page.py"],
+            "rule_set": {"version": 1, "rules": []},
+        },
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert res_inline.status_code == 200, res_inline.text
+    pv_inline = res_inline.json()["rewrite_preview"]
+    assert "arch_rules_unavailable" not in pv_inline
+    assert all(w["kind"] != "app_db_read_error" for w in pv_inline["warnings"])

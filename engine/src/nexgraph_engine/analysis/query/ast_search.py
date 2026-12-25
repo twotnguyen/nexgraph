@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import stat
 import time
 from bisect import bisect_right
@@ -2080,6 +2081,174 @@ def _ast_search_pattern_mode(
     return out
 
 
+def _norm_rel_check(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def _assert_rewrite_source_allowed(
+    store: GraphStore,
+    source: SourcePolicy | None,
+    *,
+    target: str,
+    scope_files: list[str] | None,
+    move_to: str | None,
+) -> None:
+    if source is None:
+        return
+    for raw_rel in scope_files or ():
+        cleaned = _norm_rel_check(raw_rel)
+        if cleaned and not cleaned.startswith("/") and ".." not in PurePosixPath(cleaned).parts and not source.allows(cleaned):
+            raise protected_source()
+    if move_to:
+        cleaned_move = _norm_rel_check(move_to)
+        if cleaned_move and not cleaned_move.startswith("/") and ".." not in PurePosixPath(cleaned_move).parts and not source.allows(cleaned_move):
+            raise protected_source()
+    if "::" in target:
+        cand_file = _norm_rel_check(target.split("::", 1)[0])
+        if cand_file and not cand_file.startswith("/") and ".." not in PurePosixPath(cand_file).parts and not source.allows(cand_file):
+            raise protected_source()
+    node = store.get_node(target)
+    if node is not None and node.file and node.file != EXTERNAL_FILE and not source.allows(node.file):
+        raise protected_source()
+
+
+def _filter_rewrite_preview_for_source(
+    preview: dict[str, Any],
+    source: SourcePolicy | None,
+) -> dict[str, Any]:
+    if source is None:
+        return preview
+    out = dict(preview)
+    out["hunks"] = [
+        h for h in (out.get("hunks") or [])
+        if not h.get("file") or source.allows(str(h["file"]))
+    ]
+    kept_hunk_ids = {h["hunk_id"] for h in out["hunks"] if "hunk_id" in h}
+    out["required_groups"] = [
+        {
+            **g,
+            "files": [f for f in (g.get("files") or []) if source.allows(str(f))],
+            "hunk_ids": [hid for hid in (g.get("hunk_ids") or []) if hid in kept_hunk_ids],
+        }
+        for g in (out.get("required_groups") or [])
+        if all(source.allows(str(f)) for f in (g.get("files") or []))
+    ]
+    out["file_hashes_before"] = {
+        k: v for k, v in (out.get("file_hashes_before") or {}).items()
+        if source.allows(str(k))
+    }
+    out["parse_issues"] = [
+        p for p in (out.get("parse_issues") or [])
+        if not p.get("file") or source.allows(str(p["file"]))
+    ]
+    out["arch_violations"] = [
+        v for v in (out.get("arch_violations") or [])
+        if (not v.get("from_file") or source.allows(str(v["from_file"])))
+        and (not v.get("to_file") or source.allows(str(v["to_file"])))
+    ]
+    out["new_cycles"] = [
+        c for c in (out.get("new_cycles") or [])
+        if all(source.allows(str(f)) for f in (c.get("files") or []))
+    ]
+    out["warnings"] = [
+        w for w in (out.get("warnings") or [])
+        if not w.get("file") or source.allows(str(w["file"]))
+    ]
+    out["conflicts"] = [
+        c for c in (out.get("conflicts") or [])
+        if not c.get("file") or source.allows(str(c["file"]))
+    ]
+    out["summary"] = {
+        "files_touched": len({h["file"] for h in out["hunks"]}),
+        "hunks_count": len(out["hunks"]),
+        "groups_count": len(out["required_groups"]),
+        "blocking_issues": sum(1 for w in out["warnings"] if w.get("blocking")) + len(out["parse_issues"]),
+    }
+    return out
+
+
+def _ast_search_rewrite_preview_mode(
+    store: GraphStore,
+    root: Path,
+    pattern: str,
+    *,
+    lang: str | None = None,
+    limit: int = 200,
+    source: SourcePolicy | None = None,
+    file: str | None = None,
+    text_override: str | None = None,
+    action: Literal["rewrite", "rename", "move"] | None = None,
+    target: str | None = None,
+    replacement: str | None = None,
+    new_name: str | None = None,
+    move_to: str | None = None,
+    rule_set: dict[str, Any] | list[dict[str, Any]] | None = None,
+    scope_files: list[str] | None = None,
+    expected_revision: str | None = None,
+    text_overrides: dict[str, str] | None = None,
+    app_conn: sqlite3.Connection | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    from nexgraph_engine.analysis.query.ast_rewrite import AstRewriteAction, ast_rewrite_preview
+
+    started = time.monotonic()
+    explicit_lang = normalize_lang(lang) if lang else None
+    eff_target = (target if target is not None else pattern).strip()
+    eff_scope = scope_files if scope_files is not None else ([file] if file else None)
+    eff_action: AstRewriteAction
+    if action is not None:
+        eff_action = action
+    elif move_to is not None:
+        eff_action = "move"
+    elif replacement is not None:
+        eff_action = "rewrite"
+    else:
+        eff_action = "rename"
+
+    _assert_rewrite_source_allowed(
+        store,
+        source,
+        target=eff_target,
+        scope_files=eff_scope,
+        move_to=move_to,
+    )
+    eff_overrides = (
+        text_overrides
+        if text_overrides is not None
+        else ({file: text_override} if (file and text_override is not None) else None)
+    )
+    preview = ast_rewrite_preview(
+        store,
+        root,
+        action=eff_action,
+        target=eff_target,
+        replacement=replacement,
+        new_name=new_name,
+        move_to=move_to,
+        lang=explicit_lang,
+        rule_set=rule_set,
+        scope_files=eff_scope,
+        expected_revision=expected_revision,
+        source=source,
+        limit=limit,
+        text_overrides=eff_overrides,
+        app_conn=app_conn,
+        project_id=project_id,
+    )
+    filtered_preview = _filter_rewrite_preview_for_source(preview, source)
+    return {
+        "matches": [],
+        "truncated": False,
+        "lang": explicit_lang,
+        "elapsed_s": time.monotonic() - started,
+        "mode": "rewrite_preview",
+        "rewrite_preview": filtered_preview,
+    }
+
+
 def ast_search(
     store: GraphStore,
     root: Path,
@@ -2092,7 +2261,7 @@ def ast_search(
     captures: bool = False,
     context: int = 0,
     exclude_pattern: str | None = None,
-    mode: Literal["ast", "cst", "rules"] = "ast",
+    mode: Literal["pattern", "ast", "cst", "rules", "rewrite_preview"] = "ast",
     file: str | None = None,
     line: int | None = None,
     utf16_col: int | None = None,
@@ -2102,15 +2271,36 @@ def ast_search(
     run_tests: bool = True,
     category: str | None = None,
     text_override: str | None = None,
+    action: Literal["rewrite", "rename", "move"] | None = None,
+    target: str | None = None,
+    replacement: str | None = None,
+    new_name: str | None = None,
+    move_to: str | None = None,
+    rule_set: dict[str, Any] | list[dict[str, Any]] | None = None,
+    scope_files: list[str] | None = None,
+    expected_revision: str | None = None,
+    text_overrides: dict[str, str] | None = None,
+    app_conn: sqlite3.Connection | None = None,
+    project_id: str | None = None,
 ) -> dict:
-    """Tìm pattern AST/CST hoặc đánh giá luật AST trong các tệp thuộc đồ thị.
+    """Tìm pattern AST/CST, đánh giá luật AST, hoặc xem trước tái cấu trúc trong RAM.
 
-    - `mode='ast'` (mặc định): trả `{matches, truncated, lang, elapsed_s}` (giữ nguyên hợp đồng v1).
+    - `mode='ast'` | `'pattern'` (mặc định `'ast'`): trả `{matches, truncated, lang, elapsed_s}` (giữ nguyên hợp đồng v1).
     - `mode='cst'`: chọn nút CST / ánh xạ byte↔UTF-16 / scope shadowing / `injection` / `ERROR`.
     - `mode='rules'`: đánh giá luật YAML/JSON AST với cặp dương/âm, `exemption` và `rule_errors`.
+    - `mode='rewrite_preview'`: gọi `ast_rewrite_preview` hoàn toàn trong RAM (0 ghi đĩa).
     """
-    if mode not in ("ast", "cst", "rules"):
+    if mode not in ("pattern", "ast", "cst", "rules", "rewrite_preview"):
         raise ValueError(f"Chế độ ast_search không hợp lệ: {mode!r}")
+    if mode == "rewrite_preview":
+        return _ast_search_rewrite_preview_mode(
+            store, root, pattern,
+            lang=lang, limit=limit, source=source, file=file, text_override=text_override,
+            action=action, target=target, replacement=replacement, new_name=new_name,
+            move_to=move_to, rule_set=rule_set, scope_files=scope_files,
+            expected_revision=expected_revision, text_overrides=text_overrides,
+            app_conn=app_conn, project_id=project_id,
+        )
     if mode == "cst":
         return _ast_search_cst_mode(
             store, root, pattern,

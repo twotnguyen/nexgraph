@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
-import type { AgentMode, ApprovalDecision, ApprovalRequest, FileApprovalRequest } from '@nexgraph/contracts/agent-types'
+import type { AgentMode, ApprovalDecision, ApprovalRequest, FileApprovalRequest, HunkRollbackPreview } from '@nexgraph/contracts/agent-types'
 import type { FileContent, FileRevision } from '@nexgraph/contracts/api'
 import { escapeDisplayIdentifier, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { FsError, isProtectedRel, readProjectFile, readProjectFileBytes, resolveInside, writeProjectFile } from '../../platform/project-fs'
@@ -22,12 +22,16 @@ export type ApprovalDecisionResult = ApprovalDecision & { feedback?: string }
 
 export type ApprovalBinding = {
   sessionId: string
+  taskId?: string
   requestId: string
   tool: ApprovalRequest['tool']
   path?: string
   beforeDigest?: string
   afterDigest?: string
+  sha256Before?: string
+  sha256After?: string
   fileVersion?: string | null
+  expectedVersion?: string | null
   commandDigest?: string
   createdAt: number
   status: 'pending' | 'approved' | 'committing' | 'rejected' | 'expired' | 'cancelled' | 'consumed'
@@ -98,8 +102,8 @@ export interface ApprovalGate {
   waitReopened?(requestId: string): Promise<ApprovalDecisionResult & { approved?: ApprovedWrite }> | null
   getBinding?(requestId: string): ApprovalBinding | undefined
   getRejectedProposals?(): RejectedApprovalRecord[]
-  verifyAndConsumeWrite?(approved: ApprovedWrite, opts?: { sessionId?: string }): ApprovalPreWriteCheck
-  beginApprovedWrite?(approved: ApprovedWrite, opts?: { sessionId?: string }): ApprovalPreWriteCheck & { finish?: () => void }
+  verifyAndConsumeWrite?(approved: ApprovedWrite, opts?: { sessionId?: string; taskId?: string }): ApprovalPreWriteCheck
+  beginApprovedWrite?(approved: ApprovedWrite, opts?: { sessionId?: string; taskId?: string }): ApprovalPreWriteCheck & { finish?: () => void }
 }
 
 export type CommandPreview = { executable: string; args: string[]; cwd: string; timeoutMs: number }
@@ -108,6 +112,7 @@ export type ApprovalDeps = {
   root: string
   sessionId?: string
   getSessionId?(): string
+  getTaskId?(): string | undefined
   getMode(): AgentMode
   getPolicy?(): 'review' | 'auto'
   canRunCommands?(): boolean
@@ -308,12 +313,20 @@ export function buildApprovalPreviewDetails(req: ApprovalRequest, sessionId = 'd
 /** Định dạng đề nghị + phản hồi từ chối đã lọc cho `@approval.preview` để Nex sửa kế hoạch, không tự duyệt. */
 export function formatApprovalPreviewForNex(
   req: ApprovalRequest,
-  opts: { sessionId?: string; status: 'pending' | 'rejected' | 'stale'; feedback?: string; reason?: string; fileVersion?: string | null }
+  opts: {
+    sessionId?: string
+    taskId?: string
+    hunkIds?: string[]
+    status: 'pending' | 'rejected' | 'stale'
+    feedback?: string
+    reason?: string
+    fileVersion?: string | null
+  }
 ): string {
   const details = buildApprovalPreviewDetails(req, opts.sessionId ?? 'default', opts.fileVersion)
   const lines = [
     `## @approval.preview (${opts.status})`,
-    `- requestId: ${details.requestId} · sessionId: ${details.sessionId} · tool: ${details.tool}`
+    `- requestId: ${details.requestId} · sessionId: ${details.sessionId}${opts.taskId ? ` · taskId: ${opts.taskId}` : ''} · tool: ${details.tool}`
   ]
   if (details.escapedPath) {
     lines.push(`- target: ${details.escapedPath}`)
@@ -323,6 +336,9 @@ export function formatApprovalPreviewForNex(
   }
   if (details.hunks.length > 0) {
     lines.push(`- hunks: ${details.hunks.map((h) => `${h.header} (+${h.additions}/-${h.deletions})`).join(', ')}`)
+  }
+  if (opts.hunkIds && opts.hunkIds.length > 0) {
+    lines.push(`- selectedHunkIds: ${opts.hunkIds.map((h) => escapeDisplayIdentifier(h)).join(', ')}`)
   }
   if (details.commandImpact) {
     lines.push(`- commandImpact: ${details.commandImpact.summary}`)
@@ -337,6 +353,34 @@ export function formatApprovalPreviewForNex(
     lines.push(`- userFeedback: ${sanitizeApprovalFeedback(opts.feedback)}`)
   }
   lines.push('- rule: Nex chỉ dùng thông tin này để sửa kế hoạch; không tự duyệt thao tác.')
+  return lines.join('\n')
+}
+
+/** Định dạng xem trước hoàn tác từng hunk (`K06`) cho `@approval.preview` (chỉ đọc, Nex không tự xác nhận). */
+export function formatHunkRollbackPreviewForNex(
+  preview: HunkRollbackPreview,
+  opts: { feedback?: string; hunkIds?: string[] } = {}
+): string {
+  const selected = new Set(opts.hunkIds ?? preview.selectedHunkIds ?? preview.hunks.map((h) => h.hunk_id))
+  const lines = [
+    `## @approval.preview (hunk_rollback · ${preview.can_apply ? 'ready' : 'blocked'})`,
+    `- sessionId: ${preview.sessionId}${preview.taskId ? ` · taskId: ${preview.taskId}` : ''} · hunks: ${preview.hunks.length} · selected: ${selected.size} · conflicts: ${preview.conflicts.length}`
+  ]
+  for (const h of preview.hunks) {
+    if (selected.size > 0 && !selected.has(h.hunk_id)) continue
+    const mark = h.can_restore ? 'ok' : `conflict:${h.conflict_reason ?? 'unknown'}`
+    lines.push(`- hunk ${escapeDisplayIdentifier(h.hunk_id)} (${escapeDisplayIdentifier(h.path)} @@ -${h.old_start},${h.old_lines} +${h.new_start},${h.new_lines} @@ · ${h.eol}${h.has_bom ? '+BOM' : ''}) [${mark}]${h.group_id ? ` group=${escapeDisplayIdentifier(h.group_id)}` : ''}`)
+  }
+  for (const grp of preview.requiredGroups) {
+    lines.push(`- requiredGroup ${escapeDisplayIdentifier(grp.group_id)}: [${grp.hunk_ids.map(escapeDisplayIdentifier).join(', ')}] — ${sanitizeApprovalFeedback(grp.reason)}`)
+  }
+  for (const c of preview.conflicts) {
+    lines.push(`- conflict ${escapeDisplayIdentifier(c.path)} (${c.reason}): ${sanitizeApprovalFeedback(c.detail)} [user_file_preserved=${String(c.user_file_preserved)}]`)
+  }
+  if (opts.feedback) {
+    lines.push(`- userFeedback: ${sanitizeApprovalFeedback(opts.feedback)}`)
+  }
+  lines.push('- rule: Nex chỉ giải thích và đề nghị kế hoạch hoàn tác; tuyệt đối không tự xác nhận rollback.')
   return lines.join('\n')
 }
 
@@ -408,27 +452,36 @@ export function createApprovalGate(deps: ApprovalDeps): ApprovalGate {
   let revokedReason = 'Đã dừng'
 
   const currentSessionId = (): string => deps.getSessionId?.() ?? deps.sessionId ?? 'default'
+  const currentTaskId = (): string | undefined => deps.getTaskId?.()
 
   const settle = (id: string, d: ApprovalDecisionResult) => waiting.get(id)?.settle(d)
 
   const createBindingForRequest = (req: ApprovalRequest): ApprovalBinding => {
     const sessionId = currentSessionId()
+    const taskId = currentTaskId()
     switch (req.tool) {
       case 'edit':
-      case 'write':
+      case 'write': {
+        const beforeDigest = sha256Digest(req.before.replace(/\r\n?/g, '\n'))
+        const afterDigest = sha256Digest(req.after)
         return {
           sessionId,
+          ...(taskId ? { taskId } : {}),
           requestId: req.id,
           tool: req.tool,
           path: req.path,
-          beforeDigest: sha256Digest(req.before.replace(/\r\n?/g, '\n')),
-          afterDigest: sha256Digest(req.after),
+          beforeDigest,
+          afterDigest,
+          sha256Before: beforeDigest,
+          sha256After: afterDigest,
           createdAt: Date.now(),
           status: 'pending'
         }
+      }
       case 'command':
         return {
           sessionId,
+          ...(taskId ? { taskId } : {}),
           requestId: req.id,
           tool: 'command',
           commandDigest: sha256Digest(JSON.stringify({ executable: req.executable, args: req.args, cwd: req.cwd })),
@@ -439,6 +492,7 @@ export function createApprovalGate(deps: ApprovalDeps): ApprovalGate {
       case 'websearch':
         return {
           sessionId,
+          ...(taskId ? { taskId } : {}),
           requestId: req.id,
           tool: req.tool,
           path: req.target,
@@ -513,6 +567,7 @@ export function createApprovalGate(deps: ApprovalDeps): ApprovalGate {
             const fileMeta = { eol: snap.eol, bom: snap.bom, version: snap.version }
             previewByRequestId.set(req.id, { path: req.path, before: req.before, after: req.after, file: fileMeta })
             if (binding.fileVersion === undefined) binding.fileVersion = snap.version
+            if (binding.expectedVersion === undefined) binding.expectedVersion = snap.version
           }
         } catch {
           // Tệp mới chưa có trên đĩa hoặc mock không dùng tệp thật.
@@ -525,7 +580,7 @@ export function createApprovalGate(deps: ApprovalDeps): ApprovalGate {
   const verifyPreWriteBinding = (
     binding: ApprovalBinding,
     preview: WritePreview,
-    opts?: { sessionId?: string; nextStatus?: 'committing' | 'consumed'; allowCommitting?: boolean }
+    opts?: { sessionId?: string; taskId?: string; nextStatus?: 'committing' | 'consumed'; allowCommitting?: boolean }
   ): ApprovalPreWriteCheck => {
     const mode = deps.getMode()
     if (mode !== 'edit') {
@@ -533,6 +588,9 @@ export function createApprovalGate(deps: ApprovalDeps): ApprovalGate {
     }
     if (opts?.sessionId && binding.sessionId !== opts.sessionId) {
       return { ok: false, reason: 'Quyết định duyệt không thuộc phiên hiện tại (không thể tái sử dụng).' }
+    }
+    if (opts?.taskId && binding.taskId && binding.taskId !== opts.taskId) {
+      return { ok: false, reason: 'Quyết định duyệt không thuộc tác vụ hiện tại (không thể tái sử dụng).' }
     }
     if (binding.status === 'consumed') {
       return { ok: false, reason: 'Quyết định duyệt đã được sử dụng và không thể dùng lại.', requiresRefresh: true }
@@ -604,14 +662,22 @@ export function createApprovalGate(deps: ApprovalDeps): ApprovalGate {
       before: preview.before,
       after: preview.after
     }
+    const taskId = currentTaskId()
+    const beforeDigest = sha256Digest(preview.before.replace(/\r\n?/g, '\n'))
+    const afterDigest = sha256Digest(preview.after)
+    const fileVersion = preview.file?.version ?? null
     const binding: ApprovalBinding = {
       sessionId: currentSessionId(),
+      ...(taskId ? { taskId } : {}),
       requestId,
       tool: toolName,
       path: preview.path,
-      beforeDigest: sha256Digest(preview.before.replace(/\r\n?/g, '\n')),
-      afterDigest: sha256Digest(preview.after),
-      fileVersion: preview.file?.version ?? null,
+      beforeDigest,
+      afterDigest,
+      sha256Before: beforeDigest,
+      sha256After: afterDigest,
+      fileVersion,
+      expectedVersion: fileVersion,
       createdAt: Date.now(),
       status: 'pending'
     }
@@ -774,19 +840,19 @@ export function createApprovalGate(deps: ApprovalDeps): ApprovalGate {
     waitReopened: (requestId: string) => reopenedPromises.get(requestId) ?? null,
     getBinding: (requestId: string) => bindings.get(requestId),
     getRejectedProposals: () => [...rejectedProposals.values()],
-    verifyAndConsumeWrite(approved: ApprovedWrite, opts?: { sessionId?: string }): ApprovalPreWriteCheck {
+    verifyAndConsumeWrite(approved: ApprovedWrite, opts?: { sessionId?: string; taskId?: string }): ApprovalPreWriteCheck {
       const binding = approvedBindings.get(approved)
       if (!binding) {
         return { ok: false, reason: 'Không tìm thấy dấu duyệt hợp lệ cho thao tác ghi này.', requiresRefresh: true }
       }
-      return verifyPreWriteBinding(binding, approved, { sessionId: opts?.sessionId, nextStatus: 'consumed' })
+      return verifyPreWriteBinding(binding, approved, { sessionId: opts?.sessionId, taskId: opts?.taskId, nextStatus: 'consumed' })
     },
-    beginApprovedWrite(approved: ApprovedWrite, opts?: { sessionId?: string }): ApprovalPreWriteCheck & { finish?: () => void } {
+    beginApprovedWrite(approved: ApprovedWrite, opts?: { sessionId?: string; taskId?: string }): ApprovalPreWriteCheck & { finish?: () => void } {
       const binding = approvedBindings.get(approved)
       if (!binding) {
         return { ok: false, reason: 'Không tìm thấy dấu duyệt hợp lệ cho thao tác ghi này.', requiresRefresh: true }
       }
-      const res = verifyPreWriteBinding(binding, approved, { sessionId: opts?.sessionId, nextStatus: 'committing' })
+      const res = verifyPreWriteBinding(binding, approved, { sessionId: opts?.sessionId, taskId: opts?.taskId, nextStatus: 'committing' })
       if (!res.ok) return res
       return {
         ...res,
@@ -812,11 +878,11 @@ export async function commitApprovedWrite(
   root: string,
   gate: Pick<ApprovalGate, 'verifyAndConsumeWrite' | 'beginApprovedWrite'>,
   approved: ApprovedWrite,
-  opts: { sessionId?: string; beforeRename?: () => void | Promise<void> } = {}
+  opts: { sessionId?: string; taskId?: string; beforeRename?: () => void | Promise<void> } = {}
 ): Promise<CommitApprovedWriteResult> {
   const check = gate.beginApprovedWrite
-    ? gate.beginApprovedWrite(approved, { sessionId: opts.sessionId })
-    : gate.verifyAndConsumeWrite?.(approved, { sessionId: opts.sessionId })
+    ? gate.beginApprovedWrite(approved, { sessionId: opts.sessionId, taskId: opts.taskId })
+    : gate.verifyAndConsumeWrite?.(approved, { sessionId: opts.sessionId, taskId: opts.taskId })
   if (!check) {
     return { ok: false, reason: 'Cổng duyệt không hỗ trợ xác minh tiêu thụ một lần.', requiresRefresh: true, writes: 0 }
   }

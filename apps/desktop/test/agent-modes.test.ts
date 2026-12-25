@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ABSTAIN_RULE, modeInstruction } from '../src/main/features/agent/skill'
+import { assertCodeRollbackAllowed } from '../src/main/features/agent/checkpoints'
 import {
   createWorkspaceTrustStore,
   formatToolPolicyMentionText,
@@ -185,5 +186,12 @@ describe('K07: Workspace Trust, bảng quyền hiệu lực (@tools.policy) và 
       expect(runtimeEnv.PATH).toBe('C:\\Alpha;C:\\Beta;C:\\Gamma')
       expect(runtimeEnv.Path).toBeUndefined()
     }
+  })
+
+  it('G039: chế độ Hỏi và Kế hoạch tuyệt đối chỉ đọc — assertCodeRollbackAllowed chặn hoàn tác và refactor', () => {
+    expect(() => assertCodeRollbackAllowed({ mode: 'ask', approved: true })).toThrow(/chỉ đọc/i)
+    expect(() => assertCodeRollbackAllowed({ mode: 'plan', approved: true })).toThrow(/chỉ đọc/i)
+    expect(() => assertCodeRollbackAllowed({ mode: 'edit', approved: false })).toThrow(/cổng duyệt/i)
+    expect(() => assertCodeRollbackAllowed({ mode: 'edit', approved: true })).not.toThrow()
   })
 })

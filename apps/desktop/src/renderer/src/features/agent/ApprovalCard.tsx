@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ApprovalRequest, FileApprovalRequest } from '@nexgraph/contracts/agent-types'
+import type {
+  ApprovalRequest,
+  FileApprovalRequest,
+  HunkRollbackPreview as HunkRollbackPreviewType,
+  HunkRollbackPreviewItem,
+  HunkRollbackResult
+} from '@nexgraph/contracts/agent-types'
 import { escapeDisplayIdentifier, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { createDiffEditor, languageFor } from '../editor/monaco'
 import { tr, vi } from '../../i18n/strings'
+import { HunkRollbackPreview } from './HunkRollbackPreview'
 import './approval-card.css'
 
 export interface RejectedApprovalInfo {
@@ -18,6 +25,16 @@ interface Props {
   revision?: string
   staleWarning?: string
   rejectedState?: RejectedApprovalInfo | null
+  hunkRollbackPreview?: HunkRollbackPreviewType | null
+  hunkRollbackResult?: HunkRollbackResult | null
+  selectedHunkIds?: string[]
+  hunkRollbackBusy?: boolean
+  hunkRollbackError?: string | null
+  onToggleHunkSelection?: (hunkId: string, selected: boolean) => void
+  onSelectHunkGroup?: (groupId: string, selected: boolean) => void
+  onSelectAllHunks?: (selected: boolean) => void
+  onApplyHunkRollback?: (selectedHunkIds: string[]) => void
+  onInspectHunk?: (item: HunkRollbackPreviewItem) => void
   onDecide: (allow: boolean, feedback?: string) => void
   onRejectWithFeedback?: (feedback: string) => void
   onReopen?: () => void
@@ -96,6 +113,16 @@ export function ApprovalCard({
   revision,
   staleWarning,
   rejectedState,
+  hunkRollbackPreview,
+  hunkRollbackResult,
+  selectedHunkIds,
+  hunkRollbackBusy,
+  hunkRollbackError,
+  onToggleHunkSelection,
+  onSelectHunkGroup,
+  onSelectAllHunks,
+  onApplyHunkRollback,
+  onInspectHunk,
   onDecide,
   onRejectWithFeedback,
   onReopen,
@@ -240,6 +267,22 @@ export function ApprovalCard({
               <div className="approval-command"><pre><code>{inspection.commandText}</code></pre></div>
             ) : <div ref={host} className="approval-diff" />}
           </div>
+
+          {hunkRollbackPreview && (
+            <HunkRollbackPreview
+              preview={hunkRollbackPreview}
+              result={hunkRollbackResult}
+              selectedHunkIds={selectedHunkIds}
+              disabled={disabled}
+              busy={hunkRollbackBusy}
+              error={hunkRollbackError}
+              onToggleHunk={onToggleHunkSelection}
+              onSelectGroup={onSelectHunkGroup}
+              onSelectAll={onSelectAllHunks}
+              onApplyRollback={onApplyHunkRollback}
+              onInspectHunk={onInspectHunk}
+            />
+          )}
 
           {feedbackOpen && (
             <div className="approval-feedback-form">

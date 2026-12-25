@@ -604,11 +604,79 @@ describe('K05 & K07: bảo vệ .opencode, Bidi, ràng buộc duyệt, không t�
 
       // Duyệt thẻ đã mở lại -> ghi tệp thật
       svc.approve('p1', reopened.id, true)
-      await new Promise((r) => setTimeout(r, 40))
-      expect(readFileSync(file, 'utf8')).toBe('export const step = "r2-proposed"\n')
+      await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toBe('export const step = "r2-proposed"\n'))
       await svc.closeAll()
     } finally {
       rmSync(dataDir, { recursive: true, force: true })
     }
+  })
+
+  it('G039: ràng buộc (sessionId, taskId, path, version, sha256Before, sha256After), chặn chế độ Kế hoạch và chống TOCTOU', async () => {
+    vi.useRealTimers()
+    const file = join(root, 'bound.ts')
+    writeFileSync(file, 'export const v = 1\n')
+    const localAsk = vi.fn<(req: ApprovalRequest) => void>()
+    const localGate = createApprovalGate({
+      root,
+      sessionId: 'sess-g039',
+      getTaskId: () => 'task-g039-1',
+      getMode: () => mode,
+      ask: localAsk,
+      preview: (tool, i) => previewWrite(root, tool, i)
+    })
+
+    // Chế độ Kế hoạch chỉ đọc -> chặn ngay, không hỏi
+    mode = 'plan'
+    expect(await localGate.check('edit', { path: 'bound.ts', edits: [{ oldText: '1', newText: '2' }] })).toEqual({
+      allow: false,
+      reason: 'Chế độ Kế hoạch chỉ cho phép đọc'
+    })
+    expect(localAsk).not.toHaveBeenCalled()
+
+    // Chế độ Sửa -> binding đủ 6 thành phần và chặn dùng sai taskId
+    mode = 'edit'
+    const p = localGate.check('edit', { path: 'bound.ts', edits: [{ oldText: '1', newText: '2' }] })
+    await new Promise((r) => setTimeout(r, 10))
+    const req = localAsk.mock.calls[0][0]
+    const binding = localGate.getBinding?.(req.id)
+    expect(binding).toMatchObject({
+      sessionId: 'sess-g039',
+      taskId: 'task-g039-1',
+      path: 'bound.ts',
+      sha256Before: expect.any(String),
+      sha256After: expect.any(String),
+      expectedVersion: expect.any(String)
+    })
+
+    const previewText = formatApprovalPreviewForNex(req, {
+      sessionId: 'sess-g039',
+      taskId: 'task-g039-1',
+      hunkIds: ['hunk-1'],
+      status: 'pending',
+      fileVersion: binding?.fileVersion
+    })
+    expect(previewText).toContain('taskId: task-g039-1')
+    expect(previewText).toContain('selectedHunkIds: hunk-1')
+
+    localGate.resolve(req.id, true)
+    const res = await p
+    expect(res.allow).toBe(true)
+    if (!res.approved) throw new Error('Expected approved')
+
+    // Sai taskId -> từ chối với writes=0
+    const wrongTask = await commitApprovedWrite(root, localGate, res.approved, {
+      sessionId: 'sess-g039',
+      taskId: 'task-other'
+    })
+    expect(wrongTask).toMatchObject({ ok: false, writes: 0 })
+    expect(readFileSync(file, 'utf8')).toBe('export const v = 1\n')
+
+    // Đúng taskId & sessionId -> ghi thành công
+    const okWrite = await commitApprovedWrite(root, localGate, res.approved, {
+      sessionId: 'sess-g039',
+      taskId: 'task-g039-1'
+    })
+    expect(okWrite).toMatchObject({ ok: true, writes: 1 })
+    expect(readFileSync(file, 'utf8')).toBe('export const v = 2\n')
   })
 })

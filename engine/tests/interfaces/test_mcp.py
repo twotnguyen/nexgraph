@@ -893,3 +893,86 @@ def test_verify_changes_keeps_default_keys_and_validates_extended_args(indexed):
     assert "hunks" in ext_res
     assert call(server, "verify_changes", {"base": "--exec=bad"}).isError is True
     assert call(server, "verify_changes", {"sections": "invalid_section"}).isError is True
+
+
+def test_pr_tools_extended_triage_and_impact(indexed, monkeypatch):
+    import gh_fake
+
+    diff = (
+        "diff --git a/lib/services/auth_service.dart b/lib/services/auth_service.dart\n"
+        "--- a/lib/services/auth_service.dart\n+++ b/lib/services/auth_service.dart\n"
+        "@@ -1,2 +1,2 @@\n-bool login(String u) {\n+bool login(String u, String p) {\n   return true;\n"
+    )
+    view = (
+        '{"number": 8, "title": "t", "state": "OPEN", "headRefName": "f", "baseRefName": "main", "author": null,'
+        ' "isDraft": false, "reviewDecision": "", "statusCheckRollup": [],'
+        ' "baseRefOid": "' + ("a" * 40) + '", "headRefOid": "' + ("b" * 40) + '",'
+        ' "updatedAt": "2026-11-20T00:00:00Z"}'
+    )
+    gh_fake.install(monkeypatch, {("pr", "view", "8"): view, ("pr", "diff", "8"): diff})
+    server = build_server(*indexed)
+
+    tri = payload(call(server, "triage_prs", {"sections": "risk"}))
+    assert "items" in tri and "conflict_matrix" in tri
+    assert "risk_breakdown" in tri["items"][0]
+
+    imp = payload(call(server, "get_pr_impact", {
+        "pr_number": 8,
+        "sections": "risk",
+        "view": "review_first",
+        "goal": "security",
+        "include_hidden": True,
+        "repo_key": "acme/demo",
+    }))
+    assert "risk" in imp and "risk_breakdown" in imp
+    assert imp["diff_tour"]["repo_key"] == "acme/demo"
+    assert imp["diff_tour"]["hunks"]
+
+    # Default không truyền tham số mới -> giữ tập key cũ
+    imp_def = payload(call(server, "get_pr_impact", {"pr_number": 8}))
+    assert "risk" not in imp_def and "diff_tour" not in imp_def
+    assert call(server, "get_pr_impact", {"pr_number": 8, "base_sha": "--bad"}).isError is True
+
+
+def test_ast_search_rewrite_preview_zero_disk_writes(api, tmp_path):
+    root = tmp_path / "rw_mcp_proj"
+    root.mkdir()
+    (root / "a.py").write_text("def old_fn(x):\n    return x + 1\n", encoding="utf-8")
+    (root / "b.py").write_text("from a import old_fn\n\ndef run():\n    return old_fn(2)\n", encoding="utf-8")
+    (root / "secret.py").write_text("def hidden_fn():\n    return 9\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (root / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+
+    before_a = (root / "a.py").read_bytes()
+    before_b = (root / "b.py").read_bytes()
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+
+    res = payload(call(server, "ast_search", {
+        "mode": "rewrite_preview",
+        "action": "rename",
+        "target": "a.py::old_fn",
+        "new_name": "new_fn",
+    }))
+    assert res["mode"] == "rewrite_preview"
+    pv = res["rewrite_preview"]
+    assert pv["in_memory_only"] is True and pv["files_written"] == 0
+    assert pv["blocked"] is False
+    assert {h["file"] for h in pv["hunks"]} == {"a.py", "b.py"}
+    assert (root / "a.py").read_bytes() == before_a
+    assert (root / "b.py").read_bytes() == before_b
+
+    # SourcePolicy chặn target/scope_files thuộc tệp bị loại
+    assert call(server, "ast_search", {
+        "mode": "rewrite_preview",
+        "action": "rename",
+        "target": "secret.py::hidden_fn",
+        "new_name": "pub_fn",
+    }).isError is True
+
+    # mode='pattern' giữ nguyên shape tìm kiếm cũ
+    pat = payload(call(server, "ast_search", {"mode": "pattern", "pattern": "old_fn($X)", "lang": "python"}))
+    assert set(pat) == {"matches", "truncated", "lang", "elapsed_s"}
+    assert len(pat["matches"]) == 1

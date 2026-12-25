@@ -487,7 +487,7 @@
         },
         {
           "name": "ast_search",
-          "description": "Tìm theo cấu trúc AST/CST (`mode='ast'|'cst'`) hoặc đánh giá luật AST YAML/JSON (`mode='rules'`).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,\n        `context` (số dòng xung quanh) và `exclude_pattern`. `mode='cst'` hỗ trợ `file`, `line`, `utf16_col`,\n        `byte_offset`, `buffer_version`; `mode='rules'` hỗ trợ `rules`, `run_tests`, `category`.\n        Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
+          "description": "Tìm theo cấu trúc AST/CST (`mode='pattern'|'ast'|'cst'`), đánh giá luật AST YAML/JSON (`mode='rules'`),\n        hoặc xem trước tái cấu trúc trong RAM không ghi đĩa (`mode='rewrite_preview'`).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,\n        `context` (số dòng xung quanh) và `exclude_pattern`. `mode='cst'` hỗ trợ `file`, `line`, `utf16_col`,\n        `byte_offset`, `buffer_version`; `mode='rules'` hỗ trợ `rules`, `run_tests`, `category`;\n        `mode='rewrite_preview'` hỗ trợ `action` (`rewrite`|`rename`|`move`), `target`, `replacement`,\n        `new_name`, `move_to`, `rule_set`, `scope_files`, `expected_revision`.\n        Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -545,9 +545,11 @@
               "mode": {
                 "default": "ast",
                 "enum": [
+                  "pattern",
                   "ast",
                   "cst",
-                  "rules"
+                  "rules",
+                  "rewrite_preview"
                 ],
                 "title": "Mode",
                 "type": "string"
@@ -651,6 +653,118 @@
                 ],
                 "default": null,
                 "title": "Category"
+              },
+              "action": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "rewrite",
+                      "rename",
+                      "move"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target"
+              },
+              "replacement": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Replacement"
+              },
+              "new_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "New Name"
+              },
+              "move_to": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Move To"
+              },
+              "rule_set": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rule Set"
+              },
+              "scope_files": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope Files"
+              },
+              "expected_revision": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Expected Revision"
               }
             },
             "title": "ast_searchArguments",
@@ -3749,7 +3863,7 @@
         },
         {
           "name": "get_pr_impact",
-          "description": "Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        khoá `repo` khớp remote dự án và chèn `--` trước số PR.\n        ",
+          "description": "Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.\n\n        Hỗ trợ mở rộng `sections='risk'|'tour'|'hunks'|'all'`, `view='review_first'`, `goal`\n        (`impact`|`correctness`|`security`|`tests`), `include_hidden`, `base_sha`, `head_sha`, `repo_key`\n        (khi không truyền tham số mới giữ nguyên tập key mặc định).\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        khoá `repo` khớp remote dự án và chèn `--` trước số PR.\n        ",
           "required": [
             "pr_number"
           ],
@@ -3789,6 +3903,99 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "default",
+                      "review_first"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
+              },
+              "goal": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "impact",
+                      "correctness",
+                      "security",
+                      "tests"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Goal"
+              },
+              "include_hidden": {
+                "default": false,
+                "title": "Include Hidden",
+                "type": "boolean"
+              },
+              "base_sha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base Sha"
+              },
+              "head_sha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Head Sha"
+              },
+              "repo_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo Key"
               }
             },
             "required": [
@@ -3801,7 +4008,7 @@
         },
         {
           "name": "triage_prs",
-          "description": "Return actionable open PRs ranked by review priority and graph impact.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        chỉ chấp nhận `repo` khớp remote của dự án đang mở.\n        ",
+          "description": "Return actionable open PRs ranked by review priority and graph impact.\n\n        Khi không truyền tham số mới, trả dạng mặc định (`ranked`, `method`, `skipped`, `base`).\n        Khi truyền `sections='risk'|'conflicts'|'all'` hoặc bộ lọc (`state`, `wrong_base`, `limit`, `fetch_diffs`),\n        trả `risk_breakdown`, `conflict_matrix` (`sameCluster` vs `sharedHunks`) và đọc `luat_kien_truc` từ `app.db`.\n        Fail-closed khi thiếu `gh` hoặc sai remote.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3847,6 +4054,56 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "state": {
+                "default": "open",
+                "enum": [
+                  "open",
+                  "closed",
+                  "all"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "wrong_base": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Wrong Base"
+              },
+              "limit": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "fetch_diffs": {
+                "default": false,
+                "title": "Fetch Diffs",
+                "type": "boolean"
               }
             },
             "title": "triage_prsArguments",
@@ -4600,7 +4857,7 @@
         },
         {
           "name": "ast_search",
-          "description": "Tìm theo cấu trúc AST/CST (`mode='ast'|'cst'`) hoặc đánh giá luật AST YAML/JSON (`mode='rules'`).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,\n        `context` (số dòng xung quanh) và `exclude_pattern`. `mode='cst'` hỗ trợ `file`, `line`, `utf16_col`,\n        `byte_offset`, `buffer_version`; `mode='rules'` hỗ trợ `rules`, `run_tests`, `category`.\n        Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
+          "description": "Tìm theo cấu trúc AST/CST (`mode='pattern'|'ast'|'cst'`), đánh giá luật AST YAML/JSON (`mode='rules'`),\n        hoặc xem trước tái cấu trúc trong RAM không ghi đĩa (`mode='rewrite_preview'`).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,\n        `context` (số dòng xung quanh) và `exclude_pattern`. `mode='cst'` hỗ trợ `file`, `line`, `utf16_col`,\n        `byte_offset`, `buffer_version`; `mode='rules'` hỗ trợ `rules`, `run_tests`, `category`;\n        `mode='rewrite_preview'` hỗ trợ `action` (`rewrite`|`rename`|`move`), `target`, `replacement`,\n        `new_name`, `move_to`, `rule_set`, `scope_files`, `expected_revision`.\n        Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -4658,9 +4915,11 @@
               "mode": {
                 "default": "ast",
                 "enum": [
+                  "pattern",
                   "ast",
                   "cst",
-                  "rules"
+                  "rules",
+                  "rewrite_preview"
                 ],
                 "title": "Mode",
                 "type": "string"
@@ -4764,6 +5023,118 @@
                 ],
                 "default": null,
                 "title": "Category"
+              },
+              "action": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "rewrite",
+                      "rename",
+                      "move"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target"
+              },
+              "replacement": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Replacement"
+              },
+              "new_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "New Name"
+              },
+              "move_to": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Move To"
+              },
+              "rule_set": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rule Set"
+              },
+              "scope_files": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scope Files"
+              },
+              "expected_revision": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Expected Revision"
               }
             },
             "title": "ast_searchArguments",
@@ -7737,7 +8108,7 @@
         },
         {
           "name": "get_pr_impact",
-          "description": "Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        khoá `repo` khớp remote dự án và chèn `--` trước số PR.\n        ",
+          "description": "Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.\n\n        Hỗ trợ mở rộng `sections='risk'|'tour'|'hunks'|'all'`, `view='review_first'`, `goal`\n        (`impact`|`correctness`|`security`|`tests`), `include_hidden`, `base_sha`, `head_sha`, `repo_key`\n        (khi không truyền tham số mới giữ nguyên tập key mặc định).\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        khoá `repo` khớp remote dự án và chèn `--` trước số PR.\n        ",
           "required": [
             "pr_number"
           ],
@@ -7777,6 +8148,99 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "default",
+                      "review_first"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
+              },
+              "goal": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "impact",
+                      "correctness",
+                      "security",
+                      "tests"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Goal"
+              },
+              "include_hidden": {
+                "default": false,
+                "title": "Include Hidden",
+                "type": "boolean"
+              },
+              "base_sha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base Sha"
+              },
+              "head_sha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Head Sha"
+              },
+              "repo_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo Key"
               }
             },
             "required": [
@@ -7789,7 +8253,7 @@
         },
         {
           "name": "triage_prs",
-          "description": "Return actionable open PRs ranked by review priority and graph impact.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        chỉ chấp nhận `repo` khớp remote của dự án đang mở.\n        ",
+          "description": "Return actionable open PRs ranked by review priority and graph impact.\n\n        Khi không truyền tham số mới, trả dạng mặc định (`ranked`, `method`, `skipped`, `base`).\n        Khi truyền `sections='risk'|'conflicts'|'all'` hoặc bộ lọc (`state`, `wrong_base`, `limit`, `fetch_diffs`),\n        trả `risk_breakdown`, `conflict_matrix` (`sameCluster` vs `sharedHunks`) và đọc `luat_kien_truc` từ `app.db`.\n        Fail-closed khi thiếu `gh` hoặc sai remote.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -7835,6 +8299,56 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "state": {
+                "default": "open",
+                "enum": [
+                  "open",
+                  "closed",
+                  "all"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "wrong_base": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Wrong Base"
+              },
+              "limit": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "fetch_diffs": {
+                "default": false,
+                "title": "Fetch Diffs",
+                "type": "boolean"
               }
             },
             "title": "triage_prsArguments",

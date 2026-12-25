@@ -219,16 +219,45 @@ export function registerGitIpc(ctx: IpcContext): void {
   on('git:stage', async (pid: string, files: string[]) => gitStage(await rootOf(pid), files))
   on('git:unstage', async (pid: string, files: string[]) => gitUnstage(await rootOf(pid), files))
   on('git:commit', async (pid: string, message: string, amend: boolean, coAuthors?: string[]) => gitCommit(await rootOf(pid), message, amend === true, coAuthors ?? []))
-  on('git:diff', async (pid: string, file: string, staged: boolean, base?: string) => gitDiffSides(await rootOf(pid), file, staged === true, base))
-  on('git:blame', async (pid: string, file: string) => gitBlame(await rootOf(pid), file))
-  on('git:restore', async (pid: string, file: string) => gitRestore(await rootOf(pid), file, (path) => shell.trashItem(path)))
-  on('git:branches', async (pid: string) => gitBranches(await rootOf(pid)))
-  on('git:switch-branch', async (pid: string, name: string, create: boolean) => gitSwitchBranch(await rootOf(pid), name, create === true))
-  on('git:remote', async (pid: string, op: 'fetch' | 'pull' | 'push') => gitRemote(await rootOf(pid), op))
-  on('git:history', async (pid: string, all: boolean) => gitHistory(await rootOf(pid), all === true))
-  on('git:commit-files', async (pid: string, sha: string) => gitCommitFiles(await rootOf(pid), sha))
-  on('git:commit-diff', async (pid: string, sha: string, file: string, from?: string) => gitCommitDiff(await rootOf(pid), sha, file, from))
-  on('git:hunks', async (pid: string, file: string, staged: boolean) => gitHunks(await rootOf(pid), file, staged === true))
+  on('git:diff', async (pid: string, file: string, staged: boolean, base?: string) => {
+    const res = await gitDiffSides(await rootOf(assertProjectId(pid)), file, staged === true, base)
+    return {
+      before: res.binary ? '' : res.before,
+      after: res.binary ? '' : res.after,
+      ...(res.binary ? { binary: true } : {}),
+      ...(res.deleted ? { deleted: true } : {})
+    }
+  })
+  on('git:blame', async (pid: string, file: string) => gitBlame(await rootOf(assertProjectId(pid)), file))
+  on('git:restore', async (pid: string, file: string) => gitRestore(await rootOf(assertProjectId(pid)), file, (path) => shell.trashItem(path)))
+  on('git:branches', async (pid: string) => gitBranches(await rootOf(assertProjectId(pid))))
+  on('git:switch-branch', async (pid: string, name: string, create: boolean) => gitSwitchBranch(await rootOf(assertProjectId(pid)), name, create === true))
+  on('git:remote', async (pid: string, op: 'fetch' | 'pull' | 'push') => gitRemote(await rootOf(assertProjectId(pid)), op))
+  on('git:history', async (pid: string, all: boolean) => gitHistory(await rootOf(assertProjectId(pid)), all === true))
+  on('git:commit-files', async (pid: string, sha: string) => gitCommitFiles(await rootOf(assertProjectId(pid)), sha))
+  on('git:commit-diff', async (pid: string, sha: string, file: string, from?: string) => {
+    const res = await gitCommitDiff(await rootOf(assertProjectId(pid)), sha, file, from) as {
+      before: string
+      after: string
+      binary?: boolean
+      deleted?: boolean
+    }
+    const isBinary = res.binary === true || res.before.includes('\0') || res.after.includes('\0')
+    if (isBinary) {
+      return {
+        before: '',
+        after: '',
+        binary: true,
+        ...(res.deleted ? { deleted: true } : {})
+      }
+    }
+    return {
+      before: res.before,
+      after: res.after,
+      ...(res.deleted ? { deleted: true } : {})
+    }
+  })
+  on('git:hunks', async (pid: string, file: string, staged: boolean) => gitHunks(await rootOf(assertProjectId(pid)), file, staged === true))
   on('git:apply-hunk', async (pid: string, file: string, staged: boolean, id: string) => gitApplyHunk(await rootOf(pid), file, staged === true, id))
   on('git:stashes', async (pid: string) => gitStashes(await rootOf(pid)))
   on('git:stash-save', async (pid: string, message: string) => gitStashSave(await rootOf(pid), message))

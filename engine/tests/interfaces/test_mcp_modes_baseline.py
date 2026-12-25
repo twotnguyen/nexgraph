@@ -1754,3 +1754,239 @@ def test_m4_wave2_verify_changes_doc_drift_http_mcp_parity_and_source_policy(api
     assert call(server, "verify_changes", {"files": ["secret/hidden.py"]}).isError is True
     assert call(server, "verify_changes", {"scope": "secret"}).isError is True
     assert call(server, "verify_changes", {"base": "--exec=evil"}).isError is True
+
+
+def test_m4_wave3_http_mcp_parity_rewrite_preview_prs_and_verify_session(api, tmp_path, monkeypatch):
+    """M4.3a: đối chiếu parity HTTP /v1 ↔ MCP cho G038 (triage_prs, get_pr_impact, hunk_da_doc) & G039 (ast_search rewrite_preview, verify scope='session')."""
+    import gh_fake
+
+    root = tmp_path / "m4_w3_repo"
+    (root / "UI").mkdir(parents=True)
+    (root / "Service").mkdir(parents=True)
+    (root / "DB").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+
+    (root / "UI" / "page.py").write_text(
+        "from Service.order_svc import save_order\n\n"
+        "def render(x):\n"
+        "    return save_order(x)\n",
+        encoding="utf-8",
+    )
+    (root / "Service" / "order_svc.py").write_text(
+        "from DB.order_repo import db_write\n\n"
+        "def save_order(x):\n"
+        "    return db_write(x)\n",
+        encoding="utf-8",
+    )
+    (root / "DB" / "order_repo.py").write_text(
+        "def db_write(x):\n"
+        "    return x\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "vault.py").write_text(
+        "def secret_op(x):\n"
+        "    return x\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    # Lưu luật kiến trúc G035 trong app.db
+    rule_set = {
+        "version": 1,
+        "rules": [
+            {
+                "id": "no-ui-to-db",
+                "version": 1,
+                "kind": "forbidden",
+                "direct_only": True,
+                "from": {"path": "^UI/"},
+                "to": {"path": "^DB/"},
+            }
+        ],
+    }
+    assert api.client.put(f"/v1/projects/{pid}/architecture/rules", json=rule_set, headers=api.headers).status_code == 200
+
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+
+    # 1. ast_search(mode='rewrite_preview'): parity POST /ast-search <-> POST /search/ast <-> MCP ast_search, 0 ghi đĩa, đọc luat_kien_truc
+    disk_before = {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and ".nexgraph" not in p.relative_to(root).parts
+    }
+    rw_req = {
+        "mode": "rewrite_preview",
+        "action": "rewrite",
+        "target": "save_order($ARG)",
+        "replacement": "db_write($ARG)",
+        "scope_files": ["UI/page.py"],
+    }
+    mcp_rw = payload(call(server, "ast_search", rw_req))
+    http_rw_new = api.post(f"/v1/projects/{pid}/ast-search", json=rw_req, headers=MODEL_HEADERS)
+    http_rw_compat = api.post(f"/v1/projects/{pid}/search/ast", json=rw_req, headers=MODEL_HEADERS)
+    assert http_rw_new.status_code == 200 and http_rw_compat.status_code == 200
+    assert mcp_rw["rewrite_preview"] == http_rw_new.json()["rewrite_preview"] == http_rw_compat.json()["rewrite_preview"]
+    assert mcp_rw["rewrite_preview"]["in_memory_only"] is True
+    assert mcp_rw["rewrite_preview"]["files_written"] == 0
+    assert any(v["rule_id"] == "no-ui-to-db" for v in mcp_rw["rewrite_preview"]["arch_violations"])
+    assert {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and ".nexgraph" not in p.relative_to(root).parts
+    } == disk_before
+
+    # SourcePolicy chặn target/scope thuộc secret/
+    assert api.post(
+        f"/v1/projects/{pid}/ast-search",
+        json={"mode": "rewrite_preview", "action": "rename", "target": "secret/vault.py::secret_op", "new_name": "pub"},
+        headers=MODEL_HEADERS,
+    ).status_code == 403
+    assert call(server, "ast_search", {
+        "mode": "rewrite_preview", "action": "rename", "target": "secret/vault.py::secret_op", "new_name": "pub",
+    }).isError is True
+
+    # 2. G038 PR triage + impact + diff-tour + hunk_da_doc parity
+    sha_base = "a" * 40
+    sha_head = "b" * 40
+    pr_diff = (
+        "diff --git a/Service/order_svc.py b/Service/order_svc.py\n"
+        "--- a/Service/order_svc.py\n+++ b/Service/order_svc.py\n"
+        "@@ -3,2 +3,2 @@\n-def save_order(x):\n+def save_order(x, mode):\n     return db_write(x)\n"
+        "diff --git a/secret/vault.py b/secret/vault.py\n"
+        "--- a/secret/vault.py\n+++ b/secret/vault.py\n"
+        "@@ -1,2 +1,2 @@\n-def secret_op(x):\n+def secret_op(x, y):\n     return x\n"
+    )
+    pr_item = {
+        "number": 11,
+        "title": "Breaking save_order",
+        "state": "OPEN",
+        "headRefName": "feat-11",
+        "baseRefName": "main",
+        "baseRefOid": sha_base,
+        "headRefOid": sha_head,
+        "author": {"login": "dev"},
+        "isDraft": False,
+        "reviewDecision": "",
+        "statusCheckRollup": [],
+        "updatedAt": gh_fake.recent(),
+        "url": "https://github.com/acme/demo/pull/11",
+        "files": [{"path": "Service/order_svc.py"}, {"path": "secret/vault.py"}],
+    }
+    gh_fake.install(monkeypatch, {
+        ("pr", "list"): json.dumps([pr_item]),
+        ("pr", "view", "11"): json.dumps(pr_item),
+        ("pr", "diff", "11"): pr_diff,
+    })
+
+    mcp_tri = payload(call(server, "triage_prs", {"sections": "risk"}))
+    http_tri = api.get(f"/v1/projects/{pid}/prs/triage", params={"sections": "risk"}, headers=MODEL_HEADERS)
+    assert http_tri.status_code == 200
+    assert mcp_tri["items"] == http_tri.json()["items"]
+    assert mcp_tri["conflict_matrix"] == http_tri.json()["conflict_matrix"]
+    assert "secret/vault.py" not in json.dumps(mcp_tri)
+
+    mcp_imp = payload(call(server, "get_pr_impact", {
+        "pr_number": 11,
+        "sections": "risk",
+        "view": "review_first",
+        "goal": "correctness",
+        "repo_key": "acme/demo",
+    }))
+    http_imp = api.get(
+        f"/v1/projects/{pid}/prs/11/impact",
+        params={"sections": "risk", "view": "review_first", "goal": "correctness", "repo_key": "acme/demo"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_imp.status_code == 200
+    assert mcp_imp["risk"] == http_imp.json()["risk"]
+    assert mcp_imp["diff_tour"] == http_imp.json()["diff_tour"]
+    assert "secret/vault.py" not in json.dumps(mcp_imp)
+
+    hunk = mcp_imp["diff_tour"]["hunks"][0]
+    mark_body = {
+        "repo_key": "acme/demo",
+        "base_sha": sha_base,
+        "head_sha": sha_head,
+        "file_path": hunk["file_path"],
+        "hunk_digest": hunk["hunk_digest"],
+        "read": True,
+    }
+    assert api.post(f"/v1/projects/{pid}/prs/mark-hunk-read", json=mark_body, headers=MODEL_HEADERS).status_code == 403
+    assert api.post(f"/v1/projects/{pid}/prs/mark-hunk-read", json=mark_body).status_code == 200
+
+    mcp_imp_read = payload(call(server, "get_pr_impact", {
+        "pr_number": 11,
+        "view": "review_first",
+        "repo_key": "acme/demo",
+    }))
+    assert mcp_imp_read["diff_tour"]["hunks"][0]["read"] is True
+    assert mcp_imp_read["diff_tour"]["read_count"] == 1
+
+    # 3. verify_changes(scope='session') parity + giữ 8 key mặc định khi không truyền tham số mới
+    mcp_v_def = payload(call(server, "verify_changes", {}))
+    assert set(mcp_v_def) == {
+        "ok", "status", "elapsed_ms", "structural_delta", "lsp_diagnostics",
+        "architecture_rules", "targeted_tests", "risk_summary",
+    }
+    mcp_v_sess = payload(call(server, "verify_changes", {"scope": "session"}))
+    http_v_sess = api.post(f"/v1/projects/{pid}/verify", json={"scope": "session"}, headers=MODEL_HEADERS)
+    assert http_v_sess.status_code == 200
+    assert mcp_v_sess["scope"] == http_v_sess.json()["scope"] == "session"
+    assert mcp_v_sess["status"] == http_v_sess.json()["status"]
+
+
+def test_mcp_and_http_ast_search_rewrite_preview_report_corrupt_app_db(api, tmp_path, monkeypatch):
+    """[Wave 3 Silent #4] MCP ast_search & HTTP POST /ast-search cùng báo arch_rules_unavailable khi app.db hỏng."""
+    import shutil
+
+    root = tmp_path / "m4_w3_corrupt_db"
+    (root / "UI").mkdir(parents=True)
+    (root / "Service").mkdir(parents=True)
+    (root / "UI" / "page.py").write_text(
+        "from Service.order_svc import save_order\n\ndef render(x):\n    return save_order(x)\n",
+        encoding="utf-8",
+    )
+    (root / "Service" / "order_svc.py").write_text("def save_order(x):\n    return x\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    main_app_dir = Path(api.client.app.state.services.data_dir)
+    corrupt_app_dir = tmp_path / "corrupt_appdata_rw"
+    corrupt_app_dir.mkdir(parents=True)
+    for sub in main_app_dir.iterdir():
+        if sub.is_dir():
+            shutil.copytree(sub, corrupt_app_dir / sub.name, dirs_exist_ok=True)
+    (corrupt_app_dir / "app.db").write_bytes(b"NOT_A_VALID_SQLITE_FILE_CORRUPT")
+
+    srv_corrupt = build_server(root, corrupt_app_dir)
+    rw_req = {
+        "mode": "rewrite_preview",
+        "action": "rewrite",
+        "target": "save_order($ARG)",
+        "replacement": "save_order($ARG)",
+        "scope_files": ["UI/page.py"],
+    }
+    mcp_res = payload(call(srv_corrupt, "ast_search", rw_req))
+    pv_mcp = mcp_res["rewrite_preview"]
+    assert pv_mcp["arch_rules_unavailable"] is True
+    assert any(
+        w["kind"] == "app_db_read_error" and "app_db_read_error:" in w["detail"] and w["blocking"] is False
+        for w in pv_mcp["warnings"]
+    )
+    assert str(corrupt_app_dir) not in json.dumps(pv_mcp, ensure_ascii=False)
+
+    # HTTP parity với cùng app.db hỏng
+    monkeypatch.setattr(api.client.app.state.services, "data_dir", corrupt_app_dir)
+    http_res = api.post(f"/v1/projects/{pid}/ast-search", json=rw_req, headers=MODEL_HEADERS)
+    assert http_res.status_code == 200
+    assert http_res.json()["rewrite_preview"] == pv_mcp
+
+    # Khi truyền inline rule_set -> không báo app_db_read_error
+    ok_inline = payload(call(srv_corrupt, "ast_search", {**rw_req, "rule_set": {"version": 1, "rules": []}}))
+    assert "arch_rules_unavailable" not in ok_inline["rewrite_preview"]
+    assert all(w["kind"] != "app_db_read_error" for w in ok_inline["rewrite_preview"]["warnings"])

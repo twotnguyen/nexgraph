@@ -2,6 +2,7 @@ import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-type
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import type { C4ProjectionMode } from '@nexgraph/contracts/m3-analysis'
 import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { PrDiffTourHunk } from '@nexgraph/contracts/m4-review'
 import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
 import type { Viewport } from '@xyflow/react'
@@ -202,6 +203,52 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
     view: p.reportSubView ?? 'overview',
     seq: p.reportSubViewRequest ?? 0
   })
+  const [prDiffMetaByKey, setPrDiffMetaByKey] = useState<
+    Record<string, { hunk: PrDiffTourHunk; repoKey?: string | null; initialCursor?: { side?: 'left' | 'right'; line?: number } }>
+  >({})
+  const [cachedPrRepoKey, setCachedPrRepoKey] = useState<{ projectId: string; repoKey: string | null } | null>(null)
+
+  const openPrHunkInDiff = useCallback(
+    (filePath: string, line?: number, hunk?: PrDiffTourHunk, repoKey?: string | null) => {
+      if (!p.onOpenDiff) {
+        p.onOpenCode(filePath, line ?? (hunk ? Math.max(1, hunk.new_start) : undefined))
+        return
+      }
+      const rev = hunk?.head_sha
+      const from = hunk?.old_path ?? undefined
+      const key = diffKey({ file: filePath, staged: false, rev, from })
+      const effectiveRepoKey = repoKey ?? (cachedPrRepoKey?.projectId === p.projectId ? cachedPrRepoKey.repoKey : undefined)
+      if (hunk) {
+        setPrDiffMetaByKey((prev) => ({
+          ...prev,
+          [key]: {
+            hunk,
+            ...(effectiveRepoKey !== undefined ? { repoKey: effectiveRepoKey } : {}),
+            initialCursor: { side: 'right', line: Math.max(1, line ?? hunk.new_start ?? 1) }
+          }
+        }))
+        if (!effectiveRepoKey && typeof window.nexgraph.prs?.status === 'function') {
+          const pid = p.projectId
+          void window.nexgraph.prs.status(pid).then((st) => {
+            const rk = st.repo ?? null
+            setCachedPrRepoKey({ projectId: pid, repoKey: rk })
+            setPrDiffMetaByKey((prev) =>
+              prev[key] ? { ...prev, [key]: { ...prev[key], repoKey: rk } } : prev
+            )
+          }).catch((err: unknown) => {
+            p.onAskNex?.(
+              tr('Không lấy được thông tin kho GitHub của dự án ({err}).', {
+                err: err instanceof Error ? err.message : String(err)
+              }),
+              { mode: 'ask' }
+            )
+          })
+        }
+      }
+      p.onOpenDiff(filePath, false, rev, from)
+    },
+    [p, cachedPrRepoKey]
+  )
 
   useEffect(() => {
     if (p.reportSubViewRequest !== undefined || p.reportSubView !== undefined) {
@@ -624,7 +671,13 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       {p.tab === 'prs' && (
         <LegacyViewFrame viewId="prs" title="Pull request" summary="Các pull request của dự án và vùng mã chúng chạm tới" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['files', 'tests', 'health']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
-          <PrsView projectId={p.projectId} onOpenNode={p.onOpenNodeId} />
+          <PrsView
+            projectId={p.projectId}
+            onOpenNode={p.onOpenNodeId}
+            onOpenCode={(file, line) => p.onOpenCode(file, line)}
+            onOpenHunk={(hunk) => openPrHunkInDiff(hunk.file_path, hunk.new_start, hunk)}
+            onOpenDiff={(filePath, line, hunk) => openPrHunkInDiff(filePath, line, hunk)}
+          />
         </LegacyViewFrame>
       )}
       {p.tab === 'report' && (
@@ -803,13 +856,30 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       ))}
       {p.tab === 'collab' && p.collab.role === 'guest' && p.collab.file && <CollabTab key={p.collab.file} file={p.collab.file} />}
-      {p.diffs.filter((d) => p.tab === diffKey(d)).map((d) => (
-        <GitDiffView key={diffKey(d)} projectId={p.projectId} file={d.file} staged={d.staged} rev={d.rev} from={d.from}
-          onClose={() => p.onCloseDiff(d)} onOpenFile={() => p.onOpenCode(d.file)}
-          onOpenNode={p.onOpenNodeId}
-          onOpenCode={(file, line) => p.onOpenCode(file, line)}
-          onAskNex={(text) => p.onAskNex(text, { mode: 'ask' })} />
-      ))}
+      {p.diffs.filter((d) => p.tab === diffKey(d)).map((d) => {
+        const key = diffKey(d)
+        const prMeta = prDiffMetaByKey[key]
+        const diffRepoKey = prMeta?.repoKey ?? (cachedPrRepoKey?.projectId === p.projectId ? cachedPrRepoKey.repoKey : null)
+        return (
+          <GitDiffView key={key} projectId={p.projectId} file={d.file} staged={d.staged} rev={d.rev} from={d.from}
+            initialCursor={prMeta?.initialCursor}
+            prHunk={prMeta?.hunk ?? null}
+            prRepoKey={diffRepoKey}
+            onClose={() => {
+              setPrDiffMetaByKey((prev) => {
+                if (!prev[key]) return prev
+                const next = { ...prev }
+                delete next[key]
+                return next
+              })
+              p.onCloseDiff(d)
+            }}
+            onOpenFile={() => p.onOpenCode(d.file)}
+            onOpenNode={p.onOpenNodeId}
+            onOpenCode={(file, line) => p.onOpenCode(file, line)}
+            onAskNex={(text) => p.onAskNex(text, { mode: 'ask' })} />
+        )
+      })}
       {p.feedback && (
         <div className="ws-feedback">
           <span role="alert">{msgText(p.feedback)}</span>

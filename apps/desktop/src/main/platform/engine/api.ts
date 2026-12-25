@@ -108,6 +108,11 @@ import type {
   CochangeResult,
   DeadCodeResult,
   DocDriftReport,
+  PrDiffTourResult,
+  PrReviewGoal,
+  PrRiskBreakdownItem,
+  PrTriageResult,
+  ReadPrHunkInput,
   VerifyChanges
 } from '@nexgraph/contracts/m4-review'
 import type {
@@ -1044,13 +1049,12 @@ export class EngineApi {
   astSearch(
     pid: string,
     pattern: string,
-    opts?: Omit<AstSearchOptions, 'mode'> & {
-      mode?: 'pattern' | 'ast' | 'cst' | 'rules'
+    opts?: AstSearchOptions & {
       file?: string
       line?: number
       utf16Col?: number
       byteOffset?: number
-      bufferVersion?: number
+      bufferVersion?: string | number
       rules?: AstRuleDefinition[] | string[]
       runTests?: boolean
       category?: string
@@ -1058,7 +1062,8 @@ export class EngineApi {
     }
   ): Promise<AstSearchResult> {
     const mode = opts?.mode === 'pattern' ? 'ast' : opts?.mode
-    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/search/ast`, {
+    const route = opts?.mode === 'rewrite_preview' ? 'ast-search' : 'search/ast'
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/${route}`, {
       pattern,
       ...(opts?.lang ? { lang: opts.lang } : {}),
       ...(opts?.limit != null ? { limit: opts.limit } : {}),
@@ -1075,7 +1080,15 @@ export class EngineApi {
       ...(opts?.rules !== undefined ? { rules: opts.rules } : {}),
       ...(opts?.runTests !== undefined ? { run_tests: Boolean(opts.runTests) } : {}),
       ...(opts?.category ? { category: opts.category } : {}),
-      ...(opts?.textOverride !== undefined ? { text_override: opts.textOverride } : {})
+      ...(opts?.textOverride !== undefined ? { text_override: opts.textOverride } : {}),
+      ...(opts?.action ? { action: opts.action } : {}),
+      ...(opts?.target !== undefined ? { target: opts.target } : {}),
+      ...(opts?.replacement !== undefined ? { replacement: opts.replacement } : {}),
+      ...(opts?.new_name !== undefined ? { new_name: opts.new_name } : {}),
+      ...(opts?.move_to !== undefined ? { move_to: opts.move_to } : {}),
+      ...(opts?.rule_set !== undefined ? { rule_set: opts.rule_set } : {}),
+      ...(opts?.scope_files !== undefined ? { scope_files: opts.scope_files } : {}),
+      ...(opts?.expected_revision !== undefined ? { expected_revision: opts.expected_revision } : {})
     }, AbortSignal.timeout(60_000))
   }
   exportGraph(
@@ -1319,6 +1332,140 @@ export class EngineApi {
   async prDetail(pid: string, n: number): Promise<PrDetail> {
     if (!Number.isSafeInteger(n) || n < 1) throw new EngineApiError(400, 'bad_param', 'Số pull request không hợp lệ')
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/prs/${n}`, undefined, AbortSignal.timeout(100_000))
+  }
+  triagePrs(
+    pid: string,
+    opts?: PrFilterOptions & {
+      repo?: string
+      sections?: string[] | string
+      fetchDiffs?: boolean
+      allowDegradedAvailability?: boolean
+    }
+  ): Promise<PrTriageResult> {
+    if (opts?.allowDegradedAvailability !== undefined) {
+      return this.request(
+        'POST',
+        `/v1/projects/${encodeURIComponent(pid)}/prs/triage`,
+        {
+          ...(opts.state ? { state: opts.state } : {}),
+          ...(opts.base?.trim() ? { base: opts.base.trim() } : {}),
+          ...(opts.wrongBase !== undefined ? { wrong_base: opts.wrongBase } : {}),
+          ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+          ...(opts.repo?.trim() ? { repo: opts.repo.trim() } : {}),
+          ...(opts.sections !== undefined ? { sections: opts.sections } : {}),
+          ...(opts.fetchDiffs !== undefined ? { fetch_diffs: opts.fetchDiffs } : {}),
+          allow_degraded_availability: opts.allowDegradedAvailability
+        },
+        AbortSignal.timeout(75_000)
+      )
+    }
+    const params = new URLSearchParams()
+    if (opts?.state) params.set('state', opts.state)
+    if (opts?.base?.trim()) params.set('base', opts.base.trim())
+    if (opts?.wrongBase !== undefined) params.set('wrong_base', String(opts.wrongBase))
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
+    if (opts?.repo?.trim()) params.set('repo', opts.repo.trim())
+    if (opts?.sections !== undefined) {
+      params.set('sections', Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections)
+    }
+    if (opts?.fetchDiffs !== undefined) params.set('fetch_diffs', String(opts.fetchDiffs))
+    const q = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/prs/triage${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(75_000)
+    )
+  }
+  async getPrImpact(
+    pid: string,
+    prNumber: number,
+    opts?: {
+      repo?: string
+      repoKey?: string
+      sections?: string[] | string
+      view?: 'default' | 'review_first'
+      goal?: PrReviewGoal
+      includeHidden?: boolean
+      baseSha?: string
+      headSha?: string
+    }
+  ): Promise<
+    PrDetail & {
+      risk_breakdown?: PrRiskBreakdownItem[]
+      unmeasured_factors?: string[]
+      diff_tour?: PrDiffTourResult | null
+      arch_rule_violations?: ArchRuleViolation[]
+    }
+  > {
+    if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+      throw new EngineApiError(400, 'bad_param', 'Số pull request không hợp lệ')
+    }
+    const params = new URLSearchParams()
+    if (opts?.sections !== undefined) {
+      params.set('sections', Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections)
+    }
+    if (opts?.view) params.set('view', opts.view)
+    if (opts?.goal) params.set('goal', opts.goal)
+    if (opts?.includeHidden !== undefined) params.set('include_hidden', String(opts.includeHidden))
+    if (opts?.baseSha) params.set('base_sha', opts.baseSha)
+    if (opts?.headSha) params.set('head_sha', opts.headSha)
+    if (opts?.repoKey) params.set('repo_key', opts.repoKey)
+    if (opts?.repo?.trim()) params.set('repo', opts.repo.trim())
+    const q = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/prs/${prNumber}/impact${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(100_000)
+    )
+  }
+  getPrDiffTour(
+    pid: string,
+    opts?: {
+      pr_number?: number
+      repo?: string
+      repo_key?: string
+      base_sha?: string
+      head_sha?: string
+      goal?: PrReviewGoal
+      include_hidden?: boolean
+    }
+  ): Promise<PrDiffTourResult> {
+    const params = new URLSearchParams()
+    if (opts?.pr_number !== undefined) params.set('pr_number', String(opts.pr_number))
+    if (opts?.repo_key) params.set('repo_key', opts.repo_key)
+    if (opts?.base_sha) params.set('base_sha', opts.base_sha)
+    if (opts?.head_sha) params.set('head_sha', opts.head_sha)
+    if (opts?.goal) params.set('goal', opts.goal)
+    if (opts?.include_hidden !== undefined) params.set('include_hidden', String(opts.include_hidden))
+    if (opts?.repo?.trim()) params.set('repo', opts.repo.trim())
+    const q = params.toString()
+    const path = opts?.pr_number !== undefined
+      ? `/v1/projects/${encodeURIComponent(pid)}/prs/${opts.pr_number}/diff-tour${q ? `?${q}` : ''}`
+      : `/v1/projects/${encodeURIComponent(pid)}/prs/diff-tour${q ? `?${q}` : ''}`
+    return this.request('GET', path, undefined, AbortSignal.timeout(75_000))
+  }
+  markPrHunkRead(
+    pid: string,
+    input: ReadPrHunkInput
+  ): Promise<{
+    project_id: string
+    repo_key: string
+    base_sha: string
+    head_sha: string
+    file_path: string
+    hunk_digest: string
+    read: boolean
+    read_at?: number | null
+    removed?: boolean
+  }> {
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/prs/hunks/read`,
+      { ...input, project_id: pid },
+      AbortSignal.timeout(30_000)
+    )
   }
   // ----- Phân tích ngữ nghĩa (W9) -----
   aiSettings(pid: string): Promise<ProjectAiSettings> {

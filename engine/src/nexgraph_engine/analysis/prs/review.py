@@ -4,18 +4,38 @@ from __future__ import annotations
 
 import json
 import shlex
+import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 
+from nexgraph_engine.analysis.arch.arch_rules import check_arch_rules
 from nexgraph_engine.analysis.impact.analyze import ImpactReport, analyze
 from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.prs import gh
 from nexgraph_engine.analysis.prs.diff import DiffFile, parse_unified_diff, to_changeset
-from nexgraph_engine.analysis.prs.listing import FIELDS, _json, parse_pr, pr_json, repo_info
+from nexgraph_engine.analysis.prs.hunk_triage import (
+    analyze_pr_contracts,
+    build_diff_tour,
+    clear_pr_read_hunks,
+    mark_pr_hunk_read_state,
+)
+from nexgraph_engine.analysis.prs.listing import (
+    FIELDS,
+    _json,
+    _load_app_arch_rules,
+    compute_pr_risk_breakdown,
+    parse_pr,
+    pr_json,
+    repo_info,
+    resolve_git_remote_repo_key,
+    resolve_git_sha,
+    triage_prs,
+)
 from nexgraph_engine.analysis.query.ast_search import (
     MAX_RULE_BYTES,
     _SgRoot,
@@ -32,6 +52,7 @@ from nexgraph_engine.analysis.query.contracts import node_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.paths import UnsafeProjectPathError, read_contained_text, resolve_contained_path
+from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, is_test_path, language_of
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Node
@@ -303,15 +324,11 @@ def rule_findings_report(
                 continue
             try:
                 hits = _scan_pr_file_for_rule(code, rule, lang)
-            except RuntimeError:
-                return {
-                    "findings": [],
-                    "exempted_findings": [],
-                    "rule_errors": rule_errors,
-                    "rules_evaluated": 0,
-                    "rules_failed": len(rule_errors),
-                    "files_scanned": files_scanned,
-                }
+            except RuntimeError as exc:
+                err_entry = {"rule_id": rule["id"], "error": str(exc) or "Lỗi thực thi ast-grep"}
+                if err_entry not in rule_errors:
+                    rule_errors.append(err_entry)
+                continue
             except ValueError as exc:
                 if rule.get("language") == lang:
                     rule_errors.append({"rule_id": rule["id"], "error": str(exc)})
@@ -348,7 +365,7 @@ def rule_findings_report(
         "findings": findings[:MAX_LISTED],
         "exempted_findings": exempted_findings[:MAX_LISTED],
         "rule_errors": rule_errors,
-        "rules_evaluated": len(rules) + len({e["rule_id"] for e in rule_errors}),
+        "rules_evaluated": len({r["id"] for r in rules} | {e["rule_id"] for e in rule_errors}),
         "rules_failed": len({e["rule_id"] for e in rule_errors}),
         "files_scanned": files_scanned,
     }
@@ -669,20 +686,106 @@ def comment_markdown(d: dict) -> str:
     return "\n".join(out)
 
 
-def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str | None = None,
-                   model: ModelGraph | None = None, data_dir: Path | None = None) -> dict:
+_VALID_PR_SECTIONS = frozenset({"risk", "tour", "hunks", "all"})
+_VALID_PR_VIEWS = frozenset({"default", "review_first"})
+
+
+def _parse_pr_sections(sections: Iterable[str] | str | None) -> set[str]:
+    if sections is None:
+        return set()
+    if isinstance(sections, str):
+        raw = [part.strip().lower() for part in sections.split(",") if part.strip()]
+    else:
+        raw = [str(part).strip().lower() for part in sections if str(part).strip()]
+    if not raw:
+        raise ValueError("sections không được rỗng; chọn trong: risk, tour, hunks, all")
+    invalid = [s for s in raw if s not in _VALID_PR_SECTIONS]
+    if invalid:
+        raise ValueError(f"Mục chi tiết PR không hợp lệ: {', '.join(invalid)}")
+    parsed = set(raw)
+    if "all" in parsed:
+        parsed.update({"risk", "tour", "hunks"})
+    return parsed
+
+
+def _validate_pr_view(view: str | None) -> str | None:
+    if view is None:
+        return None
+    cleaned = str(view).strip().lower()
+    if cleaned not in _VALID_PR_VIEWS:
+        raise ValueError(f"Chế độ xem PR không hợp lệ: {view!r}; chọn trong: default, review_first")
+    return cleaned
+
+
+def _resolve_sha_pair(
+    root: Path,
+    view_data: dict[str, Any],
+    base_branch: str,
+    *,
+    base_sha: str | None,
+    head_sha: str | None,
+) -> tuple[str, str]:
+    raw_base = (base_sha or view_data.get("baseRefOid") or "").strip().lower()
+    raw_head = (head_sha or view_data.get("headRefOid") or "").strip().lower()
+    if not raw_base:
+        raw_base = resolve_git_sha(root, f"origin/{base_branch}") or resolve_git_sha(root, base_branch) or ("0" * 40)
+    if not raw_head:
+        raw_head = resolve_git_sha(root, "HEAD") or ("0" * 40)
+    return raw_base, raw_head
+
+
+def pr_detail_json(
+    store: GraphStore,
+    root: Path,
+    number: object,
+    *,
+    repo: str | None = None,
+    model: ModelGraph | None = None,
+    data_dir: Path | None = None,
+    sections: Iterable[str] | str | None = None,
+    view: str | None = None,
+    goal: str | None = None,
+    include_hidden: bool = False,
+    app_conn: sqlite3.Connection | None = None,
+    base_sha: str | None = None,
+    head_sha: str | None = None,
+    repo_key: str | None = None,
+    diff_text: str | None = None,
+    pr_meta: dict[str, Any] | None = None,
+    rule_set: dict[str, Any] | list[dict[str, Any]] | None = None,
+    overlap_hunks: int = 0,
+    same_cluster: bool = False,
+) -> dict:
     """`model` (đường MCP / header model): lọc mọi thứ theo SourcePolicy trước khi dựng nhận xét từ bản đã lọc.
 
     H-03: kiểm cú pháp và đối chiếu `repo` với remote dự án (`cwd=root`), chèn `--` trước tham số PR.
+    Hỗ trợ mở rộng `sections='risk'`, `view='review_first'` (`G038`); khi không truyền tham số mới giữ nguyên
+    tập khóa JSON mặc định cũ.
     """
+    requested_sections = _parse_pr_sections(sections)
+    norm_view = _validate_pr_view(view)
+    want_tour = norm_view == "review_first" or bool(requested_sections & {"tour", "hunks"})
+    want_risk = "risk" in requested_sections
+
     n = gh.pr_number(number)
     gh.check_repo_syntax(repo)
-    info = repo_info(root)
-    gh.verify_repo(repo, info.get("repo"))
-    base = info["default_branch"]
-    view = _json(root, ["pr", "view", "--json", FIELDS, "--", str(n)])
-    pr = parse_pr(view, base)
-    files = parse_unified_diff(gh.run_gh(root, ["pr", "diff", "--", str(n)]))
+    if pr_meta is not None and diff_text is not None:
+        info = {
+            "repo": repo_key or pr_meta.get("repo") or resolve_git_remote_repo_key(root),
+            "default_branch": str(pr_meta.get("baseRefName") or "main"),
+        }
+        gh.verify_repo(repo, info.get("repo"))
+        view_data = dict(pr_meta)
+    else:
+        info = repo_info(root)
+        gh.verify_repo(repo, info.get("repo"))
+        fields_arg = FIELDS + (",baseRefOid,headRefOid" if (want_tour or want_risk) else "")
+        view_data = pr_meta if pr_meta is not None else _json(root, ["pr", "view", "--json", fields_arg, "--", str(n)])
+
+    base = str(info.get("default_branch") or "main")
+    pr = parse_pr(view_data, base)
+    raw_diff = diff_text if diff_text is not None else gh.run_gh(root, ["pr", "diff", "--", str(n)])
+    files = parse_unified_diff(raw_diff)
     allows = model.source.allows if model is not None else (lambda _: True)
     if model is not None:
         # Lọc cả hai tên trước khi tính ảnh hưởng và đếm test thiếu trong chuỗi giải thích.
@@ -693,8 +796,12 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
     diff_paths = {f.path for f in files} | {f.old_path for f in files if f.old_path}
     deleted = {f.path for f in files if f.status == "D"}
     allows_node = model.allows_node if model is not None else (lambda _: True)
+    pr_obj = pr_json(pr, view_data.get("url"), view_data.get("state"))
+    test_sel = select_tests(root, report, files, truncated, allows, model.source if model is not None else None)
+    rf_list = rule_findings(store, root, files, model.source if model is not None else None)
+
     detail: dict[str, Any] = {
-        "pr": pr_json(pr, view.get("url"), view.get("state")),
+        "pr": pr_obj,
         "changed_files": [{"path": f.path, "status": f.status, "old_path": f.old_path} for f in files],
         "changed_nodes": [node_json(x) for x in report.changed_nodes],
         "impacted": [{"node": node_json(i.node), "score": i.score, "hops": i.hops} for i in report.impacted],
@@ -702,16 +809,151 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
         "test_gaps": [node_json(x) for x in report.test_gaps if x.file not in deleted],  # symbol bị xoá không cần test
         "stale_docs": stale_docs(store, report.changed_nodes, diff_paths, allows_node),
         "unreferenced": unreferenced(store, files),
-        "test_selection": select_tests(root, report, files, truncated, allows,
-                                       model.source if model is not None else None),
-        "rule_findings": rule_findings(store, root, files, model.source if model is not None else None),
+        "test_selection": test_sel,
+        "rule_findings": rf_list,
         "cross_repo": cross_repo_impact(store, report.changed_nodes, data_dir),
         "truncated": truncated,
     }
+
+    if want_risk or want_tour:
+        contracts = analyze_pr_contracts(store, files, source=model.source if model is not None else None)
+    else:
+        contracts = None
+
+    if want_risk:
+        arch_rules_err: str | None = None
+        if rule_set is not None:
+            effective_rules: dict[str, Any] | list[dict[str, Any]] | None = rule_set
+        else:
+            effective_rules, arch_rules_err = _load_app_arch_rules(store, data_dir)
+        pr_arch_viols: list[dict[str, Any]] = []
+        if effective_rules is not None:
+            arch_res = check_arch_rules(
+                store.conn,
+                effective_rules,
+                source=model.source if model is not None else None,
+            )
+            pr_arch_viols = [
+                v for v in (arch_res.get("violations") or [])
+                if ((v.get("from_file") in diff_paths) or (v.get("to_file") in diff_paths))
+                and (not v.get("from_file") or allows(str(v["from_file"])))
+                and (not v.get("to_file") or allows(str(v["to_file"])))
+            ]
+        risk_item = {
+            **pr_obj,
+            "files": sorted({f.path for f in files}),
+            "nodes_affected": len(report.changed_nodes) + len(report.impacted),
+        }
+        risk_info = compute_pr_risk_breakdown(
+            store,
+            root,
+            risk_item,
+            diff_files=files,
+            overlap_hunks=overlap_hunks,
+            same_cluster=same_cluster,
+            arch_violations=pr_arch_viols,
+            model=model,
+        )
+        risk_warnings: list[str] = []
+        if arch_rules_err is not None:
+            risk_warnings.append(arch_rules_err)
+            detail.setdefault("warnings", []).append(arch_rules_err)
+        risk_payload: dict[str, Any] = {
+            "priority_score": risk_info["priority_score"],
+            "risk_level": risk_info["risk_level"],
+            "risk_breakdown": risk_info["risk_breakdown"],
+            "unmeasured_factors": risk_info["unmeasured_factors"],
+            "signature_diff": contracts["signature_diff"] if contracts is not None else [],
+            "uncertain_contracts": contracts["uncertain_contracts"] if contracts is not None else [],
+            "arch_rule_violations": pr_arch_viols,
+            "rule_findings": rf_list,
+            "test_gaps": detail["test_gaps"],
+            "stale_docs": detail["stale_docs"],
+        }
+        if arch_rules_err is not None:
+            risk_payload["arch_rules_error"] = arch_rules_err
+            risk_payload["warnings"] = risk_warnings
+        detail["risk"] = risk_payload
+
+    if want_tour:
+        eff_base_sha, eff_head_sha = _resolve_sha_pair(
+            root,
+            view_data,
+            base,
+            base_sha=base_sha,
+            head_sha=head_sha,
+        )
+        eff_repo_key = repo_key or str(info.get("repo") or "") or resolve_git_remote_repo_key(root) or root.name
+        pid = store.project_id()
+
+        def _run_tour(conn_arg: sqlite3.Connection | None) -> dict[str, Any]:
+            return build_diff_tour(
+                store,
+                root,
+                files,
+                repo_key=eff_repo_key,
+                base_sha=eff_base_sha,
+                head_sha=eff_head_sha,
+                pr_number=n,
+                goal=goal,
+                include_hidden=include_hidden,
+                source=model.source if model is not None else None,
+                app_conn=conn_arg,
+                project_id=pid,
+                rule_findings=rf_list,
+                contract_report=contracts,
+                test_paths=list(test_sel.get("files") or []),
+            )
+
+        if app_conn is not None:
+            tour_payload = _run_tour(app_conn)
+            tour_payload.setdefault("read_state_available", True)
+            detail["diff_tour"] = tour_payload
+        elif data_dir is not None and (Path(data_dir) / "app.db").is_file():
+            try:
+                with closing(open_app_db(Path(data_dir) / "app.db", read_only=True)) as ro_app:
+                    tour_payload = _run_tour(ro_app)
+                    tour_payload.setdefault("read_state_available", True)
+                    detail["diff_tour"] = tour_payload
+            except (sqlite3.Error, ValueError, OSError) as exc:
+                err_msg = f"Không đọc được trạng thái hunk đã đọc từ app.db ({type(exc).__name__})"
+                tour_payload = _run_tour(None)
+                tour_payload["read_state_available"] = False
+                tour_payload["app_db_error"] = err_msg
+                tour_payload.setdefault("warnings", []).append(err_msg)
+                detail.setdefault("warnings", []).append(err_msg)
+                detail["diff_tour"] = tour_payload
+        else:
+            tour_payload = _run_tour(None)
+            tour_payload.setdefault("read_state_available", False)
+            detail["diff_tour"] = tour_payload
+
+    if norm_view is not None:
+        detail["view"] = norm_view
+    if requested_sections:
+        detail["sections"] = sorted(requested_sections)
+
     if model is not None:
         detail = model.filter(detail)
     detail["comment"] = comment_markdown(detail)  # dựng từ bản đã lọc
     return detail
+
+
+__all__ = [
+    "MAX_LISTED",
+    "clear_pr_read_hunks",
+    "comment_markdown",
+    "cross_repo_impact",
+    "mark_pr_hunk_read_state",
+    "pr_detail_json",
+    "review_status_json",
+    "rule_findings",
+    "rule_findings_report",
+    "select_tests",
+    "stale_docs",
+    "triage_prs",
+    "unreferenced",
+]
 
 
 def review_status_json(detail: dict) -> dict:

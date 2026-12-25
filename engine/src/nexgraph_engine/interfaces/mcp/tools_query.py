@@ -1,7 +1,10 @@
 """Nhóm tool MCP truy vấn, tìm kiếm, gói ngữ cảnh và mega-tool `nexgraph_explore`."""
 from __future__ import annotations
 
+from contextlib import closing
+import logging
 from pathlib import Path
+import sqlite3
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -20,13 +23,17 @@ from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL
 from nexgraph_engine.analysis.semantic_search.index import inspect_chunks, vectors_db_path
 from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, paginated_search
 from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.indexing.docs.holders import section_contributions
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
 from nexgraph_engine.interfaces.mcp.runtime import READ_ONLY, McpRuntime, offload
+from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.search import search as fts_search
+
+_logger = logging.getLogger(__name__)
 
 
 def _edge_matches_context_filter(edge: dict, filters: list[str]) -> bool:
@@ -195,6 +202,30 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("nexgraph_explore", body)
 
 
+def _load_arch_rules_for_rewrite_mcp(
+    rt: McpRuntime,
+    s: GraphStore,
+) -> tuple[dict[str, Any] | list[dict[str, Any]] | None, str | None]:
+    if rt.data_dir is None:
+        return None, None
+    app_db_path = Path(rt.data_dir) / "app.db"
+    if not app_db_path.is_file():
+        return None, None
+    pid = s.project_id() or rt.project_id()
+    if not pid:
+        return None, None
+    try:
+        with closing(open_app_db(app_db_path, read_only=True)) as app_conn:
+            rec = AppPrefsStore(app_conn).get_arch_rules(pid)
+            if rec is None:
+                return None, None
+            payload = rec.get("payload")
+            return (payload if isinstance(payload, dict) else rec), None
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        _logger.warning("Không đọc được luat_kien_truc từ app.db cho rewrite_preview", exc_info=True)
+        return None, type(exc).__name__
+
+
 def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def search(query: str, kinds: list[str] | None = None, limit: int = 20,
@@ -258,7 +289,7 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         captures: bool = False,
         context: int = 0,
         exclude_pattern: str | None = None,
-        mode: Literal["ast", "cst", "rules"] = "ast",
+        mode: Literal["pattern", "ast", "cst", "rules", "rewrite_preview"] = "ast",
         file: str | None = None,
         line: int | None = None,
         utf16_col: int | None = None,
@@ -267,17 +298,32 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         rules: str | dict[str, Any] | list[Any] | None = None,
         run_tests: bool = True,
         category: str | None = None,
+        action: Literal["rewrite", "rename", "move"] | None = None,
+        target: str | None = None,
+        replacement: str | None = None,
+        new_name: str | None = None,
+        move_to: str | None = None,
+        rule_set: dict[str, Any] | list[dict[str, Any]] | None = None,
+        scope_files: list[str] | None = None,
+        expected_revision: str | None = None,
     ) -> dict:
-        """Tìm theo cấu trúc AST/CST (`mode='ast'|'cst'`) hoặc đánh giá luật AST YAML/JSON (`mode='rules'`).
+        """Tìm theo cấu trúc AST/CST (`mode='pattern'|'ast'|'cst'`), đánh giá luật AST YAML/JSON (`mode='rules'`),
+        hoặc xem trước tái cấu trúc trong RAM không ghi đĩa (`mode='rewrite_preview'`).
 
         `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,
         `context` (số dòng xung quanh) và `exclude_pattern`. `mode='cst'` hỗ trợ `file`, `line`, `utf16_col`,
-        `byte_offset`, `buffer_version`; `mode='rules'` hỗ trợ `rules`, `run_tests`, `category`.
+        `byte_offset`, `buffer_version`; `mode='rules'` hỗ trợ `rules`, `run_tests`, `category`;
+        `mode='rewrite_preview'` hỗ trợ `action` (`rewrite`|`rename`|`move`), `target`, `replacement`,
+        `new_name`, `move_to`, `rule_set`, `scope_files`, `expected_revision`.
         Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.
         """
         def body(s: GraphStore) -> dict:
+            effective_rule_set: dict[str, Any] | list[dict[str, Any]] | None = rule_set
+            arch_rules_err: str | None = None
+            if mode == "rewrite_preview" and effective_rule_set is None:
+                effective_rule_set, arch_rules_err = _load_arch_rules_for_rewrite_mcp(rt, s)
             try:
-                return ast_search_query(
+                out = ast_search_query(
                     s,
                     rt.root,
                     pattern,
@@ -296,11 +342,33 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
                     rules=rules,
                     run_tests=run_tests,
                     category=category,
+                    action=action,
+                    target=target,
+                    replacement=replacement,
+                    new_name=new_name,
+                    move_to=move_to,
+                    rule_set=effective_rule_set,
+                    scope_files=scope_files,
+                    expected_revision=expected_revision,
                 )
             except ApiError as exc:
                 raise ToolError(exc.message) from exc
             except (ValueError, RuntimeError) as exc:
                 raise ToolError(str(exc)) from exc
+            if arch_rules_err is not None and isinstance(out.get("rewrite_preview"), dict):
+                pv = out["rewrite_preview"]
+                pv["arch_rules_unavailable"] = True
+                warnings = list(pv.get("warnings") or [])
+                warnings.append({
+                    "kind": "app_db_read_error",
+                    "file": None,
+                    "line": None,
+                    "symbol": None,
+                    "detail": f"app_db_read_error: không đọc được luật kiến trúc G035 từ app.db ({arch_rules_err})",
+                    "blocking": False,
+                })
+                pv["warnings"] = warnings
+            return out
 
         return await rt.run("ast_search", body)
 

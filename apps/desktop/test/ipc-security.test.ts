@@ -95,7 +95,87 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
       return { mode: 'rules', rules_evaluated: 1, rules_failed: 0, files_scanned: 0, findings: [], exempted_findings: [], rule_errors: [], test_outcomes: [], truncated: false, elapsed_s: 0 }
     }
     astSearch(_pid: string, pattern: string, opts?: Record<string, unknown>) {
+      if (opts?.mode === 'rewrite_preview') {
+        return {
+          matches: [],
+          truncated: false,
+          lang: opts?.lang ?? null,
+          elapsed_s: 0,
+          mode: 'rewrite_preview',
+          rewrite_preview: {
+            in_memory_only: true,
+            files_written: 0,
+            action: (opts.action as string) ?? 'rewrite',
+            base_revision: 'rev-1',
+            target: (opts.target as string) ?? pattern,
+            blocked: false,
+            hunks: [
+              { hunk_id: 'h-safe', file: 'src/pay.ts', start_line: 1, end_line: 2, old_lines: ['a'], new_lines: ['b'], hunk_digest: '1'.repeat(64), eol: 'LF', group_id: 'g1', before_sha256: '2'.repeat(64), after_sha256: '3'.repeat(64) },
+              { hunk_id: 'h-sec', file: '.env', start_line: 1, end_line: 1, old_lines: ['x'], new_lines: ['y'], hunk_digest: '4'.repeat(64), eol: 'LF', group_id: 'g1', before_sha256: '5'.repeat(64), after_sha256: '6'.repeat(64) }
+            ],
+            required_groups: [
+              { group_id: 'g1', reason: 'Cần sửa cùng', hunk_ids: ['h-safe', 'h-sec'], files: ['src/pay.ts', '.env'], must_apply_together: true }
+            ],
+            file_hashes_before: {
+              'src/pay.ts': { sha256: '2'.repeat(64), eol: 'LF' },
+              '.env': { sha256: '5'.repeat(64), eol: 'LF' }
+            },
+            parse_issues: [{ file: 'secret/hidden.ts', line: 1, message: 'err', kind: 'syntax_error' }],
+            arch_violations: [],
+            new_cycles: [{ files: ['src/pay.ts', '.env'], size: 2 }],
+            warnings: [{ kind: 'ambiguous_match', file: '.env', line: 1, detail: 'hidden', blocking: true }],
+            summary: { files_touched: 2, hunks_count: 2, groups_count: 1, blocking_issues: 3 }
+          }
+        }
+      }
       return { matches: [], truncated: false, lang: opts?.lang ?? null, elapsed_s: 0, mode: opts?.mode ?? 'ast', pattern }
+    }
+    triagePrs() {
+      return {
+        repo: 'acme/demo',
+        base: 'main',
+        availability: { available: true, reason: null, repo: 'acme/demo', default_branch: 'main' },
+        local_diff_available: true,
+        items: [
+          {
+            pr: { number: 7, title: 'Fix pay', branch: 'fix/pay', base: 'main', author: 'dev', draft: false, review: null, ci: 'SUCCESS', updated_at: '2026-12-01T00:00:00Z', days_old: 1, status: 'READY', url: null, files: ['src/pay.ts', '.env'], nodes_affected: 1 },
+            priority_score: 80,
+            priority_rank: 1,
+            risk_level: 'HIGH',
+            risk_breakdown: [{ factor: 'scope', label: 'Phạm vi', contribution: 50, measured: true, reason: 'ok', relative_paths: ['src/pay.ts', '.env'] }],
+            unmeasured_factors: [],
+            action: 'review'
+          }
+        ],
+        conflict_matrix: [{ pr_a: 7, pr_b: 8, sameCluster: true, sharedHunks: 1, shared_files: ['src/pay.ts', '.env'], shared_clusters: [1], shared_hunk_digests: ['a'.repeat(64)] }]
+      }
+    }
+    getPrImpact(_pid: string, prNumber: number) {
+      return {
+        pr: { number: prNumber, title: 'PR', branch: 'f', base: 'main', author: 'dev', draft: false, review: null, ci: 'SUCCESS', updated_at: '2026-12-01T00:00:00Z', days_old: 1, status: 'READY', url: null, files: ['src/pay.ts'], nodes_affected: 1 },
+        changed_files: [{ path: 'src/pay.ts', status: 'M', old_path: null }, { path: '.env', status: 'M', old_path: null }],
+        changed_nodes: [], impacted: [], tests: [], test_gaps: [], stale_docs: [], unreferenced: [],
+        test_selection: { files: [], commands: [], run_all: false, reasons: [] }, cross_repo: null, comment: '', truncated: false
+      }
+    }
+    getPrDiffTour(_pid: string, opts?: Record<string, unknown>) {
+      const shaA = 'a'.repeat(40)
+      const shaB = 'b'.repeat(40)
+      return {
+        pr_number: (opts?.pr_number as number | undefined) ?? null,
+        repo_key: 'acme/demo',
+        base_sha: shaA,
+        head_sha: shaB,
+        hunks: [
+          { hunk_id: 'h1', file_path: 'src/pay.ts', kind: 'signature', order: 1, priority_score: 90, reason: 'sig', old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, hunk_digest: 'c'.repeat(64), read: false, base_sha: shaA, head_sha: shaB },
+          { hunk_id: 'h-env', file_path: '.env', kind: 'body', order: 2, priority_score: 10, reason: 'secret', old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, hunk_digest: 'd'.repeat(64), read: false, base_sha: shaA, head_sha: shaB }
+        ],
+        read_count: 0,
+        total_count: 2
+      }
+    }
+    markPrHunkRead(pid: string, input: Record<string, unknown>) {
+      return { project_id: pid, ...input, read_at: input.read ? 1_700_000_000_000 : null }
     }
     traceFlow() { return { steps: [], edges: [] } }
     archStory(pid: string) { return { project_id: pid, scenes: [], total_scenes: 0 } }
@@ -1470,5 +1550,79 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(JSON.stringify(verifyRes)).not.toContain('SUPER_SECRET_LEAK_123')
     const verifyData = dataOf<{ hunks: Array<{ file: string }> }>(verifyRes)
     expect(verifyData.hunks.map((x) => x.file)).toEqual(['src/pay.ts'])
+  })
+
+  it('M4.3-int: kiểm tra bảo mật prs:*, graph:ast-search (rewrite_preview) và agent:rollback-hunks', async () => {
+    const shaA = 'a'.repeat(40)
+    const shaB = 'b'.repeat(40)
+    const digest = 'c'.repeat(64)
+
+    // 1. PR triage, diff tour, mark hunk read (sender, projectId, ref/path/digest validation, lọc .env)
+    expect(await invokeAs({}, 'prs:triage', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'prs:triage', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'prs:diff-tour', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'prs:diff-tour', 'p1', { baseSha: '--upload-pack=evil' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_ref' } })
+    expect(await invokeAs({}, 'prs:mark-hunk-read', 'p1', { repo_key: 'acme/demo', base_sha: shaA, head_sha: shaB, file_path: 'src/pay.ts', hunk_digest: digest, read: true }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'prs:mark-hunk-read', 'nope', { repo_key: 'acme/demo', base_sha: shaA, head_sha: shaB, file_path: 'src/pay.ts', hunk_digest: digest, read: true }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'prs:mark-hunk-read', 'p1', { repo_key: 'acme/demo', base_sha: shaA, head_sha: shaB, file_path: '../.env', hunk_digest: digest, read: true }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'prs:mark-hunk-read', 'p1', { repo_key: 'acme/demo', base_sha: shaA, head_sha: shaB, file_path: '.env', hunk_digest: digest, read: true }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+
+    const triageRes = await invokeAs(appEvent, 'prs:triage', 'p1', { state: 'open' })
+    expect(triageRes).toMatchObject({ ok: true })
+    const triageData = dataOf<{ items: Array<{ pr: { files: string[] } }>; conflict_matrix: Array<{ shared_files: string[] }> }>(triageRes)
+    expect(triageData.items[0].pr.files).toEqual(['src/pay.ts'])
+    expect(triageData.conflict_matrix[0].shared_files).toEqual(['src/pay.ts'])
+
+    const tourRes = await invokeAs(appEvent, 'prs:diff-tour', 'p1', 7, { goal: 'impact' })
+    expect(tourRes).toMatchObject({ ok: true, data: { pr_number: 7 } })
+    expect((dataOf<{ hunks: Array<{ file_path: string }> }>(tourRes)).hunks.map((x) => x.file_path)).toEqual(['src/pay.ts'])
+
+    // 2. graph:ast-search (rewrite_preview): chặn protected_path & outside_project trên input và lọc output
+    expect(await invokeAs(appEvent, 'graph:ast-search', 'p1', 'oldFn', { mode: 'rewrite_preview', action: 'rename', new_name: 'newFn', scope_files: ['.env'] }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'graph:ast-search', 'p1', 'oldFn', { mode: 'rewrite_preview', action: 'rename', new_name: 'newFn', scope_files: ['../escape.ts'] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:ast-search', 'p1', 'src/a.ts', { mode: 'rewrite_preview', action: 'move', move_to: '.env' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+
+    const rpRes = await invokeAs(appEvent, 'graph:ast-search', 'p1', 'oldFn', { mode: 'rewrite_preview', action: 'rename', new_name: 'newFn', scope_files: ['src/pay.ts'] })
+    expect(rpRes).toMatchObject({ ok: true })
+    const rpData = dataOf<{ rewrite_preview: { hunks: Array<{ file: string }>; file_hashes_before: Record<string, unknown>; summary: { files_touched: number; hunks_count: number } } }>(rpRes)
+    expect(rpData.rewrite_preview.hunks.map((x) => x.file)).toEqual(['src/pay.ts'])
+    expect(Object.keys(rpData.rewrite_preview.file_hashes_before)).toEqual(['src/pay.ts'])
+    expect(rpData.rewrite_preview.summary).toMatchObject({ files_touched: 1, hunks_count: 1 })
+
+    // 3. agent:preview-hunk-rollback & agent:rollback-hunks (chặn ở ask/plan, kiểm sender & projectId & tham số)
+    const taskId = '11111111-1111-4111-8111-111111111111'
+    expect(await invokeAs({}, 'agent:preview-hunk-rollback', 'p1', taskId))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:preview-hunk-rollback', 'nope', taskId))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs({}, 'agent:rollback-hunks', 'p1', taskId, true))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:rollback-hunks', 'nope', taskId, true))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:rollback-hunks', 'p1', taskId, 'yes' as never))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    expect(await invokeAs(appEvent, 'agent:set-mode', 'p1', 'ask')).toMatchObject({ ok: true })
+    expect(await invokeAs(appEvent, 'agent:rollback-hunks', 'p1', taskId, true, { hunkIds: ['src/pay.ts#0'] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden' } })
+
+    expect(await invokeAs(appEvent, 'agent:set-mode', 'p1', 'plan')).toMatchObject({ ok: true })
+    expect(await invokeAs(appEvent, 'agent:rollback-hunks', 'p1', taskId, true, { hunkIds: ['src/pay.ts#0'] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden' } })
+
+    expect(await invokeAs(appEvent, 'agent:set-mode', 'p1', 'edit')).toMatchObject({ ok: true })
+    expect(await invokeAs(appEvent, 'agent:rollback-hunks', 'p1', taskId, false, { hunkIds: ['src/pay.ts#0'] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden' } })
   })
 })

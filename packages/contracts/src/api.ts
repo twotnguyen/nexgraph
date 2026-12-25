@@ -49,7 +49,7 @@ import type {
 import type {
   AgentActivityTimeline, AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AgentSessionUsageDetails, AiConsentTarget, ApprovalRequest, AuthEventView, AuthPromptView, BranchPreviewResult, CompactionPreviewResult, ContextBudgetBreakdown, CustomProvider, DeliveryQueueItem, DeliveryQueueKind, ForkSessionRequest, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
-  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView, RuntimeCapabilitiesReport, SessionArtifactReadResult, SessionDeliveryState, SessionRewindResult, ToolPolicyMetadataView, WorkspaceTrustStatus
+  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, HunkRollbackPreview, HunkRollbackResult, NexAccountsView, NexAuthStartView, NexAuthStatusView, RuntimeCapabilitiesReport, SessionArtifactReadResult, SessionDeliveryState, SessionRewindResult, ToolPolicyMetadataView, WorkspaceTrustStatus
 } from './agent-types'
 import type {
   AffectedOptions, AffectedResult, AiSettings,
@@ -103,6 +103,11 @@ import type {
   CochangeResult,
   DeadCodeResult,
   DocDriftReport,
+  PrDiffTourResult,
+  PrReviewGoal,
+  PrRiskBreakdownItem,
+  PrTriageResult,
+  ReadPrHunkInput,
   VerifyChanges
 } from './m4-review'
 import type {
@@ -884,7 +889,7 @@ export interface NexGraphApi {
     stage(projectId: string, files: string[]): Promise<void>
     unstage(projectId: string, files: string[]): Promise<void>
     commit(projectId: string, message: string, amend?: boolean, coAuthors?: string[]): Promise<string>
-    diff(projectId: string, file: string, staged: boolean, base?: string): Promise<{ before: string; after: string }>
+    diff(projectId: string, file: string, staged: boolean, base?: string): Promise<{ before: string; after: string; binary?: boolean; deleted?: boolean; missingBaseSnapshot?: boolean }>
     blame(projectId: string, file: string): Promise<GitBlameLine[]>
     restore(projectId: string, file: string): Promise<void>
     branches(projectId: string): Promise<string[]>
@@ -892,7 +897,7 @@ export interface NexGraphApi {
     remote(projectId: string, op: 'fetch' | 'pull' | 'push'): Promise<string>
     history(projectId: string, all: boolean): Promise<GitCommit[]>
     commitFiles(projectId: string, sha: string): Promise<GitFileChange[]>
-    commitDiff(projectId: string, sha: string, file: string, from?: string): Promise<{ before: string; after: string }>
+    commitDiff(projectId: string, sha: string, file: string, from?: string): Promise<{ before: string; after: string; binary?: boolean; deleted?: boolean }>
     hunks(projectId: string, file: string, staged: boolean): Promise<GitHunk[]>
     applyHunk(projectId: string, file: string, staged: boolean, id: string): Promise<void>
     stashes(projectId: string): Promise<GitStash[]>
@@ -1186,7 +1191,38 @@ export interface NexGraphApi {
     getExecution(projectId: string): Promise<AgentExecutionSettings>
     projectCommands(projectId: string): Promise<ProjectCommands>
     checkpoints(projectId: string, taskId: string): Promise<AgentCheckpointInfo[]>
-    rollback(projectId: string, taskId: string): Promise<AgentRollbackResult>
+    rollback(
+      projectId: string,
+      taskId: string,
+      opts?: {
+        sessionId?: string
+        hunkIds?: string[]
+        requiredGroups?: Array<
+          | { id?: string; label?: string; paths?: string[]; hunkIds?: string[] }
+          | { group_id: string; hunk_ids: string[]; reason: string }
+        >
+      }
+    ): Promise<AgentRollbackResult>
+    /** G039 (K06): Xem trước hoàn tác chọn lọc từng hunk trước khi áp dụng qua cổng duyệt. */
+    previewHunkRollback?(
+      projectId: string,
+      taskId: string,
+      opts?: {
+        hunkIds?: string[]
+        requiredGroups?: Array<{ group_id: string; hunk_ids: string[]; reason: string }>
+      }
+    ): Promise<HunkRollbackPreview>
+    /** G039 (K06): Hoàn tác các hunk đã chọn sau khi qua cổng duyệt (bị chặn ở chế độ Hỏi/Kế hoạch). */
+    rollbackHunks?(
+      projectId: string,
+      taskId: string,
+      approved: boolean,
+      opts?: {
+        sessionId?: string
+        hunkIds?: string[]
+        requiredGroups?: Array<{ group_id: string; hunk_ids: string[]; reason: string }>
+      }
+    ): Promise<HunkRollbackResult>
     editorState(projectId: string, states: AgentEditorState[]): Promise<void>
     /** G008 (@context.preview): xem trước ngữ cảnh đã qua kiểm Main (bản được phép, mục bị loại, cổng 20 vs 21+). */
     previewContext?(projectId: string, items: AgentContextItem[]): Promise<AgentContextPreviewResult>
@@ -1445,6 +1481,85 @@ export interface NexGraphApi {
     status(projectId: string): Promise<PrAvailability>
     list(projectId: string, opts?: PrFilterOptions): Promise<PrList>
     detail(projectId: string, prNumber: number): Promise<PrDetail>
+    /** G038 (G05): Hàng đợi ưu tiên PR kèm risk breakdown & ma trận xung đột. */
+    triage?(
+      projectId: string,
+      opts?: PrFilterOptions & {
+        repo?: string
+        sections?: string[] | string
+        fetchDiffs?: boolean
+        allowDegradedAvailability?: boolean
+      }
+    ): Promise<PrTriageResult>
+    /** G038 (G05, G11): Chi tiết tác động PR mở rộng với risk breakdown & diff tour. */
+    impact?(
+      projectId: string,
+      prNumber: number,
+      opts?: {
+        repo?: string
+        repoKey?: string
+        sections?: string[] | string
+        view?: 'default' | 'review_first'
+        goal?: PrReviewGoal
+        includeHidden?: boolean
+        baseSha?: string
+        headSha?: string
+      }
+    ): Promise<
+      PrDetail & {
+        risk_breakdown?: PrRiskBreakdownItem[]
+        unmeasured_factors?: string[]
+        diff_tour?: PrDiffTourResult | null
+        arch_rule_violations?: ArchRuleViolation[]
+      }
+    >
+    /** G038 (G11): Tour đọc diff theo thứ tự tác động, gắn base_sha/head_sha. */
+    diffTour?(
+      projectId: string,
+      prNumberOrOpts?:
+        | number
+        | {
+            pr_number?: number
+            prNumber?: number
+            repo?: string
+            repo_key?: string
+            repoKey?: string
+            base_sha?: string
+            baseSha?: string
+            head_sha?: string
+            headSha?: string
+            goal?: PrReviewGoal
+            include_hidden?: boolean
+            includeHidden?: boolean
+          },
+      opts?: {
+        repo?: string
+        repo_key?: string
+        repoKey?: string
+        base_sha?: string
+        baseSha?: string
+        head_sha?: string
+        headSha?: string
+        goal?: PrReviewGoal
+        include_hidden?: boolean
+        includeHidden?: boolean
+      }
+    ): Promise<PrDiffTourResult>
+    /** G038 (G11): Đánh dấu hunk đã đọc / chưa đọc theo repo_key + base_sha + head_sha + hunk_digest. */
+    markHunkRead?(
+      projectId: string,
+      input: ReadPrHunkInput
+    ): Promise<{
+      project_id: string
+      repo_key: string
+      base_sha: string
+      head_sha: string
+      file_path: string
+      hunk_digest: string
+      read: boolean
+      read_at?: number | null
+      removed?: boolean
+    }>
   }
   /** Phân tích ngữ nghĩa bằng AI (W9). Tiến độ job theo dõi bằng `index.status`. */
   semantic: {

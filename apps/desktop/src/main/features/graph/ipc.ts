@@ -1,5 +1,5 @@
 import type {
-  AffectedOptions, AnswerRating, ArchDeltaOptions, ArchViewName, ArchViewOptions, AskOptions, AstSearchOptions, CallersOptions, CloneOptions, ContextExcerptInput, ContextRequestOptions, CycleOptions, ExplainOptions, FlowQuery, ImpactAnchor, ImpactDiffScope, ImpactOfOptions, MemoryAddOptions, MemoryKind,
+  AffectedOptions, AnswerRating, ArchDeltaOptions, ArchViewName, ArchViewOptions, AskOptions, AstRewriteAction, AstRewritePreviewResult, AstRewriteRuleSetInput, AstSearchOptions, AstSearchResult, CallersOptions, CloneOptions, ContextExcerptInput, ContextRequestOptions, CycleOptions, ExplainOptions, FlowQuery, ImpactAnchor, ImpactDiffScope, ImpactOfOptions, MemoryAddOptions, MemoryKind,
   MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, ReadingOrderGoal, SourceAddOptions, TopoOrderDirection, TopoOrderOptions, TopoOrderScope,
   VerifyOptions
 } from '@nexgraph/contracts/graph-types'
@@ -19,6 +19,7 @@ import { collectProjectLspDiagnostics } from '../lsp/ipc'
 import { registerArchMetricsIpc } from './arch-metrics'
 import { registerArchRulesIpc, sanitizeDeadCodeOpts } from './arch-rules-ipc'
 import { registerMemoryG030Ipc } from './memory-ipc'
+import { registerPrReviewHelperIpc } from './prs-review-helpers'
 import { registerTaintIpc } from './taint-ipc'
 
 const MEMORY_STATUSES = new Set<MemoryStatus>(['hieu_luc', 'can_ra_lai', 'het_hieu_luc'])
@@ -722,7 +723,7 @@ type SanitizedAstSearch = {
   captures?: boolean
   context?: number
   excludePattern?: string
-  mode?: 'pattern' | 'ast' | 'cst' | 'rules'
+  mode?: 'pattern' | 'ast' | 'cst' | 'rules' | 'rewrite_preview'
   file?: string
   line?: number
   utf16Col?: number
@@ -732,13 +733,104 @@ type SanitizedAstSearch = {
   runTests?: boolean
   category?: string
   textOverride?: string
+  action?: AstRewriteAction
+  target?: string
+  replacement?: string
+  new_name?: string
+  move_to?: string
+  rule_set?: AstRewriteRuleSetInput
+  scope_files?: string[]
+  expected_revision?: string
+}
+
+function assertSafeProjectRelPath(raw: unknown, label: string, maxLen = 1024): string {
+  const val = assertNonEmptyString(raw, label, maxLen)
+  const normalized = val.replace(/\\/g, '/')
+  if (normalized.startsWith('/') || normalized.includes(':') || normalized.split('/').some((seg) => seg === '..')) {
+    throw new EngineApiError(400, 'bad_param', `${label} không hợp lệ`)
+  }
+  if (isProtectedRel(normalized)) {
+    throw new EngineApiError(403, 'protected_path', 'Tệp hoặc thư mục được bảo vệ')
+  }
+  return normalized
+}
+
+function filterRewritePreviewResult(res: AstSearchResult): AstSearchResult {
+  const safeMatches = Array.isArray(res.matches)
+    ? res.matches.filter((m) => !m.file || !isProtectedRel(m.file))
+    : []
+  if (!res.rewrite_preview || typeof res.rewrite_preview !== 'object') {
+    return { ...res, matches: safeMatches }
+  }
+  const rp = res.rewrite_preview
+  const hunks = (Array.isArray(rp.hunks) ? rp.hunks : []).filter((h) => !isProtectedRel(h.file))
+  const allowedHunkIds = new Set(hunks.map((h) => h.hunk_id))
+  const required_groups = (Array.isArray(rp.required_groups) ? rp.required_groups : [])
+    .map((g) => ({
+      ...g,
+      hunk_ids: (Array.isArray(g.hunk_ids) ? g.hunk_ids : []).filter((id) => allowedHunkIds.has(id)),
+      files: (Array.isArray(g.files) ? g.files : []).filter((f) => !isProtectedRel(f))
+    }))
+    .filter((g) => g.hunk_ids.length > 0 || g.files.length > 0)
+  const file_hashes_before: AstRewritePreviewResult['file_hashes_before'] = {}
+  if (rp.file_hashes_before && typeof rp.file_hashes_before === 'object') {
+    for (const [k, v] of Object.entries(rp.file_hashes_before)) {
+      if (!isProtectedRel(k)) file_hashes_before[k] = v
+    }
+  }
+  const parse_issues = (Array.isArray(rp.parse_issues) ? rp.parse_issues : []).filter((p) => !isProtectedRel(p.file))
+  const arch_violations = (Array.isArray(rp.arch_violations) ? rp.arch_violations : []).filter(
+    (v) => (!v.from_file || !isProtectedRel(v.from_file)) && (!v.to_file || !isProtectedRel(v.to_file))
+  )
+  const new_cycles = (Array.isArray(rp.new_cycles) ? rp.new_cycles : []).filter(
+    (c) => Array.isArray(c.files) && c.files.every((f) => !isProtectedRel(f))
+  )
+  const warnings = (Array.isArray(rp.warnings) ? rp.warnings : []).filter((w) => !w.file || !isProtectedRel(w.file))
+  const rawConflicts = (rp as unknown as { conflicts?: AstRewritePreviewResult['warnings'] }).conflicts
+  const conflicts = Array.isArray(rawConflicts)
+    ? rawConflicts.filter((w) => !w.file || !isProtectedRel(w.file))
+    : undefined
+  const touchedFiles = new Set(hunks.map((h) => h.file))
+  const blockingIssues =
+    parse_issues.length +
+    arch_violations.filter((v) => v.severity === 'error').length +
+    new_cycles.length +
+    warnings.filter((w) => w.blocking).length
+  const filteredPreview: AstRewritePreviewResult & { conflicts?: AstRewritePreviewResult['warnings'] } = {
+    ...rp,
+    hunks,
+    required_groups,
+    file_hashes_before,
+    parse_issues,
+    arch_violations,
+    new_cycles,
+    warnings,
+    ...(conflicts !== undefined ? { conflicts } : {}),
+    summary: {
+      files_touched: touchedFiles.size,
+      hunks_count: hunks.length,
+      groups_count: required_groups.length,
+      blocking_issues: blockingIssues
+    }
+  }
+  return {
+    ...res,
+    matches: safeMatches,
+    rewrite_preview: filteredPreview
+  }
 }
 
 function sanitizeAstSearch(pattern: unknown, opts?: unknown): SanitizedAstSearch {
   const o = opts && typeof opts === 'object' && !Array.isArray(opts) ? (opts as Record<string, unknown>) : undefined
   let mode: SanitizedAstSearch['mode']
   if (o?.mode !== undefined && o?.mode !== null) {
-    if (o.mode !== 'pattern' && o.mode !== 'ast' && o.mode !== 'cst' && o.mode !== 'rules') {
+    if (
+      o.mode !== 'pattern' &&
+      o.mode !== 'ast' &&
+      o.mode !== 'cst' &&
+      o.mode !== 'rules' &&
+      o.mode !== 'rewrite_preview'
+    ) {
       throw new EngineApiError(400, 'bad_param', 'Chế độ tìm kiếm AST không hợp lệ')
     }
     mode = o.mode
@@ -746,7 +838,8 @@ function sanitizeAstSearch(pattern: unknown, opts?: unknown): SanitizedAstSearch
   if (typeof pattern !== 'string' || pattern.includes('\0') || pattern.length > 2000) {
     throw new EngineApiError(400, 'bad_param', 'Mẫu AST không hợp lệ')
   }
-  if (!pattern.trim() && mode !== 'cst' && mode !== 'rules') {
+  const hasRewriteTarget = mode === 'rewrite_preview' && typeof o?.target === 'string' && Boolean(o.target.trim())
+  if (!pattern.trim() && mode !== 'cst' && mode !== 'rules' && !hasRewriteTarget) {
     throw new EngineApiError(400, 'bad_param', 'Mẫu AST không hợp lệ')
   }
   let lang: string | undefined
@@ -826,6 +919,45 @@ function sanitizeAstSearch(pattern: unknown, opts?: unknown): SanitizedAstSearch
       throw new EngineApiError(400, 'bad_param', 'textOverride không hợp lệ')
     }
     out.textOverride = o.textOverride
+  }
+  if (o?.action !== undefined && o?.action !== null) {
+    if (o.action !== 'rewrite' && o.action !== 'rename' && o.action !== 'move') {
+      throw new EngineApiError(400, 'bad_param', 'Hành động rewrite_preview không hợp lệ')
+    }
+    out.action = o.action
+  }
+  if (o?.target !== undefined && o?.target !== null) {
+    if (typeof o.target !== 'string' || o.target.includes('\0') || o.target.length > 2000) {
+      throw new EngineApiError(400, 'bad_param', 'target rewrite_preview không hợp lệ')
+    }
+    out.target = o.target.trim()
+  }
+  if (o?.replacement !== undefined && o?.replacement !== null) {
+    if (typeof o.replacement !== 'string' || o.replacement.includes('\0') || o.replacement.length > 4000) {
+      throw new EngineApiError(400, 'bad_param', 'replacement rewrite_preview không hợp lệ')
+    }
+    out.replacement = o.replacement
+  }
+  if (o?.new_name !== undefined && o?.new_name !== null) {
+    out.new_name = assertNonEmptyString(o.new_name, 'new_name', 512).trim()
+  }
+  if (o?.move_to !== undefined && o?.move_to !== null) {
+    out.move_to = assertSafeProjectRelPath(o.move_to, 'move_to', 1024)
+  }
+  if (o?.rule_set !== undefined && o?.rule_set !== null) {
+    if (typeof o.rule_set !== 'object') {
+      throw new EngineApiError(400, 'bad_param', 'rule_set rewrite_preview không hợp lệ')
+    }
+    out.rule_set = o.rule_set as AstRewriteRuleSetInput
+  }
+  if (o?.scope_files !== undefined && o?.scope_files !== null) {
+    if (!Array.isArray(o.scope_files) || o.scope_files.length > 500) {
+      throw new EngineApiError(400, 'bad_param', 'scope_files rewrite_preview không hợp lệ')
+    }
+    out.scope_files = o.scope_files.map((item) => assertSafeProjectRelPath(item, 'scope_files', 1024))
+  }
+  if (o?.expected_revision !== undefined && o?.expected_revision !== null) {
+    out.expected_revision = assertNonEmptyString(o.expected_revision, 'expected_revision', 128).trim()
   }
   return out
 }
@@ -1064,6 +1196,7 @@ export function registerGraphIpc(ctx: IpcContext): void {
   registerArchRulesIpc(ctx)
   registerTaintIpc(ctx)
   registerMemoryG030Ipc(ctx)
+  registerPrReviewHelperIpc(ctx)
   const verifyService = registerVerifyChangesHelperIpc(ctx)
   on('graph:stats', (pid: string, opts?: unknown) => {
     const safeOpts = sanitizeStatsOpts(opts)
@@ -1362,11 +1495,19 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:ast-search', async (pid: string, pattern: unknown, opts?: AstSearchOptions) => {
     const projectId = assertProjectId(pid)
     const t = sanitizeAstSearch(pattern, opts)
-    if (t.file) {
+    if (t.file || t.scope_files?.length || t.move_to || (t.action === 'move' && t.target)) {
       const root = await rootOf(projectId)
-      resolveInside(root, t.file)
+      if (t.file) resolveInside(root, t.file)
+      if (t.move_to) resolveInside(root, t.move_to)
+      if (t.scope_files) {
+        for (const sf of t.scope_files) resolveInside(root, sf)
+      }
+      if (t.action === 'move' && t.target) {
+        const safeTarget = assertSafeProjectRelPath(t.target, 'target', 1024)
+        resolveInside(root, safeTarget)
+      }
     }
-    return api().astSearch(projectId, t.pattern, {
+    const result = await api().astSearch(projectId, t.pattern, {
       lang: t.lang,
       limit: t.limit,
       timeoutS: t.timeoutS,
@@ -1382,8 +1523,17 @@ export function registerGraphIpc(ctx: IpcContext): void {
       ...(t.rules !== undefined ? { rules: t.rules } : {}),
       ...(t.runTests !== undefined ? { runTests: t.runTests } : {}),
       ...(t.category ? { category: t.category } : {}),
-      ...(t.textOverride !== undefined ? { textOverride: t.textOverride } : {})
+      ...(t.textOverride !== undefined ? { textOverride: t.textOverride } : {}),
+      ...(t.action ? { action: t.action } : {}),
+      ...(t.target !== undefined ? { target: t.target } : {}),
+      ...(t.replacement !== undefined ? { replacement: t.replacement } : {}),
+      ...(t.new_name !== undefined ? { new_name: t.new_name } : {}),
+      ...(t.move_to !== undefined ? { move_to: t.move_to } : {}),
+      ...(t.rule_set !== undefined ? { rule_set: t.rule_set } : {}),
+      ...(t.scope_files !== undefined ? { scope_files: t.scope_files } : {}),
+      ...(t.expected_revision !== undefined ? { expected_revision: t.expected_revision } : {})
     })
+    return filterRewritePreviewResult(result)
   })
 
   // Nguồn ngoài thư mục (W6): engine kiểm URL (chỉ GitHub/GitLab khi clone; guard SSRF khi tải).

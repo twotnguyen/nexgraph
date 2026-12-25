@@ -1246,7 +1246,26 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       renameSession: vi.fn(async () => {}), deleteSession: vi.fn(async () => {}),
       setExecution: vi.fn(async () => {}), getExecution: vi.fn(async () => ({ policy: 'review' as const, allowCommands: false })),
       projectCommands: vi.fn(async () => ({ commands: [], warnings: [] })),
-      checkpoints: vi.fn(async () => []), rollback: vi.fn(async () => ({ restored: [], conflicts: [] })),
+      checkpoints: vi.fn(async () => []),
+      rollback: vi.fn(async () => ({ restored: [], conflicts: [] })),
+      previewHunkRollback: vi.fn(async (_pid: string, taskId: string) => ({
+        sessionId: 's1',
+        taskId,
+        hunks: [],
+        requiredGroups: [],
+        conflicts: [],
+        can_apply: true,
+        preserved_preview: true as const
+      })),
+      rollbackHunks: vi.fn(async (_pid: string, taskId: string) => ({
+        sessionId: 's1',
+        taskId,
+        applied_hunks: [],
+        conflicted_hunks: [],
+        files_not_restored: [],
+        preserved_preview: false,
+        eol_preserved: true as const
+      })),
       editorState: vi.fn(async () => {}),
       previewContext: vi.fn(async (_pid: string, items: AgentContextItem[]) => {
         const viewWithOver20 = items.find((item) => item.kind === 'view' && (item.entityIds?.length ?? 0) > 20)
@@ -1612,8 +1631,74 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     globalGraph: { list: vi.fn(async () => []), add: vi.fn(async () => ({ jobId: 'g1' })), remove: vi.fn(async () => {}),
       search: vi.fn(async () => []), graph: vi.fn(async () => ({ projects: [], nodes: [], edges: [], truncated: false, skipped: [] })),
       export: vi.fn(async () => null), ...over.globalGraph },
-    prs: { status: vi.fn(async () => ({ available: false, reason: 'gh_missing' as const, repo: null, default_branch: null })),
-      list: vi.fn(), detail: vi.fn(), ...over.prs },
+    prs: {
+      status: vi.fn(async () => ({ available: false, reason: 'gh_missing' as const, repo: null, default_branch: null })),
+      list: vi.fn(),
+      detail: vi.fn(),
+      triage: vi.fn(async () => ({
+        repo: 'acme/demo',
+        base: 'main',
+        availability: { available: true, reason: null, repo: 'acme/demo', default_branch: 'main' },
+        local_diff_available: false,
+        items: [],
+        conflict_matrix: []
+      })),
+      ...(over.prs?.detail && !over.prs?.impact
+        ? {}
+        : {
+            impact: over.prs?.impact ?? vi.fn(async (_pid: string, prNumber: number) => ({
+              pr: {
+                number: prNumber,
+                title: `PR #${prNumber}`,
+                branch: 'feat',
+                base: 'main',
+                author: 'dev',
+                draft: false,
+                review: null,
+                ci: 'SUCCESS',
+                updated_at: '2026-12-01T00:00:00Z',
+                days_old: 1,
+                status: 'READY' as const,
+                url: null,
+                files: [],
+                nodes_affected: 0
+              },
+              changed_files: [],
+              changed_nodes: [],
+              impacted: [],
+              tests: [],
+              test_gaps: [],
+              stale_docs: [],
+              unreferenced: [],
+              test_selection: { files: [], commands: [], run_all: false, reasons: [] },
+              cross_repo: null,
+              comment: '',
+              truncated: false,
+              risk_breakdown: [],
+              unmeasured_factors: []
+            }))
+          }),
+      diffTour: vi.fn(async (_pid: string, prNumberOrOpts?: unknown) => ({
+        pr_number: typeof prNumberOrOpts === 'number' ? prNumberOrOpts : null,
+        repo_key: 'acme/demo',
+        base_sha: '0'.repeat(40),
+        head_sha: '1'.repeat(40),
+        hunks: [],
+        read_count: 0,
+        total_count: 0
+      })),
+      markHunkRead: vi.fn(async (pid: string, input: { repo_key: string; base_sha: string; head_sha: string; file_path: string; hunk_digest: string; read: boolean }) => ({
+        project_id: pid,
+        repo_key: input.repo_key,
+        base_sha: input.base_sha,
+        head_sha: input.head_sha,
+        file_path: input.file_path,
+        hunk_digest: input.hunk_digest,
+        read: input.read,
+        read_at: input.read ? 1_700_000_000_000 : null
+      })),
+      ...over.prs
+    },
     semantic: { getSettings: vi.fn(async () => ({ enabled: false, transport: null, model: null })), setSettings: vi.fn(async (_pid: string, s: { enabled: boolean; transport: 'app' | 'direct' | null }) => ({ ...s, model: s.enabled ? 'openai / gpt-test' : null })),
       estimate: vi.fn(async () => ({ files: ['README.md'], chunks: 1, cached_chunks: 0, input_tokens: 1200, output_tokens: 300, model: 'openai / gpt-test' })),
       start: vi.fn(async () => ({ jobId: 'sem1' })), usage: vi.fn(async () => null), cancel: vi.fn(async () => {}),

@@ -20,7 +20,9 @@ describe('cấu hình timeout test git', () => {
       'status chỉ trong thư mục dự án; stage, unstage, commit từng tệp; diff hai phía',
       'commit thêm trailer Co-authored-by từ giá trị người dùng và chặn giá trị có dòng mới',
       'blame theo nội dung trên đĩa: dòng đã commit có tác giả, dòng mới là chưa commit',
-      'push, fetch và pull dùng kho bare cục bộ'
+      'push, fetch và pull dùng kho bare cục bộ',
+      'gitDiffSides không nuốt lỗi ref không tồn tại, thư mục không phải git, thư mục/symlink/EACCES thay cho deleted',
+      'gitCommitDiff bắt tệp nhị phân không có byte NUL trước khi giải mã UTF-8 và không nuốt lỗi commit'
     ])
     expect(others.every((m) => m[2] === ', WINDOWS_SLOW_GIT')).toBe(true)
   })

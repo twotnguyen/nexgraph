@@ -54,7 +54,11 @@ type ContextDeps = {
   projectId: string
   items?: AgentContextItem[]
   getToolPolicyText?: () => Promise<string> | string
-  getApprovalPreviewText?: (requestId?: string, feedback?: string) => string | null
+  getApprovalPreviewText?: (
+    requestId?: string,
+    feedback?: string,
+    opts?: { hunkIds?: string[]; taskId?: string }
+  ) => string | null
   getRuntimeCapabilitiesText?: () => Promise<string> | string
   getSessionUsageText?: (sessionId?: string) => Promise<string> | string
   getContextCompactionText?: (sessionId?: string) => Promise<string> | string
@@ -641,12 +645,30 @@ async function evaluateAgentContext(
     } else if (item.kind === 'approval_preview') {
       const requestId = typeof item.requestId === 'string' && item.requestId.trim() ? item.requestId.trim().slice(0, 128) : undefined
       const feedback = typeof item.feedback === 'string' ? item.feedback.slice(0, 2000) : undefined
+      const taskId = typeof item.taskId === 'string' && item.taskId.trim() ? item.taskId.trim().slice(0, 128) : undefined
+      const hunkIds = Array.isArray(item.hunkIds)
+        ? item.hunkIds
+            .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()) && !id.includes('\0') && !id.includes('..'))
+            .map((id) => id.trim().slice(0, 256))
+            .slice(0, 200)
+        : undefined
+      const normalizedHunkIds = hunkIds && hunkIds.length > 0 ? hunkIds : undefined
       reference = requestId ? `approval.preview:${requestId}` : 'approval.preview'
-      const text = getApprovalPreviewText?.(requestId, feedback) ?? null
+      const previewOpts =
+        taskId || normalizedHunkIds
+          ? { ...(taskId ? { taskId } : {}), ...(normalizedHunkIds ? { hunkIds: normalizedHunkIds } : {}) }
+          : undefined
+      const text = getApprovalPreviewText?.(requestId, feedback, previewOpts) ?? null
       data = text
         ? { mention: '@approval.preview', readOnly: true, text }
         : { mention: '@approval.preview', readOnly: true, status: 'none', text: 'Hiện không có đề xuất cần duyệt hoặc bị từ chối trong phiên.' }
-      normalizedItem = { kind: 'approval_preview', ...(requestId ? { requestId } : {}), ...(feedback ? { feedback } : {}) }
+      normalizedItem = {
+        kind: 'approval_preview',
+        ...(requestId ? { requestId } : {}),
+        ...(feedback ? { feedback } : {}),
+        ...(taskId ? { taskId } : {}),
+        ...(normalizedHunkIds ? { hunkIds: normalizedHunkIds } : {})
+      }
       allowedEntry = { kind: 'approval_preview', reference, label: '@approval.preview' }
     } else if (item.kind === 'diagram_validate') {
       if (typeof item.source !== 'string' || item.source.length > 50_000) {

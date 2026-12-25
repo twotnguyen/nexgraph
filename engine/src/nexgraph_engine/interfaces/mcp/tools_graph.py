@@ -72,7 +72,13 @@ from nexgraph_engine.analysis.impact.signature import incompatible_calls_for_pks
 from nexgraph_engine.analysis.infra.scanner import build_deployment_view
 from nexgraph_engine.analysis.overview.profile import build_overview
 from nexgraph_engine.analysis.prs.gh import GhError
-from nexgraph_engine.analysis.prs.listing import list_prs_json, triage_json
+from nexgraph_engine.analysis.prs.listing import (
+    MAX_LIST as MAX_PR_LIST,
+    PrState,
+    list_prs_json,
+    triage_json,
+    triage_prs as triage_prs_v4,
+)
 from nexgraph_engine.analysis.prs.review import pr_detail_json, review_status_json
 from nexgraph_engine.analysis.query.affected import affected_query, parse_relation_filter
 from nexgraph_engine.analysis.query.context import resolve_symbol_profile
@@ -3584,6 +3590,124 @@ def _register_report_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("dead_code", body)
 
 
+def _pr_call(work: Callable[[], Any]) -> Any:
+    try:
+        return work()
+    except GhError as exc:
+        raise ToolError(exc.api_error(for_model=True).message) from None
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _validate_pr_optional_ref(val: str | None, label: str) -> str | None:
+    if val is None:
+        return None
+    trimmed = val.strip()
+    if not trimmed:
+        return None
+    if (
+        not is_safe_git_ref(trimmed)
+        or "//" in trimmed
+        or "@{" in trimmed
+        or trimmed.startswith("/")
+        or trimmed.endswith(("/", ".", ".lock"))
+    ):
+        raise ToolError(f"{label} không hợp lệ: {val!r}")
+    return trimmed
+
+
+def _validate_pr_repo_key(val: str | None) -> str | None:
+    if val is None:
+        return None
+    trimmed = val.strip()
+    if not trimmed or len(trimmed) > 255 or ".." in trimmed or "\0" in trimmed or "\r" in trimmed or "\n" in trimmed:
+        raise ToolError("repo_key không hợp lệ")
+    return trimmed
+
+
+def _parse_triage_sections(sections: list[str] | str | None) -> list[str] | None:
+    if sections is None:
+        return None
+    if isinstance(sections, str):
+        raw_items = [p.strip().lower() for p in sections.split(",") if p.strip()]
+    else:
+        raw_items = [str(p).strip().lower() for p in sections if str(p).strip()]
+    if not raw_items:
+        raise ToolError("sections không được rỗng; chọn trong: risk, conflicts, conflict_matrix, all")
+    valid = {"risk", "risk_breakdown", "conflicts", "conflict_matrix", "all"}
+    invalid = [s for s in raw_items if s not in valid]
+    if invalid:
+        raise ToolError(f"Mục triage PR không hợp lệ: {', '.join(invalid)}")
+    return raw_items
+
+
+def _run_get_pr_impact_sync(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    pr_number: int,
+    repo: str | None,
+    sections: list[str] | str | None,
+    view: Literal["default", "review_first"] | None,
+    goal: Literal["impact", "correctness", "security", "tests"] | None,
+    include_hidden: bool,
+    base_sha: str | None,
+    head_sha: str | None,
+    repo_key: str | None,
+) -> dict:
+    detail = pr_detail_json(
+        s,
+        rt.root_resolved,
+        pr_number,
+        repo=repo,
+        model=ModelGraph(s, rt.root_resolved),
+        data_dir=rt.data_dir,
+        sections=sections,
+        view=view,
+        goal=goal,
+        include_hidden=include_hidden,
+        base_sha=base_sha,
+        head_sha=head_sha,
+        repo_key=repo_key,
+    )
+    if isinstance(detail.get("risk"), dict):
+        detail["risk_breakdown"] = detail["risk"]["risk_breakdown"]
+        detail["unmeasured_factors"] = detail["risk"]["unmeasured_factors"]
+        detail["arch_rule_violations"] = detail["risk"]["arch_rule_violations"]
+    return detail
+
+
+def _run_triage_prs_sync(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    base: str | None,
+    repo: str | None,
+    state: PrState,
+    wrong_base: bool | None,
+    limit: int,
+    fetch_diffs: bool,
+    use_extended: bool,
+) -> dict:
+    model = ModelGraph(s, rt.root_resolved)
+    if not use_extended:
+        return triage_json(list_prs_json(s, rt.root_resolved, base=base, repo=repo, model=model))
+    out = triage_prs_v4(
+        s,
+        rt.root_resolved,
+        limit=max(1, min(int(limit), MAX_PR_LIST)),
+        base=base,
+        state=state,
+        wrong_base=wrong_base,
+        repo=repo,
+        model=model,
+        fetch_diffs=fetch_diffs,
+        data_dir=rt.data_dir,
+        allow_degraded_availability=False,
+    )
+    return model.filter(out)
+
+
 def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=WRITES_MEMORY)
     async def remember(kind: Literal["lesson", "decision", "incident", "owner"], text: str,
@@ -3648,14 +3772,6 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
         return await rt.run("recall", body)
 
-    def pr_call(work: Callable[[], Any]) -> Any:
-        try:
-            return work()
-        except GhError as exc:
-            raise ToolError(exc.api_error(for_model=True).message) from None
-        except ValueError as exc:
-            raise ToolError(str(exc)) from exc
-
     @mcp.tool(annotations=READ_ONLY)
     async def list_prs(base: str | None = None, repo: str | None = None, limit: int = 50,
                        project_path: str | None = None) -> dict:
@@ -3666,40 +3782,92 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         """
         def work() -> dict:
             rt.check_project_path(project_path)
-            return rt.run_sync("list_prs", lambda s: pr_call(lambda: list_prs_json(
+            return rt.run_sync("list_prs", lambda s: _pr_call(lambda: list_prs_json(
                 s, rt.root_resolved, max(1, min(limit, 100)), base=base, repo=repo,
                 model=ModelGraph(s, rt.root_resolved))))
 
         return await offload("list_prs", work)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_pr_impact(pr_number: int, repo: str | None = None,
-                            project_path: str | None = None) -> dict:
+    async def get_pr_impact(
+        pr_number: int,
+        repo: str | None = None,
+        project_path: str | None = None,
+        sections: list[str] | str | None = None,
+        view: Literal["default", "review_first"] | None = None,
+        goal: Literal["impact", "correctness", "security", "tests"] | None = None,
+        include_hidden: bool = False,
+        base_sha: str | None = None,
+        head_sha: str | None = None,
+        repo_key: str | None = None,
+    ) -> dict:
         """Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.
 
+        Hỗ trợ mở rộng `sections='risk'|'tour'|'hunks'|'all'`, `view='review_first'`, `goal`
+        (`impact`|`correctness`|`security`|`tests`), `include_hidden`, `base_sha`, `head_sha`, `repo_key`
+        (khi không truyền tham số mới giữ nguyên tập key mặc định).
         Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,
         khoá `repo` khớp remote dự án và chèn `--` trước số PR.
         """
+        safe_base_sha = _validate_pr_optional_ref(base_sha, "base_sha")
+        safe_head_sha = _validate_pr_optional_ref(head_sha, "head_sha")
+        safe_repo_key = _validate_pr_repo_key(repo_key)
+
         def work() -> dict:
             rt.check_project_path(project_path)
-            return rt.run_sync("get_pr_impact", lambda s: pr_call(lambda: pr_detail_json(
-                s, rt.root_resolved, pr_number, repo=repo, model=ModelGraph(s, rt.root_resolved),
-                data_dir=rt.data_dir)))
+            return rt.run_sync(
+                "get_pr_impact",
+                lambda s: _pr_call(
+                    lambda: _run_get_pr_impact_sync(
+                        s, rt,
+                        pr_number=pr_number, repo=repo, sections=sections, view=view,
+                        goal=goal, include_hidden=include_hidden,
+                        base_sha=safe_base_sha, head_sha=safe_head_sha, repo_key=safe_repo_key,
+                    )
+                ),
+            )
 
         return await offload("get_pr_impact", work)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def triage_prs(base: str | None = None, repo: str | None = None,
-                         project_path: str | None = None) -> dict:
+    async def triage_prs(
+        base: str | None = None,
+        repo: str | None = None,
+        project_path: str | None = None,
+        sections: list[str] | str | None = None,
+        state: PrState = "open",
+        wrong_base: bool | None = None,
+        limit: int = 50,
+        fetch_diffs: bool = False,
+    ) -> dict:
         """Return actionable open PRs ranked by review priority and graph impact.
 
-        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,
-        chỉ chấp nhận `repo` khớp remote của dự án đang mở.
+        Khi không truyền tham số mới, trả dạng mặc định (`ranked`, `method`, `skipped`, `base`).
+        Khi truyền `sections='risk'|'conflicts'|'all'` hoặc bộ lọc (`state`, `wrong_base`, `limit`, `fetch_diffs`),
+        trả `risk_breakdown`, `conflict_matrix` (`sameCluster` vs `sharedHunks`) và đọc `luat_kien_truc` từ `app.db`.
+        Fail-closed khi thiếu `gh` hoặc sai remote.
         """
+        parsed_sections = _parse_triage_sections(sections)
+        use_extended = (
+            parsed_sections is not None
+            or state != "open"
+            or wrong_base is not None
+            or limit != 50
+            or fetch_diffs
+        )
+
         def work() -> dict:
             rt.check_project_path(project_path)
-            return rt.run_sync("triage_prs", lambda s: pr_call(lambda: triage_json(
-                list_prs_json(s, rt.root_resolved, base=base, repo=repo, model=ModelGraph(s, rt.root_resolved)))))
+            return rt.run_sync(
+                "triage_prs",
+                lambda s: _pr_call(
+                    lambda: _run_triage_prs_sync(
+                        s, rt,
+                        base=base, repo=repo, state=state, wrong_base=wrong_base,
+                        limit=limit, fetch_diffs=fetch_diffs, use_extended=use_extended,
+                    )
+                ),
+            )
 
         return await offload("triage_prs", work)
 
@@ -3707,7 +3875,7 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     async def review_status(pr_number: int) -> dict:
         """Tóm tắt review cục bộ của một PR: gate pass|advisory, số phát hiện, các phát hiện đầu và test nên chạy.
         Không đăng gì lên GitHub."""
-        return await rt.run("review_status", lambda s: pr_call(lambda: review_status_json(
+        return await rt.run("review_status", lambda s: _pr_call(lambda: review_status_json(
             pr_detail_json(s, rt.root, pr_number, model=ModelGraph(s, rt.root), data_dir=rt.data_dir))))
 
 

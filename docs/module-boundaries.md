@@ -24,9 +24,9 @@ Cần đã `pnpm install`, vì dependency-cruiser dùng TypeScript của `apps/d
 
 | Tầng | Thư mục | Package |
 |---|---|---|
-| Giao diện | `interfaces/` | `api` (gồm `routes_api_catalog.py`, `routes_diagnostics.py`, `routes_export.py`, `routes_m2.py`, `routes_m4.py`, `routes_screens.py`, `routes_semantic_search.py`, `routes_taint.py`, `routes_verify.py`, `routes_workspace.py` và các router `routes_*.py`), `mcp`, `cli`, `hook_guard`, `selftest`, `resources` |
+| Giao diện | `interfaces/` | `api` (gồm `routes_api_catalog.py`, `routes_diagnostics.py`, `routes_export.py`, `routes_m2.py`, `routes_m4.py`, `routes_prs.py`, `routes_screens.py`, `routes_semantic_search.py`, `routes_taint.py`, `routes_verify.py`, `routes_workspace.py` và các router `routes_*.py`), `mcp` (ngân sách `(44, 45, 1)`), `cli`, `hook_guard`, `selftest`, `resources` |
 | Điều phối | `pipeline/` | đường pipeline Graphify, `job_manager`, `refresh_service`, `legacy_indexer`, `legacy_refresh` |
-| Phân tích | `analysis/` | `query`, `arch`, `flows`, `impact`, `changes`, `prs`, `semantic`, `semantic_search`, `tour`, `report` (gồm `bundle_export.py`), `memory`, `global_graph`, `bridge`, `export` (phụ thuộc một chiều `export → arch`), `advisor`, `db`, `overview`, `routes`, `c4`, `stack`, `infra`, `screens`, `history`, `study`, `verify`, `diagnostics`, `taint` |
+| Phân tích | `analysis/` | `query` (gồm `ast_rewrite.py` xem trước tái cấu trúc chỉ chạy trong RAM, 0 ghi đĩa), `arch` (gồm `arch_rules.py`), `flows`, `impact`, `changes`, `prs` (gồm `hunk_triage.py`), `semantic`, `semantic_search`, `tour`, `report` (gồm `clones.py`, `bundle_export.py`), `memory`, `global_graph`, `bridge`, `export` (phụ thuộc một chiều `export → arch`), `advisor`, `db`, `overview`, `routes`, `c4`, `stack`, `infra`, `screens`, `history`, `study`, `verify` (gồm `taint_delta.py`, `doc_drift.py`), `diagnostics`, `taint` |
 | Lập chỉ mục | `indexing/` | `index`, `graphify_import`, `sources` (gồm `manifests.py`), `dart`, `docs`, `db` (gồm `orm_{jvm,go,php,swift,ruby,rust}.py`), `routes` (gồm `lang_{jvm,go,php,swift,ruby,rust}.py`), `cross_layer` (gồm `ui_navigation_resolver.py`, `jvm_resolver.py`, `php_resolver.py`, `ruby_resolver.py`, `swift_resolver.py`…), `pascal`, `scip`, `runtime_trace` |
 | Lưu trữ | `storage/` | `store` (`graph_store`, `db_store`, `app_prefs_store`, `projects`, `search`, `publication`…) |
 | Lõi | `core/` | `schema`, `ids`, `errors`, `logging_setup`, `subprocesses`, `text`, `tasks`, `paths` |
@@ -148,7 +148,7 @@ Pha 2b đưa mọi module của `src/main` vào ba nhóm: `app/` (lắp ráp: me
 | `shared/lib/` | Tiện ích, state không thuộc tính năng nào: lệnh và phím tắt, giao diện, bố cục, tuỳ chọn editor, lỗi, ngôn ngữ, `waitJob`. |
 | `i18n/` | `strings.ts` (trước ở gốc) và bảng dịch. |
 
-- **Kết quả:** sau pha 3b và pha 4e, desktop giảm từ 12 lỗi và 6 cảnh báo xuống còn **0 lỗi và 0 cảnh báo** (vòng `main/features/git/operations.ts` ↔ `repo.ts` đã được gỡ hoàn toàn ở pha 4e).
+- **Kết quả:** sau pha 3b và pha 4e, desktop giảm từ 12 lỗi và 6 cảnh báo xuống còn **0 lỗi và 0 cảnh báo** (vòng `main/features/git/operations.ts` ↔ `repo.ts` đã được gỡ hoàn toàn ở pha 4e). Các bổ sung Mốc 4 giữ nguyên phụ thuộc một chiều: Main `features/agent/hunk-rollback.ts` (kèm `@approval.preview` thuộc Main) và các giao diện tính năng trong Renderer (`ArchRulesPanel`, `ArchDeltaCompareView`, `DocDriftPanel`, `PrDiffTourPanel`, `HunkRollbackPreview`).
 - **Cách sửa 12 lỗi cũ:**
   - `workbenchPanels` chuyển sang `app/`.
   - `activeEditor` và `collab` chuyển vào tính năng của chúng; import `features/editor/monaco` từ trong tính năng thì không vi phạm.

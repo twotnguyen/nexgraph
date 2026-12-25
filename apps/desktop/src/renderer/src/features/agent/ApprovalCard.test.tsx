@@ -3,8 +3,10 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ApprovalCard } from './ApprovalCard'
+import { HunkRollbackPreview } from './HunkRollbackPreview'
 import { WorkbenchSettings, type ToolPolicyMetadataView } from './WorkbenchControls'
 import type { AgentWorkbench } from './useAgentWorkbench'
+import type { HunkRollbackPreview as HunkRollbackPreviewType, HunkRollbackResult } from '@nexgraph/contracts/agent-types'
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(() => ({ dispose: vi.fn() })) }))
 vi.mock('../editor/monaco', () => ({ languageFor: () => 'typescript', createDiffEditor: mocks.create }))
@@ -216,5 +218,127 @@ describe('K07: WorkbenchSettings bảng Quyền và nguồn chỉ metadata', () 
     toggleTrust.mockRejectedValueOnce(new Error('Không lưu được trạng thái Workspace Trust'))
     await userEvent.click(screen.getByRole('button', { name: 'Tin cậy workspace này' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Không lưu được trạng thái Workspace Trust')
+  })
+})
+
+describe('G039 (K06): HunkRollbackPreview & tích hợp ApprovalCard', () => {
+  const samplePreview: HunkRollbackPreviewType = {
+    sessionId: 'sess-1',
+    taskId: '11111111-2222-4333-8444-555555555555',
+    selectedHunkIds: ['h-a', 'h-b'],
+    hunks: [
+      {
+        hunk_id: 'h-a',
+        checkpoint_id: 'cp-1',
+        path: 'src/A.ts',
+        old_start: 1,
+        old_lines: 3,
+        new_start: 1,
+        new_lines: 3,
+        before_sha256: 'aaaa1111',
+        after_sha256: 'bbbb2222',
+        eol: 'CRLF',
+        has_bom: true,
+        group_id: 'grp-rename',
+        dependent_hunk_ids: ['h-b'],
+        can_restore: true,
+        preview_diff: '@@ -1,3 +1,3 @@\n-export function pay() {\n+export function payV2() {'
+      },
+      {
+        hunk_id: 'h-b',
+        checkpoint_id: 'cp-2',
+        path: 'src/B.ts',
+        old_start: 2,
+        old_lines: 1,
+        new_start: 2,
+        new_lines: 1,
+        before_sha256: 'cccc3333',
+        after_sha256: 'dddd4444',
+        eol: 'LF',
+        has_bom: false,
+        group_id: 'grp-rename',
+        dependent_hunk_ids: ['h-a'],
+        can_restore: false,
+        conflict_reason: 'interleaved_user_edit',
+        preview_diff: '@@ -2,1 +2,1 @@\n-pay()\n+payV2()'
+      }
+    ],
+    requiredGroups: [
+      { group_id: 'grp-rename', hunk_ids: ['h-a', 'h-b'], reason: 'Đổi tên hàm và nơi gọi cùng lúc' }
+    ],
+    conflicts: [
+      {
+        hunk_id: 'h-b',
+        path: 'src/B.ts',
+        reason: 'interleaved_user_edit',
+        detail: 'Người dùng đã sửa xen kẽ trên dòng gọi payV2()',
+        user_file_preserved: true,
+        expected_after_sha256: 'dddd44440000',
+        actual_sha256: 'eeee55550000'
+      }
+    ],
+    can_apply: false,
+    preserved_preview: true
+  }
+
+  it('nhóm hunk phụ thuộc, hiện xung đột sửa xen kẽ và giữ nguyên preview khi có files_not_restored (#1222)', async () => {
+    const applyFn = vi.fn()
+    const failedResult: HunkRollbackResult = {
+      sessionId: 'sess-1',
+      taskId: samplePreview.taskId,
+      applied_hunks: [],
+      conflicted_hunks: samplePreview.conflicts,
+      files_not_restored: [
+        { path: 'src/B.ts', reason: 'EACCES: không ghi được tệp' },
+        { path: 'src/A.ts', reason: 'Đã hoàn tác nguyên tử về trạng thái trước rollback' }
+      ],
+      preserved_preview: true,
+      eol_preserved: true,
+      atomic_aborted: true
+    }
+
+    const { rerender } = render(
+      <HunkRollbackPreview
+        preview={samplePreview}
+        result={failedResult}
+        onApplyRollback={applyFn}
+      />
+    )
+
+    // Hiển thị files_not_restored và vẫn giữ nguyên preview để người dùng kiểm soát (#1222)
+    expect(screen.getByTestId('files-not-restored-alert')).toHaveTextContent('src/B.ts')
+    expect(screen.getByTestId('files-not-restored-alert')).toHaveTextContent('EACCES: không ghi được tệp')
+    expect(screen.getByTestId('hunk-item-h-a')).toBeInTheDocument()
+    expect(screen.getByTestId('hunk-item-h-b')).toBeInTheDocument()
+    expect(screen.getByText('CRLF')).toBeInTheDocument()
+    expect(screen.getByText('BOM')).toBeInTheDocument()
+    expect(screen.getByTestId('hunk-conflicts-alert')).toHaveTextContent('src/B.ts')
+
+    // Bỏ chọn 1 hunk trong nhóm phụ thuộc -> cảnh báo thiếu hunk phụ thuộc và khóa nút Hoàn tác
+    const checkboxB = screen.getByRole('checkbox', { name: /Chọn hunk h-b/i })
+    await userEvent.click(checkboxB)
+    expect(screen.getByText(/Nhóm phụ thuộc "grp-rename".*còn thiếu 1 hunk/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hoàn tác các hunk đã chọn' })).toBeDisabled()
+
+    // Chọn lại cả nhóm -> cho phép bấm Hoàn tác
+    await userEvent.click(checkboxB)
+    const applyBtn = screen.getByRole('button', { name: 'Hoàn tác các hunk đã chọn' })
+    expect(applyBtn).not.toBeDisabled()
+    await userEvent.click(applyBtn)
+    expect(applyFn).toHaveBeenCalledWith(['h-a', 'h-b'])
+
+    // Tích hợp trong ApprovalCard không làm vỡ nút Duyệt/Từ chối
+    rerender(
+      <ApprovalCard
+        request={{ id: 'req-k06', tool: 'edit', path: 'src/A.ts', before: 'a', after: 'b' }}
+        hunkRollbackPreview={samplePreview}
+        hunkRollbackResult={failedResult}
+        onApplyHunkRollback={applyFn}
+        onDecide={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Duyệt thay đổi' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Từ chối' })).toBeInTheDocument()
+    expect(screen.getByTestId('files-not-restored-alert')).toBeInTheDocument()
   })
 })

@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
-import { relative } from 'node:path'
+import { lstat, readFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve } from 'node:path'
 import type { GitBlameLine, GitFileChange, GitStatus } from '@nexgraph/contracts/api'
-import { resolveInside } from '../../platform/project-fs'
+import { isProtectedRel, resolveInside } from '../../platform/project-fs'
 import { safeProcessEnv } from '../../platform/process-env'
 import { UserError } from '../../platform/user-error'
 
@@ -21,8 +21,8 @@ export async function git(root: string, args: string[], options?: { okCodes?: nu
   let done!: (value: string) => void
   let failed!: (error: Error) => void
   const output = new Promise<string>((resolve, reject) => { done = resolve; failed = reject })
-  // `core.fsmonitor=` (rỗng) tắt hook fsmonitor của repo: .git/config của repo lạ không được chạy mã (REV-16).
-  const child = execFile('git', ['-c', 'core.quotepath=off', '-c', 'color.ui=false', '-c', 'core.fsmonitor=', ...args], {
+  // `core.fsmonitor=` (rỗng) và `core.hooksPath=/dev/null` chặn hook của repo lạ tự chạy mã (REV-16).
+  const child = execFile('git', ['-c', 'core.quotepath=off', '-c', 'color.ui=false', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', ...args], {
     cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: gitEnv()
   }, (error, stdout, stderr) => {
     if (!error || (typeof error.code === 'number' && options?.okCodes?.includes(error.code))) {
@@ -38,6 +38,84 @@ export async function git(root: string, args: string[], options?: { okCodes?: nu
   })
   child.stdin?.end(options?.stdin)
   return output
+}
+
+/** Chạy git và trả Buffer gốc (tránh giải mã UTF-8 sai lệch cho tệp nhị phân). */
+export async function gitBytes(root: string, args: string[], options?: { okCodes?: number[] }): Promise<Buffer> {
+  let done!: (value: Buffer) => void
+  let failed!: (error: Error) => void
+  const output = new Promise<Buffer>((resolve, reject) => { done = resolve; failed = reject })
+  execFile('git', ['-c', 'core.quotepath=off', '-c', 'color.ui=false', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd: root, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: gitEnv()
+  }, (error, stdout, stderr) => {
+    if (!error || (typeof error.code === 'number' && options?.okCodes?.includes(error.code))) {
+      done(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ''))
+    } else if (error.code === 'ENOENT') {
+      failed(fail('no_git', 'Không tìm thấy lệnh git trên máy'))
+    } else {
+      const msg = (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? '')).trim()
+      failed(fail('git_failed', msg || error.message))
+    }
+  })
+  return output
+}
+
+/** Kiểm tra Buffer có phải nhị phân (chứa byte NUL hoặc không hợp lệ UTF-8). */
+export function isBinaryBuffer(buf: Buffer): boolean {
+  if (buf.subarray(0, 8000).includes(0)) return true
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf)
+    return false
+  } catch {
+    return true
+  }
+}
+
+async function findGitConfigPath(root: string): Promise<string | null> {
+  let cur = resolve(root)
+  for (let depth = 0; depth < 16; depth++) {
+    const dotGit = join(cur, '.git')
+    try {
+      const text = await readFile(dotGit, 'utf8')
+      const m = /^gitdir:\s*(.+)$/im.exec(text)
+      if (m?.[1]) {
+        const gitDir = resolve(cur, m[1].trim())
+        return join(gitDir, 'config')
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'EISDIR') {
+        return join(dotGit, 'config')
+      }
+    }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return null
+}
+
+/** Liệt kê mọi `filter.<name>.(smudge|clean|process)` trong config và vô hiệu hoá tường minh khi diff/show/apply. */
+export async function gitFilterDisableArgs(root: string): Promise<string[]> {
+  const names = new Set<string>(['lfs'])
+  try {
+    const configPath = await findGitConfigPath(root)
+    if (configPath) {
+      const raw = await readFile(configPath, 'utf8')
+      for (const line of raw.split(/\r?\n/)) {
+        const m = /^\s*\[filter\s+"([^"]+)"\]\s*$/i.exec(line)
+        const name = m?.[1]
+        if (name && !/[\0\r\n=]/.test(name) && !name.startsWith('-')) names.add(name)
+      }
+    }
+  } catch {
+    // Bỏ qua nếu không đọc được .git/config; vẫn giữ filter.lfs.* và wildcard fallback.
+  }
+  const args: string[] = ['-c', 'filter.*.smudge=', '-c', 'filter.*.clean=', '-c', 'filter.*.process=']
+  for (const name of names) {
+    args.push('-c', `filter.${name}.smudge=`, '-c', `filter.${name}.clean=`, '-c', `filter.${name}.process=`)
+  }
+  return args
 }
 
 
@@ -183,21 +261,109 @@ export async function gitCommit(root: string, message: unknown, amend = false, c
   return (await git(root, ['rev-parse', '--short', 'HEAD'])).trim()
 }
 
+function isMissingGitPathError(
+  error: unknown,
+  opts: { allowUnbornHead?: boolean; isIndexSpec?: boolean } = {}
+): boolean {
+  if (!(error instanceof Error)) return false
+  const code = (error as { code?: unknown }).code
+  if (code === 'no_git' || code === 'bad_param' || code === 'outside_project' || code === 'protected_path') return false
+  const msg = error.message
+  if (
+    /^fatal:\s*path\s+.+\s+(?:does not exist in|exists on disk, but not in)\s+/im.test(msg) ||
+    /^fatal:\s*Path\s+.+\s+does not exist \(neither on disk nor in the index\)/im.test(msg)
+  ) {
+    return true
+  }
+  if (opts.isIndexSpec && /^fatal:\s*ambiguous argument\s+':.+':\s*unknown revision or path not in the working tree/im.test(msg)) {
+    return true
+  }
+  if (opts.allowUnbornHead && /^fatal:\s*invalid object name 'HEAD'\.?$/im.test(msg)) {
+    return true
+  }
+  return false
+}
+
+async function readWorktreeBytesOrMissing(root: string, path: string): Promise<Buffer | null> {
+  const abs = resolveInside(root, path)
+  let st: Awaited<ReturnType<typeof lstat>>
+  try {
+    st = await lstat(abs)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  }
+  if (st.isSymbolicLink()) throw fail('outside_project', `Từ chối đọc symlink: ${path}`)
+  if (!st.isFile()) throw fail('bad_param', `Đích không phải tệp thường: ${path}`)
+  try {
+    return await readFile(abs)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
 /**
  * Hai phía của diff một tệp: đã stage thì HEAD ↔ index, chưa stage thì index ↔ thư mục làm việc.
  * Có `base`: phía trước lấy nội dung tại ref đó, phía sau giữ nguyên index/worktree.
- * Phía không tồn tại (tệp mới, tệp đã xoá) là chuỗi rỗng.
+ * Phía không tồn tại (tệp mới, tệp đã xoá) là chuỗi rỗng; tệp nhị phân không giải mã UTF-8 sai lệch (`binary: true`).
+ * Lỗi thực thi Git thật sự (`no_git`, `not_repo`, ref không hợp lệ) hoặc lỗi FS (`EACCES`, symlink) luôn được ném rõ ràng.
  */
-export async function gitDiffSides(root: string, file: unknown, staged: boolean, base?: string): Promise<{ before: string; after: string }> {
+export async function gitDiffSides(
+  root: string,
+  file: unknown,
+  staged: boolean,
+  base?: string
+): Promise<{ before: string; after: string; binary?: boolean; deleted?: boolean }> {
   const path = relativePath(root, safePaths(root, [file])[0])
-  if (base !== undefined && (typeof base !== 'string' || !/^(?!-)[A-Za-z0-9._/^~-]+$/.test(base))) throw fail('bad_param', 'Base không hợp lệ')
-  const show = (spec: string) => git(root, ['show', spec]).catch(() => '')
+  if (isProtectedRel(path)) throw fail('protected_path', 'Tệp hoặc thư mục được bảo vệ')
+  if (base !== undefined && (typeof base !== 'string' || !/^(?!-)[A-Za-z0-9._/^~-]+$/.test(base) || base.includes('..'))) {
+    throw fail('bad_param', 'Base không hợp lệ')
+  }
+  const filterArgs = await gitFilterDisableArgs(root)
+  const showBytesOrMissing = async (
+    spec: string,
+    opts: { allowUnbornHead?: boolean; isIndexSpec?: boolean } = {}
+  ): Promise<Buffer | null> => {
+    try {
+      return await gitBytes(root, [...filterArgs, 'show', '--no-textconv', spec])
+    } catch (error) {
+      if (isMissingGitPathError(error, opts)) return null
+      throw error
+    }
+  }
   const rel = `./${path}`
-  const after = staged ? show(`:${rel}`) : readFile(resolveInside(root, path), 'utf8').catch(() => '')
-  if (base !== undefined) return { before: await show(`${base}:${rel}`), after: await after }
-  if (staged) return { before: await show(`HEAD:${rel}`), after: await after }
-  const indexed = await git(root, ['ls-files', '-z', '--', `:(literal)${path}`])
-  return { before: indexed.split('\0').filter(Boolean).length ? await show(`:${rel}`) : '', after: await after }
+  const afterPromise = staged
+    ? showBytesOrMissing(`:${rel}`, { isIndexSpec: true })
+    : readWorktreeBytesOrMissing(root, path)
+
+  const beforePromise = (async (): Promise<Buffer | null> => {
+    if (base !== undefined) {
+      return showBytesOrMissing(`${base}:${rel}`)
+    }
+    if (staged) {
+      return showBytesOrMissing(`HEAD:${rel}`, { allowUnbornHead: true })
+    }
+    const indexed = await git(root, [...filterArgs, 'ls-files', '-z', '--', `:(literal)${path}`])
+    return indexed.split('\0').filter(Boolean).length ? showBytesOrMissing(`:${rel}`, { isIndexSpec: true }) : null
+  })()
+
+  const [beforeBuf, afterBuf] = await Promise.all([beforePromise, afterPromise])
+
+  const isDeleted = afterBuf === null && beforeBuf !== null
+  const isBinary = (beforeBuf !== null && isBinaryBuffer(beforeBuf)) || (afterBuf !== null && isBinaryBuffer(afterBuf))
+  if (isBinary) {
+    return {
+      before: '',
+      after: '',
+      binary: true,
+      ...(isDeleted ? { deleted: true } : {})
+    }
+  }
+  const before = beforeBuf ? beforeBuf.toString('utf8') : ''
+  const after = afterBuf ? afterBuf.toString('utf8') : ''
+  if (isDeleted) return { before, after: '', deleted: true }
+  return { before, after }
 }
 
 /** Blame từng dòng của bản trên đĩa (dòng chưa commit có `uncommitted`). */
