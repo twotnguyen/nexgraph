@@ -10,6 +10,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from nexgraph_engine.analysis.global_graph.link import cross_repo_edges, visible_cross_repo
 from nexgraph_engine.analysis.global_graph.store import GlobalStore
+from nexgraph_engine.analysis.global_graph.view import contracts_global
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.core.errors import ApiError
@@ -77,13 +78,48 @@ def register_global_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     mcp.remove_tool("query_graph")
 
     @mcp.tool(annotations=READ_ONLY, name="query_graph")
-    async def query_graph_global(question: str, depth: int | None = None, budget: int | None = None,
+    async def query_graph_global(question: str | None = None, depth: int | None = None, budget: int | None = None,
                                  mode: Literal["bfs", "dfs"] = "bfs", repository: str | None = None,
                                  token_budget: int | None = None, context_filter: list[str] | None = None,
-                                 demote_docs: bool = True, project_path: str | None = None) -> dict:
-        """Hỏi đồ thị bằng câu tự do. repository = id hoặc tên dự án trong graph chung (xem list_repositories);
-        bỏ trống là dự án hiện tại. Nhận đủ tham số tương thích của `query_graph` (`token_budget`,
-        `context_filter`, `demote_docs`, `project_path`). Kết quả kèm `cross_repo`."""
+                                 demote_docs: bool = True, project_path: str | None = None,
+                                 view: Literal["contracts"] | None = None,
+                                 protocol: str | None = None, status: str | None = None,
+                                 repo_id: str | None = None, project_id: str | None = None,
+                                 cursor: str | None = None, limit: int = 50,
+                                 q: str | None = None) -> dict:
+        """Hỏi đồ thị bằng câu tự do hoặc liệt kê hợp đồng liên repo (`view="contracts"`).
+        `repository` = id hoặc tên dự án trong graph chung (xem `list_repositories`); bỏ trống là dự án hiện tại.
+        Khi `view="contracts"`, hỗ trợ `protocol`, `status`, `repo_id`/`project_id`, `cursor`, `limit`, `q`."""
+        if view == "contracts":
+            def contracts_work() -> dict:
+                effective_repo = repo_id if repo_id is not None else project_id
+                effective_q = q if q is not None else question
+                try:
+                    res = contracts_global(
+                        data_dir,
+                        registry,
+                        cursor=cursor,
+                        limit=max(1, min(limit, 200)),
+                        protocol=protocol,
+                        status=status,
+                        repo_id=effective_repo,
+                        for_model=True,
+                        q=effective_q,
+                    )
+                except ApiError as exc:
+                    raise ToolError(exc.message) from exc
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
+                rt.guard_state["consulted"] = True
+                return res
+
+            return await offload("query_graph", contracts_work)
+
+        if view is not None:
+            raise ToolError(f"view không hợp lệ: {view}")
+        if not question or not question.strip():
+            raise ToolError("Cần truyền `question` khi không dùng `view='contracts'`")
+
         def work() -> dict:
             pid, db, base = _resolve_target_repo(repository, rt=rt, registry=registry, repos=repositories())
             _check_target_project_path(project_path, base)

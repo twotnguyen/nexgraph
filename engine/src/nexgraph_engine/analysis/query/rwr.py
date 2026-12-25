@@ -7,7 +7,10 @@ mà không cần embedding hay LLM.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
 
 import numpy as np
 
@@ -18,6 +21,8 @@ DEFAULT_ITERATIONS = 25
 DEFAULT_HOPS = 2
 MAX_SUBGRAPH_NODES = 200
 CONVERGENCE_TOL = 1e-6
+DEFAULT_RWR_TUNING = "baseline"
+TUNING_APPROVED = False
 
 _SKIP_KINDS = ("repository", "directory")
 
@@ -39,6 +44,57 @@ EDGE_WEIGHTS: dict[str, float] = {
     "CONTAINS": 0.25,
 }
 _CHUNK = 400
+
+RWR_TUNING_PROFILES: dict[str, dict[str, Any]] = {
+    "baseline": {
+        "alpha": DEFAULT_ALPHA,
+        "iterations": DEFAULT_ITERATIONS,
+        "hops": DEFAULT_HOPS,
+        "max_nodes": MAX_SUBGRAPH_NODES,
+        "min_score_cutoff": 0.0,
+        "edge_weights": dict(EDGE_WEIGHTS),
+    },
+    "m5_tuned": {
+        "alpha": 0.20,
+        "iterations": 30,
+        "hops": DEFAULT_HOPS,
+        "max_nodes": MAX_SUBGRAPH_NODES,
+        "min_score_cutoff": 1e-4,
+        "edge_weights": {
+            **EDGE_WEIGHTS,
+            "CALLS": 1.15,
+            "INHERITS": 1.0,
+            "IMPLEMENTS": 1.0,
+            "CONTAINS": 0.15,
+        },
+    },
+}
+
+_RWR_TUNING_CTX: ContextVar[str] = ContextVar("nexgraph_rwr_tuning", default=DEFAULT_RWR_TUNING)
+
+
+def get_rwr_tuning_profile(profile: str | None = None) -> dict[str, Any]:
+    """Lấy cấu hình trọng số/cutoff RWR; mặc định luôn giữ nguyên `baseline` an toàn (G040)."""
+    name = profile or _RWR_TUNING_CTX.get()
+    if name not in RWR_TUNING_PROFILES:
+        raise ValueError(f"Cấu hình tuning RWR không hợp lệ: {name}")
+    selected = RWR_TUNING_PROFILES[name]
+    return {
+        **selected,
+        "profile": name,
+        "edge_weights": dict(selected["edge_weights"]),
+    }
+
+
+@contextmanager
+def use_rwr_tuning(profile: str) -> Iterator[dict[str, Any]]:
+    """Ngữ cảnh tạm để bộ đo `eval_retrieval.py` thử nghiệm cấu hình RWR mà không đổi mặc định."""
+    cfg = get_rwr_tuning_profile(profile)
+    token = _RWR_TUNING_CTX.set(profile)
+    try:
+        yield cfg
+    finally:
+        _RWR_TUNING_CTX.reset(token)
 
 
 def _allowed_node_map(
@@ -92,6 +148,7 @@ def extract_subgraph(
     hops: int = DEFAULT_HOPS,
     max_nodes: int = MAX_SUBGRAPH_NODES,
     allowed_file: Callable[[str], bool] | None = None,
+    edge_weights: dict[str, float] | None = None,
 ) -> tuple[list[int], dict[int, list[tuple[int, float]]], dict[int, str]]:
     """Trích đồ thị con vô hướng có trọng số tối đa `max_nodes` nút trong phạm vi `hops` quanh `seed_pks`.
 
@@ -103,6 +160,7 @@ def extract_subgraph(
     if max_nodes <= 0 or not seed_pks:
         return [], {}, {}
 
+    active_weights = edge_weights if edge_weights is not None else EDGE_WEIGHTS
     unique_seeds = list(dict.fromkeys(seed_pks))
     pk_to_id = _allowed_node_map(store, unique_seeds, allowed_file)
     selected: list[int] = [pk for pk in unique_seeds if pk in pk_to_id][:max_nodes]
@@ -116,7 +174,7 @@ def extract_subgraph(
         # Gom ứng viên láng giềng mới kèm tổng trọng số nối tới biên hiện tại để chọn láng giềng mạnh nhất.
         cand_weight: dict[int, float] = {}
         for u, v, etype in raw_edges:
-            w = EDGE_WEIGHTS.get(etype, 0.3)
+            w = active_weights.get(etype, 0.3)
             if u in selected_set and v not in selected_set:
                 cand_weight[v] = cand_weight.get(v, 0.0) + w
             if v in selected_set and u not in selected_set:
@@ -148,7 +206,7 @@ def extract_subgraph(
             u, v, etype = int(row[0]), int(row[1]), str(row[2])
             if u == v or v not in selected_set:
                 continue
-            w = EDGE_WEIGHTS.get(etype, 0.3)
+            w = active_weights.get(etype, 0.3)
             key = (u, v) if u < v else (v, u)
             pair_weights[key] = pair_weights.get(key, 0.0) + w
 
@@ -219,13 +277,24 @@ def rank_with_rwr(
     seed_ids: list[str],
     *,
     seed_scores: dict[str, float] | None = None,
-    alpha: float = DEFAULT_ALPHA,
-    iterations: int = DEFAULT_ITERATIONS,
-    hops: int = DEFAULT_HOPS,
-    max_nodes: int = MAX_SUBGRAPH_NODES,
+    alpha: float | None = None,
+    iterations: int | None = None,
+    hops: int | None = None,
+    max_nodes: int | None = None,
     allowed_file: Callable[[str], bool] | None = None,
+    min_score_cutoff: float | None = None,
+    edge_weights: dict[str, float] | None = None,
+    tuning: str | None = None,
 ) -> list[tuple[str, float]]:
     """Chạy RWR từ danh sách `seed_ids` và trả `[(node_id, score)]` giảm dần theo điểm."""
+    profile_cfg = get_rwr_tuning_profile(tuning)
+    eff_alpha = float(profile_cfg["alpha"] if alpha is None else alpha)
+    eff_iterations = int(profile_cfg["iterations"] if iterations is None else iterations)
+    eff_hops = int(profile_cfg["hops"] if hops is None else hops)
+    eff_max_nodes = int(profile_cfg["max_nodes"] if max_nodes is None else max_nodes)
+    eff_cutoff = float(profile_cfg["min_score_cutoff"] if min_score_cutoff is None else min_score_cutoff)
+    eff_weights = edge_weights if edge_weights is not None else profile_cfg["edge_weights"]
+
     seed_pks: list[int] = []
     pk_weights: dict[int, float] = {}
     for rank, nid in enumerate(seed_ids, start=1):
@@ -241,11 +310,16 @@ def rank_with_rwr(
     nodes, adjacency, pk_to_id = extract_subgraph(
         store,
         seed_pks,
-        hops=hops,
-        max_nodes=max_nodes,
+        hops=eff_hops,
+        max_nodes=eff_max_nodes,
         allowed_file=allowed_file,
+        edge_weights=eff_weights,
     )
-    scores = rwr_scores(nodes, adjacency, pk_weights, alpha=alpha, iterations=iterations)
-    ranked = [(pk_to_id[pk], score) for pk, score in scores.items() if pk in pk_to_id]
+    scores = rwr_scores(nodes, adjacency, pk_weights, alpha=eff_alpha, iterations=eff_iterations)
+    ranked = [
+        (pk_to_id[pk], score)
+        for pk, score in scores.items()
+        if pk in pk_to_id and (eff_cutoff <= 0.0 or score >= eff_cutoff)
+    ]
     ranked.sort(key=lambda item: (-item[1], item[0]))
     return ranked

@@ -147,6 +147,19 @@ import type {
   SemanticSearchStatus,
   VectorProvenanceStatus
 } from '@nexgraph/contracts/semantic-search-types'
+import type {
+  BatchQueryRequest,
+  BatchQueryResult,
+  DesignTokensPayload,
+  EvalSummaryPayload,
+  GlobalContractItem,
+  GlobalContractsResult,
+  ObservedHttpDiffReport,
+  ObservedHttpStatus,
+  TabularInspectInput,
+  TabularInspectResult,
+  VoiceTranscribeResult
+} from '@nexgraph/contracts/m5-extensions'
 
 /** Payload thô từ endpoint `/v1/projects/{id}/git/hotspots` của Engine (M4). */
 export interface EngineGitHotspotsPayload {
@@ -397,6 +410,16 @@ export class EngineApi {
       sections?: string[] | string
       scope?: string
       lang?: 'vi' | 'en'
+      detail?: number
+      mode?: '2d' | 'list'
+      webglAvailable?: boolean
+      reducedMotion?: boolean
+      selectedId?: string
+      sceneId?: string
+      communityFilter?: string
+      relationFilter?: string
+      searchQuery?: string
+      evidenceOnly?: boolean
     })
   ): Promise<ArchView> {
     const opts = typeof parentOrOpts === 'string' ? { parent: parentOrOpts } : parentOrOpts
@@ -412,6 +435,16 @@ export class EngineApi {
     }
     if (opts?.scope) p.set('scope', opts.scope)
     if (opts?.lang) p.set('lang', opts.lang)
+    if (opts?.detail !== undefined) p.set('detail', String(opts.detail))
+    if (opts?.mode) p.set('mode', opts.mode)
+    if (opts?.webglAvailable !== undefined) p.set('webgl_available', String(opts.webglAvailable))
+    if (opts?.reducedMotion !== undefined) p.set('reduced_motion', String(opts.reducedMotion))
+    if (opts?.selectedId) p.set('selected_id', opts.selectedId)
+    if (opts?.sceneId) p.set('scene_id', opts.sceneId)
+    if (opts?.communityFilter) p.set('community_filter', opts.communityFilter)
+    if (opts?.relationFilter) p.set('relation_filter', opts.relationFilter)
+    if (opts?.searchQuery) p.set('search_query', opts.searchQuery)
+    if (opts?.evidenceOnly !== undefined) p.set('evidence_only', String(opts.evidenceOnly))
     const qs = p.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture${qs ? `?${qs}` : ''}`)
   }
@@ -641,7 +674,7 @@ export class EngineApi {
   cancelJob(id: string): Promise<{ cancelled: boolean }> {
     return this.request('DELETE', `/v1/jobs/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5_000))
   }
-  stats(pid: string, o?: { sections?: string[] | string }): Promise<GraphStats> {
+  stats(pid: string, o?: { sections?: string[] | string }): Promise<GraphStats & { eval?: EvalSummaryPayload }> {
     const p = new URLSearchParams()
     const rawSections = Array.isArray(o?.sections) ? o.sections.join(',') : o?.sections
     if (rawSections?.trim()) p.set('sections', rawSections.trim())
@@ -1316,6 +1349,39 @@ export class EngineApi {
   globalExport(pids: string[], outDir: string): Promise<GlobalExportResult> {
     return this.request('POST', '/v1/global/export', { out_dir: outDir, projects: pids }, AbortSignal.timeout(120_000))
   }
+  getGlobalContracts(query: {
+    projectIds?: string[]
+    cursor?: string | null
+    limit?: number
+    protocol?: string
+    status?: string
+    repoId?: string
+    includeUnmatched?: boolean
+    q?: string
+  }): Promise<GlobalContractsResult> {
+    const params = new URLSearchParams()
+    if (query.projectIds?.length) params.set('projects', query.projectIds.join(','))
+    if (query.cursor) params.set('cursor', query.cursor)
+    if (query.limit != null) params.set('limit', String(query.limit))
+    if (query.protocol) params.set('protocol', query.protocol)
+    if (query.status) params.set('status', query.status)
+    if (query.repoId) params.set('repo_id', query.repoId)
+    if (query.includeUnmatched !== undefined) params.set('include_unmatched', String(query.includeUnmatched))
+    if (query.q) params.set('q', query.q)
+    const qs = params.toString()
+    return this.request('GET', `/v1/global/contracts${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(30_000))
+  }
+  getGlobalContractDetail(contractId: string, projectIds?: string[]): Promise<GlobalContractItem> {
+    const params = new URLSearchParams()
+    if (projectIds?.length) params.set('projects', projectIds.join(','))
+    const qs = params.toString()
+    return this.request(
+      'GET',
+      `/v1/global/contracts/${encodeURIComponent(contractId)}${qs ? `?${qs}` : ''}`,
+      undefined,
+      AbortSignal.timeout(20_000)
+    )
+  }
   // Mỗi lời gọi `gh` trong engine có timeout 30 s; danh sách gồm `repo view` + `pr list`, chi tiết thêm `pr view` + `pr diff`.
   prStatus(pid: string): Promise<PrAvailability> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/prs/status`, undefined, AbortSignal.timeout(40_000))
@@ -1610,6 +1676,116 @@ export class EngineApi {
       `/v1/projects/${encodeURIComponent(pid)}/api/routes/export${q ? `?${q}` : ''}`,
       undefined,
       AbortSignal.timeout(30_000)
+    )
+  }
+  async getObservedRoutesDiff(
+    pid: string,
+    opts?: { runId?: string; status?: ObservedHttpStatus; method?: string; q?: string }
+  ): Promise<ObservedHttpDiffReport | null> {
+    const params = new URLSearchParams({ view: 'observed_diff' })
+    if (opts?.runId) params.set('run_id', opts.runId)
+    if (opts?.method) params.set('method', opts.method)
+    if (opts?.q) params.set('q', opts.q)
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/api/routes?${params.toString()}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    if (raw && typeof raw === 'object' && 'observed_diff' in raw) {
+      return (raw.observed_diff as ObservedHttpDiffReport | null | undefined) ?? null
+    }
+    return raw as unknown as ObservedHttpDiffReport | null
+  }
+  importObservedTrace(
+    pid: string,
+    body: {
+      run_id?: string
+      file_path?: string
+      trace?: unknown
+      opt_in: true
+      format?: 'har' | 'playwright_trace'
+      replace?: boolean
+      replace_run?: boolean
+      commit_sha?: string | null
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/api/observed-traces/import`,
+      body,
+      AbortSignal.timeout(45_000)
+    )
+  }
+  async listObservedTraceRuns(pid: string): Promise<Record<string, unknown>[]> {
+    const raw = await this.request<{ runs?: Record<string, unknown>[] }>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/api/observed-traces/runs`,
+      undefined,
+      AbortSignal.timeout(15_000)
+    )
+    return Array.isArray(raw.runs) ? raw.runs : []
+  }
+  deleteObservedTraceRun(pid: string, runId: string): Promise<{ run_id: string; deleted: boolean }> {
+    return this.request(
+      'DELETE',
+      `/v1/projects/${encodeURIComponent(pid)}/api/observed-traces/runs/${encodeURIComponent(runId)}`,
+      undefined,
+      AbortSignal.timeout(15_000)
+    )
+  }
+  inspectTabular(pid: string, input: TabularInspectInput, signal?: AbortSignal): Promise<TabularInspectResult> {
+    const reqSignal = signal ? AbortSignal.any([AbortSignal.timeout(15_000), signal]) : AbortSignal.timeout(15_000)
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/files/tabular`,
+      input,
+      reqSignal
+    )
+  }
+  getVoiceStatus(modelId?: string): Promise<Record<string, unknown>> {
+    const params = new URLSearchParams()
+    if (modelId) params.set('model_id', modelId)
+    const qs = params.toString()
+    return this.request('GET', `/v1/voice/status${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(10_000))
+  }
+  transcribeVoice(
+    body: {
+      project_id: string
+      capture_id?: string
+      session_id?: string | null
+      model_id?: string
+      model_path?: string
+      language?: string
+      mime_type?: string
+      duration_ms?: number
+      audio_base64?: string
+      audio_path?: string
+    },
+    signal?: AbortSignal
+  ): Promise<VoiceTranscribeResult> {
+    const reqSignal = signal ? AbortSignal.any([AbortSignal.timeout(120_000), signal]) : AbortSignal.timeout(120_000)
+    return this.request('POST', '/v1/voice/transcribe', body, reqSignal)
+  }
+  cancelVoiceTranscribe(captureId: string): Promise<{ capture_id: string; cancelled: boolean; status: string }> {
+    return this.request(
+      'POST',
+      `/v1/voice/transcribe/${encodeURIComponent(captureId)}/cancel`,
+      undefined,
+      AbortSignal.timeout(10_000)
+    )
+  }
+  batchQuery(
+    pid: string,
+    request: BatchQueryRequest & { compact?: boolean },
+    signal?: AbortSignal
+  ): Promise<BatchQueryResult> {
+    const reqSignal = signal ? AbortSignal.any([AbortSignal.timeout(30_000), signal]) : AbortSignal.timeout(30_000)
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/batch-query`,
+      request,
+      reqSignal
     )
   }
   // ----- C4, Tech Stack, Hạ tầng & So sánh mô hình (M2 & M3 G027) -----
@@ -2652,7 +2828,8 @@ function normalizeScreensStoryboard(raw: Record<string, unknown>): ScreensStoryb
       states_used: typeof rawStats.states_used === 'number' ? rawStats.states_used : undefined
     },
     confidence: raw.confidence as ViewConfidence | undefined,
-    evidence: normalizeEvidence(raw.evidence)
+    evidence: normalizeEvidence(raw.evidence),
+    ...(raw.design_tokens !== undefined ? { design_tokens: raw.design_tokens as DesignTokensPayload | null } : {})
   }
 }
 
@@ -2723,7 +2900,8 @@ function normalizeScreensComponents(raw: Record<string, unknown>): ComponentTree
       top_component: typeof rawStats.top_component === 'string' ? rawStats.top_component : null
     },
     confidence: raw.confidence as ViewConfidence | undefined,
-    evidence: normalizeEvidence(raw.evidence)
+    evidence: normalizeEvidence(raw.evidence),
+    ...(raw.design_tokens !== undefined ? { design_tokens: raw.design_tokens as DesignTokensPayload | null } : {})
   }
 }
 
@@ -2801,7 +2979,8 @@ function normalizeScreensState(raw: Record<string, unknown>): StateManagementDat
       total_event_flows: typeof rawStats.total_event_flows === 'number' ? rawStats.total_event_flows : eventFlows.length
     },
     confidence: raw.confidence as ViewConfidence | undefined,
-    evidence: normalizeEvidence(raw.evidence)
+    evidence: normalizeEvidence(raw.evidence),
+    ...(raw.design_tokens !== undefined ? { design_tokens: raw.design_tokens as DesignTokensPayload | null } : {})
   }
 }
 
@@ -2860,7 +3039,8 @@ function normalizeScreensJourneys(raw: Record<string, unknown>): UserJourneysDat
         : (typeof rawStats.tables_covered === 'number' ? rawStats.tables_covered : undefined)
     },
     confidence: raw.confidence as ViewConfidence | undefined,
-    evidence: normalizeEvidence(raw.evidence)
+    evidence: normalizeEvidence(raw.evidence),
+    ...(raw.design_tokens !== undefined ? { design_tokens: raw.design_tokens as DesignTokensPayload | null } : {})
   }
 }
 

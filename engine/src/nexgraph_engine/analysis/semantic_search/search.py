@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -48,9 +49,47 @@ from nexgraph_engine.storage.store.models import Node
 from nexgraph_engine.storage.store.search import build_match_query, search as fts_search
 
 VECTOR_CANDIDATES = 80
+DEFAULT_SEARCH_TUNING = "baseline"
+TUNING_APPROVED = False
+SEARCH_TUNING_PROFILES: dict[str, dict[str, Any]] = {
+    "baseline": {
+        "rrf_k": 60,
+        "search_weight": 1.0,
+        "vector_weight_scale": 1.0,
+        "compound_boost_scale": 1.0,
+        "score_cutoff": 0.0,
+    },
+    "m5_tuned": {
+        "rrf_k": 45,
+        "search_weight": 1.0,
+        "vector_weight_scale": 1.2,
+        "compound_boost_scale": 1.15,
+        "score_cutoff": 0.005,
+    },
+}
+_SEARCH_TUNING_CTX: ContextVar[str] = ContextVar("nexgraph_search_tuning", default=DEFAULT_SEARCH_TUNING)
 _MATRIX_CACHE: OrderedDict[str, tuple[tuple[int, int, str | None], list[str], object, int]] = OrderedDict()
 _MATRIX_LOCK = threading.Lock()
 _MAX_CACHE = 6
+
+
+def get_search_tuning_profile(profile: str | None = None) -> dict[str, Any]:
+    """Lấy cấu hình trọng số/cutoff cho tìm kiếm lai; mặc định luôn giữ `baseline` an toàn (G040)."""
+    name = profile or _SEARCH_TUNING_CTX.get()
+    if name not in SEARCH_TUNING_PROFILES:
+        raise ValueError(f"Cấu hình tuning tìm kiếm không hợp lệ: {name}")
+    return {"profile": name, **SEARCH_TUNING_PROFILES[name]}
+
+
+@contextmanager
+def use_search_tuning(profile: str) -> Iterator[dict[str, Any]]:
+    """Ngữ cảnh tạm để bộ đo `eval_retrieval.py` thử nghiệm cấu hình tuning mà không đổi mặc định."""
+    cfg = get_search_tuning_profile(profile)
+    token = _SEARCH_TUNING_CTX.set(profile)
+    try:
+        yield cfg
+    finally:
+        _SEARCH_TUNING_CTX.reset(token)
 
 
 class SemanticSearchUnavailable(ValueError):
@@ -267,11 +306,20 @@ def merge_hybrid_explain(
     weight: float,
     limit: int,
     *,
-    k: int = 60,
+    k: int | None = None,
     degrees: dict[str, int] | None = None,
     query: str = "",
+    tuning: str | None = None,
+    score_cutoff: float | None = None,
 ) -> list[dict[str, Any]]:
     """Hợp nhất FTS5 và vector bằng RRF, giữ đầy đủ thứ hạng từng nguồn, đóng góp, lý do và hoà điểm."""
+    cfg = get_search_tuning_profile(tuning)
+    eff_k = int(cfg["rrf_k"] if k is None else k)
+    eff_cutoff = float(cfg["score_cutoff"] if score_cutoff is None else score_cutoff)
+    search_w = float(cfg["search_weight"])
+    vector_w = float(weight) * float(cfg["vector_weight_scale"])
+    boost_scale = float(cfg["compound_boost_scale"])
+
     nodes: dict[str, Node] = {node.id: node for node, _ in keyword}
     nodes.update({node.id: node for node, _ in vector})
     kw_scores = {node.id: float(score) for node, score in keyword}
@@ -281,12 +329,12 @@ def merge_hybrid_explain(
     weights: dict[str, float] = {}
     if keyword:
         lists["search"] = [node.id for node, _ in keyword]
-        weights["search"] = 1.0
+        weights["search"] = search_w
     if vector:
         lists["vector"] = [node.id for node, _ in vector]
-        weights["vector"] = float(weight)
+        weights["vector"] = vector_w
 
-    merged = rrf_explain(lists, weights, k=k)
+    merged = rrf_explain(lists, weights, k=eff_k)
     explained: list[dict[str, Any]] = []
     for row in merged:
         nid = row["id"]
@@ -299,10 +347,11 @@ def merge_hybrid_explain(
             if query
             else (0.0, [])
         )
-        compound_boost = round(boost_raw / (k + 1), 6) if boost_raw > 0.0 else 0.0
+        compound_boost = round((boost_raw * boost_scale) / (eff_k + 1), 6) if boost_raw > 0.0 else 0.0
         deg = int((degrees or {}).get(nid, 0))
-        pre_hub = base_score + compound_boost
-        final_score, hub_pen = hub_bias_penalty(pre_hub, deg)
+        final_score, hub_pen = hub_bias_penalty(base_score + compound_boost, deg)
+        if eff_cutoff > 0.0 and final_score < eff_cutoff:
+            continue
 
         reasons = list(row["reasons"])
         for r in boost_reasons:
@@ -325,7 +374,7 @@ def merge_hybrid_explain(
             "ranks": row["ranks"],
             "contributions": row["contributions"],
             "weights": weights,
-            "k": k,
+            "k": eff_k,
             "source_scores": source_scores,
             "compound_boost": compound_boost,
             "compound_reasons": boost_reasons,
@@ -348,6 +397,8 @@ def merge_hybrid(
     explain: bool = False,
     degrees: dict[str, int] | None = None,
     query: str = "",
+    tuning: str | None = None,
+    score_cutoff: float | None = None,
 ) -> list[tuple[Node, float]] | list[dict[str, Any]]:
     """Hợp nhất FTS5 và vector bằng RRF; giữ thứ tự tất định và không làm rơi lý do khi `explain=True`."""
     explained = merge_hybrid_explain(
@@ -357,6 +408,8 @@ def merge_hybrid(
         limit,
         degrees=degrees,
         query=query,
+        tuning=tuning,
+        score_cutoff=score_cutoff,
     )
     if explain:
         return explained
@@ -428,6 +481,8 @@ def paginated_search(
     include_tests: bool = False,
     limit_pool: int = 200,
     sanitize: bool = True,
+    tuning: str | None = None,
+    score_cutoff: float | None = None,
 ) -> dict[str, Any]:
     """Tìm kiếm có phân trang cursor ổn định, gắn vào `revision`, `scope`, `SourcePolicy` và `index_fingerprint` (D09)."""
     if not query or not query.strip():
@@ -485,7 +540,15 @@ def paginated_search(
             raw_pairs = _score_single_mode(vec_hits, query=query, is_vector=True)
         else:
             kw_hits = _collect_keyword_hits(store, query, wanted, active_source, limit_pool)
-            merged = merge_hybrid(kw_hits, vec_hits, weight, limit_pool, query=query)
+            merged = merge_hybrid(
+                kw_hits,
+                vec_hits,
+                weight,
+                limit_pool,
+                query=query,
+                tuning=tuning,
+                score_cutoff=score_cutoff,
+            )
             raw_pairs = [(n, float(sc)) for n, sc in merged]  # type: ignore[misc]
 
     skipped_count = 0

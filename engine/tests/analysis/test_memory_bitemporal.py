@@ -259,7 +259,7 @@ def test_bitemporal_dnf_reserved_keys_legacy_unknown_and_rollback(tmp_path):
     raw.commit()
     raw.close()
     upgraded = open_graph_db(db_path)
-    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 13
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 14
     assert any(r[1] == "valid_at" for r in upgraded.execute("PRAGMA table_info(ky_uc)"))
     upgraded.close()
 

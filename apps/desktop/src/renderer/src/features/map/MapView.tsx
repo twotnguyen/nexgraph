@@ -9,6 +9,7 @@ import { EvidencePopover } from '../architecture/EvidencePopover'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { TopoOrderPanel } from '../../shared/ui/TopoOrderPanel'
 import { CyclesPopover } from './CyclesPopover'
+import { AtlasCanvas } from './AtlasCanvas'
 import { SigmaView } from './SigmaView'
 
 const DETAIL = 400
@@ -61,6 +62,8 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   const [evidence, setEvidence] = useState<EvidenceState | null>(null)
   const evidenceRequest = useRef(0)
   const [unsupported, setUnsupported] = useState(false)
+  const [viewMode, setViewMode] = useState<'sigma' | 'atlas'>('sigma')
+  const [atlasSelectedId, setAtlasSelectedId] = useState<string | null>(null)
   const parent = crumbs[crumbs.length - 1].id
 
   useEffect(() => {
@@ -92,6 +95,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
     setShowCycles(false)
     setShowBlindSpots(false)
     setActiveCycle(null)
+    setAtlasSelectedId(null)
   }, [projectId])
 
   useEffect(() => {
@@ -202,8 +206,19 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   const communityCount = communities.length
 
   return (
-    <div className="map-view" aria-busy={!data && !error}>
-      <div className="map-toolbar">
+    <div
+      className="map-view"
+      aria-busy={!data && !error}
+      style={viewMode === 'atlas' ? { display: 'flex', flexDirection: 'column', overflow: 'hidden' } : undefined}
+    >
+      <div
+        className="map-toolbar"
+        style={
+          viewMode === 'atlas'
+            ? { position: 'static', flexWrap: 'wrap', padding: '10px 10px 6px', pointerEvents: 'auto', flexShrink: 0 }
+            : undefined
+        }
+      >
         <nav className="breadcrumb" aria-label={vi.map.breadcrumb}>
           {crumbs.map((c, i) => (
             <span key={`${c.id}-${i}`}>
@@ -266,6 +281,26 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
         >
           {tr('Thứ tự đọc Topo')}
         </button>
+        <div className="segmented" role="group" aria-label={tr('Chế độ bản đồ')} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+          <button
+            type="button"
+            className={viewMode === 'sigma' ? 'active' : undefined}
+            aria-pressed={viewMode === 'sigma'}
+            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+            onClick={() => setViewMode('sigma')}
+          >
+            {tr('Bản đồ')}
+          </button>
+          <button
+            type="button"
+            className={viewMode === 'atlas' ? 'active' : undefined}
+            aria-pressed={viewMode === 'atlas'}
+            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+            onClick={() => setViewMode('atlas')}
+          >
+            {tr('Atlas 2D')}
+          </button>
+        </div>
       </div>
       {showBlindSpots && unmappedFiles.length > 0 && (
         <section className="map-blindspot-panel" role="region" aria-label={tr('Tệp chưa có nút đồ thị (Điểm mù)')}>
@@ -320,7 +355,23 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
       )}
       {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
       {!data && !error && <CanvasState kind="loading" message={tr('Đang tải bản đồ…')} />}
-      {data && (
+      {viewMode === 'atlas' && data ? (
+        <div style={{ flex: '1 1 auto', minHeight: 0, position: 'relative', overflow: 'hidden' }}>
+          <AtlasCanvas
+            projectId={projectId}
+            mapData={data}
+            selectedNodeId={atlasSelectedId}
+            onSelectNode={(id) => {
+              setAtlasSelectedId(id)
+              setSelected(id ? data.nodes.find((n) => n.id === id) ?? null : null)
+            }}
+            onOpenNode={(id) => onOpenNode(id.includes('#') ? id : graphNodeId(id))}
+            onOpenCode={onOpenCode}
+            onOpenArch={onOpenArch}
+            onBackToMap={() => setViewMode('sigma')}
+          />
+        </div>
+      ) : data && (
       <>
       {showCycles && cycles && (
         <CyclesPopover

@@ -1,17 +1,20 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgText } from '../../shared/lib/messages'
-import type { CompactionPreviewResult } from '@nexgraph/contracts/agent-types'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
+import type { AgentContextItem, AgentContextItemM5Extension, CompactionPreviewResult } from '@nexgraph/contracts/agent-types'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
+import type { SubagentTaskTree } from '@nexgraph/contracts/m5-extensions'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentComposer } from './AgentComposer'
 import { AgentMessageList } from './AgentMessageList'
 import { AgentToolbar } from './AgentToolbar'
+import { BackgroundTasksDrawer } from './BackgroundTasksDrawer'
 import { BranchPreviewDialog } from './BranchPreviewDialog'
 import { CompactionCard } from './CompactionCard'
 import { resetViewSummaryConfirmed, type AgentPanelProps } from './agentPanelModel'
 import { ConnectionDialog } from './ConnectionDialog'
+import type { QuestionFormCancelResult, QuestionFormRequest, QuestionFormSubmitResult } from './QuestionFormCard'
 import { useAgentController } from './useAgentController'
 import { WorkbenchHistory, WorkbenchSettings, WorkbenchStatus, workbenchUsage } from './WorkbenchControls'
 import './agent-panel.css'
@@ -43,6 +46,100 @@ function ProjectAgentPanel(props: AgentPanelProps) {
   const usage = workbenchUsage(c.work)
   const [compactionPreview, setCompactionPreview] = useState<CompactionPreviewResult | null>(null)
   const [compactionLoading, setCompactionLoading] = useState(false)
+  const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false)
+  const [tasksTree, setTasksTree] = useState<SubagentTaskTree | null>(null)
+  const [tasksLoading, setTasksLoading] = useState(false)
+  const [tasksError, setTasksError] = useState<Message | null>(null)
+  const [cancellingTaskIds, setCancellingTaskIds] = useState<string[]>([])
+  const [activeFormRequest, setActiveFormRequest] = useState<QuestionFormRequest | null>(null)
+  const [formSubmitting, setFormSubmitting] = useState(false)
+  const [formError, setFormError] = useState<Message | null>(null)
+
+  const loadBackgroundTasks = useCallback(async () => {
+    const listFn = window.nexgraph.agent?.listBackgroundTasks
+    if (typeof listFn !== 'function') {
+      setTasksError(msg('Trình theo dõi tác vụ nền chưa sẵn sàng trên host hiện tại.'))
+      return
+    }
+    setTasksLoading(true)
+    setTasksError(null)
+    try {
+      const tree = await listFn(projectId, c.work.sessionId ?? undefined)
+      setTasksTree(tree)
+    } catch (err) {
+      setTasksError(errorMsg(err))
+    } finally {
+      setTasksLoading(false)
+    }
+  }, [projectId, c.work.sessionId])
+
+  useEffect(() => {
+    const onFormEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; request?: QuestionFormRequest | null }>).detail
+      if (!detail || (detail.projectId && detail.projectId !== projectId)) return
+      setActiveFormRequest(detail.request ?? null)
+      setFormError(null)
+    }
+    window.addEventListener('nexgraph:agent-form', onFormEvent)
+    const subscribeForm = window.nexgraph.agent?.onFormEvent
+    const unsubForm = typeof subscribeForm === 'function'
+      ? subscribeForm((pid, req) => {
+          if (pid !== projectId) return
+          setActiveFormRequest(req ?? null)
+          setFormError(null)
+        })
+      : undefined
+    return () => {
+      window.removeEventListener('nexgraph:agent-form', onFormEvent)
+      unsubForm?.()
+    }
+  }, [projectId])
+
+  const handleSubmitForm = async (result: QuestionFormSubmitResult) => {
+    const submitFn = window.nexgraph.agent?.submitForm
+    if (typeof submitFn !== 'function') {
+      setFormError(msg('Kênh gửi phiếu hỏi chưa sẵn sàng trên host hiện tại.'))
+      return
+    }
+    setFormSubmitting(true)
+    setFormError(null)
+    try {
+      await submitFn(projectId, {
+        requestId: result.requestId,
+        sessionId: result.sessionId,
+        turnId: result.turnId,
+        idempotencyKey: result.idempotencyKey,
+        answers: result.answers
+      })
+      setActiveFormRequest(null)
+    } catch (err) {
+      setFormError(errorMsg(err))
+    } finally {
+      setFormSubmitting(false)
+    }
+  }
+
+  const handleCancelForm = async (result: QuestionFormCancelResult) => {
+    const cancelFn = window.nexgraph.agent?.cancelForm
+    if (typeof cancelFn !== 'function') {
+      setFormError(msg('Kênh huỷ phiếu hỏi chưa sẵn sàng trên host hiện tại.'))
+      return
+    }
+    setFormSubmitting(true)
+    setFormError(null)
+    try {
+      await cancelFn(projectId, {
+        requestId: result.requestId,
+        sessionId: result.sessionId,
+        ...(result.note ? { note: result.note } : {})
+      })
+      setActiveFormRequest(null)
+    } catch (err) {
+      setFormError(errorMsg(err))
+    } finally {
+      setFormSubmitting(false)
+    }
+  }
 
   const previewCompactionFn = window.nexgraph.agent?.previewCompaction
   const executeCompactionFn = window.nexgraph.agent?.executeCompaction
@@ -191,12 +288,18 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           onPinDiagram={handlePinDiagram}
           onCreateInvestigationQuestion={c.createInvestigationQuestion}
           onMarkClaimStatus={c.markClaimStatus}
+          mode={c.mode}
+          activeFormRequest={activeFormRequest}
+          formSubmitting={formSubmitting}
+          formError={formError ? msgText(formError) : null}
+          onSubmitForm={handleSubmitForm}
+          onCancelForm={handleCancelForm}
         />
 
         <div className="agent-workbench-status">
           <WorkbenchStatus projectId={projectId} work={c.work} busy={c.busy || c.checking} onInspect={onInspect} onPreview={onPreview} />
-          {c.work.sessionId && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+            {c.work.sessionId && (
               <button
                 type="button"
                 className="agent-chip"
@@ -205,6 +308,67 @@ function ProjectAgentPanel(props: AgentPanelProps) {
               >
                 {tr('Xem trước rẽ nhánh')}
               </button>
+            )}
+            <button
+              type="button"
+              className="agent-chip"
+              aria-expanded={tasksDrawerOpen}
+              onClick={() => {
+                const next = !tasksDrawerOpen
+                setTasksDrawerOpen(next)
+                if (next) void loadBackgroundTasks()
+              }}
+            >
+              {tr('Tác vụ nền (chỉ đọc)')}
+            </button>
+          </div>
+          {tasksDrawerOpen && (
+            <div style={{ marginTop: 6 }}>
+              <BackgroundTasksDrawer
+                tree={tasksTree}
+                subagentEnabled={false}
+                loading={tasksLoading}
+                error={tasksError ? msgText(tasksError) : null}
+                cancellingIds={cancellingTaskIds}
+                onUnfollow={(taskId) => {
+                  const fn = window.nexgraph.agent?.unfollowTask
+                  if (typeof fn !== 'function') {
+                    setTasksError(msg('Kênh bỏ theo dõi tác vụ nền chưa sẵn sàng trên host hiện tại.'))
+                    return
+                  }
+                  setTasksError(null)
+                  void fn(projectId, taskId, c.work.sessionId ?? undefined)
+                    .then(setTasksTree)
+                    .catch((err) => setTasksError(errorMsg(err)))
+                }}
+                onCancelTree={(taskId) => {
+                  const fn = window.nexgraph.agent?.cancelTaskTree
+                  if (typeof fn !== 'function') {
+                    setTasksError(msg('Kênh huỷ cây tác vụ nền chưa sẵn sàng trên host hiện tại.'))
+                    return
+                  }
+                  setTasksError(null)
+                  setCancellingTaskIds((prev) => [...prev, taskId])
+                  void fn(projectId, taskId, c.work.sessionId ?? undefined)
+                    .then(setTasksTree)
+                    .catch((err) => setTasksError(errorMsg(err)))
+                    .finally(() => setCancellingTaskIds((prev) => prev.filter((id) => id !== taskId)))
+                }}
+                onSelectSource={(file) => onOpenCode(file, 1)}
+                onAskNexSummary={(tree) => {
+                  const taskItem: AgentContextItemM5Extension = {
+                    kind: 'tasks_status',
+                    sessionId: tree.session_id,
+                    label: '@tasks.status'
+                  }
+                  c.setAttachments((current) => resetViewSummaryConfirmed([
+                    ...current.filter((item) => (item as AgentContextItem | AgentContextItemM5Extension).kind !== 'tasks_status'),
+                    taskItem as unknown as AgentContextItem
+                  ]))
+                  c.inputRef.current?.focus()
+                }}
+                onClose={() => setTasksDrawerOpen(false)}
+              />
             </div>
           )}
         </div>

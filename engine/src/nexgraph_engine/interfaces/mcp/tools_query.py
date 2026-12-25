@@ -26,6 +26,10 @@ from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.indexing.docs.holders import section_contributions
+from nexgraph_engine.interfaces.batch_query import (
+    execute_batch_query_with_store,
+    validate_batch_request,
+)
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
 from nexgraph_engine.interfaces.mcp.runtime import READ_ONLY, McpRuntime, offload
@@ -561,7 +565,53 @@ def _register_query_and_section(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("get_section", work)
 
 
+def _register_batch_query(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def batch_query(
+        steps: list[dict[str, Any]],
+        token_budget: int | None = None,
+        byte_budget: int | None = None,
+        max_steps: int | None = None,
+        compact: bool = False,
+    ) -> dict:
+        """Truy vấn gộp chỉ đọc tối đa 10 bước trong phạm vi 1 dự án (`READ_ONLY`, cấm gọi lồng `batch_query`).
+
+        Whitelist 9 công cụ đọc: `search`, `get_node`, `get_neighbors`, `get_impact`, `trace_flow`,
+        `list_routes`, `list_screens`, `get_architecture`, `recall`. Hỗ trợ `depends_on`/`ref_field`,
+        ngân sách `token_budget`/`byte_budget` fail-closed và lọc qua `SourcePolicy`/`ModelGraph`."""
+        req: dict[str, Any] = {"steps": steps, "compact": compact}
+        if token_budget is not None:
+            req["token_budget"] = token_budget
+        if byte_budget is not None:
+            req["byte_budget"] = byte_budget
+        if max_steps is not None:
+            req["max_steps"] = max_steps
+
+        def work() -> dict:
+            try:
+                validate_batch_request(req)
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
+
+            def body(s: GraphStore) -> dict:
+                out = execute_batch_query_with_store(
+                    s,
+                    rt.root,
+                    req,
+                    graph_db=rt.graph_db,
+                    data_dir=rt.data_dir,
+                    audience="model",
+                )
+                touch_query_stamp(rt.data_dir, s.project_id())
+                return out
+
+            return rt.run_sync("batch_query", body)
+
+        return await offload("batch_query", work)
+
+
 def register_query_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     register_explore_tool(mcp, rt)
     _register_search_and_context(mcp, rt)
     _register_query_and_section(mcp, rt)
+    _register_batch_query(mcp, rt)

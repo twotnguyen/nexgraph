@@ -874,5 +874,50 @@ export function registerDebugIpc(ctx: IpcContext): void {
   onFrom('debug:variables', async (owner, ref: number) => managerFor(owner).variables(Number(ref)))
   onFrom('debug:modules', async (owner) => managerFor(owner).modules())
   onFrom('debug:loaded-sources', async (owner) => managerFor(owner).loadedSources())
+  onFrom('debug:capture-snapshot', async (owner, pid: unknown, rawOpts?: unknown) => {
+    const projectId = assertDebugProjectId(pid)
+    await rootOf(projectId)
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new FsError('bad_param', 'Tuỳ chọn snapshot gỡ lỗi không hợp lệ')
+    }
+    const rec = (rawOpts ?? {}) as Record<string, unknown>
+    const sessionId = typeof rec.sessionId === 'string' && rec.sessionId.trim() ? rec.sessionId.trim().slice(0, 128) : undefined
+    let threadId: number | undefined
+    if (rec.threadId !== undefined && rec.threadId !== null) {
+      if (typeof rec.threadId !== 'number' || !Number.isSafeInteger(rec.threadId) || rec.threadId < 0) {
+        throw new FsError('bad_param', 'threadId không hợp lệ')
+      }
+      threadId = rec.threadId
+    }
+    let frameId: number | undefined
+    if (rec.frameId !== undefined && rec.frameId !== null) {
+      if (typeof rec.frameId !== 'number' || !Number.isSafeInteger(rec.frameId) || rec.frameId < 0) {
+        throw new FsError('bad_param', 'frameId không hợp lệ')
+      }
+      frameId = rec.frameId
+    }
+    let sharedNames: string[] | undefined
+    if (rec.sharedNames !== undefined && rec.sharedNames !== null) {
+      if (!Array.isArray(rec.sharedNames) || rec.sharedNames.length > 256 || !rec.sharedNames.every((x) => typeof x === 'string')) {
+        throw new FsError('bad_param', 'Danh sách sharedNames không hợp lệ')
+      }
+      sharedNames = rec.sharedNames as string[]
+    }
+    const maxVariables = typeof rec.maxVariables === 'number' && Number.isSafeInteger(rec.maxVariables) && rec.maxVariables > 0
+      ? Math.min(rec.maxVariables, 128)
+      : undefined
+    const maxValueBytes = typeof rec.maxValueBytes === 'number' && Number.isSafeInteger(rec.maxValueBytes) && rec.maxValueBytes >= 16
+      ? Math.min(rec.maxValueBytes, 4096)
+      : undefined
+    return managerFor(owner).captureSnapshot({
+      projectId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(threadId !== undefined ? { threadId } : {}),
+      ...(frameId !== undefined ? { frameId } : {}),
+      ...(sharedNames !== undefined ? { sharedNames } : {}),
+      ...(maxVariables !== undefined ? { maxVariables } : {}),
+      ...(maxValueBytes !== undefined ? { maxValueBytes } : {})
+    })
+  })
   onFrom('debug:stop', async (owner) => { await debugManagers.get(ownerIdOf(owner))?.stop() })
 }

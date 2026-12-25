@@ -2,9 +2,10 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { installNexgraph } from '../../test-utils'
+import { emptyAgentSnapshot, installNexgraph } from '../../test-utils'
 import { AgentPanel } from './AgentPanel'
 import { BranchPreviewDialog } from './BranchPreviewDialog'
+import { VoiceCaptureController } from './voiceCapture'
 import {
   filterEligibleQueued,
   markQueueUnknownAck,
@@ -866,5 +867,149 @@ describe('AgentPanel composer', () => {
         ])
       })
     )
+  })
+
+  it('M5.2-int: VoiceDraftButton đồng bộ voiceStatus, voiceCapture chặn error/model_missing khỏi green draft_ready, và popover Công cụ mở lên trên', async () => {
+    const prompt = vi.fn(async () => {})
+    const voiceStatus = vi.fn(async () => ({
+      available: false,
+      status: 'model_missing' as const,
+      modelId: 'small',
+      local_only: true as const
+    }))
+    const { api } = installNexgraph({ ai, agent: { prompt, voiceStatus } })
+    render(<AgentPanel {...props} />)
+    await box()
+
+    // 1. Khi voiceStatus báo model_missing -> nút mic disabled và hiện banner Hoãn có điều kiện
+    await waitFor(() => expect(voiceStatus).toHaveBeenCalledWith(props.projectId))
+    expect(await screen.findByText(/Hoãn có điều kiện: thiếu model faster-whisper cục bộ/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Nhập bằng giọng nói' })).toBeDisabled()
+
+    // 2. Mở danh mục công cụ từ composer -> popover mở lên trên (bottom: calc(100% + 6px)) trong vùng neo .agent-composer-slot bao quanh .agent-composer
+    await userEvent.click(screen.getByRole('button', { name: 'Danh mục công cụ và Query Studio' }))
+    const catalogHeader = await screen.findByText('@tools.catalog')
+    const catalogWrap = catalogHeader.closest('.agent-composer-catalog')
+    const slotWrap = catalogWrap?.parentElement
+    expect(slotWrap).toHaveClass('agent-composer-slot')
+    expect(slotWrap).toHaveStyle({ position: 'relative' })
+    expect(slotWrap?.querySelector('.agent-composer')).toBeInTheDocument()
+    expect(catalogWrap).toHaveStyle({
+      position: 'absolute',
+      bottom: 'calc(100% + 6px)'
+    })
+    expect((catalogWrap as HTMLElement).style.maxHeight).toBe('min(420px, 55vh)')
+
+    // 3. voiceCapture không bao giờ biến status='error' hoặc 'model_missing' thành draft_ready xanh
+    const onDraftReady = vi.fn()
+    const makeFakeStream = () => ({ getTracks: () => [{ stop: vi.fn() }] }) as unknown as MediaStream
+    const makeRecorder = () => {
+      const rec: {
+        state: RecordingState
+        mimeType: string
+        ondataavailable: ((ev: { data: Blob }) => void) | null
+        onstop: (() => void) | null
+        start: () => void
+        stop: () => void
+      } = {
+        state: 'inactive',
+        mimeType: 'audio/webm',
+        ondataavailable: null,
+        onstop: null,
+        start() { rec.state = 'recording' },
+        stop() {
+          rec.state = 'inactive'
+          rec.ondataavailable?.({ data: new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' }) })
+          rec.onstop?.()
+        }
+      }
+      return rec as unknown as MediaRecorder
+    }
+
+    const ctrlErr = new VoiceCaptureController({
+      projectId: props.projectId,
+      onDraftReady,
+      getUserMedia: async () => makeFakeStream(),
+      createRecorder: () => makeRecorder(),
+      onTranscribe: async () => ({ status: 'error', transcript: '', message: 'Lỗi giải mã cục bộ' })
+    })
+    await ctrlErr.start()
+    await ctrlErr.stopAndTranscribe()
+    expect(ctrlErr.snapshot().status).toBe('error')
+    expect(ctrlErr.snapshot().error).toBe('Lỗi giải mã cục bộ')
+    expect(onDraftReady).not.toHaveBeenCalled()
+    expect(api.agent.prompt).not.toHaveBeenCalled()
+  })
+
+  it('M5.2-int: FormBridge push onFormEvent vào AgentPanel, báo lỗi rõ khi thiếu bridge và xoá lỗi cũ khi retry tác vụ nền', async () => {
+    const { emitFormEvent } = installNexgraph({
+      ai,
+      agent: {
+        snapshot: vi.fn(async () => ({
+          ...emptyAgentSnapshot(),
+          session: { id: 'ses-1', title: 'S1', createdAt: 1, updatedAt: 1, provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'm', messageCount: 0 }
+        })),
+        submitForm: undefined,
+        unfollowTask: vi.fn()
+          .mockRejectedValueOnce(new Error('Lỗi tạm thời'))
+          .mockResolvedValueOnce({
+            session_id: 'ses-1',
+            max_depth: 2,
+            max_children: 3,
+            subagent_enabled: false,
+            roots: []
+          }),
+        listBackgroundTasks: vi.fn(async () => ({
+          session_id: 'ses-1',
+          max_depth: 2,
+          max_children: 3,
+          subagent_enabled: false,
+          roots: [
+            {
+              task_id: 't-sub-1',
+              owner_web_contents_id: 1,
+              session_id: 'ses-1',
+              depth: 1,
+              title: 'Tác vụ nền 1',
+              status: 'running' as const,
+              read_only: true as const,
+              following: true,
+              permission_intersection: ['search'],
+              sources_read: [],
+              children: []
+            }
+          ]
+        }))
+      }
+    })
+    render(<AgentPanel {...props} />)
+    await box()
+
+    // 1. Push form qua onFormEvent + báo lỗi rõ khi submitForm bridge thiếu (không đóng form im lặng)
+    act(() => {
+      emitFormEvent(props.projectId, {
+        request_id: 'req-push-1',
+        session_id: 'ses-1',
+        turn_id: 'turn-1',
+        idempotency_key: 'idem-1',
+        title: 'Phiếu hỏi từ runtime',
+        fields: [{ id: 'q1', label: 'Chọn hướng', kind: 'text', required: true }],
+        status: 'pending',
+        approval_granting: false
+      })
+    })
+    expect(await screen.findByText('Phiếu hỏi từ runtime')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText(/Chọn hướng/), 'A')
+    await userEvent.click(screen.getByRole('button', { name: 'Gửi trả lời' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Kênh gửi phiếu hỏi chưa sẵn sàng')
+    expect(screen.getByText('Phiếu hỏi từ runtime')).toBeInTheDocument()
+
+    // 2. Retry unfollowTask -> xoá lỗi cũ khi thành công
+    await userEvent.click(screen.getByRole('button', { name: /Tác vụ nền/ }))
+    const unfollowBtn = await screen.findByRole('button', { name: /Bỏ theo dõi/ })
+    await userEvent.click(unfollowBtn)
+    expect(await screen.findByText(/Lỗi tạm thời/)).toBeInTheDocument()
+    await userEvent.click(unfollowBtn)
+    await waitFor(() => expect(screen.queryByText(/Lỗi tạm thời/)).not.toBeInTheDocument())
   })
 })

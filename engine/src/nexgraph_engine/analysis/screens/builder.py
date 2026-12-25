@@ -1,6 +1,6 @@
-"""Xây dựng góc nhìn Màn hình & Giao diện (Storyboard, Component Tree, State, User Journeys).
+"""Xây dựng góc nhìn Màn hình & Giao diện (Storyboard, Component Tree, State, User Journeys, Design Tokens).
 
-- Chỉ phụ thuộc `core.*` và `storage.*`, tuyệt đối không import sibling `analysis.*` (0 vòng phụ thuộc).
+- Chỉ phụ thuộc `core.*`, `storage.*` và nội bộ `analysis.screens.*`, tuyệt đối không tạo vòng phụ thuộc.
 - Mọi tệp, nút, cạnh và bảng DB đều lọc qua `keep_file` (`SourcePolicy`) và đọc an toàn qua `read_contained_text`.
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from nexgraph_engine.analysis.screens.design_tokens import extract_design_tokens
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import (
     FileTooLargeError,
@@ -1038,7 +1039,7 @@ def _state_refs_for_screen(
     return found
 
 
-_LIST_SCREEN_SECTIONS = frozenset({"props", "state", "events", "navigation", "all"})
+_LIST_SCREEN_SECTIONS = frozenset({"props", "state", "events", "navigation", "design_tokens", "all"})
 
 
 def _parse_screen_sections(sections: list[str] | str | None) -> set[str]:
@@ -1047,7 +1048,7 @@ def _parse_screen_sections(sections: list[str] | str | None) -> set[str]:
     items = [sections] if isinstance(sections, str) else list(sections)
     parsed = {part.strip().lower() for it in items for part in str(it).split(",") if part.strip()}
     if "all" in parsed:
-        return {"props", "state", "events", "navigation"}
+        return {"props", "state", "events", "navigation", "design_tokens"}
     return parsed & _LIST_SCREEN_SECTIONS
 
 
@@ -1352,27 +1353,12 @@ def _extract_unresolved_nav_for_screen(
     return out
 
 
-def list_screens(
-    store: GraphStore,
-    root: Path,
+def _collect_screen_nav_edges(
+    ctx: _GraphContext,
+    selected: list[tuple[_NodeRow, str | None, str, str]],
     *,
-    keep_file: Callable[[str], bool] | None = None,
-    lang: str = "vi",
-    sections: list[str] | str | None = None,
-    include_events: bool = False,
-) -> dict[str, Any]:
-    """Liệt kê các màn hình UI, route path, params, navigation edges, APIs gọi và state tham chiếu."""
-    del lang
-    req_sections = _parse_screen_sections(sections)
-    want_props = bool(req_sections & {"props", "state", "navigation"})
-    want_events = include_events or ("events" in req_sections)
-    ctx = _load_graph_context(store, keep_file)
-    reader = _FileTextReader(root, keep_file)
-    has_nextjs = _is_nextjs_project(root, ctx, keep_file)
-    by_name, by_file = _collect_router_mappings(ctx, reader, has_nextjs=has_nextjs)
-    selected = _collect_screen_nodes(ctx, reader, by_name, by_file, has_nextjs=has_nextjs)
-    stores = _detect_state_stores(ctx, reader)
-
+    include_dynamic_flags: bool,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     screen_by_pk: dict[int, _NodeRow] = {item[0].pk: item[0] for item in selected}
     screen_by_file_main: dict[str, _NodeRow] = {}
     for node, _, _, _ in selected:
@@ -1417,7 +1403,7 @@ def list_screens(
                 "file": src_node.file,
                 "line": ev_line or src_node.line_start,
             }
-            if want_props or want_events:
+            if include_dynamic_flags:
                 edge_entry["dynamic"] = bool(sub and sub.endswith(".dynamic"))
                 edge_entry["unresolved"] = False
             nav_edges_list.append(edge_entry)
@@ -1428,6 +1414,34 @@ def list_screens(
                 "file": dst_screen.file,
                 "line": dst_screen.line_start,
             })
+
+    return nav_edges_list, nav_targets_by_screen
+
+
+def list_screens(
+    store: GraphStore,
+    root: Path,
+    *,
+    keep_file: Callable[[str], bool] | None = None,
+    lang: str = "vi",
+    sections: list[str] | str | None = None,
+    include_events: bool = False,
+) -> dict[str, Any]:
+    """Liệt kê các màn hình UI, route path, params, navigation edges, APIs gọi và state tham chiếu."""
+    del lang
+    req_sections = _parse_screen_sections(sections)
+    want_props = bool(req_sections & {"props", "state", "navigation"})
+    want_events = include_events or ("events" in req_sections)
+    ctx = _load_graph_context(store, keep_file)
+    reader = _FileTextReader(root, keep_file)
+    has_nextjs = _is_nextjs_project(root, ctx, keep_file)
+    by_name, by_file = _collect_router_mappings(ctx, reader, has_nextjs=has_nextjs)
+    selected = _collect_screen_nodes(ctx, reader, by_name, by_file, has_nextjs=has_nextjs)
+    stores = _detect_state_stores(ctx, reader)
+
+    nav_edges_list, nav_targets_by_screen = _collect_screen_nav_edges(
+        ctx, selected, include_dynamic_flags=(want_props or want_events)
+    )
 
     screens_out: list[dict[str, Any]] = []
     apis_linked_ids: set[str] = set()
@@ -1479,7 +1493,7 @@ def list_screens(
         for s in screens_out[:_MAX_EVIDENCE]
         if s["file"]
     ]
-    return {
+    result: dict[str, Any] = {
         "screens": screens_out,
         "edges": nav_edges_list,
         "stats": {
@@ -1492,6 +1506,9 @@ def list_screens(
         "confidence": "EXTRACTED" if any(s["confidence"] == "EXTRACTED" for s in screens_out) else "INFERRED",
         "evidence": evidence,
     }
+    if "design_tokens" in req_sections:
+        result["design_tokens"] = extract_design_tokens(store, root, keep_file=keep_file)
+    return result
 
 
 # ── Component Tree & Treemap ──────────────────────────────────────────────────────────────────

@@ -417,6 +417,137 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
         summary: { missing_target: 1, renamed: 0, unindexed: 0, conflict: 1, yaml_json_key_drift: 1 }
       }
     }
+    getGlobalContracts() {
+      return {
+        active_project_ids: ['p1', 'p2'],
+        items: [
+          {
+            id: 'c-safe',
+            protocol: 'http',
+            namespace: 'api',
+            method: 'GET',
+            path: '/v1/users',
+            version: '1.0',
+            provider_project_id: 'p1',
+            consumer_project_ids: ['p2'],
+            status: 'matched',
+            evidence_kind: 'http_contract',
+            confidence: 'EXTRACTED'
+          },
+          {
+            id: 'c-secret',
+            protocol: 'http',
+            namespace: 'api',
+            method: 'GET',
+            path: '/v1/secret',
+            version: '1.0',
+            provider_project_id: 'p1',
+            consumer_project_ids: [],
+            status: 'unmatched',
+            evidence_kind: 'http_contract',
+            confidence: 'EXTRACTED',
+            provider: { project_id: 'p1', file: '.env', line: 1 }
+          }
+        ],
+        total: 2,
+        next_cursor: null,
+        has_more: false
+      }
+    }
+    getGlobalContractDetail(contractId: string) {
+      return {
+        id: contractId,
+        protocol: 'http',
+        namespace: 'api',
+        method: 'GET',
+        path: '/v1/users',
+        version: '1.0',
+        provider_project_id: 'p1',
+        consumer_project_ids: ['p2'],
+        status: 'matched',
+        evidence_kind: 'http_contract',
+        confidence: 'EXTRACTED'
+      }
+    }
+    importObservedTrace() {
+      return { run_id: 'run-1', imported_count: 1, status: 'ok' }
+    }
+    getObservedRoutesDiff() {
+      return {
+        run_id: 'run-1',
+        format: 'har',
+        revision: null,
+        counts: { matched: 1, static_unobserved: 0, observed_only: 0 },
+        sanitized_secrets_dropped: true,
+        items: [
+          {
+            run_id: 'run-1',
+            method: 'GET',
+            path_pattern: '/v1/users',
+            status_code: 200,
+            observed_count: 3,
+            status: 'matched',
+            mismatches: []
+          }
+        ]
+      }
+    }
+    listObservedTraceRuns() {
+      return [{ run_id: 'run-1', imported_at: '2026-01-01T00:00:00Z' }]
+    }
+    deleteObservedTraceRun(_pid: string, runId: string) {
+      return { run_id: runId, deleted: true }
+    }
+    inspectTabular(_pid: string, input: { path: string; format: string; table?: string }) {
+      return {
+        path: input.path,
+        format: input.format,
+        table: input.table ?? 'users',
+        tables: ['users'],
+        columns: [{ name: 'id', type: 'INTEGER' }],
+        readable_columns: ['id'],
+        rows: [{ id: 1 }],
+        total_rows: 1,
+        byte_truncated: false,
+        cell_byte_lengths: []
+      }
+    }
+    getVoiceStatus() {
+      return { available: true, model_id: 'whisper-local', local_only: true }
+    }
+    transcribeVoice(_audio: unknown, body: Record<string, unknown>) {
+      return {
+        capture_id: String(body.capture_id ?? 'cap-1'),
+        project_id: 'p1',
+        session_id: null,
+        status: 'ok',
+        transcript: 'nhap ban nhap',
+        model_id: 'whisper-local',
+        local_only: true,
+        temp_file_cleaned: true
+      }
+    }
+    cancelVoiceTranscribe(captureId: string) {
+      return { capture_id: captureId, cancelled: true, status: 'cancelled' }
+    }
+    batchQuery(_pid: string, req: { steps: Array<{ id: string; tool: string }> }) {
+      return {
+        steps: req.steps.map((s) => ({
+          id: s.id,
+          tool: s.tool,
+          status: 'ok',
+          item_count: 1,
+          bytes: 32,
+          truncated: false,
+          items: [{ id: 'n1' }]
+        })),
+        total_bytes: 32 * req.steps.length,
+        estimated_tokens: 16 * req.steps.length,
+        truncated: false,
+        cancelled: false,
+        stopped_at_step_id: null
+      }
+    }
   }
   return { ...actual, EngineApi: FakeEngineApi }
 })
@@ -1624,5 +1755,198 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(await invokeAs(appEvent, 'agent:set-mode', 'p1', 'edit')).toMatchObject({ ok: true })
     expect(await invokeAs(appEvent, 'agent:rollback-hunks', 'p1', taskId, false, { hunkIds: ['src/pay.ts#0'] }))
       .toMatchObject({ ok: false, error: { code: 'forbidden' } })
+  })
+
+  it('M5.1-int: kiểm tra bảo mật bảng/SQLite/archive, HTTP trace opt-in, debug snapshot, form, subagent off, voice và global:contracts', async () => {
+    // 1. fs:list-tabular-tables, fs:inspect-tabular, files:inspect-archive
+    expect(await invokeAs({}, 'fs:inspect-tabular', 'p1', { path: 'data/app.sqlite', format: 'sqlite' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'fs:inspect-tabular', 'nope', { path: 'data/app.sqlite', format: 'sqlite' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'fs:list-tabular-tables', 'nope', 'data/app.sqlite'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'fs:inspect-tabular', 'p1', { path: '.env', format: 'csv' }))
+      .toMatchObject({ ok: false, error: { code: expect.stringMatching(/protected_path|bad_param/) } })
+    expect(await invokeAs(appEvent, 'fs:inspect-tabular', 'p1', { path: '../.env', format: 'sqlite' }))
+      .toMatchObject({ ok: false, error: { code: expect.stringMatching(/outside_project|bad_param|protected_path/) } })
+    expect(await invokeAs({}, 'files:inspect-archive', 'p1', 'dist/app.zip'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'files:inspect-archive', 'nope', 'dist/app.zip'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'files:inspect-archive', 'p1', '.env'))
+      .toMatchObject({ ok: false, error: { code: expect.stringMatching(/protected_path|bad_param/) } })
+    expect(await invokeAs(appEvent, 'files:inspect-archive', 'p1', '../outside.zip'))
+      .toMatchObject({ ok: false, error: { code: expect.stringMatching(/outside_project|bad_param/) } })
+
+    writeFileSync(join(root, 'data.sqlite'), 'SQLite format 3\0')
+    expect(await invokeAs(appEvent, 'fs:list-tabular-tables', 'p1', 'data.sqlite'))
+      .toMatchObject({ ok: true, data: ['users'] })
+
+    // 2. api-routes:observed-diff & api-routes:import-observed-trace
+    mkdirSync(join(root, 'traces'), { recursive: true })
+    writeFileSync(join(root, 'traces', 'sample.har'), '{"log":{"entries":[]}}')
+    expect(await invokeAs({}, 'api-routes:import-observed-trace', 'p1', { file_path: 'traces/sample.har', opt_in: true }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'api-routes:import-observed-trace', 'nope', { file_path: 'traces/sample.har', opt_in: true }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'api-routes:observed-diff', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'api-routes:import-observed-trace', 'p1', { file_path: 'traces/sample.har', opt_in: false }))
+      .toMatchObject({ ok: false, error: { code: 'opt_in_required' } })
+    expect(await invokeAs(appEvent, 'api-routes:import-observed-trace', 'p1', { file_path: '.env', opt_in: true }))
+      .toMatchObject({ ok: false, error: { code: expect.stringMatching(/protected_path|bad_param/) } })
+    expect(await invokeAs(appEvent, 'api-routes:import-observed-trace', 'p1', { file_path: '../.env', opt_in: true }))
+      .toMatchObject({ ok: false, error: { code: expect.stringMatching(/outside_project|bad_param/) } })
+    expect(await invokeAs(appEvent, 'api-routes:import-observed-trace', 'p1', { run_id: 'run-1', file_path: 'traces/sample.har', opt_in: true }))
+      .toMatchObject({ ok: true, data: { run_id: 'run-1', counts: { matched: 1 } } })
+
+    // 3. agent:submit-form, agent:cancel-form, agent:list-background-tasks (P0-16), agent:voice-*
+    expect(await invokeAs({}, 'agent:submit-form', 'p1', { requestId: 'req-1', sessionId: 'ses-1', answers: { q1: 'a' } }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:submit-form', 'nope', { requestId: 'req-1', sessionId: 'ses-1', answers: { q1: 'a' } }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:submit-form', 'p1', { requestId: 'req-1', sessionId: 'ses-1', answers: 'bad' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_schema' } })
+    expect(await invokeAs(appEvent, 'agent:submit-form', 'p1', { requestId: 'req-missing', sessionId: 'ses-1', answers: { q1: 'a' } }))
+      .toMatchObject({ ok: false })
+    expect(await invokeAs({}, 'agent:cancel-form', 'p1', { requestId: 'req-1', sessionId: 'ses-1' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+
+    expect(await invokeAs({}, 'agent:list-background-tasks', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:list-background-tasks', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:list-background-tasks', 'p1'))
+      .toMatchObject({ ok: true, data: { subagent_enabled: false } })
+
+    expect(await invokeAs({}, 'agent:voice-transcribe', 'p1', { captureId: 'cap-1', mimeType: 'audio/webm', audioBase64: 'AAAA' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:voice-transcribe', 'nope', { captureId: 'cap-1', mimeType: 'audio/webm', audioBase64: 'AAAA' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:voice-transcribe', 'p1', { captureId: '../bad', mimeType: 'audio/webm', audioBase64: 'AAAA' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'agent:voice-transcribe', 'p1', { captureId: 'cap-1', mimeType: '', audioBase64: '' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs({}, 'agent:voice-cancel-transcribe', 'cap-1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:voice-status', 'p1'))
+      .toMatchObject({ ok: true, data: { local_only: true } })
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      status: 'model_missing',
+      deferred_unavailable: true,
+      error_code: 'model_missing',
+      message: 'Thiếu model faster-whisper cục bộ'
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })) as unknown as typeof fetch
+    try {
+      expect(await invokeAs(appEvent, 'agent:voice-transcribe', 'p1', { captureId: 'cap-missing', mimeType: 'audio/webm', audioBase64: 'AAAA' }))
+        .toMatchObject({
+          ok: true,
+          data: {
+            status: 'model_missing',
+            deferred_unavailable: true,
+            error_code: 'model_missing',
+            message: expect.stringContaining('Thiếu model faster-whisper cục bộ'),
+            transcript: ''
+          }
+        })
+    } finally {
+      globalThis.fetch = origFetch
+    }
+
+    // Preview context M5 directives (@session.form never grants approval, @tasks.status keeps subagentEnabled: false)
+    const m5Ctx = await invokeAs(appEvent, 'agent:preview-context', 'p1', [
+      { kind: 'session_form' },
+      { kind: 'tasks_status' },
+      { kind: 'composer_draft', transcript: 'bản nháp' },
+      { kind: 'view', viewId: 'debug-snapshot', title: '@debug.snapshot', summary: 'snap' }
+    ])
+    expect(m5Ctx).toMatchObject({ ok: true })
+    const m5Text = JSON.stringify(dataOf(m5Ctx))
+    expect(m5Text).toContain('@session.form')
+    expect(m5Text).toContain('@tasks.status')
+    expect(m5Text).toContain('@composer.draft')
+    expect(m5Text).toContain('@debug.snapshot')
+
+    // 4. global:contracts (sender, unknown_project, lọc .env)
+    expect(await invokeAs({}, 'global:contracts', { projectIds: ['p1'] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'global:contracts', { projectIds: ['p1', 'nope'] }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    const gcRes = await invokeAs(appEvent, 'global:contracts', { projectIds: ['p1', 'p2'] })
+    expect(gcRes).toMatchObject({ ok: true })
+    expect(dataOf<{ items: Array<{ id: string }> }>(gcRes).items.map((x) => x.id)).toEqual(['c-safe'])
+
+    // 5. debug:capture-snapshot (sender, projectId, 0 evaluate, readOnly)
+    expect(await invokeAs({}, 'debug:capture-snapshot', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'debug:capture-snapshot', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'debug:capture-snapshot', 'p1', {}))
+      .toMatchObject({ ok: true, data: { evaluate_invoked: 0, readOnly: true, invalidated: true } })
+  })
+
+  it('M5.2-int: kiểm tra bảo mật graph:batch-query (G041) và agent:tool-catalog / agent:query-studio-*', async () => {
+    // 1. graph:batch-query: sender, unknown_project, forbidden tool (batch_query, remember, edit, shell), >10 steps, cypher/sql param, protected_path
+    expect(await invokeAs({}, 'graph:batch-query', 'p1', { steps: [{ id: 's1', tool: 'search', params: { query: 'auth' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'nope', { steps: [{ id: 's1', tool: 'search', params: { query: 'auth' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'p1', { steps: [{ id: 's1', tool: 'batch_query', params: {} }] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_tool' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'p1', { steps: [{ id: 's1', tool: 'remember', params: {} }] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_tool' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'p1', { steps: [{ id: 's1', tool: 'edit', params: {} }] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_tool' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'p1', { steps: Array.from({ length: 11 }, (_, i) => ({ id: `s${i}`, tool: 'search', params: { query: 'x' } })) }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'p1', { steps: [{ id: 's1', tool: 'search', params: { cypher: 'MATCH (n) RETURN n' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'p1', { steps: [{ id: 's1', tool: 'search', params: { sql: 'SELECT 1' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:batch-query', 'p1', { steps: [{ id: 's1', tool: 'get_node', params: { file: '.env' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+
+    const batchOk = await invokeAs(appEvent, 'graph:batch-query', 'p1', {
+      steps: [
+        { id: 's1', tool: 'search', params: { query: 'auth' } },
+        { id: 's2', tool: 'get_node', params: { node_id: 'n1' }, depends_on: 's1', ref_field: 'id' }
+      ],
+      compact: true
+    })
+    expect(batchOk).toMatchObject({ ok: true, data: { truncated: false, steps: [{ id: 's1' }, { id: 's2' }] } })
+
+    // 2. agent:tool-catalog & agent:query-studio-{list,save,delete} (P0-16 giữ subagentEnabled: false)
+    expect(await invokeAs({}, 'agent:tool-catalog', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:tool-catalog', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    const catRes = await invokeAs(appEvent, 'agent:tool-catalog', 'p1')
+    expect(catRes).toMatchObject({ ok: true, data: { subagentEnabled: false, metadataOnly: true } })
+    const catSub = dataOf<{ tools: Array<{ name: string; effect: string; permission_label: string }> }>(catRes).tools.find((t) => t.name === 'subagent')
+    expect(catSub).toMatchObject({ effect: 'blocked', permission_label: 'disabled' })
+
+    expect(await invokeAs({}, 'agent:query-studio-list', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:query-studio-list', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:query-studio-save', 'p1', { name: 'bad', steps: [{ id: 's1', tool: 'remember', params: {} }] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'agent:query-studio-save', 'p1', { name: 'bad-sql', steps: [{ id: 's1', tool: 'search', params: { sql: 'SELECT *' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'agent:query-studio-save', 'p1', { name: 'too-many', steps: Array.from({ length: 11 }, (_, i) => ({ id: `s${i}`, tool: 'search', params: { query: 'x' } })) }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    const savedTpl = await invokeAs(appEvent, 'agent:query-studio-save', 'p1', {
+      name: 'Tìm điểm vào auth',
+      steps: [{ id: 's1', tool: 'search', params: { query: 'auth' }, limit: 10 }]
+    })
+    expect(savedTpl).toMatchObject({ ok: true, data: { name: 'Tìm điểm vào auth', readOnly: true } })
+    const tplId = dataOf<{ id: string }>(savedTpl).id
+    const listed = await invokeAs(appEvent, 'agent:query-studio-list', 'p1')
+    expect(listed).toMatchObject({ ok: true })
+    expect(dataOf<Array<{ id: string }>>(listed).some((t) => t.id === tplId)).toBe(true)
+    expect(await invokeAs(appEvent, 'agent:query-studio-delete', 'p1', tplId))
+      .toMatchObject({ ok: true, data: { deleted: true } })
   })
 })

@@ -7,7 +7,7 @@
   "fixture": "flow_app",
   "modes": {
     "default": {
-      "count": 44,
+      "count": 46,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -1156,6 +1156,79 @@
           }
         },
         {
+          "name": "batch_query",
+          "description": "Truy vấn gộp chỉ đọc tối đa 10 bước trong phạm vi 1 dự án (`READ_ONLY`, cấm gọi lồng `batch_query`).\n\n        Whitelist 9 công cụ đọc: `search`, `get_node`, `get_neighbors`, `get_impact`, `trace_flow`,\n        `list_routes`, `list_screens`, `get_architecture`, `recall`. Hỗ trợ `depends_on`/`ref_field`,\n        ngân sách `token_budget`/`byte_budget` fail-closed và lọc qua `SourcePolicy`/`ModelGraph`.",
+          "required": [
+            "steps"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "steps": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Steps",
+                "type": "array"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
+              },
+              "byte_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Byte Budget"
+              },
+              "max_steps": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Max Steps"
+              },
+              "compact": {
+                "default": false,
+                "title": "Compact",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "steps"
+            ],
+            "title": "batch_queryArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
           "name": "get_node",
           "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` và `anchor`\n        đều là None và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`, `\"scip\"`, `\"twin\"`, `\"profile\"`) hoặc `anchor`\n        (`file:line` / `node_id`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`/`ModelGraph`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
@@ -1549,7 +1622,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection=\"structure\"|\"sequence\"|\"deployment\"`,\n        `level=\"context\"|\"container\"|\"component\"` hoặc `focus`), `view=\"deployment\"` (hạ tầng/mạng/CI-CD),\n        `view=\"features\"` (`feature_groups`), `view=\"story\"`, và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection=\"structure\"|\"sequence\"|\"deployment\"`,\n        `level=\"context\"|\"container\"|\"component\"` hoặc `focus`), `view=\"deployment\"` (hạ tầng/mạng/CI-CD),\n        `view=\"features\"` (`feature_groups`), `view=\"story\"`, `view=\"atlas\"` (Architecture Atlas 2D/danh sách với marker bằng chứng),\n        và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1583,7 +1656,8 @@
                   "swimlane",
                   "c4",
                   "deployment",
-                  "story"
+                  "story",
+                  "atlas"
                 ],
                 "title": "View",
                 "type": "string"
@@ -1665,6 +1739,114 @@
                 ],
                 "title": "Level",
                 "type": "string"
+              },
+              "detail": {
+                "default": 400,
+                "title": "Detail",
+                "type": "integer"
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "2d",
+                      "list"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Mode"
+              },
+              "webgl_available": {
+                "default": true,
+                "title": "Webgl Available",
+                "type": "boolean"
+              },
+              "reduced_motion": {
+                "default": false,
+                "title": "Reduced Motion",
+                "type": "boolean"
+              },
+              "selected_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Selected Id"
+              },
+              "scene_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scene Id"
+              },
+              "community_filter": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Community Filter"
+              },
+              "relation_filter": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Relation Filter"
+              },
+              "search_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Search Query"
+              },
+              "evidence_only": {
+                "default": false,
+                "title": "Evidence Only",
+                "type": "boolean"
               }
             },
             "title": "get_architectureArguments",
@@ -2792,7 +2974,7 @@
         },
         {
           "name": "graph_stats",
-          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`, `\"preflight\"`,\n        `\"index_runs\"`, `\"scip\"`, `\"retrieval_health\"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua\n        `SourcePolicy`/`ModelGraph`.\n        ",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`, `\"preflight\"`,\n        `\"index_runs\"`, `\"scip\"`, `\"retrieval_health\"`, `\"eval\"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua\n        `SourcePolicy`/`ModelGraph`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3331,7 +3513,7 @@
         },
         {
           "name": "list_routes",
-          "description": "Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới, client gọi tới và kiểm tra `drift`.",
+          "description": "Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới, client gọi tới, kiểm tra `drift` và đối chiếu `view='observed_diff'` với `run_id`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3387,6 +3569,31 @@
                 "default": false,
                 "title": "Drift",
                 "type": "boolean"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "const": "observed_diff",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Run Id"
               }
             },
             "title": "list_routesArguments",
@@ -3434,7 +3641,7 @@
         },
         {
           "name": "tech_stack",
-          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.\n        Hỗ trợ `sections=['usage', 'deprecations']` để xem nơi gọi chi tiết theo gói và dấu hiệu API lỗi thời.",
+          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.\n        Hỗ trợ `sections=['usage', 'deprecations', 'release_manifest']` để xem nơi gọi chi tiết, API lỗi thời và Release Manifests / Source Maps / ASAR.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3480,7 +3687,7 @@
         },
         {
           "name": "list_screens",
-          "description": "Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng, props (`sections=\"props\"`) và luồng sự kiện (`include_events=True`).",
+          "description": "Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng, props (`sections=\"props\"`), design tokens (`sections=\"design_tokens\"`) và luồng sự kiện (`include_events=True`).",
           "required": [],
           "annotations": {
             "title": null,
@@ -4373,11 +4580,160 @@
             "type": "object"
           },
           "outputSchema": null
+        },
+        {
+          "name": "inspect_tabular_file",
+          "description": "Đọc tệp CSV/TSV phân trang theo RFC 4180 hoặc truy vấn SQLite ngoài chỉ đọc.\n        Chặn symlink/trigger, ép `PRAGMA trusted_schema = OFF` và lọc `SourcePolicy`.",
+          "required": [
+            "path"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "csv",
+                      "tsv",
+                      "sqlite"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Format"
+              },
+              "table": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Table"
+              },
+              "columns": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Columns"
+              },
+              "offset": {
+                "default": 0,
+                "title": "Offset",
+                "type": "integer"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cursor"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "sort_by": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sort By"
+              },
+              "sort_dir": {
+                "default": "asc",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "title": "Sort Dir",
+                "type": "string"
+              },
+              "filter_column": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Filter Column"
+              },
+              "filter_value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Filter Value"
+              },
+              "max_cell_bytes": {
+                "default": 4096,
+                "title": "Max Cell Bytes",
+                "type": "integer"
+              },
+              "max_bytes": {
+                "default": 262144,
+                "title": "Max Bytes",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "inspect_tabular_fileArguments",
+            "type": "object"
+          },
+          "outputSchema": null
         }
       ]
     },
     "global": {
-      "count": 45,
+      "count": 47,
       "tools": [
         {
           "name": "nexgraph_explore",
@@ -5401,6 +5757,79 @@
           }
         },
         {
+          "name": "batch_query",
+          "description": "Truy vấn gộp chỉ đọc tối đa 10 bước trong phạm vi 1 dự án (`READ_ONLY`, cấm gọi lồng `batch_query`).\n\n        Whitelist 9 công cụ đọc: `search`, `get_node`, `get_neighbors`, `get_impact`, `trace_flow`,\n        `list_routes`, `list_screens`, `get_architecture`, `recall`. Hỗ trợ `depends_on`/`ref_field`,\n        ngân sách `token_budget`/`byte_budget` fail-closed và lọc qua `SourcePolicy`/`ModelGraph`.",
+          "required": [
+            "steps"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "steps": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Steps",
+                "type": "array"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
+              },
+              "byte_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Byte Budget"
+              },
+              "max_steps": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Max Steps"
+              },
+              "compact": {
+                "default": false,
+                "title": "Compact",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "steps"
+            ],
+            "title": "batch_queryArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
           "name": "get_node",
           "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` và `anchor`\n        đều là None và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`, `\"scip\"`, `\"twin\"`, `\"profile\"`) hoặc `anchor`\n        (`file:line` / `node_id`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`/`ModelGraph`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
@@ -5794,7 +6223,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection=\"structure\"|\"sequence\"|\"deployment\"`,\n        `level=\"context\"|\"container\"|\"component\"` hoặc `focus`), `view=\"deployment\"` (hạ tầng/mạng/CI-CD),\n        `view=\"features\"` (`feature_groups`), `view=\"story\"`, và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection=\"structure\"|\"sequence\"|\"deployment\"`,\n        `level=\"context\"|\"container\"|\"component\"` hoặc `focus`), `view=\"deployment\"` (hạ tầng/mạng/CI-CD),\n        `view=\"features\"` (`feature_groups`), `view=\"story\"`, `view=\"atlas\"` (Architecture Atlas 2D/danh sách với marker bằng chứng),\n        và `sections` (`\"coupling\"`, `\"hyperedges\"`) đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -5828,7 +6257,8 @@
                   "swimlane",
                   "c4",
                   "deployment",
-                  "story"
+                  "story",
+                  "atlas"
                 ],
                 "title": "View",
                 "type": "string"
@@ -5910,6 +6340,114 @@
                 ],
                 "title": "Level",
                 "type": "string"
+              },
+              "detail": {
+                "default": 400,
+                "title": "Detail",
+                "type": "integer"
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "2d",
+                      "list"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Mode"
+              },
+              "webgl_available": {
+                "default": true,
+                "title": "Webgl Available",
+                "type": "boolean"
+              },
+              "reduced_motion": {
+                "default": false,
+                "title": "Reduced Motion",
+                "type": "boolean"
+              },
+              "selected_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Selected Id"
+              },
+              "scene_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scene Id"
+              },
+              "community_filter": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Community Filter"
+              },
+              "relation_filter": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Relation Filter"
+              },
+              "search_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Search Query"
+              },
+              "evidence_only": {
+                "default": false,
+                "title": "Evidence Only",
+                "type": "boolean"
               }
             },
             "title": "get_architectureArguments",
@@ -7037,7 +7575,7 @@
         },
         {
           "name": "graph_stats",
-          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`, `\"preflight\"`,\n        `\"index_runs\"`, `\"scip\"`, `\"retrieval_health\"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua\n        `SourcePolicy`/`ModelGraph`.\n        ",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`, `\"preflight\"`,\n        `\"index_runs\"`, `\"scip\"`, `\"retrieval_health\"`, `\"eval\"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua\n        `SourcePolicy`/`ModelGraph`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -7576,7 +8114,7 @@
         },
         {
           "name": "list_routes",
-          "description": "Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới, client gọi tới và kiểm tra `drift`.",
+          "description": "Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới, client gọi tới, kiểm tra `drift` và đối chiếu `view='observed_diff'` với `run_id`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -7632,6 +8170,31 @@
                 "default": false,
                 "title": "Drift",
                 "type": "boolean"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "const": "observed_diff",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Run Id"
               }
             },
             "title": "list_routesArguments",
@@ -7679,7 +8242,7 @@
         },
         {
           "name": "tech_stack",
-          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.\n        Hỗ trợ `sections=['usage', 'deprecations']` để xem nơi gọi chi tiết theo gói và dấu hiệu API lỗi thời.",
+          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.\n        Hỗ trợ `sections=['usage', 'deprecations', 'release_manifest']` để xem nơi gọi chi tiết, API lỗi thời và Release Manifests / Source Maps / ASAR.",
           "required": [],
           "annotations": {
             "title": null,
@@ -7725,7 +8288,7 @@
         },
         {
           "name": "list_screens",
-          "description": "Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng, props (`sections=\"props\"`) và luồng sự kiện (`include_events=True`).",
+          "description": "Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng, props (`sections=\"props\"`), design tokens (`sections=\"design_tokens\"`) và luồng sự kiện (`include_events=True`).",
           "required": [],
           "annotations": {
             "title": null,
@@ -8620,6 +9183,155 @@
           "outputSchema": null
         },
         {
+          "name": "inspect_tabular_file",
+          "description": "Đọc tệp CSV/TSV phân trang theo RFC 4180 hoặc truy vấn SQLite ngoài chỉ đọc.\n        Chặn symlink/trigger, ép `PRAGMA trusted_schema = OFF` và lọc `SourcePolicy`.",
+          "required": [
+            "path"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "csv",
+                      "tsv",
+                      "sqlite"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Format"
+              },
+              "table": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Table"
+              },
+              "columns": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Columns"
+              },
+              "offset": {
+                "default": 0,
+                "title": "Offset",
+                "type": "integer"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cursor"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "sort_by": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sort By"
+              },
+              "sort_dir": {
+                "default": "asc",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "title": "Sort Dir",
+                "type": "string"
+              },
+              "filter_column": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Filter Column"
+              },
+              "filter_value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Filter Value"
+              },
+              "max_cell_bytes": {
+                "default": 4096,
+                "title": "Max Cell Bytes",
+                "type": "integer"
+              },
+              "max_bytes": {
+                "default": 262144,
+                "title": "Max Bytes",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "inspect_tabular_fileArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
           "name": "list_repositories",
           "description": "Các dự án trong graph chung (id, tên, còn mở được không, có phải dự án hiện tại, số cạnh liên repo).",
           "required": [],
@@ -8655,10 +9367,8 @@
         },
         {
           "name": "query_graph",
-          "description": "Hỏi đồ thị bằng câu tự do. repository = id hoặc tên dự án trong graph chung (xem list_repositories);\n        bỏ trống là dự án hiện tại. Nhận đủ tham số tương thích của `query_graph` (`token_budget`,\n        `context_filter`, `demote_docs`, `project_path`). Kết quả kèm `cross_repo`.",
-          "required": [
-            "question"
-          ],
+          "description": "Hỏi đồ thị bằng câu tự do hoặc liệt kê hợp đồng liên repo (`view=\"contracts\"`).\n        `repository` = id hoặc tên dự án trong graph chung (xem `list_repositories`); bỏ trống là dự án hiện tại.\n        Khi `view=\"contracts\"`, hỗ trợ `protocol`, `status`, `repo_id`/`project_id`, `cursor`, `limit`, `q`.",
+          "required": [],
           "annotations": {
             "title": null,
             "readOnlyHint": true,
@@ -8669,8 +9379,16 @@
           "inputSchema": {
             "properties": {
               "question": {
-                "title": "Question",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Question"
               },
               "depth": {
                 "anyOf": [
@@ -8760,11 +9478,98 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "const": "contracts",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "View"
+              },
+              "protocol": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Protocol"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Status"
+              },
+              "repo_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo Id"
+              },
+              "project_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Id"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cursor"
+              },
+              "limit": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "q": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Q"
               }
             },
-            "required": [
-              "question"
-            ],
             "title": "query_graph_globalArguments",
             "type": "object"
           },

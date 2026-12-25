@@ -970,6 +970,7 @@ const ARCH_VIEW_NAMES = new Set<ArchViewName | 'story' | 'deployment'>([
   'capability',
   'swimlane',
   'c4',
+  'atlas',
   'story',
   'deployment'
 ])
@@ -983,6 +984,16 @@ function sanitizeArchOpts(
   sections?: string[] | string
   scope?: string
   lang?: 'vi' | 'en'
+  detail?: number
+  mode?: '2d' | 'list'
+  webglAvailable?: boolean
+  reducedMotion?: boolean
+  selectedId?: string
+  sceneId?: string
+  communityFilter?: string
+  relationFilter?: string
+  searchQuery?: string
+  evidenceOnly?: boolean
 }) | undefined {
   if (raw === undefined || raw === null) return undefined
   if (typeof raw === 'string') return raw
@@ -997,6 +1008,16 @@ function sanitizeArchOpts(
     sections?: string[] | string
     scope?: string
     lang?: 'vi' | 'en'
+    detail?: number
+    mode?: '2d' | 'list'
+    webglAvailable?: boolean
+    reducedMotion?: boolean
+    selectedId?: string
+    sceneId?: string
+    communityFilter?: string
+    relationFilter?: string
+    searchQuery?: string
+    evidenceOnly?: boolean
   } = {}
   if (rec.parent !== undefined && rec.parent !== null) {
     out.parent = assertNonEmptyString(rec.parent, 'parent', 1024)
@@ -1032,6 +1053,48 @@ function sanitizeArchOpts(
       throw new EngineApiError(400, 'bad_param', 'lang kiến trúc không hợp lệ')
     }
     out.lang = rec.lang
+  }
+  if (rec.detail !== undefined && rec.detail !== null) {
+    if (typeof rec.detail !== 'number' || !Number.isSafeInteger(rec.detail) || rec.detail < 1 || rec.detail > 2000) {
+      throw new EngineApiError(400, 'bad_param', 'detail kiến trúc không hợp lệ')
+    }
+    out.detail = rec.detail
+  }
+  if (rec.mode !== undefined && rec.mode !== null) {
+    if (rec.mode !== '2d' && rec.mode !== 'list') {
+      throw new EngineApiError(400, 'bad_param', 'Chế độ hiển thị Atlas không hợp lệ')
+    }
+    out.mode = rec.mode
+  }
+  if (rec.webglAvailable !== undefined) {
+    if (typeof rec.webglAvailable !== 'boolean') throw new EngineApiError(400, 'bad_param', 'webglAvailable không hợp lệ')
+    out.webglAvailable = rec.webglAvailable
+  }
+  if (rec.reducedMotion !== undefined) {
+    if (typeof rec.reducedMotion !== 'boolean') throw new EngineApiError(400, 'bad_param', 'reducedMotion không hợp lệ')
+    out.reducedMotion = rec.reducedMotion
+  }
+  if (rec.selectedId !== undefined && rec.selectedId !== null) {
+    out.selectedId = assertNonEmptyString(rec.selectedId, 'selectedId', 512)
+  }
+  if (rec.sceneId !== undefined && rec.sceneId !== null) {
+    out.sceneId = assertNonEmptyString(rec.sceneId, 'sceneId', 128)
+  }
+  if (rec.communityFilter !== undefined && rec.communityFilter !== null) {
+    out.communityFilter = assertNonEmptyString(rec.communityFilter, 'communityFilter', 512)
+  }
+  if (rec.relationFilter !== undefined && rec.relationFilter !== null) {
+    out.relationFilter = assertNonEmptyString(rec.relationFilter, 'relationFilter', 512)
+  }
+  if (rec.searchQuery !== undefined && rec.searchQuery !== null) {
+    if (typeof rec.searchQuery !== 'string' || rec.searchQuery.includes('\0') || rec.searchQuery.length > 256) {
+      throw new EngineApiError(400, 'bad_param', 'searchQuery Atlas không hợp lệ')
+    }
+    if (rec.searchQuery.trim()) out.searchQuery = rec.searchQuery.trim()
+  }
+  if (rec.evidenceOnly !== undefined) {
+    if (typeof rec.evidenceOnly !== 'boolean') throw new EngineApiError(400, 'bad_param', 'evidenceOnly không hợp lệ')
+    out.evidenceOnly = rec.evidenceOnly
   }
   return Object.keys(out).length ? out : undefined
 }
@@ -1536,6 +1599,149 @@ export function registerGraphIpc(ctx: IpcContext): void {
     return filterRewritePreviewResult(result)
   })
 
+  const BATCH_ALLOWED_TOOLS = new Set([
+    'search',
+    'get_node',
+    'get_neighbors',
+    'get_impact',
+    'trace_flow',
+    'list_routes',
+    'list_screens',
+    'get_architecture',
+    'recall'
+  ])
+  const BATCH_FORBIDDEN_KEYS = new Set([
+    'cypher',
+    'sql',
+    'script',
+    'code',
+    'eval',
+    'expr',
+    'expression',
+    'command',
+    'cmd',
+    'shell',
+    'project_path',
+    'repository',
+    'repositories',
+    'global_graph',
+    '__proto__',
+    'constructor',
+    'prototype'
+  ])
+  const assertSafeBatchParams = (params: unknown, depth = 0): Record<string, unknown> => {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new EngineApiError(400, 'bad_param', 'Tham số params của bước batch_query phải là object')
+    }
+    if (depth > 4) {
+      throw new EngineApiError(400, 'bad_param', 'Tham số params lồng quá sâu trong batch_query')
+    }
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(params as Record<string, unknown>)) {
+      const lowered = k.trim().toLowerCase()
+      if (!lowered || lowered.length > 64 || BATCH_FORBIDDEN_KEYS.has(lowered)) {
+        throw new EngineApiError(400, 'bad_param', `Tham số không được phép trong batch_query: ${k}`)
+      }
+      if ((lowered === 'file' || lowered === 'path') && typeof v === 'string') {
+        const clean = v.trim().replace(/\\/g, '/')
+        if (clean.includes('..') || clean.startsWith('/') || isProtectedRel(clean)) {
+          throw new EngineApiError(403, 'protected_path', 'Đường dẫn tệp bị bảo vệ hoặc không hợp lệ')
+        }
+      }
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        out[k] = assertSafeBatchParams(v, depth + 1)
+      } else {
+        out[k] = v
+      }
+    }
+    return out
+  }
+  on('graph:batch-query', async (pid: unknown, rawReq: unknown) => {
+    const safePid = assertProjectId(pid)
+    await rootOf(safePid)
+    if (!rawReq || typeof rawReq !== 'object' || Array.isArray(rawReq)) {
+      throw new EngineApiError(400, 'bad_param', 'Yêu cầu batch_query phải là JSON object')
+    }
+    const rec = rawReq as Record<string, unknown>
+    for (const k of Object.keys(rec)) {
+      if (!['steps', 'token_budget', 'byte_budget', 'max_steps', 'compact'].includes(k)) {
+        throw new EngineApiError(400, 'bad_param', `Trường không hỗ trợ trong batch_query: ${k}`)
+      }
+    }
+    let maxSteps = 10
+    if (rec.max_steps !== undefined && rec.max_steps !== null) {
+      if (typeof rec.max_steps !== 'number' || !Number.isSafeInteger(rec.max_steps) || rec.max_steps < 1 || rec.max_steps > 10) {
+        throw new EngineApiError(400, 'bad_param', 'max_steps phải là số nguyên trong [1, 10]')
+      }
+      maxSteps = rec.max_steps
+    }
+    let tokenBudget: number | undefined
+    if (rec.token_budget !== undefined && rec.token_budget !== null) {
+      if (typeof rec.token_budget !== 'number' || !Number.isSafeInteger(rec.token_budget) || rec.token_budget < 1 || rec.token_budget > 524_288) {
+        throw new EngineApiError(400, 'bad_param', 'token_budget không hợp lệ')
+      }
+      tokenBudget = rec.token_budget
+    }
+    let byteBudget: number | undefined
+    if (rec.byte_budget !== undefined && rec.byte_budget !== null) {
+      if (typeof rec.byte_budget !== 'number' || !Number.isSafeInteger(rec.byte_budget) || rec.byte_budget < 1 || rec.byte_budget > 2_097_152) {
+        throw new EngineApiError(400, 'bad_param', 'byte_budget không hợp lệ')
+      }
+      byteBudget = rec.byte_budget
+    }
+    const compact = typeof rec.compact === 'boolean' ? rec.compact : undefined
+    if (!Array.isArray(rec.steps) || rec.steps.length === 0 || rec.steps.length > maxSteps) {
+      throw new EngineApiError(400, 'bad_param', `steps phải có từ 1 đến ${maxSteps} bước`)
+    }
+    const seenIds = new Set<string>()
+    const steps: Array<{ id: string; tool: import('@nexgraph/contracts/m5-extensions').BatchQueryToolName; params: Record<string, unknown>; depends_on?: string; ref_field?: string; limit?: number }> = []
+    for (let i = 0; i < rec.steps.length; i++) {
+      const rawStep = rec.steps[i]
+      if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) {
+        throw new EngineApiError(400, 'bad_param', `Bước #${i + 1} không hợp lệ`)
+      }
+      const s = rawStep as Record<string, unknown>
+      const id = assertNonEmptyString(s.id, `steps[${i}].id`, 128)
+      if (seenIds.has(id)) {
+        throw new EngineApiError(400, 'bad_param', `Trùng id bước trong batch_query: ${id}`)
+      }
+      seenIds.add(id)
+      const tool = typeof s.tool === 'string' ? s.tool.trim() : ''
+      if (!tool) throw new EngineApiError(400, 'bad_param', `Thiếu tên tool ở bước ${id}`)
+      if (tool === 'batch_query' || tool === 'nexgraph_batch_query' || !BATCH_ALLOWED_TOOLS.has(tool)) {
+        throw new EngineApiError(400, 'forbidden_tool', `Công cụ ${tool} không nằm trong danh sách đọc được phép của batch_query`)
+      }
+      const params = assertSafeBatchParams(s.params ?? {})
+      const dependsOn = typeof s.depends_on === 'string' && s.depends_on.trim() ? assertNonEmptyString(s.depends_on, `steps[${i}].depends_on`, 128) : undefined
+      const refField = typeof s.ref_field === 'string' && s.ref_field.trim() ? assertNonEmptyString(s.ref_field, `steps[${i}].ref_field`, 128) : undefined
+      if (refField && !dependsOn) {
+        throw new EngineApiError(400, 'bad_param', `ref_field ở bước ${id} yêu cầu có depends_on`)
+      }
+      let limit: number | undefined
+      if (s.limit !== undefined && s.limit !== null) {
+        if (typeof s.limit !== 'number' || !Number.isSafeInteger(s.limit) || s.limit < 1 || s.limit > 2000) {
+          throw new EngineApiError(400, 'bad_param', `limit ở bước ${id} không hợp lệ`)
+        }
+        limit = s.limit
+      }
+      steps.push({
+        id,
+        tool: tool as import('@nexgraph/contracts/m5-extensions').BatchQueryToolName,
+        params,
+        ...(dependsOn ? { depends_on: dependsOn } : {}),
+        ...(refField ? { ref_field: refField } : {}),
+        ...(limit !== undefined ? { limit } : {})
+      })
+    }
+    return api().batchQuery(safePid, {
+      steps,
+      ...(tokenBudget !== undefined ? { token_budget: tokenBudget } : {}),
+      ...(byteBudget !== undefined ? { byte_budget: byteBudget } : {}),
+      ...(rec.max_steps !== undefined ? { max_steps: maxSteps } : {}),
+      ...(compact !== undefined ? { compact } : {})
+    })
+  })
+
   // Nguồn ngoài thư mục (W6): engine kiểm URL (chỉ GitHub/GitLab khi clone; guard SSRF khi tải).
   on('sources:clone', async (url: string, opts?: CloneOptions) => ({ jobId: (await api().cloneProject(url, opts)).job_id }))
   on('sources:list', (pid: string) => api().listSources(pid))
@@ -1591,6 +1797,67 @@ export function registerGraphIpc(ctx: IpcContext): void {
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     if (r.canceled || !r.filePaths[0]) return null
     return api().globalExport(pids, r.filePaths[0])
+  })
+  on('global:contracts', async (rawQuery: unknown) => {
+    if (!rawQuery || typeof rawQuery !== 'object' || Array.isArray(rawQuery)) {
+      throw new EngineApiError(400, 'bad_param', 'Tham số truy vấn hợp đồng liên repo không hợp lệ')
+    }
+    const rec = rawQuery as Record<string, unknown>
+    if (!Array.isArray(rec.projectIds) || rec.projectIds.length > 100) {
+      throw new EngineApiError(400, 'bad_param', 'Danh sách projectIds không hợp lệ')
+    }
+    const safeProjectIds = rec.projectIds.map((pid) => assertProjectId(pid))
+    await Promise.all(safeProjectIds.map((pid) => rootOf(pid)))
+    const limit = typeof rec.limit === 'number' && Number.isSafeInteger(rec.limit)
+      ? Math.max(1, Math.min(200, rec.limit))
+      : undefined
+    const protocol = typeof rec.protocol === 'string' && rec.protocol.trim() ? rec.protocol.trim().slice(0, 64) : undefined
+    const repoId = typeof rec.repoId === 'string' && rec.repoId.trim() ? assertProjectId(rec.repoId.trim()) : undefined
+    const status = typeof rec.status === 'string' && rec.status.trim() ? rec.status.trim().slice(0, 64) : undefined
+    const cursor = typeof rec.cursor === 'string' && rec.cursor.trim() ? rec.cursor.trim().slice(0, 512) : undefined
+    const q = typeof rec.q === 'string' && rec.q.trim() && !rec.q.includes('\0') ? rec.q.trim().slice(0, 256) : undefined
+    const includeUnmatched = typeof rec.includeUnmatched === 'boolean' ? rec.includeUnmatched : undefined
+    const res = await api().getGlobalContracts({
+      projectIds: safeProjectIds,
+      ...(protocol ? { protocol } : {}),
+      ...(repoId ? { repoId } : {}),
+      ...(status ? { status } : {}),
+      ...(cursor ? { cursor } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(includeUnmatched !== undefined ? { includeUnmatched } : {}),
+      ...(q ? { q } : {})
+    })
+    return {
+      ...res,
+      items: (Array.isArray(res.items) ? res.items : []).filter((item) => {
+        const extra = item as unknown as { provider?: { file?: string }; consumer?: { file?: string } }
+        return (!extra.provider?.file || !isProtectedRel(extra.provider.file)) &&
+          (!extra.consumer?.file || !isProtectedRel(extra.consumer.file))
+      })
+    }
+  })
+  on('global:contract-detail', async (contractId: unknown, rawQuery?: unknown) => {
+    const safeId = assertNonEmptyString(contractId, 'contractId', 256)
+    let safeProjectIds: string[] | undefined
+    if (rawQuery !== undefined && rawQuery !== null) {
+      if (typeof rawQuery !== 'object' || Array.isArray(rawQuery)) {
+        throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn chi tiết hợp đồng không hợp lệ')
+      }
+      const rec = rawQuery as Record<string, unknown>
+      if (rec.projectIds !== undefined && rec.projectIds !== null) {
+        if (!Array.isArray(rec.projectIds) || rec.projectIds.length > 100) {
+          throw new EngineApiError(400, 'bad_param', 'Danh sách projectIds không hợp lệ')
+        }
+        safeProjectIds = rec.projectIds.map((pid) => assertProjectId(pid))
+        await Promise.all(safeProjectIds.map((pid) => rootOf(pid)))
+      }
+    }
+    const item = await api().getGlobalContractDetail(safeId, safeProjectIds)
+    const extra = item as unknown as { provider?: { file?: string }; consumer?: { file?: string } } | null | undefined
+    if (extra && ((extra.provider?.file && isProtectedRel(extra.provider.file)) || (extra.consumer?.file && isProtectedRel(extra.consumer.file)))) {
+      throw new EngineApiError(403, 'protected_path', 'Hợp đồng nằm trong đường dẫn được bảo vệ')
+    }
+    return item
   })
   // Pull request (W7): engine gọi `gh` chỉ đọc; số PR được engine kiểm lại.
   on('prs:status', (pid: string) => api().prStatus(pid))

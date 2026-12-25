@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { EditorHandle } from '../editor/monaco'
 import { useCommand } from '../../shared/lib/commands'
-import { setBreakpoint, toggleBreakpoint, useDebugState } from './debugState'
+import { classifyDebugScope, isProtectedDebugPath, setBreakpoint, toDebugVariableSlice, toggleBreakpoint, useDebugState } from './debugState'
 import { BreakpointForm } from './BreakpointForm'
 
 type Edit = { line: number; node: HTMLElement; focus: 'condition' | 'logMessage' }
@@ -27,6 +27,60 @@ export function EditorDebug({ file, editor, active, cursor }: { file: string; ed
     document.addEventListener('keydown', escape)
     return () => document.removeEventListener('keydown', escape)
   }, [menu])
+
+  const stoppedHere =
+    active &&
+    debug.status === 'stopped' &&
+    debug.frameGeneration !== null &&
+    debug.at?.file === file &&
+    !isProtectedDebugPath(file) &&
+    debug.at.line > 0
+
+  useEffect(() => {
+    if (!editor) return
+    if (!stoppedHere || !debug.at || !debug.frameGeneration) {
+      editor.setExecLine?.(null)
+      return
+    }
+    const line = debug.at.line
+    editor.setExecLine?.(line)
+    const collection = editor.createDecorationsCollection?.()
+    if (!collection) return
+    const previewLines: string[] = []
+    const seen = new Set<string>()
+    for (const scope of debug.scopes) {
+      if (scope.expensive) continue
+      const kind = classifyDebugScope(scope.name)
+      for (const variable of scope.vars) {
+        if (seen.has(variable.name)) continue
+        seen.add(variable.name)
+        const slice = toDebugVariableSlice(variable, kind, 120)
+        previewLines.push(`- \`${slice.name}\` (${slice.scope_kind}): ${slice.value_preview}`)
+        if (previewLines.length >= 6) break
+      }
+      if (previewLines.length >= 6) break
+    }
+    const header = `**${debug.frameGeneration.frame_name || `frame#${debug.frameGeneration.frame_id}`}** · gen #${debug.frameGeneration.generation}`
+    const hoverText = previewLines.length > 0 ? `${header}\n\n${previewLines.join('\n')}` : header
+    try {
+      collection.set([
+        {
+          range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+          options: {
+            isWholeLine: true,
+            className: 'editor-exec-line',
+            hoverMessage: { value: hoverText }
+          }
+        }
+      ])
+    } catch {
+      // Bỏ qua nếu mock editor không hỗ trợ collection decoration đầy đủ.
+    }
+    return () => {
+      try { collection.clear() } catch { /* noop */ }
+    }
+  }, [editor, stoppedHere, debug.at, debug.frameGeneration, debug.scopes])
+
   const point = edit ? debug.breakpoints[file]?.find((item) => item.line === edit.line) : undefined
   return <>
     {menu && <>

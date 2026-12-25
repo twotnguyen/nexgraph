@@ -6,7 +6,7 @@ import sqlite3
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from nexgraph_engine.analysis.changes.coupling import git_coupling_report
 from nexgraph_engine.analysis.impact.analyze import impact_for_anchor, tests_for_with_fallback
@@ -14,6 +14,7 @@ from nexgraph_engine.analysis.query.contracts import changes_json
 from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
+from nexgraph_engine.interfaces.batch_query import AudienceMode, execute_batch_query_with_store
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
 from nexgraph_engine.analysis.query.affected import affected_query
 from nexgraph_engine.analysis.query.ask import ask_graph
@@ -924,3 +925,30 @@ def get_tests_for(
             include_paths=include_paths,
         )
         return model.filter(payload) if model is not None else payload
+
+
+class BatchQueryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    steps: list[dict[str, Any]]
+    token_budget: int | None = None
+    byte_budget: int | None = None
+    max_steps: int | None = None
+    compact: bool = False
+
+
+@router.post("/batch-query")
+def batch_query_route(project_id: str, request: Request, body: BatchQueryBody) -> dict[str, Any]:
+    """Truy vấn gộp READ_ONLY tối đa 10 bước trong phạm vi 1 dự án (G041 / D06)."""
+    with open_store(request, project_id) as (store, info):
+        audience: AudienceMode = "model" if for_model(request) else "ui"
+        services = getattr(request.app.state, "services", None)
+        data_dir = getattr(services, "data_dir", None) if services is not None else None
+        return execute_batch_query_with_store(
+            store,
+            info.path,
+            body.model_dump(exclude_none=True),
+            graph_db=info.graph_db,
+            data_dir=data_dir,
+            audience=audience,
+        )

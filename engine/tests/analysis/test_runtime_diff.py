@@ -222,7 +222,17 @@ def test_runtime_diff_adapter_capabilities_and_probe_errors(tmp_path: Path) -> N
     try:
         diff = compute_runtime_diff(store, root)
         fmts = {a["format"]: a for a in diff["adapters"]}
-        assert set(fmts) == {"nexgraph_json", "coverage_py", "istanbul", "v8", "cpu_profile", "pprof", "har", "otlp"}
+        assert set(fmts) == {
+            "nexgraph_json",
+            "coverage_py",
+            "istanbul",
+            "v8",
+            "cpu_profile",
+            "pprof",
+            "har",
+            "otlp",
+            "playwright_trace",
+        }
         assert fmts["cpu_profile"]["unit"] == "samples"
         assert fmts["coverage_py"]["has_call_stack"] is False
 

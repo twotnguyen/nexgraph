@@ -3,6 +3,7 @@ import type { AppMenuAction, NexGraphApi } from '@nexgraph/contracts/api'
 import type { EngineStatus } from '@nexgraph/contracts/engine-status'
 import type { EngineEvent } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
+import type { AgentFormRequest } from '@nexgraph/contracts/m5-extensions'
 
 type IpcResult<T> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } }
 
@@ -129,7 +130,8 @@ const api: NexGraphApi = {
     saveArchRules: (pid, ruleSet) => call('graph:arch-rules:save', pid, ruleSet),
     checkArchRules: (pid, opts) => call('graph:arch-rules:check', pid, opts),
     getArchBaseline: (pid, opts) => call('graph:arch-baseline:get', pid, opts),
-    saveArchBaseline: (pid, baseline) => call('graph:arch-baseline:save', pid, baseline)
+    saveArchBaseline: (pid, baseline) => call('graph:arch-baseline:save', pid, baseline),
+    batchQuery: (pid, request) => call('graph:batch-query', pid, request)
   },
   report: {
     health: (pid) => call('report:health', pid),
@@ -165,17 +167,41 @@ const api: NexGraphApi = {
     get: (pid, levelOrOpts, lang) => call('c4:get', pid, levelOrOpts, lang)
   },
   stack: {
-    get: (pid, langOrOpts) => call('stack:get', pid, langOrOpts)
+    get: (pid, langOrOpts) => call('stack:get', pid, langOrOpts),
+    releaseManifest: (pid, opts) =>
+      call<{ release_manifest?: import('@nexgraph/contracts/m5-extensions').ReleaseManifestPayload | null }>(
+        'stack:get',
+        pid,
+        { lang: opts?.lang ?? 'vi', sections: ['release_manifest'] }
+      ).then((res) => res?.release_manifest ?? null),
+    inspectArchive: (pid, relPath) => call('files:inspect-archive', pid, relPath)
   },
   infra: {
-    get: (pid, langOrOpts) => call('infra:get', pid, langOrOpts)
+    get: (pid, langOrOpts) => call('infra:get', pid, langOrOpts),
+    releaseManifest: (pid, opts) =>
+      call<{ release_manifest?: import('@nexgraph/contracts/m5-extensions').ReleaseManifestPayload | null }>(
+        'stack:get',
+        pid,
+        { lang: opts?.lang ?? 'vi', sections: ['release_manifest'] }
+      ).then((res) => res?.release_manifest ?? null)
   },
   screens: {
     bundle: (pid, lang) => call('screens:bundle', pid, lang),
     storyboard: (pid, lang) => call('screens:storyboard', pid, lang),
     components: (pid, lang) => call('screens:components', pid, lang),
     state: (pid, lang) => call('screens:state', pid, lang),
-    journeys: (pid, lang) => call('screens:journeys', pid, lang)
+    journeys: (pid, lang) => call('screens:journeys', pid, lang),
+    designTokens: (pid, opts) => {
+      const normalized =
+        typeof opts === 'string'
+          ? { lang: opts, sections: ['design_tokens'] }
+          : { ...(opts ?? {}), sections: opts?.sections ?? ['design_tokens'] }
+      return call<{ design_tokens?: import('@nexgraph/contracts/m5-extensions').DesignTokensPayload | null }>(
+        'screens:storyboard',
+        pid,
+        normalized
+      ).then((res) => res?.design_tokens ?? null)
+    }
   },
   verify: {
     run: (pid, opts) => call('verify:run', pid, opts),
@@ -206,7 +232,12 @@ const api: NexGraphApi = {
     list: (pid, opts) => call('api-routes:list', pid, opts),
     sequence: (pid, routeId, opts) => call('api-routes:sequence', pid, routeId, opts),
     crossService: (pid) => call('api-routes:cross-service', pid),
-    export: (pid, opts) => call('api-routes:export', pid, opts)
+    export: (pid, opts) => call('api-routes:export', pid, opts),
+    observedDiff: (pid, opts) => call('api-routes:observed-diff', pid, opts),
+    pickObservedTrace: (pid) => call('api-routes:pick-observed-trace', pid),
+    importObservedTrace: (pid, req) => call('api-routes:import-observed-trace', pid, req),
+    deleteObservedRun: (pid, runId) => call('api-routes:delete-observed-run', pid, runId),
+    listObservedRuns: (pid) => call('api-routes:list-observed-runs', pid)
   },
   database: {
     schema: (pid) => call('db:schema', pid),
@@ -242,7 +273,10 @@ const api: NexGraphApi = {
     trash: (pid, path) => call('fs:trash', pid, path),
     reveal: (pid, path) => call('fs:reveal', pid, path),
     searchText: (pid, query) => call('fs:search-text', pid, query),
-    replaceText: (pid, query, replacement, files) => call('fs:replace-text', pid, query, replacement, files)
+    replaceText: (pid, query, replacement, files) => call('fs:replace-text', pid, query, replacement, files),
+    listTabularTables: (pid, relPath) => call('fs:list-tabular-tables', pid, relPath),
+    inspectTabular: (pid, input) => call('fs:inspect-tabular', pid, input),
+    inspectArchive: (pid, relPath) => call('files:inspect-archive', pid, relPath)
   },
   lsp: {
     definition: (pid, file, text, line, column) => call('lsp:definition', pid, file, text, line, column),
@@ -334,6 +368,7 @@ const api: NexGraphApi = {
     runtimeTraceDelete: (pid, runId) => call('debug:runtime-trace-delete', pid, runId),
     runtimeDiff: (pid, opts) => call('debug:runtime-diff', pid, opts),
     tracebackInvestigate: (pid, opts) => call('debug:traceback-investigate', pid, opts),
+    captureSnapshot: (pid, opts) => call('debug:capture-snapshot', pid, opts),
     onEvent: (cb) => subscribe('debug:event', cb)
   },
   collab: {
@@ -454,8 +489,22 @@ const api: NexGraphApi = {
     usageDetails: (pid, sessionId) => call('agent:usage-details', pid, sessionId),
     previewCompaction: (pid, opts) => call('agent:preview-compaction', pid, opts),
     executeCompaction: (pid, opts) => call('agent:execute-compaction', pid, opts),
+    submitForm: (pid, input) => call('agent:submit-form', pid, input),
+    cancelForm: (pid, input) => call('agent:cancel-form', pid, input),
+    listBackgroundTasks: (pid, sessionId) => call('agent:list-background-tasks', pid, sessionId),
+    unfollowTask: (pid, taskId, sessionId) => call('agent:unfollow-task', pid, taskId, sessionId),
+    cancelTaskTree: (pid, taskId, sessionId) => call('agent:cancel-task-tree', pid, taskId, sessionId),
+    voiceStatus: (pid, modelId) => call('agent:voice-status', pid, modelId),
+    voiceTranscribe: (pid, input) => call('agent:voice-transcribe', pid, input),
+    voiceCancelTranscribe: (pid, captureId) => call('agent:voice-cancel-transcribe', pid, captureId),
+    voiceCleanupProject: (pid) => call('agent:voice-cleanup-project', pid),
+    toolCatalog: (pid, opts) => call('agent:tool-catalog', pid, opts),
+    queryStudioList: (pid) => call('agent:query-studio-list', pid),
+    queryStudioSave: (pid, input) => call('agent:query-studio-save', pid, input),
+    queryStudioDelete: (pid, templateId) => call('agent:query-studio-delete', pid, templateId),
     notify: (title, body) => call('agent:notify', title, body),
-    onEvent: (cb) => subscribe<{ projectId: string; event: AgentEvent }>('agent:event', (v) => cb(v.projectId, v.event))
+    onEvent: (cb) => subscribe<{ projectId: string; event: AgentEvent }>('agent:event', (v) => cb(v.projectId, v.event)),
+    onFormEvent: (cb) => subscribe<{ projectId: string; request: AgentFormRequest | null }>('agent:form-event', (v) => cb(v.projectId, v.request))
   },
   mcp: {
     config: (pid) => call('mcp:config', pid),
@@ -531,7 +580,9 @@ const api: NexGraphApi = {
     remove: (pid) => call('global:remove', pid),
     search: (q, limit, pids) => call('global:search', q, limit, pids),
     graph: (pids, limit) => call('global:graph', pids, limit),
-    export: (pids) => call('global:export', pids)
+    export: (pids) => call('global:export', pids),
+    contracts: (query) => call('global:contracts', query),
+    contractDetail: (contractId, query) => call('global:contract-detail', contractId, query)
   },
   prs: {
     status: (pid) => call('prs:status', pid),

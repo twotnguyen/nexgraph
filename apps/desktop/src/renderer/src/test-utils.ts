@@ -1,6 +1,7 @@
 import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
 import type { AgentContextItem, AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
+import type { AgentFormRequest } from '@nexgraph/contracts/m5-extensions'
 import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type {
   ArchDelta, ArchPattern, Changes, DeadCodeReport, EngineEvent, ExportScope, GitMergeDriverStatus, HealthScore, Job, JobState,
@@ -222,6 +223,7 @@ export const emptyMergeDriverStatus = (over: Partial<GitMergeDriverStatus> = {})
 export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGraphApi[K]> } = {}) {
   const handlers = new Set<(e: EngineEvent) => void>()
   const agentHandlers = new Set<(pid: string, e: AgentEvent) => void>()
+  const formHandlers = new Set<(pid: string, req: AgentFormRequest | null) => void>()
   const watchHandlers = new Set<(failure: { projectId: string; message: string }) => void>()
   const watchRecoveredHandlers = new Set<(projectId: string) => void>()
   const api = {
@@ -522,6 +524,14 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         gaps: [],
         disclaimer: 'Giả định mô phỏng tạm — không sửa dữ liệu gốc'
       })),
+      batchQuery: vi.fn(async () => ({
+        steps: [],
+        total_bytes: 0,
+        estimated_tokens: 0,
+        truncated: false,
+        cancelled: false,
+        stopped_at_step_id: null
+      })),
       ...over.graph } as NexGraphApi['graph'],
     report: {
       health: vi.fn(async () => emptyHealthScore()),
@@ -808,6 +818,21 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         confidence: 'INFERRED' as const,
         evidence: []
       })),
+      observedDiff: vi.fn(async () => ({
+        run_id: 'default',
+        revision: null,
+        items: [],
+        counts: { matched: 0, static_unobserved: 0, observed_only: 0 }
+      })),
+      pickObservedTrace: vi.fn(async () => null),
+      importObservedTrace: vi.fn(async (_pid: string, req: { run_id: string }) => ({
+        run_id: req.run_id,
+        revision: null,
+        items: [],
+        counts: { matched: 0, static_unobserved: 0, observed_only: 0 }
+      })),
+      deleteObservedRun: vi.fn(async (_pid: string, runId: string) => ({ run_id: runId, deleted: true })),
+      listObservedRuns: vi.fn(async () => []),
       ...over.apiRoutes
     },
     arch: {
@@ -864,6 +889,15 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         confidence: 'INFERRED' as const,
         evidence: []
       })),
+      releaseManifest: vi.fn(async () => ({
+        revision: null,
+        entries: [],
+        unmapped_count: 0,
+        unreadable_count: 0,
+        cancelled: false,
+        redacted_sources_content: true as const
+      })),
+      inspectArchive: vi.fn(async () => null),
       ...over.stack
     },
     infra: {
@@ -874,6 +908,14 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         stats: { dockerfiles: 0, compose_services: 0, k8s_resources: 0, ci_pipelines: 0, env_keys: 0, missing_example_keys: 0 },
         confidence: 'INFERRED' as const,
         evidence: []
+      })),
+      releaseManifest: vi.fn(async () => ({
+        revision: null,
+        entries: [],
+        unmapped_count: 0,
+        unreadable_count: 0,
+        cancelled: false,
+        redacted_sources_content: true as const
       })),
       ...over.infra
     },
@@ -943,6 +985,10 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         stats: { total_journeys: 0, total_steps: 0, apis_reached: 0, tables_reached: 0 },
         confidence: 'INFERRED' as const,
         evidence: []
+      })),
+      designTokens: vi.fn(async () => ({
+        tokens: [],
+        stats: { total_tokens: 0, declared: 0, aliases: 0, cycles: 0, usages: 0 }
       })),
       ...over.screens
     },
@@ -1095,7 +1141,28 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       ...over.advisor
     },
     fs: { read: vi.fn(async () => ({ text: '', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'initial', readOnly: false })),
-      write: vi.fn(async () => ({ mtimeMs: 2, version: 'saved' })), ...over.fs },
+      write: vi.fn(async () => ({ mtimeMs: 2, version: 'saved' })),
+      listTabularTables: vi.fn(async () => []),
+      inspectTabular: vi.fn(async (_pid: string, input: { path: string; format?: 'csv' | 'tsv' | 'sqlite'; table?: string }) => ({
+        path: input.path,
+        format: input.format ?? ('sqlite' as const),
+        table: input.table ?? null,
+        tables: [],
+        snapshot_id: 'snap-1',
+        columns: [],
+        readable_columns: [],
+        rows: [],
+        cell_byte_lengths: [],
+        byte_truncated: false,
+        total_rows: 0,
+        match_count: 0,
+        offset: 0,
+        limit: 100,
+        next_page_cursor: null,
+        continuation: null
+      })),
+      inspectArchive: vi.fn(async () => null),
+      ...over.fs },
     exporter: {
       pickDir: vi.fn(async () => '/Đồ án/xuất'),
       run: vi.fn(async () => ({ files: [], truncated: false })),
@@ -1370,7 +1437,75 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         copyBasedSafe: true as const,
         compacted: true
       })),
-      onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }), ...over.agent },
+      submitForm: vi.fn(async () => ({ ok: true, approval_granting: false as const })),
+      cancelForm: vi.fn(async () => ({ ok: true, approval_granting: false as const })),
+      listBackgroundTasks: vi.fn(async (_pid: string, sessionId?: string) => ({
+        session_id: sessionId ?? 's1',
+        max_depth: 2,
+        max_children: 3,
+        subagent_enabled: false as const,
+        roots: []
+      })),
+      unfollowTask: vi.fn(async (_pid: string, _taskId: string, sessionId?: string) => ({
+        session_id: sessionId ?? 's1',
+        max_depth: 2,
+        max_children: 3,
+        subagent_enabled: false as const,
+        roots: []
+      })),
+      cancelTaskTree: vi.fn(async (_pid: string, _taskId: string, sessionId?: string) => ({
+        session_id: sessionId ?? 's1',
+        max_depth: 2,
+        max_children: 3,
+        subagent_enabled: false as const,
+        roots: []
+      })),
+      voiceStatus: vi.fn(async () => ({
+        available: false,
+        status: 'model_missing' as const,
+        modelId: 'small',
+        local_only: true as const
+      })),
+      voiceTranscribe: vi.fn(async (pid: string, input: { captureId: string; sessionId?: string | null; modelId?: string }) => ({
+        capture_id: input.captureId,
+        project_id: pid,
+        session_id: input.sessionId ?? null,
+        status: 'draft_ready' as const,
+        transcript: '',
+        model_id: input.modelId ?? 'small',
+        local_only: true as const,
+        temp_file_cleaned: true as const,
+        auto_sent: false as const,
+        logged_draft: false as const
+      })),
+      voiceCancelTranscribe: vi.fn(async () => ({ cancelled: true })),
+      voiceCleanupProject: vi.fn(async () => ({ cleaned: 0 })),
+      toolCatalog: vi.fn(async () => ({
+        mention: '@tools.catalog' as const,
+        mode: 'ask' as const,
+        allowCommands: false,
+        subagentEnabled: false,
+        counts: { total: 1, read_only: 1, write_gated: 0, disabled: 0, loaded: 1 },
+        groups: ['graph' as const],
+        tools: [],
+        metadataOnly: true as const
+      })),
+      queryStudioList: vi.fn(async () => []),
+      queryStudioSave: vi.fn(async (_pid: string, input: { id?: string; name: string; description?: string; projectId?: string; steps: import('@nexgraph/contracts/m5-extensions').BatchQueryStep[] }) => ({
+        id: input.id ?? 'qt-1',
+        version: 1,
+        name: input.name,
+        ...(input.description ? { description: input.description } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        steps: input.steps,
+        readOnly: true as const,
+        createdAt: 1,
+        updatedAt: 1
+      })),
+      queryStudioDelete: vi.fn(async () => ({ deleted: true })),
+      onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }),
+      onFormEvent: vi.fn((cb: (pid: string, req: AgentFormRequest | null) => void) => { formHandlers.add(cb); return () => formHandlers.delete(cb) }),
+      ...over.agent },
     mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
       stopHttp: vi.fn(async () => {}), httpStatus: vi.fn(async () => null), ...over.mcp },
     integrations: { detectAgents: vi.fn(async () => []), ...over.integrations },
@@ -1624,13 +1759,39 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
           related_diagnostics: [],
           summary: ''
         })),
+        captureSnapshot: vi.fn(async (pid: string) => ({
+          mention: '@debug.snapshot' as const,
+          readOnly: true as const,
+          evaluate_invoked: 0 as const,
+          generation: {
+            project_id: pid,
+            session_id: 'dbg-1',
+            generation: 0,
+            thread_id: 0,
+            frame_id: 0,
+            frame_name: '',
+            source_path: null,
+            line: null
+          },
+          variables: [],
+          shared_names: [],
+          invalidated: true
+        })),
         onEvent: vi.fn(() => () => {}),
         ...over.debug
       }
     } : {}),
     globalGraph: { list: vi.fn(async () => []), add: vi.fn(async () => ({ jobId: 'g1' })), remove: vi.fn(async () => {}),
       search: vi.fn(async () => []), graph: vi.fn(async () => ({ projects: [], nodes: [], edges: [], truncated: false, skipped: [] })),
-      export: vi.fn(async () => null), ...over.globalGraph },
+      export: vi.fn(async () => null),
+      contracts: vi.fn(async () => ({
+        items: [],
+        next_cursor: null,
+        has_more: false,
+        total: 0
+      })),
+      contractDetail: vi.fn(async () => null),
+      ...over.globalGraph },
     prs: {
       status: vi.fn(async () => ({ available: false, reason: 'gh_missing' as const, repo: null, default_branch: null })),
       list: vi.fn(),
@@ -1745,6 +1906,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
   }
   ;(window as unknown as { nexgraph: unknown }).nexgraph = api
   return { api, emit: (e: EngineEvent) => handlers.forEach((h) => h(e)), emitAgent: (pid: string, e: AgentEvent) => agentHandlers.forEach((h) => h(pid, e)),
+    emitFormEvent: (pid: string, req: AgentFormRequest | null) => formHandlers.forEach((h) => h(pid, req)),
     emitWatchError: (failure: { projectId: string; message: string }) => watchHandlers.forEach((handler) => handler(failure)),
     emitWatchRecovered: (projectId: string) => watchRecoveredHandlers.forEach((handler) => handler(projectId)) }
 }

@@ -1,5 +1,6 @@
 import type { Citation, ExportScope } from './graph-types'
 import type { DiagramKind, DiagramReviewResult, OfflineExportFormat, OfflineExportManifest } from './m3-analysis'
+import type { AgentFormAnswer, AgentFormRequest, SubagentTaskTree, VoiceTranscribeResult } from './m5-extensions'
 
 export type AgentMode = 'ask' | 'plan' | 'edit'
 export type AgentExecutionPolicy = 'review' | 'auto'
@@ -1148,4 +1149,35 @@ export interface HunkRollbackResult {
   restored_files?: string[]
   untouched_files_verified?: string[]
   atomic_aborted?: boolean
+}
+
+// =================================================================================================
+// G049 / G050 / G051 · Kiểu ngữ cảnh Mốc 5 (`@session.form`, `@tasks.status`, `@composer.draft`)
+// =================================================================================================
+
+export type AgentContextItemM5Extension =
+  | { kind: 'session_form'; requestId?: string; sessionId?: string; label?: string }
+  | { kind: 'tasks_status'; sessionId?: string; taskId?: string; label?: string }
+  | { kind: 'composer_draft'; captureId?: string; transcript?: string; label?: string }
+
+export interface SessionFormMentionPayload {
+  mention: '@session.form'
+  readOnly: true
+  approval_granting: false
+  request?: AgentFormRequest | null
+  answer?: AgentFormAnswer | null
+}
+
+export interface TasksStatusMentionPayload {
+  mention: '@tasks.status'
+  readOnly: true
+  tree: SubagentTaskTree
+}
+
+export interface ComposerDraftMentionPayload {
+  mention: '@composer.draft'
+  readOnly: true
+  local_only: true
+  auto_sent: false
+  result: VoiceTranscribeResult
 }

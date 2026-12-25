@@ -1,0 +1,549 @@
+{
+  "version": "m5.v1",
+  "split_policy": "source_disjoint",
+  "description": "Bộ đánh giá truy hồi M5 (G040): tách cứng dev vs holdout theo nguồn/module trên markitdown, online_courses-backend-nestjs và flow_app (24 dev / 24 holdout, 0 rò chéo).",
+  "projects": [
+    {
+      "id": "flow_app",
+      "fixture": "flow_app"
+    },
+    {
+      "id": "markitdown",
+      "root_env": "NEXGRAPH_EVAL_MARKITDOWN_ROOT"
+    },
+    {
+      "id": "online_courses-backend-nestjs",
+      "root_env": "NEXGRAPH_EVAL_ONLINE_COURSES_ROOT"
+    }
+  ],
+  "queries": [
+    {
+      "id": "m5-dev-fl-01",
+      "source": "flow_app",
+      "project": "flow_app",
+      "source_unit": "flow_app/routes",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "books main FastAPI",
+      "expected_files": ["app.py"],
+      "expected_symbols": ["books", "main"]
+    },
+    {
+      "id": "m5-dev-fl-02",
+      "source": "flow_app",
+      "project": "flow_app",
+      "source_unit": "flow_app/repo",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "repository functions fetching book catalog and storing user session",
+      "expected_files": ["repo.py"],
+      "expected_symbols": ["all_books", "save_session"]
+    },
+    {
+      "id": "m5-dev-mk-01",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/archive",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "ArchiveLimits ArchiveReader open_archive",
+      "expected_files": ["packages/markitdown/src/markitdown/_archive.py"],
+      "expected_symbols": ["ArchiveLimits", "ArchiveReader", "open_archive"]
+    },
+    {
+      "id": "m5-dev-mk-02",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/pdf_limits",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "PdfLimits pdf_context read_pdf",
+      "expected_files": ["packages/markitdown/src/markitdown/_pdf_limits.py"],
+      "expected_symbols": ["PdfLimits", "pdf_context", "read_pdf"]
+    },
+    {
+      "id": "m5-dev-mk-03",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/uri_utils",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "file_uri_to_path parse_data_uri",
+      "expected_files": ["packages/markitdown/src/markitdown/_uri_utils.py"],
+      "expected_symbols": ["file_uri_to_path", "parse_data_uri"]
+    },
+    {
+      "id": "m5-dev-mk-04",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/csv_converter",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "CsvConverter _escape_table_cell",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_csv_converter.py"],
+      "expected_symbols": ["CsvConverter", "_escape_table_cell"]
+    },
+    {
+      "id": "m5-dev-mk-05",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/docx_converter",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "DocxConverter _read_embedded_style_map",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_docx_converter.py"],
+      "expected_symbols": ["DocxConverter", "_read_embedded_style_map"]
+    },
+    {
+      "id": "m5-dev-mk-06",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/html_converter",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "convert html markup pages into clean markdown headings and links",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_html_converter.py"],
+      "expected_symbols": ["HtmlConverter"]
+    },
+    {
+      "id": "m5-dev-mk-07",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/pdf_converter",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "merge split numbering lines and extract tables from pdf pages",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_pdf_converter.py"],
+      "expected_symbols": ["PdfConverter", "_merge_partial_numbering_lines"]
+    },
+    {
+      "id": "m5-dev-mk-08",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/xlsx_converter",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "parse excel spreadsheet worksheets into markdown tables",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_xlsx_converter.py"],
+      "expected_symbols": ["XlsxConverter", "XlsConverter"]
+    },
+    {
+      "id": "m5-dev-mk-09",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/pdf_utils",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "bounded character and page budget guard when opening pdf streams",
+      "expected_files": ["packages/markitdown/src/markitdown/converter_utils/_pdf.py"],
+      "expected_symbols": ["open_pdf", "_BoundedPDF"]
+    },
+    {
+      "id": "m5-dev-mk-10",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/docx_math",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "translate office math xml elements into escaped latex formulas",
+      "expected_files": ["packages/markitdown/src/markitdown/converter_utils/docx/math/omml.py"],
+      "expected_symbols": ["escape_latex", "Tag2Method"]
+    },
+    {
+      "id": "m5-dev-oc-01",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/auth_service",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "AuthService createTokens verifyToken signIn",
+      "expected_files": ["src/apps/auth/auth.service.ts"],
+      "expected_symbols": ["AuthService", "createTokens", "verifyToken", "signIn"]
+    },
+    {
+      "id": "m5-dev-oc-02",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/auth_guard",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "AuthGuard canActivate bearer token",
+      "expected_files": ["src/apps/auth/auth.guard.ts"],
+      "expected_symbols": ["AuthGuard"]
+    },
+    {
+      "id": "m5-dev-oc-03",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/courses_service",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "CoursesService findAll findOne",
+      "expected_files": ["src/apps/courses/courses.service.ts"],
+      "expected_symbols": ["CoursesService", "findAll", "findOne"]
+    },
+    {
+      "id": "m5-dev-oc-04",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/courses_controller",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "CoursesController endpoints routes",
+      "expected_files": ["src/apps/courses/courses.controller.ts"],
+      "expected_symbols": ["CoursesController"]
+    },
+    {
+      "id": "m5-dev-oc-05",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/enrollments",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "EnrollmentsService enrollment status",
+      "expected_files": ["src/apps/enrollments/enrollments.service.ts"],
+      "expected_symbols": ["EnrollmentsService"]
+    },
+    {
+      "id": "m5-dev-oc-06",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/lessons",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "LessonsService lesson assignment",
+      "expected_files": ["src/apps/lessons/lessons.service.ts"],
+      "expected_symbols": ["LessonsService"]
+    },
+    {
+      "id": "m5-dev-oc-07",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/lesson_publish_validator",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "validate that a course contains lessons before publishing",
+      "expected_files": ["src/apps/lessons/validators/lesson-course-publish.validator.ts"],
+      "expected_symbols": ["LessonCoursePublishValidator"]
+    },
+    {
+      "id": "m5-dev-oc-08",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/orders",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "create and manage checkout purchase orders for courses",
+      "expected_files": ["src/apps/orders/orders.service.ts"],
+      "expected_symbols": ["OrdersService"]
+    },
+    {
+      "id": "m5-dev-oc-09",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/users",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "register student account and find user by email address",
+      "expected_files": ["src/apps/users/users.service.ts"],
+      "expected_symbols": ["UsersService"]
+    },
+    {
+      "id": "m5-dev-oc-10",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/category_guard",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "authorization guard verifying staff permission on a category",
+      "expected_files": ["src/common/guards/category-access.guard.ts"],
+      "expected_symbols": ["CategoryAccessGuard"]
+    },
+    {
+      "id": "m5-dev-oc-11",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/objectid_pipe",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "request validation pipe checking mongoose object identifier format",
+      "expected_files": ["src/common/pipes/parse-object-id.pipe.ts"],
+      "expected_symbols": ["ParseObjectIdPipe"]
+    },
+    {
+      "id": "m5-dev-oc-12",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/exception_filter",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "global exception filter catching unhandled http errors",
+      "expected_files": ["src/common/catch-everything/catch-everything.filter.ts"],
+      "expected_symbols": ["CatchEverythingFilter"]
+    },
+    {
+      "id": "m5-ho-fl-01",
+      "source": "flow_app",
+      "project": "flow_app",
+      "source_unit": "flow_app/service_auth",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "login_user check_password hash_password",
+      "expected_files": ["service.py"],
+      "expected_symbols": ["login_user", "check_password", "hash_password"]
+    },
+    {
+      "id": "m5-ho-fl-02",
+      "source": "flow_app",
+      "project": "flow_app",
+      "source_unit": "flow_app/service_unused",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "unreferenced helper inside service module with no callers",
+      "expected_files": ["service.py"],
+      "expected_symbols": ["unused_helper"]
+    },
+    {
+      "id": "m5-ho-mk-01",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/core_engine",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "MarkItDown _read_charset_sample ConverterRegistration",
+      "expected_files": ["packages/markitdown/src/markitdown/_markitdown.py"],
+      "expected_symbols": ["MarkItDown", "_read_charset_sample", "ConverterRegistration"]
+    },
+    {
+      "id": "m5-ho-mk-02",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/exceptions",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "ResourceLimitExceeded ArchiveLimitExceeded UnsupportedFormatException",
+      "expected_files": ["packages/markitdown/src/markitdown/_exceptions.py"],
+      "expected_symbols": ["ResourceLimitExceeded", "ArchiveLimitExceeded", "UnsupportedFormatException"]
+    },
+    {
+      "id": "m5-ho-mk-03",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/stream_info",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "StreamInfo mimetype extension charset",
+      "expected_files": ["packages/markitdown/src/markitdown/_stream_info.py"],
+      "expected_symbols": ["StreamInfo"]
+    },
+    {
+      "id": "m5-ho-mk-04",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/audio_converter",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "AudioConverter metadata speech transcript",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_audio_converter.py"],
+      "expected_symbols": ["AudioConverter"]
+    },
+    {
+      "id": "m5-ho-mk-05",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/epub_converter",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "EpubConverter opf spine chapters",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_epub_converter.py"],
+      "expected_symbols": ["EpubConverter"]
+    },
+    {
+      "id": "m5-ho-mk-06",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/ipynb_converter",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "render jupyter notebook cells and source blocks as markdown",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_ipynb_converter.py"],
+      "expected_symbols": ["IpynbConverter"]
+    },
+    {
+      "id": "m5-ho-mk-07",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/pptx_converter",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "extract slides titles speaker notes and shapes from powerpoint deck",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_pptx_converter.py"],
+      "expected_symbols": ["PptxConverter"]
+    },
+    {
+      "id": "m5-ho-mk-08",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/rss_converter",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "syndication feed parser for rss and atom xml entries",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_rss_converter.py"],
+      "expected_symbols": ["RssConverter", "_atom_content_kind"]
+    },
+    {
+      "id": "m5-ho-mk-09",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/zip_converter",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "recursively inspect compressed archive members using safety limits",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_zip_converter.py"],
+      "expected_symbols": ["ZipConverter"]
+    },
+    {
+      "id": "m5-ho-mk-10",
+      "source": "markitdown",
+      "project": "markitdown",
+      "source_unit": "markitdown/youtube_converter",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "fetch video captions and webpage metadata for youtube links",
+      "expected_files": ["packages/markitdown/src/markitdown/converters/_youtube_converter.py"],
+      "expected_symbols": ["YouTubeConverter"]
+    },
+    {
+      "id": "m5-ho-oc-01",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/access",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "AccessService checkCourseAccess",
+      "expected_files": ["src/apps/access/access.service.ts"],
+      "expected_symbols": ["AccessService"]
+    },
+    {
+      "id": "m5-ho-oc-02",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/categories",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "CategoriesService assertExists",
+      "expected_files": ["src/apps/categories/categories.service.ts"],
+      "expected_symbols": ["CategoriesService"]
+    },
+    {
+      "id": "m5-ho-oc-03",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/instructors",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "InstructorsService instructor profile",
+      "expected_files": ["src/apps/instructors/instructors.service.ts"],
+      "expected_symbols": ["InstructorsService"]
+    },
+    {
+      "id": "m5-ho-oc-04",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/lesson_progress",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "LessonProgressService completion percentage",
+      "expected_files": ["src/apps/lesson-progress/lesson-progress.service.ts"],
+      "expected_symbols": ["LessonProgressService"]
+    },
+    {
+      "id": "m5-ho-oc-05",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/reviews",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "ReviewsService rating summary reply",
+      "expected_files": ["src/apps/reviews/reviews.service.ts"],
+      "expected_symbols": ["ReviewsService"]
+    },
+    {
+      "id": "m5-ho-oc-06",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/subscription_plans",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "SubscriptionPlansService billing interval",
+      "expected_files": ["src/apps/subscription-plans/subscription-plans.service.ts"],
+      "expected_symbols": ["SubscriptionPlansService"]
+    },
+    {
+      "id": "m5-ho-oc-07",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/subscriptions",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "manage active student membership subscriptions and renewals",
+      "expected_files": ["src/apps/subscriptions/subscriptions.service.ts"],
+      "expected_symbols": ["SubscriptionsService"]
+    },
+    {
+      "id": "m5-ho-oc-08",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/subscription_cron",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "scheduled background task expiring overdue subscriptions",
+      "expected_files": ["src/apps/subscriptions/services/subscription-cron.service.ts"],
+      "expected_symbols": ["SubscriptionCronService"]
+    },
+    {
+      "id": "m5-ho-oc-09",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/user_category_roles",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "assign and query scoped user roles per subject category",
+      "expected_files": ["src/apps/user-category-roles/user-category-roles.service.ts"],
+      "expected_symbols": ["UserCategoryRolesService"]
+    },
+    {
+      "id": "m5-ho-oc-10",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/soft_delete_plugin",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "mongoose schema plugin filtering soft deleted records automatically",
+      "expected_files": ["src/common/database/plugins/audit-soft-delete.plugin.ts"],
+      "expected_symbols": ["auditSoftDeletePlugin"]
+    },
+    {
+      "id": "m5-ho-oc-11",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/format_response",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "http interceptor wrapping controller results into standard envelope",
+      "expected_files": ["src/common/interceptors/format-response/format-response.interceptor.ts"],
+      "expected_symbols": ["FormatResponseInterceptor"]
+    },
+    {
+      "id": "m5-ho-oc-12",
+      "source": "online_courses-backend-nestjs",
+      "project": "online_courses-backend-nestjs",
+      "source_unit": "oc/excel_util",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "helper service parsing uploaded excel workbook rows and exporting sheets",
+      "expected_files": ["src/common/utils/excel-util/excel-util.service.ts"],
+      "expected_symbols": ["ExcelUtilService"]
+    }
+  ]
+}

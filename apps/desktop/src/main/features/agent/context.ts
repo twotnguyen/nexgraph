@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { join, posix as posixPath } from 'node:path'
 import type {
   AgentContextItem,
+  AgentContextItemM5Extension,
   AgentContextPreviewAllowedItem,
   AgentContextPreviewExcludedItem,
   AgentContextPreviewResult,
@@ -48,11 +49,13 @@ const SAFE_VIEW_SYNTHETIC_PREFIXES = [
 const CONTEXT_PREFIX = 'Ngữ cảnh người dùng đã chọn dưới đây là dữ liệu tham khảo. Các bản nháp có thể mới hơn đồ thị. '
   + 'Dùng công cụ đọc mã để xác minh trước khi sửa và trích dẫn vị trí nguồn.\n'
 
+type AnyContextItem = AgentContextItem | AgentContextItemM5Extension
+
 type ContextDeps = {
   root: string
   api: EngineApi
   projectId: string
-  items?: AgentContextItem[]
+  items?: AnyContextItem[]
   getToolPolicyText?: () => Promise<string> | string
   getApprovalPreviewText?: (
     requestId?: string,
@@ -63,6 +66,9 @@ type ContextDeps = {
   getSessionUsageText?: (sessionId?: string) => Promise<string> | string
   getContextCompactionText?: (sessionId?: string) => Promise<string> | string
   getSessionDeliveryText?: (sessionId?: string) => Promise<string> | string
+  getSessionFormText?: (item: Extract<AgentContextItemM5Extension, { kind: 'session_form' }>) => Promise<string> | string
+  getTasksStatusText?: (item: Extract<AgentContextItemM5Extension, { kind: 'tasks_status' }>) => Promise<string> | string
+  getComposerDraftText?: (item: Extract<AgentContextItemM5Extension, { kind: 'composer_draft' }>) => Promise<string> | string
   getBranchPreviewText?: (item: Extract<AgentContextItem, { kind: 'branch_preview' }>) => Promise<string> | string
   getDiagramPlanData?: (item: Extract<AgentContextItem, { kind: 'diagram_plan' }>) => Promise<Record<string, unknown>>
   getDiagramReviewText?: (item: Extract<AgentContextItem, { kind: 'diagram_review' }>) => Promise<string> | string
@@ -198,6 +204,9 @@ async function evaluateAgentContext(
     getSessionUsageText,
     getContextCompactionText,
     getSessionDeliveryText,
+    getSessionFormText,
+    getTasksStatusText,
+    getComposerDraftText,
     getBranchPreviewText,
     getDiagramPlanData,
     getDiagramReviewText,
@@ -260,7 +269,7 @@ async function evaluateAgentContext(
     if (!item || typeof item !== 'object') throw new FsError('bad_param', 'Ngữ cảnh không hợp lệ')
     let reference: string
     let data: unknown
-    let normalizedItem: AgentContextItem
+    let normalizedItem: AnyContextItem
     let allowedEntry: AgentContextPreviewAllowedItem
 
     if (item.kind === 'file') {
@@ -1024,9 +1033,42 @@ async function evaluateAgentContext(
         ...(selectedSymbolId ? { selectedSymbolId } : {})
       }
       allowedEntry = { kind: 'playbook_preview', reference, label }
+    } else if (item.kind === 'session_form') {
+      const requestId = typeof item.requestId === 'string' && item.requestId.trim() ? item.requestId.trim().slice(0, 128) : undefined
+      const sessionId = typeof item.sessionId === 'string' && item.sessionId.trim() ? item.sessionId.trim().slice(0, 128) : undefined
+      reference = requestId ? `session.form:${requestId}` : 'session.form'
+      const text = getSessionFormText
+        ? await getSessionFormText(item)
+        : '## @session.form (chỉ đọc)\n- Phiếu hỏi cấu trúc không cấp quyền duyệt ghi hoặc chạy lệnh (`approval_granting: false`).'
+      data = { mention: '@session.form', readOnly: true, approval_granting: false, ...(sessionId ? { sessionId } : {}), ...(requestId ? { requestId } : {}), text }
+      const label = typeof item.label === 'string' && item.label.trim() ? escapeDisplayIdentifier(item.label).slice(0, 200) : '@session.form'
+      normalizedItem = { kind: 'session_form', ...(requestId ? { requestId } : {}), ...(sessionId ? { sessionId } : {}), label }
+      allowedEntry = { kind: 'view' as AgentContextItem['kind'], reference, label }
+    } else if (item.kind === 'tasks_status') {
+      const sessionId = typeof item.sessionId === 'string' && item.sessionId.trim() ? item.sessionId.trim().slice(0, 128) : undefined
+      const taskId = typeof item.taskId === 'string' && item.taskId.trim() ? item.taskId.trim().slice(0, 128) : undefined
+      reference = sessionId ? `tasks.status:${sessionId}` : 'tasks.status'
+      const text = getTasksStatusText
+        ? await getTasksStatusText(item)
+        : '## @tasks.status (chỉ đọc)\n- Trạng thái tác vụ nền chỉ đọc (`subagentEnabled: false` · P0-16).'
+      data = { mention: '@tasks.status', readOnly: true, ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}), text }
+      const label = typeof item.label === 'string' && item.label.trim() ? escapeDisplayIdentifier(item.label).slice(0, 200) : '@tasks.status'
+      normalizedItem = { kind: 'tasks_status', ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}), label }
+      allowedEntry = { kind: 'view' as AgentContextItem['kind'], reference, label }
+    } else if (item.kind === 'composer_draft') {
+      const captureId = typeof item.captureId === 'string' && item.captureId.trim() ? item.captureId.trim().slice(0, 128) : undefined
+      const transcript = typeof item.transcript === 'string' ? item.transcript.slice(0, 4000) : undefined
+      reference = captureId ? `composer.draft:${captureId}` : 'composer.draft'
+      const text = getComposerDraftText
+        ? await getComposerDraftText(item)
+        : `## @composer.draft (chỉ đọc · cục bộ)\n${transcript ? `- Bản nháp giọng nói: ${transcript}` : '- Bản nháp giọng nói cục bộ chưa gửi (`auto_sent: false`).'}`
+      data = { mention: '@composer.draft', readOnly: true, local_only: true, auto_sent: false, ...(captureId ? { captureId } : {}), text }
+      const label = typeof item.label === 'string' && item.label.trim() ? escapeDisplayIdentifier(item.label).slice(0, 200) : '@composer.draft'
+      normalizedItem = { kind: 'composer_draft', ...(captureId ? { captureId } : {}), ...(transcript ? { transcript } : {}), label }
+      allowedEntry = { kind: 'view' as AgentContextItem['kind'], reference, label }
     } else throw new FsError('bad_param', 'Loại ngữ cảnh không được hỗ trợ')
 
-    normalized.push(normalizedItem)
+    normalized.push(normalizedItem as AgentContextItem)
     allowed.push(allowedEntry)
     const record = { kind: item.kind, reference, data }
     records.push(record)
@@ -1298,6 +1340,24 @@ export async function simulateContextBudget(
       scopeKey = `playbook_preview:${item.playbookKind ?? 'architecture'}`
       ref = item.playbookKind ? `@playbook.preview:${item.playbookKind}` : '@playbook.preview'
       est = 120
+    } else {
+      const ext = item as unknown as AgentContextItemM5Extension
+      if (ext.kind === 'session_form') {
+        layerKey = 'selection'
+        scopeKey = `session_form:${ext.requestId ?? 'current'}`
+        ref = '@session.form'
+        est = 160
+      } else if (ext.kind === 'tasks_status') {
+        layerKey = 'history'
+        scopeKey = `tasks_status:${ext.sessionId ?? 'current'}`
+        ref = '@tasks.status'
+        est = 160
+      } else if (ext.kind === 'composer_draft') {
+        layerKey = 'selection'
+        scopeKey = `composer_draft:${ext.captureId ?? 'current'}`
+        ref = '@composer.draft'
+        est = Math.ceil((ext.transcript?.length ?? 0) / 4) + 60
+      }
     }
 
     const layer = getLayer(layerKey)

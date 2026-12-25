@@ -1,4 +1,5 @@
 import { createElement as h, Fragment, type ComponentProps, type ReactNode } from 'react'
+import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { NodeImpact } from '@nexgraph/contracts/graph-types'
 import { ChangesPanel } from '../features/changes/ChangesPanel'
 import { DebugPanel } from '../features/debug/DebugPanel'
@@ -55,6 +56,7 @@ export interface WorkbenchPanelContext {
   showSubgraph: NonNullable<SearchProps['onShowSubgraph']>
   openDiff: (file: string, staged: boolean, rev?: string, from?: string) => void
   openWorktrees?: () => void
+  askNex?: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
   nodeImpact: NodeImpact | null
   impactPending: boolean
   changes: ChangesProps['changes']
@@ -139,7 +141,36 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
   {
     id: 'debug', title: () => tr('Gỡ lỗi'), icon: h(Icon, { name: 'bug', size: 20 }), command: 'debug.toggle', group: 'run',
     render: (ctx) => h('div', { className: 'ws-tools-body' }, h(DebugPanel, {
-      projectId: ctx.projectId, target: ctx.debugTarget, onOpenFile: (file, line) => ctx.openCode(file, line)
+      projectId: ctx.projectId,
+      target: ctx.debugTarget,
+      onOpenFile: (file, line) => ctx.openCode(file, line),
+      onOpenFlow: ctx.openFlow,
+      onSendDebugSnapshot: async (payload) => {
+        const captureFn = window.nexgraph.debug?.captureSnapshot
+        if (typeof captureFn === 'function') {
+          await captureFn(ctx.projectId, {
+            sessionId: payload.generation.session_id,
+            threadId: payload.generation.thread_id,
+            frameId: payload.generation.frame_id,
+            sharedNames: payload.shared_names
+          }).catch(() => null)
+        }
+      },
+      onAskNex: (prompt, opts) => {
+        const context: AgentContextItem = {
+          kind: 'view',
+          viewId: 'debug-snapshot',
+          title: '@debug.snapshot',
+          summary: prompt,
+          ...(opts?.snapshot?.generation.source_path ? { entityIds: [opts.snapshot.generation.source_path] } : {})
+        }
+        const mode: AgentMode = opts?.mode ?? 'ask'
+        if (ctx.askNex) {
+          ctx.askNex(prompt, { mode, context })
+        } else if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('nexgraph:ask-nex', { detail: { text: prompt, mode, context } }))
+        }
+      }
     }))
   },
   {

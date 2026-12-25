@@ -267,6 +267,20 @@ export const codeErrors: Record<string, string> = {
   unsupported_hook_path: 'core.hooksPath trỏ ra ngoài kho nên NexGraph không ghi vào đó.',
   unsupported_remote: 'Không tạo được permalink cho remote này.',
   worktree_dirty: 'Worktree còn thay đổi chưa commit hoặc tệp chưa theo dõi. Hãy commit, stash hoặc dọn rồi thử lại.',
+  cancelled: 'Yêu cầu đã bị huỷ.',
+  concurrency_limit_exceeded: 'Đã vượt giới hạn số tác vụ nền chạy đồng thời.',
+  depth_limit_exceeded: 'Đã vượt giới hạn độ sâu cây tác vụ.',
+  invalid_schema: 'Dữ liệu yêu cầu không đúng cấu trúc hợp lệ.',
+  invalid_state: 'Trạng thái thao tác hiện tại không hợp lệ.',
+  not_found: 'Không tìm thấy tài nguyên được yêu cầu.',
+  not_stopped: 'Phiên gỡ lỗi chưa dừng tại điểm ngắt.',
+  opt_in_required: 'Cần xác nhận đồng ý (opt-in) trước khi thực hiện thao tác này.',
+  permission_denied: 'Thao tác không được phép theo quyền hiện tại.',
+  stale_generation: 'Ngữ cảnh khung gỡ lỗi đã cũ do chương trình tiếp tục chạy.',
+  subagent_disabled: 'Tác tử con (subagent) đang tắt theo mặc định an toàn.',
+  turn_limit_exceeded: 'Đã vượt giới hạn số lượt thực thi cho tác vụ.',
+  workspace_untrusted: 'Workspace đang ở chế độ hạn chế; hãy tin cậy workspace trước khi thực hiện.',
+  write_approval_required: 'Thao tác ghi cần được duyệt qua cổng phê duyệt.',
 }
 
 /**

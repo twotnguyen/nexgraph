@@ -1069,9 +1069,13 @@ def list_routes(
     q: str | None = None,
     limit: int = 500,
     drift: bool = False,
+    view: str | None = None,
+    run_id: str | None = None,
+    observed_shapes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Liệt kê toàn bộ server HTTP routes + unmatched client calls kèm DTO, middleware, DB tables và thống kê."""
     conn = store.conn
+    effective_drift = bool(drift) or view == "observed_diff"
     reader = _FileLineReader(root)
     revision = _git_head(root)
     _, tables_by_pk = _allowed_tables_map(store, keep_file)
@@ -1219,7 +1223,7 @@ def list_routes(
                 "line": item_line,
                 "revision": revision,
             }
-            if drift:
+            if effective_drift:
                 contract = _build_route_contract(
                     conn,
                     reader,
@@ -1291,6 +1295,17 @@ def list_routes(
             "uninferable_types": sum(1 for d in all_drifts if d["drift_kind"] == "type_uninferable"),
             "items": drift_items,
         }
+    if view == "observed_diff":
+        from nexgraph_engine.analysis.routes.observed_diff import build_observed_diff_from_catalog
+
+        result["observed_diff"] = build_observed_diff_from_catalog(
+            store,
+            root,
+            catalog=result,
+            run_id=run_id,
+            keep_file=keep_file,
+            observed_shapes=observed_shapes,
+        )
     return result
 
 

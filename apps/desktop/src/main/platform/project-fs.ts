@@ -30,6 +30,12 @@ const conflict = (relPath: string): FsError => new FsError('conflict', `Tệp đ
 
 const PROTECTED_NAMES = new Set(['.git', '.nexgraph', '.opencode', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'])
 const PROTECTED_PREFIXES = ['.env', 'credentials', 'kubeconfig', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']
+const SQLITE_EXTERNAL_RE = /\.(?:sqlite|sqlite3|db)$/i
+
+/** Tệp SQLite ngoài chỉ mở ở mức metadata (ủy quyền đọc truy vấn sang Engine Python `PRAGMA trusted_schema = OFF`). */
+export function isSqliteExternalFile(relPath: string): boolean {
+  return SQLITE_EXTERNAL_RE.test(relPath.trim())
+}
 
 /**
  * Deny-list dùng chung cho fs:read/write và cổng tool của AI (`pinPath` → `previewWrite`):
@@ -232,6 +238,15 @@ function readProjectSnapshot(root: string, relPath: string, maxBytes = MAX_EDIT_
 }
 
 export async function readProjectFile(root: string, relPath: string): Promise<FileContent> {
+  if (isSqliteExternalFile(relPath)) {
+    const abs = resolveInside(root, relPath)
+    const st = lstatIfPresent(abs)
+    if (!st) throw notFound(relPath)
+    if (st.isSymbolicLink()) throw conflict(relPath)
+    if (!st.isFile()) throw notFound(relPath)
+    if (resolveInside(root, relPath) !== abs) throw conflict(relPath)
+    return { ...revision(st, null), text: '', eol: '\n', bom: false, readOnly: true, reason: 'not_text' }
+  }
   return decodeFile(readProjectSnapshot(root, relPath))
 }
 

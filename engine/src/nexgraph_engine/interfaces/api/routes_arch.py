@@ -17,6 +17,7 @@ from nexgraph_engine.analysis.arch.arch_rules import (
     normalize_scope,
     validate_arch_rule_set,
 )
+from nexgraph_engine.analysis.arch.atlas import AtlasMode, build_atlas
 from nexgraph_engine.analysis.arch.builder import (
     ARCH_VIEWS,
     UnknownBlock,
@@ -106,6 +107,16 @@ def architecture(
     lang: Literal["vi", "en"] = Query("vi"),
     projection: Literal["structure", "sequence", "deployment"] | None = Query(None),
     level: Literal["context", "container", "component"] = Query("container"),
+    detail: int = Query(400, ge=1, le=2000),
+    mode: Annotated[AtlasMode | None, Query()] = None,
+    webgl_available: bool = Query(True),
+    reduced_motion: bool = Query(False),
+    selected_id: str | None = Query(None, max_length=512),
+    scene_id: str | None = Query(None, max_length=128),
+    community_filter: str | None = Query(None, max_length=512),
+    relation_filter: str | None = Query(None, max_length=512),
+    search_query: str | None = Query(None, max_length=256),
+    evidence_only: bool = Query(False),
 ) -> dict:
     if view is not None and view not in ARCH_VIEWS and view not in ("story", "deployment"):
         raise ApiError(400, "bad_param", f"Góc nhìn kiến trúc không hợp lệ: {view}")
@@ -146,6 +157,45 @@ def architecture(
                 parent=parent, scope=scope, source=source,
             )
             return model_payload(request, store, info, c4_payload)
+        if view == "atlas":
+            comm_filter = (
+                [p.strip() for p in community_filter.split(",") if p.strip()]
+                if community_filter
+                else None
+            )
+            rel_filter = (
+                [p.strip() for p in relation_filter.split(",") if p.strip()]
+                if relation_filter
+                else None
+            )
+            try:
+                atlas_payload = build_atlas(
+                    store.conn,
+                    parent=parent or None,
+                    detail=detail,
+                    source=source,
+                    keep_file=keep_file,
+                    mode=mode,
+                    webgl_available=webgl_available,
+                    reduced_motion=reduced_motion,
+                    selected_id=selected_id,
+                    scene_id=scene_id,
+                    community_filter=comm_filter,
+                    relation_filter=rel_filter,
+                    search_query=search_query,
+                    evidence_only=evidence_only,
+                    locale=lang,
+                )
+            except UnknownBlock as exc:
+                raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+            atlas_payload["snapshots"] = snaps
+            atlas_payload = _attach_arch_sections(
+                atlas_payload, sections=req_sections, store=store, root=info.path,
+                parent=parent, scope=scope, source=source,
+            )
+            return model_payload(request, store, info, atlas_payload)
         if view == "story":
             if source is not None and focus is not None:
                 model = ModelGraph(store, info.path, source=source)

@@ -123,4 +123,80 @@ describe('GlobalViewScreen', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('{"global":true}'))
     expect(await screen.findByRole('status')).toHaveTextContent('Đã sao chép cấu hình MCP toàn cục (--global --data-dir)')
   })
+
+  it('M5.1b: chuyển tab Hợp đồng liên repo tải globalGraph.contracts và chọn hợp đồng quay về đồ thị', async () => {
+    const contractsMock = vi.fn(async () => ({
+      active_project_ids: ['pa', 'pb'],
+      items: [
+        {
+          id: 'ct-1',
+          protocol: 'http',
+          namespace: 'api',
+          method: 'POST',
+          path: '/v1/orders',
+          version: '1.0',
+          provider_project_id: 'pa',
+          consumer_project_ids: ['pb'],
+          status: 'matched' as const,
+          evidence_kind: 'http_contract' as const,
+          confidence: 'EXTRACTED' as const
+        }
+      ],
+      total: 1,
+      next_cursor: null,
+      has_more: false
+    }))
+    installNexgraph({
+      globalGraph: {
+        graph: vi.fn(async () => ({
+          projects: [{ project_id: 'pa', name: 'api' }, { project_id: 'pb', name: 'web' }],
+          nodes: [node('n1', '/v1/orders', 'pa')],
+          edges: [],
+          truncated: false,
+          skipped: []
+        })),
+        contracts: contractsMock
+      }
+    })
+    render(<GlobalViewScreen projectIds={['pa', 'pb']} onBack={() => {}} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Hợp đồng liên repo' }))
+    expect(contractsMock).toHaveBeenCalled()
+    expect(await screen.findByText('/v1/orders')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Xem liên kết' }))
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Đồ thị liên repo' })).toHaveAttribute('aria-selected', 'true')
+    })
+    expect(await screen.findByLabelText('Chi tiết nút đang chọn')).toHaveTextContent('/v1/orders')
+  })
+
+  it('header dùng flexWrap + gap và giữ whiteSpace nowrap cho tab và nút MCP ở màn hình 1023x700', async () => {
+    installNexgraph({
+      globalGraph: {
+        graph: vi.fn(async () => ({
+          projects: [{ project_id: 'pa', name: 'api' }, { project_id: 'pb', name: 'web' }],
+          nodes: [],
+          edges: [],
+          truncated: false,
+          skipped: []
+        }))
+      }
+    })
+    render(<GlobalViewScreen projectIds={['pa', 'pb']} onBack={() => {}} />)
+
+    const header = document.querySelector('.global-head') as HTMLElement
+    expect(header.style.flexWrap).toBe('wrap')
+    expect(header.style.gap).toBeTruthy()
+
+    const tablist = screen.getByRole('tablist', { name: 'Chế độ Xem chung' })
+    expect(tablist.style.flexWrap).toBe('wrap')
+    expect(tablist.style.gap).toBe('6px')
+
+    const graphTab = screen.getByRole('tab', { name: 'Đồ thị liên repo' })
+    const contractsTab = screen.getByRole('tab', { name: 'Hợp đồng liên repo' })
+    const mcpBtn = screen.getByRole('button', { name: 'Sao chép cấu hình MCP toàn cục (--global --data-dir)' })
+
+    expect(graphTab.style.whiteSpace).toBe('nowrap')
+    expect(contractsTab.style.whiteSpace).toBe('nowrap')
+    expect(mcpBtn.style.whiteSpace).toBe('nowrap')
+  })
 })

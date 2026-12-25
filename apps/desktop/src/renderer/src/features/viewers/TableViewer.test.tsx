@@ -95,4 +95,62 @@ describe('TableViewer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Xem mã nguồn' }))
     expect(onViewSource).toHaveBeenCalledOnce()
   })
+
+  it('sắp xếp đảo thứ tự vẫn giữ số dòng vật lý [1, 2, 4] và bấm hàng 4 gọi onOpenLine(4)', () => {
+    buffer.text = 'ten,diem\n"alpha\ndong3",10\nzeta,20'
+    const onOpenLine = vi.fn()
+    open('data.csv', { onOpenLine })
+    expect(texts(screen.getAllByRole('rowheader'))).toEqual(['2', '4'])
+
+    // Sắp xếp tăng rồi giảm theo cột "ten" -> "zeta" (dòng 4) lên đầu.
+    const sortBtn = screen.getByRole('button', { name: 'ten' })
+    fireEvent.click(sortBtn)
+    fireEvent.click(sortBtn)
+    expect(texts(screen.getAllByRole('rowheader'))).toEqual(['4', '2'])
+
+    fireEvent.click(screen.getByRole('button', { name: '4' }))
+    expect(onOpenLine).toHaveBeenCalledWith(4)
+  })
+
+  it('hỗ trợ phân trang và lọc theo cột đọc được', () => {
+    buffer.text = 'id,nhom\n1,alpha\n2,beta\n3,alpha\n4,gamma\n5,alpha\n'
+    open('data.csv', { pageSize: 2 })
+    expect(texts(screen.getAllByRole('rowheader'))).toEqual(['2', '3'])
+    expect(screen.getByTestId('tv-match-count')).toHaveTextContent('1–2 / 5')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trang sau' }))
+    expect(texts(screen.getAllByRole('rowheader'))).toEqual(['4', '5'])
+    expect(screen.getByTestId('tv-match-count')).toHaveTextContent('3–4 / 5')
+
+    fireEvent.change(screen.getByLabelText('Cột lọc'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Giá trị lọc'), { target: { value: 'alpha' } })
+    expect(texts(screen.getAllByRole('rowheader'))).toEqual(['2', '4'])
+    expect(screen.getByTestId('tv-match-count')).toHaveTextContent('1–2 / 3')
+  })
+
+  it('hiển thị byte_truncated rõ ràng trên ô bị cắt và vô hiệu hoá sort/filter trên cột không đủ dữ liệu', () => {
+    buffer.text = 'id,noi_dung,bi_mat\n1,"0123456789ABCDEF0123456789",secret1\n2,ngan,secret2'
+    const onAskNex = vi.fn()
+    open('data.csv', { maxCellBytes: 10, blockedColumns: ['bi_mat'], onAskNex })
+
+    expect(screen.getByTestId('tv-byte-truncated-banner')).toHaveTextContent('byte_truncated')
+    const truncatedCell = screen.getAllByRole('cell').find((td) => td.getAttribute('data-byte-truncated') === 'true')
+    expect(truncatedCell).toBeDefined()
+    expect(truncatedCell).toHaveTextContent('byte_truncated')
+
+    // Cột "noi_dung" bị byte_truncated và cột "bi_mat" bị chặn đều phải vô hiệu hoá sort & filter.
+    expect(screen.getByRole('button', { name: 'noi_dung' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'bi_mat' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'id' })).toBeEnabled()
+
+    const filterSelect = screen.getByLabelText('Cột lọc') as HTMLSelectElement
+    const options = Array.from(filterSelect.options)
+    expect(options[1]?.disabled).toBe(true)
+    expect(options[2]?.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hỏi Nex' }))
+    expect(onAskNex).toHaveBeenCalledOnce()
+    expect(onAskNex.mock.calls[0]?.[0].columns).toEqual(['id'])
+    expect(onAskNex.mock.calls[0]?.[0].rows[0]?.cells).toEqual({ id: '1' })
+  })
 })

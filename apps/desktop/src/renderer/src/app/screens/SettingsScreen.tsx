@@ -1,9 +1,15 @@
 import type { AuthEventView, AuthPromptView, ModelInfo, ProviderInfo, RuntimeCapabilitiesReport } from '@nexgraph/contracts/agent-types'
-import type { AiSettings } from '@nexgraph/contracts/graph-types'
+import type { AiSettings, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import { type UIEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { AuthLinks } from '../../features/agent/AuthLinks'
 import { setNotifyPrefs, useNotifyPrefs } from '../../features/agent/agentNotify'
 import { ConnectionDialog } from '../../features/agent/ConnectionDialog'
+import {
+  type QueryStudioTemplateView,
+  type ToolCatalogPopoverEntry,
+  ToolCatalogPopover
+} from '../../features/agent/ToolCatalogPopover'
+import { EvalMetricsSection } from '../../features/report/EvalMetricsSection'
 import { ExtensionList } from '../../features/settings/ExtensionList'
 import { KeymapEditor } from '../../features/settings/KeymapEditor'
 import { ProfileEditor } from '../../features/settings/ProfileEditor'
@@ -42,6 +48,7 @@ const SECTION_WORDS = {
   blame: () => tr('Version Control Git blame inline từng dòng tác giả commit tóm tắt độ trễ'),
   layout: () => tr('Panels bảng bố cục terminal chiều cao cây tệp explorer mở sẵn thanh trạng thái status bar'),
   profiles: () => tr('Hồ sơ trợ lý profile tool công cụ chạy lệnh agent'),
+  tools: () => tr('Công cụ danh mục @tools.catalog batch_query Query Studio subagent P0-16 hoãn có điều kiện'),
   notify: () => tr('Thông báo hệ thống âm thanh chuông trợ lý xong lỗi chờ duyệt cửa sổ nền notification sound'),
   extensions: () => tr('Extension tiện ích mở rộng plugin theme lệnh cài'),
   quick: () => tr('Kết nối nhanh ollama local tài khoản AI'),
@@ -49,6 +56,7 @@ const SECTION_WORDS = {
   custom: () => tr('Nhà cung cấp tuỳ chỉnh custom base URL OpenRouter'),
   oauth: () => tr('Đăng nhập gói đăng ký ChatGPT OAuth'),
   model: () => tr('Mô hình model runtime Nex kiểm tra kết nối chẩn đoán năng lực OpenCode'),
+  eval: () => tr('Phòng đo Eval hồi quy benchmark recall ndcg mrr chất lượng truy hồi'),
   privacy: () => tr('Quyền riêng tư dữ liệu bảo mật'),
   about: () => tr('Giới thiệu về phiên bản giấy phép mã nguồn mở open source license'),
   language: () => tr('Ngôn ngữ giao diện language locale Tiếng Việt English')
@@ -59,9 +67,11 @@ const PAGES = (): { id: string; label: string; icon: IconName; sections: (keyof 
   { id: 'panels', label: tr('Bảng'), icon: 'panelLeft', sections: ['chat', 'layout'] },
   { id: 'vcs', label: tr('Quản lý phiên bản'), icon: 'branch', sections: ['blame'] },
   { id: 'agent', label: tr('Trợ lý AI'), icon: 'spark', sections: ['profiles', 'notify'] },
+  { id: 'tools', label: tr('Công cụ'), icon: 'shield', sections: ['tools'] },
   { id: 'extensions', label: tr('Extension'), icon: 'plug', sections: ['extensions'] },
   { id: 'ai', label: tr('Tài khoản AI'), icon: 'plug', sections: ['quick', 'apikey', 'custom', 'oauth'] },
   { id: 'model', label: tr('Mô hình'), icon: 'spark', sections: ['model'] },
+  { id: 'eval', label: tr('Phòng đo (Eval)'), icon: 'report', sections: ['eval'] },
   { id: 'privacy', label: tr('Quyền riêng tư'), icon: 'shield', sections: ['privacy'] },
   { id: 'about', label: tr('Giới thiệu'), icon: 'info', sections: ['about'] }
 ]
@@ -131,6 +141,48 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const [runtimeReport, setRuntimeReport] = useState<RuntimeCapabilitiesReport | null>(null)
   const [runtimeLoading, setRuntimeLoading] = useState(false)
   const [runtimeError, setRuntimeError] = useState<Message | null>(null)
+  const [evalProjects, setEvalProjects] = useState<ProjectSummary[]>([])
+  const [evalProjectId, setEvalProjectId] = useState('')
+  const [evalProjectsError, setEvalProjectsError] = useState<Message | null>(null)
+  const [toolsCatalogEntries, setToolsCatalogEntries] = useState<ToolCatalogPopoverEntry[] | undefined>(undefined)
+  const [toolsStudioTemplates, setToolsStudioTemplates] = useState<QueryStudioTemplateView[] | undefined>(undefined)
+  const [toolsCatalogMode, setToolsCatalogMode] = useState<'ask' | 'plan' | 'edit'>('ask')
+  const [toolsCatalogError, setToolsCatalogError] = useState<Message | null>(null)
+  const loadEvalProjects = useCallback(async () => {
+    setEvalProjectsError(null)
+    try {
+      const list = await window.nexgraph.project.list()
+      setEvalProjects(list)
+      setEvalProjectId((cur) => (cur && list.some((p) => p.project_id === cur) ? cur : (list[0]?.project_id ?? '')))
+    } catch (e) {
+      setEvalProjectsError(errorMsg(e))
+    }
+  }, [])
+  useEffect(() => {
+    void loadEvalProjects()
+  }, [loadEvalProjects])
+  useEffect(() => {
+    if (!evalProjectId) {
+      setToolsCatalogEntries(undefined)
+      setToolsStudioTemplates(undefined)
+      return
+    }
+    let alive = true
+    setToolsCatalogError(null)
+    const catalogFn = window.nexgraph.agent?.toolCatalog
+    if (typeof catalogFn === 'function') {
+      void catalogFn(evalProjectId, { mode: toolsCatalogMode })
+        .then((res) => { if (alive) setToolsCatalogEntries(res.tools) })
+        .catch((err) => { if (alive) setToolsCatalogError(errorMsg(err)) })
+    }
+    const listFn = window.nexgraph.agent?.queryStudioList
+    if (typeof listFn === 'function') {
+      void listFn(evalProjectId)
+        .then((res) => { if (alive) setToolsStudioTemplates(res) })
+        .catch((err) => { if (alive) setToolsCatalogError(errorMsg(err)) })
+    }
+    return () => { alive = false }
+  }, [evalProjectId, toolsCatalogMode])
   useEffect(() => {
     let alive = true
     void window.nexgraph.app?.version().then((version) => { if (alive) setAppVersion(version) }).catch(() => {})
@@ -519,6 +571,61 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
         </div>
       </section>}
 
+      {pages.some((p) => p.id === 'tools') && <h1 id="settings-tools" data-settings-page="tools" className="settings-page-title">{tr('Công cụ')}</h1>}
+      {shows('tools') && <section className="settings-section" aria-labelledby="settings-tools-title">
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <h2 id="settings-tools-title">{tr('Danh mục công cụ & Query Studio')}</h2>
+          <label className="field" style={{ margin: 0, minWidth: 0 }}>
+            <span className="sr-only">{tr('Xem theo chế độ trợ lý')}</span>
+            <select
+              aria-label={tr('Xem theo chế độ trợ lý')}
+              value={toolsCatalogMode}
+              onChange={(e) => setToolsCatalogMode(e.target.value as 'ask' | 'plan' | 'edit')}
+            >
+              <option value="ask">{tr('Chế độ Hỏi (chỉ đọc)')}</option>
+              <option value="plan">{tr('Chế độ Kế hoạch (chỉ đọc)')}</option>
+              <option value="edit">{tr('Chế độ Sửa (cần duyệt)')}</option>
+            </select>
+          </label>
+        </div>
+        <p className="muted">
+          {tr('Tác tử con (subagent): TẮT — Hoãn có điều kiện (P0-16). Khoá cứng subagentEnabled=false cho tới khi kiểm chứng cô lập 3 tầng trên cả Windows và macOS.')}
+        </p>
+        {toolsCatalogError && <p role="alert" className="inline-message error">{msgText(toolsCatalogError)}</p>}
+        {(() => {
+          const saveStudioFn = evalProjectId ? window.nexgraph.agent?.queryStudioSave : undefined
+          const delStudioFn = evalProjectId ? window.nexgraph.agent?.queryStudioDelete : undefined
+          return (
+            <div style={{ maxWidth: '100%', overflowX: 'auto' }}>
+              <ToolCatalogPopover
+                open
+                mode={toolsCatalogMode}
+                allowCommands={false}
+                subagentEnabled={false}
+                projectId={evalProjectId || undefined}
+                entries={toolsCatalogEntries}
+                templates={toolsStudioTemplates}
+                onInsert={() => {}}
+                onInsertCatalog={() => {}}
+                onSaveTemplate={evalProjectId && typeof saveStudioFn === 'function'
+                  ? async (draft) => {
+                      const saved = await saveStudioFn(evalProjectId, draft)
+                      setToolsStudioTemplates((prev) => [saved, ...(prev ?? []).filter((t) => t.id !== saved.id)])
+                      return saved
+                    }
+                  : undefined}
+                onDeleteTemplate={evalProjectId && typeof delStudioFn === 'function'
+                  ? async (tid) => {
+                      await delStudioFn(evalProjectId, tid)
+                      setToolsStudioTemplates((prev) => (prev ?? []).filter((t) => t.id !== tid))
+                    }
+                  : undefined}
+              />
+            </div>
+          )
+        })()}
+      </section>}
+
       {pages.some((p) => p.id === 'extensions') && <h1 id="settings-extensions" data-settings-page="extensions" className="settings-page-title">Extension</h1>}
       {shows('extensions') && <section className="settings-section" aria-labelledby="settings-extensions-title">
         <h2 id="settings-extensions-title">{tr('Extension đã cài')}</h2>
@@ -699,6 +806,37 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
             onRefresh={() => { void loadRuntimeCapabilities(true) }}
           />
         )}
+      </section>}
+
+      {pages.some((p) => p.id === 'eval') && <h1 id="settings-eval" data-settings-page="eval" className="settings-page-title">{tr('Phòng đo (Eval)')}</h1>}
+      {shows('eval') && <section className="settings-section" aria-labelledby="settings-eval-title">
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <h2 id="settings-eval-title">{tr('Phòng đo hồi quy truy hồi (Eval)')}</h2>
+          {evalProjects.length > 0 && (
+            <label className="field" style={{ margin: 0, minWidth: 0 }}>
+              <span className="sr-only">{tr('Chọn dự án đo Eval')}</span>
+              <select
+                aria-label={tr('Chọn dự án đo Eval')}
+                value={evalProjectId}
+                onChange={(e) => setEvalProjectId(e.target.value)}
+              >
+                {evalProjects.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        {evalProjectsError && (
+          <div role="alert" className="inline-message error" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <span>{msgText(evalProjectsError)}</span>
+            <button type="button" onClick={() => void loadEvalProjects()}>{tr('Thử lại')}</button>
+          </div>
+        )}
+        {!evalProjectsError && !evalProjectId && (
+          <p className="muted">{tr('Mở ít nhất một dự án đã lập chỉ mục để xem báo cáo Phòng đo (Eval).')}</p>
+        )}
+        {evalProjectId && <EvalMetricsSection projectId={evalProjectId} embedded />}
       </section>}
 
       {pages.some((p) => p.id === 'privacy') && <h1 id="settings-privacy" data-settings-page="privacy" className="settings-page-title">{vi.settings.privacyTitle}</h1>}

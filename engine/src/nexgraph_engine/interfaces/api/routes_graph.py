@@ -22,6 +22,7 @@ from nexgraph_engine.analysis.query.contracts import (
     stats_json,
 )
 from nexgraph_engine.analysis.query.model_view import MODEL_AUDIENCE_HEADER, ModelGraph
+from nexgraph_engine.analysis.query.eval_summary import EvalReportError, build_eval_stats_section
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.health import compute_health
 from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, models_root
@@ -44,7 +45,7 @@ from nexgraph_engine.storage.store.projects import ProjectInfo
 router = APIRouter(prefix="/v1/projects/{project_id}")
 
 _HTTP_STATS_SECTIONS = frozenset({
-    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip", "retrieval_health",
+    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip", "retrieval_health", "eval",
 })
 _HTTP_NODE_SECTIONS = frozenset({"calls", "lesson", "scip", "twin", "profile"})
 
@@ -209,6 +210,17 @@ def stats(project_id: str, request: Request, sections: str | None = None) -> dic
                     models_root(data_dir),
                     source=source,
                 )
+            elif sec == "eval":
+                data_dir = request.app.state.services.data_dir
+                try:
+                    out["eval"] = build_eval_stats_section(
+                        store,
+                        info.path,
+                        data_dir=data_dir,
+                        source=source,
+                    )
+                except EvalReportError as exc:
+                    raise ApiError(400, "eval_report_invalid", str(exc)) from exc
         return model_payload(request, store, info, out)
 
 

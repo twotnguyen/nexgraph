@@ -11,7 +11,13 @@ from nexgraph_engine.interfaces.api.routes_export import _writable_dir
 from nexgraph_engine.interfaces.api.routes_graph import for_model
 from nexgraph_engine.analysis.global_graph.link import open_members
 from nexgraph_engine.analysis.global_graph.store import GlobalStore
-from nexgraph_engine.analysis.global_graph.view import export_global, graph_global, search_global
+from nexgraph_engine.analysis.global_graph.view import (
+    contract_detail_global,
+    contracts_global,
+    export_global,
+    graph_global,
+    search_global,
+)
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -120,3 +126,57 @@ def global_export(body: GlobalExportBody, request: Request) -> dict:
             return {**export_global(members, cross, out_dir), "skipped": skipped}
         except OSError as exc:
             raise ApiError(500, "export_failed", f"Không ghi được graph.json gộp: {exc.strerror}") from exc
+
+
+@router.get("/contracts")
+def global_contracts(
+    request: Request,
+    projects: str | None = Query(None),
+    cursor: str | None = Query(None, max_length=512),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    protocol: str | None = Query(None, max_length=64),
+    status: str | None = Query(None, max_length=64),
+    repo_id: str | None = Query(None, max_length=128),
+    project_id: str | None = Query(None, max_length=128),
+    include_unmatched: bool = Query(False),
+    q: str | None = Query(None, max_length=256),
+) -> dict:
+    """Liệt kê hợp đồng API/gRPC/GraphQL/Event/SCIP liên repo, phân trang cursor & thu hồi thành viên tức thì."""
+    services = request.app.state.services
+    effective_repo = repo_id if repo_id is not None else project_id
+    try:
+        return contracts_global(
+            services.data_dir,
+            services.registry,
+            project_ids=_ids(projects),
+            cursor=cursor,
+            limit=limit,
+            protocol=protocol,
+            status=status,
+            repo_id=effective_repo,
+            include_unmatched=include_unmatched,
+            for_model=for_model(request),
+            q=q,
+        )
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+@router.get("/contracts/{contract_id}")
+def global_contract_detail(
+    contract_id: str,
+    request: Request,
+    projects: str | None = Query(None),
+) -> dict:
+    """Chi tiết một hợp đồng liên repo theo `contract_id`."""
+    services = request.app.state.services
+    detail = contract_detail_global(
+        services.data_dir,
+        services.registry,
+        contract_id,
+        project_ids=_ids(projects),
+        for_model=for_model(request),
+    )
+    if detail is None:
+        raise ApiError(404, "not_found", f"Không có hợp đồng {contract_id}")
+    return detail

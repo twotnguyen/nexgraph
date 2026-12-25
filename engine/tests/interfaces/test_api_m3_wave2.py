@@ -262,9 +262,9 @@ def test_flows_motifs_runtime_trace_and_traceback_parity(api, tmp_path: Path):
 
     # Adapters & probe
     r_ad = api.get(f"/v1/projects/{pid}/flows/runtime-trace/adapters")
-    assert r_ad.status_code == 200 and len(r_ad.json()["adapters"]) == 8
+    assert r_ad.status_code == 200 and len(r_ad.json()["adapters"]) == 9
     r_ad_alias = api.get(f"/v1/projects/{pid}/runtime-trace/adapters")
-    assert r_ad_alias.status_code == 200 and len(r_ad_alias.json()["adapters"]) == 8
+    assert r_ad_alias.status_code == 200 and len(r_ad_alias.json()["adapters"]) == 9
 
     trace_payload = {
         "run_id": "run-w2-1",

@@ -15,7 +15,14 @@ const ALLOWED = new Set(ALL_TOOLS)
 // Hồ sơ trợ lý kiểu Wu: mỗi dự án có thể tắt bớt tool (ví dụ không cho chạy lệnh).
 const disabledTools = new Map<string, ReadonlySet<string>>()
 
-/** Tên mọi tool NexGraph cho trợ lý (để màn Hồ sơ liệt kê). */
+/** P0-16 (G050): subagent vẫn khoá ở trạng thái Hoãn có điều kiện cho tới khi kiểm chứng cô lập 3 tầng trên cả 2 HĐH. */
+export const SUBAGENT_DEFERRED_STATUS = {
+  subagentEnabled: false as const,
+  status: 'Hoãn có điều kiện' as const,
+  reason: 'P0-16: subagent đang khoá (ask/plan ở phiên con vẫn có nguy cơ lộ webfetch/websearch và thiếu kiểm chéo macOS arm64).'
+} as const
+
+/** Tên mọi tool NexGraph cho trợ lý (để màn Hồ sơ liệt kê; luôn loại trừ subagent). */
 export const allToolNames = (): string[] => [...ALL_TOOLS]
 
 export function setDisabledTools(projectId: string, tools: unknown): void {

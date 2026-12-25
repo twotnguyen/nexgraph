@@ -8,6 +8,7 @@ import { CanvasState } from '../../shared/ui/CanvasState'
 import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
 import { DocDriftPanel } from '../changes/DocDriftPanel'
 import { DeadCodeClonesPanel, type DeadCodeData } from './DeadCodeClonesPanel'
+import { EvalMetricsSection } from './EvalMetricsSection'
 import { LessonsSection } from './LessonsSection'
 import { PinnedReportBundle } from './PinnedReportBundle'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -878,6 +879,14 @@ export function ReportView({
         onRetry={() => setRetry((n) => n + 1)}
         onOpenNode={onOpenNode}
         onOpenCode={onOpenCode}
+        onAsk={onAsk}
+      />
+
+      <EvalMetricsSection
+        projectId={projectId}
+        revision={revision + retry}
+        embedded
+        onOpenNode={onOpenNode}
         onAsk={onAsk}
       />
         </>

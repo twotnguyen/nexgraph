@@ -1,16 +1,20 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { DebugBreakpoint, DebugBreakpoints, DebugEvaluation, DebugEvent, DebugFrame, DebugLoadedSource, DebugModule, DebugScope, DebugVariable } from '@nexgraph/contracts/api'
-import { resolveInside } from '../../platform/project-fs'
+import type { DebugFrameGeneration, DebugSnapshotPayload } from '@nexgraph/contracts/m5-extensions'
+import { isProtectedRel, resolveInside } from '../../platform/project-fs'
 import { safeProcessEnv } from '../../platform/process-env'
 import { ADAPTERS, adapterDir, findPython, type DebugKind } from './adapters'
 import { DapClient } from './dap-client'
 import { launchSpec, type DebugSpec } from './launch-config'
+import { captureDebugSnapshot, sanitizeDebugSourcePath, type CaptureDebugSnapshotOptions } from './snapshot'
 import { UserError } from '../../platform/user-error'
 
 const fail = (code: string, message: string) => new UserError(code, message)
+let sessionSeq = 0
 
 /** Adapter debug chỉ nhận biến hệ thống; `extra` là phần NexGraph tự đặt (PYTHONPATH của adapter). */
 export const debugEnv = (extra: NodeJS.ProcessEnv = {}, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
@@ -23,7 +27,19 @@ export const toDapBreakpoints = (breakpoints: DebugBreakpoint[]) => breakpoints.
   ...(bp.logMessage ? { logMessage: bp.logMessage } : {})
 }))
 
+export type DebugAdapterStage = 'idle' | 'starting_adapter' | 'initializing_dap' | 'configuring_breakpoints' | 'running' | 'stopped' | 'terminated'
+
 type Session = {
+  sessionId: string
+  projectId: string | null
+  generation: number
+  activeThreadId: number
+  activeFrameId: number | null
+  activeFrameName: string
+  activeSourcePath: string | null
+  activeLine: number | null
+  stopAbort: AbortController
+  stage: DebugAdapterStage
   spec: DebugSpec
   root: string
   supportsRestart: boolean
@@ -58,31 +74,140 @@ export class DebugManager {
     this.spawnImpl = opts.spawnImpl ?? spawn
   }
 
+  private nextSessionId(): string {
+    sessionSeq += 1
+    return `dbg-${sessionSeq}-${randomUUID()}`
+  }
+
+  private createSession(init: {
+    projectId: string | null
+    spec: DebugSpec
+    root: string
+    adapter: ChildProcess | null
+    control: DapClient
+    clients: DapClient[]
+    sockets: Socket[]
+    breakpoints: DebugBreakpoints
+  }): Session {
+    return {
+      sessionId: this.nextSessionId(),
+      projectId: init.projectId,
+      generation: 0,
+      activeThreadId: 0,
+      activeFrameId: null,
+      activeFrameName: '',
+      activeSourcePath: null,
+      activeLine: null,
+      stopAbort: new AbortController(),
+      stage: 'starting_adapter',
+      spec: init.spec,
+      root: init.root,
+      supportsRestart: false,
+      supportsModules: false,
+      supportsLoadedSources: false,
+      state: 'starting',
+      adapter: init.adapter,
+      control: init.control,
+      clients: init.clients,
+      sockets: init.sockets,
+      breakpoints: init.breakpoints,
+      threadWaiters: new Set()
+    }
+  }
+
+  private invalidateStopped(session: Session, nextStage: DebugAdapterStage): void {
+    session.generation = (session.generation ?? 0) + 1
+    session.activeThreadId = 0
+    session.activeFrameId = null
+    session.activeFrameName = ''
+    session.activeSourcePath = null
+    session.activeLine = null
+    session.stage = nextStage
+    session.stopAbort?.abort()
+    session.stopAbort = new AbortController()
+  }
+
   private abs(root: string, file: string) { return resolveInside(root, file) }
   private rel(root: string, path: string): string | null {
     if (!isAbsolute(path)) return null
     const r = relative(root, path)
-    return r.startsWith('..') || isAbsolute(r) ? null : r.split(sep).join('/')
+    if (r.startsWith('..') || isAbsolute(r)) return null
+    const normalized = r.split(sep).join('/')
+    return isProtectedRel(normalized) ? null : normalized
+  }
+
+  getAdapterStage(): DebugAdapterStage {
+    return this.session?.stage ?? 'idle'
+  }
+
+  setProjectId(projectId: string | null): void {
+    if (!this.session) return
+    if (this.session.projectId !== projectId) {
+      this.session.projectId = projectId
+      this.invalidateStopped(this.session, this.session.stage)
+    }
+  }
+
+  getGenerationInfo(): DebugFrameGeneration | null {
+    const session = this.session
+    if (!session || session.state !== 'stopped' || session.activeFrameId === null) return null
+    return {
+      project_id: session.projectId ?? '',
+      session_id: session.sessionId,
+      generation: session.generation,
+      thread_id: session.activeThreadId,
+      frame_id: session.activeFrameId,
+      frame_name: session.activeFrameName,
+      source_path: sanitizeDebugSourcePath(session.activeSourcePath),
+      line: session.activeLine
+    }
+  }
+
+  selectFrame(threadId: number, frame: DebugFrame): DebugFrameGeneration | null {
+    const session = this.session
+    if (!session || session.state !== 'stopped') return null
+    if (session.activeThreadId && session.activeThreadId !== threadId) return null
+    session.activeThreadId = threadId
+    session.activeFrameId = frame.id
+    session.activeFrameName = frame.name
+    session.activeSourcePath = sanitizeDebugSourcePath(frame.file)
+    session.activeLine = frame.line
+    return this.getGenerationInfo()
+  }
+
+  /** Chụp lát cắt biến `@debug.snapshot` thuần đọc (0 lần gọi `evaluate`), khóa chặt theo thế hệ dừng. */
+  async captureSnapshot(opts: CaptureDebugSnapshotOptions): Promise<DebugSnapshotPayload> {
+    const session = this.session
+    const source = {
+      isStopped: () => this.session === session && session?.state === 'stopped',
+      currentGeneration: () => (this.session === session ? this.getGenerationInfo() : null),
+      scopes: (frameId: number) => this.scopes(frameId),
+      variables: (variablesReference: number) => this.variables(variablesReference)
+    }
+    return captureDebugSnapshot(source, opts)
   }
 
   /** F5 mặc định: chạy tệp đang mở bằng adapter của `kind`. */
-  async start(kind: DebugKind, projectRoot: string, file: string, breakpoints: DebugBreakpoints): Promise<void> {
+  async start(kind: DebugKind, projectRoot: string, file: string, breakpoints: DebugBreakpoints, opts?: { projectId?: string }): Promise<void> {
     await this.stop()
     // Đường dẫn thật (macOS: /var → /private/var) để khớp đường dẫn adapter trả về và đường dẫn điểm dừng.
     const root = realpathSync.native(projectRoot)
-    return this.run(root, launchSpec(kind, { program: this.abs(root, file), cwd: root }), breakpoints)
+    return this.run(root, launchSpec(kind, { program: this.abs(root, file), cwd: root }), breakpoints, opts)
   }
 
   /** Chạy launch hoặc attach theo tham số adapter đã dựng (cấu hình trong dự án, form Attach); phiên đang có bị dừng trước. */
-  async run(projectRoot: string, spec: DebugSpec, breakpoints: DebugBreakpoints): Promise<void> {
+  async run(projectRoot: string, spec: DebugSpec, breakpoints: DebugBreakpoints, opts?: { projectId?: string }): Promise<void> {
     await this.stop()
     const root = realpathSync.native(projectRoot)
     this.emit({ type: 'state', state: 'starting' })
     try {
-      const session = spec.kind === 'python' ? await this.startPython(root, spec, breakpoints) : await this.startNode(root, spec, breakpoints)
+      const session = spec.kind === 'python'
+        ? await this.startPython(root, spec, breakpoints, opts?.projectId ?? null)
+        : await this.startNode(root, spec, breakpoints, opts?.projectId ?? null)
       session.adapter?.once('exit', () => this.finish(session))
       if (this.session === session && session.state === 'starting') {
         session.state = 'running'
+        session.stage = 'running'
         this.emit({ type: 'state', state: 'running' })
       }
     } catch (error) {
@@ -104,9 +229,19 @@ export class DebugManager {
       }
       if (event === 'stopped') {
         session.state = 'stopped'
-        this.emit({ type: 'state', state: 'stopped', reason: String(body.reason ?? ''), threadId: Number(body.threadId ?? 0) })
+        session.stage = 'stopped'
+        session.generation += 1
+        session.activeThreadId = Number(body.threadId ?? 0)
+        session.activeFrameId = null
+        session.activeFrameName = ''
+        session.activeSourcePath = null
+        session.activeLine = null
+        session.stopAbort?.abort()
+        session.stopAbort = new AbortController()
+        this.emit({ type: 'state', state: 'stopped', reason: String(body.reason ?? ''), threadId: session.activeThreadId })
       } else if (event === 'continued' && session.state !== 'running') {
         session.state = 'running'
+        this.invalidateStopped(session, 'running')
         this.emit({ type: 'state', state: 'running' })
       }
     }
@@ -155,7 +290,7 @@ export class DebugManager {
     return socket
   }
 
-  private async startPython(root: string, spec: DebugSpec, breakpoints: DebugBreakpoints): Promise<Session> {
+  private async startPython(root: string, spec: DebugSpec, breakpoints: DebugBreakpoints, projectId: string | null): Promise<Session> {
     let adapter: ChildProcess | null = null
     let python = ''
     let client: DapClient
@@ -175,10 +310,11 @@ export class DebugManager {
       client = new DapClient(adapter.stdout, adapter.stdin)
       adapter.stdin.on('error', () => {})
     }
-    const session: Session = { spec, root, supportsRestart: false, supportsModules: false, supportsLoadedSources: false, state: 'starting', adapter, control: client, clients: [client], sockets, breakpoints, threadWaiters: new Set() }
+    const session = this.createSession({ projectId, spec, root, adapter, control: client, clients: [client], sockets, breakpoints })
     this.session = session
     if (!adapter) sockets[0].once('close', () => this.finish(session))
     this.wire(session, client)
+    session.stage = 'initializing_dap'
     const capabilities = await client.request<{ supportsRestartRequest?: boolean; supportsModulesRequest?: boolean; supportsLoadedSourcesRequest?: boolean }>('initialize', { clientID: 'nexgraph', adapterID: 'debugpy', linesStartAt1: true, columnsStartAt1: true, pathFormat: 'path' })
     session.supportsRestart = capabilities.supportsRestartRequest === true
     session.supportsModules = capabilities.supportsModulesRequest === true
@@ -188,12 +324,13 @@ export class DebugManager {
     const started = client.request(spec.request, spec.request === 'launch' ? { ...spec.args, python: [python] } : spec.args, 60_000)
     started.catch(() => {})
     await this.ready(initialized, started)
+    session.stage = 'configuring_breakpoints'
     await this.configure(client, root, breakpoints)
     await started
     return session
   }
 
-  private async startNode(root: string, spec: DebugSpec, breakpoints: DebugBreakpoints): Promise<Session> {
+  private async startNode(root: string, spec: DebugSpec, breakpoints: DebugBreakpoints, projectId: string | null): Promise<Session> {
     const server = join(adapterDir(this.adaptersBase, 'node'), ...ADAPTERS.node.entry)
     const adapter = this.spawnImpl(process.execPath, [server, '0', '127.0.0.1'], {
       cwd: root, env: debugEnv({ ELECTRON_RUN_AS_NODE: '1' }), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
@@ -233,7 +370,7 @@ export class DebugManager {
     }
     const open = () => this.dial('127.0.0.1', port)
     const client = new DapClient(rootSocket, rootSocket)
-    const session: Session = { spec, root, supportsRestart: false, supportsModules: false, supportsLoadedSources: false, state: 'starting', adapter, control: client, clients: [client], sockets: [rootSocket], breakpoints, threadWaiters: new Set() }
+    const session = this.createSession({ projectId, spec, root, adapter, control: client, clients: [client], sockets: [rootSocket], breakpoints })
     this.session = session
     this.wire(session, client)
     // js-debug chạy chương trình trong phiên con: yêu cầu startDebugging → mở kết nối mới tới cùng server.
@@ -256,6 +393,7 @@ export class DebugManager {
       await this.configure(child, root, session.breakpoints)
       return {}
     }
+    session.stage = 'initializing_dap'
     const capabilities = await client.request<{ supportsRestartRequest?: boolean; supportsModulesRequest?: boolean; supportsLoadedSourcesRequest?: boolean }>('initialize', { clientID: 'nexgraph', adapterID: 'pwa-node', linesStartAt1: true, columnsStartAt1: true, pathFormat: 'path', supportsStartDebuggingRequest: true })
     session.supportsRestart = capabilities.supportsRestartRequest === true
     session.supportsModules = capabilities.supportsModulesRequest === true
@@ -265,6 +403,7 @@ export class DebugManager {
     const launched = client.request(spec.request, { cwd: root, ...spec.args }, 60_000)
     launched.catch(() => {})
     await this.ready(initialized, launched)
+    session.stage = 'configuring_breakpoints'
     await client.request('configurationDone')
     await launched
     return session
@@ -286,11 +425,16 @@ export class DebugManager {
   async step(action: 'continue' | 'next' | 'stepIn' | 'stepOut', threadId: number): Promise<void> {
     const session = this.active()
     session.state = 'running'
+    this.invalidateStopped(session, 'running')
     this.emit({ type: 'state', state: 'running' })
     try { await session.control.request(action, { threadId }) }
     catch (error) {
       if (this.session === session && session.state === 'running') {
         session.state = 'stopped'
+        session.stage = 'stopped'
+        session.generation += 1
+        session.activeThreadId = threadId
+        session.stopAbort = new AbortController()
         this.emit({ type: 'state', state: 'stopped', threadId })
       }
       throw error
@@ -322,11 +466,13 @@ export class DebugManager {
     // Attach không có tiến trình do app chạy để khởi động lại: nối lại từ cấu hình cũ.
     if (session.supportsRestart && session.spec.request === 'launch') {
       session.state = 'starting'
+      this.invalidateStopped(session, 'starting_adapter')
       this.emit({ type: 'state', state: 'starting' })
       try {
         await session.clients[0].request('restart', {})
         if (this.session === session && session.state === 'starting') {
           session.state = 'running'
+          session.stage = 'running'
           this.emit({ type: 'state', state: 'running' })
         }
         return
@@ -334,7 +480,7 @@ export class DebugManager {
         // Adapter có thể báo hỗ trợ nhưng từ chối restart; chạy lại từ cấu hình cũ.
       }
     }
-    await this.run(session.root, session.spec, session.breakpoints)
+    await this.run(session.root, session.spec, session.breakpoints, session.projectId ? { projectId: session.projectId } : undefined)
   }
 
   async evaluate(expression: string, frameId: number, context: 'watch' | 'repl'): Promise<DebugEvaluation> {
@@ -344,17 +490,52 @@ export class DebugManager {
 
   async stackTrace(threadId: number): Promise<DebugFrame[]> {
     const session = this.active()
-    const body = await session.control.request<{ stackFrames?: { id: number; name: string; line: number; column: number; source?: { path?: string } }[] }>('stackTrace', { threadId, startFrame: 0, levels: 50 })
-    return (body.stackFrames ?? []).map((f) => ({ id: f.id, name: f.name, line: f.line, column: f.column, file: f.source?.path ? this.rel(session.root, resolve(f.source.path)) : null }))
+    if (session.state && session.state !== 'stopped') throw fail('not_stopped', 'Phiên gỡ lỗi không ở trạng thái dừng')
+    const gen = session.generation ?? 0
+    const signal = session.stopAbort?.signal
+    const body = await session.control.request<{ stackFrames?: { id: number; name: string; line: number; column: number; source?: { path?: string } }[] }>(
+      'stackTrace',
+      { threadId, startFrame: 0, levels: 50 },
+      30_000,
+      signal
+    )
+    if (this.session !== session || (session.generation ?? 0) !== gen || (session.state && session.state !== 'stopped')) {
+      throw fail('stale_generation', 'Thế hệ dừng đã thay đổi trước khi nhận stackTrace')
+    }
+    const frames = (body.stackFrames ?? []).map((f) => ({ id: f.id, name: f.name, line: f.line, column: f.column, file: f.source?.path ? this.rel(session.root, resolve(f.source.path)) : null }))
+    if (session.activeFrameId === null && frames.length > 0) {
+      const top = frames.find((f) => f.file) ?? frames[0]
+      session.activeThreadId = threadId
+      session.activeFrameId = top.id
+      session.activeFrameName = top.name
+      session.activeSourcePath = sanitizeDebugSourcePath(top.file)
+      session.activeLine = top.line
+    }
+    return frames
   }
 
   async scopes(frameId: number): Promise<DebugScope[]> {
-    const body = await this.active().control.request<{ scopes?: { name: string; variablesReference: number; expensive?: boolean }[] }>('scopes', { frameId })
+    const session = this.active()
+    if (session.state && session.state !== 'stopped') throw fail('not_stopped', 'Phiên gỡ lỗi không ở trạng thái dừng')
+    const gen = session.generation ?? 0
+    const signal = session.stopAbort?.signal
+    const body = await session.control.request<{ scopes?: { name: string; variablesReference: number; expensive?: boolean }[] }>('scopes', { frameId }, 30_000, signal)
+    if (this.session !== session || (session.generation ?? 0) !== gen || (session.state && session.state !== 'stopped')) {
+      throw fail('stale_generation', 'Thế hệ dừng đã thay đổi trước khi nhận scopes')
+    }
+    session.activeFrameId = frameId
     return (body.scopes ?? []).map((s) => ({ name: s.name, variablesReference: s.variablesReference, expensive: !!s.expensive }))
   }
 
   async variables(variablesReference: number): Promise<DebugVariable[]> {
-    const body = await this.active().control.request<{ variables?: { name: string; value: string; type?: string; variablesReference: number }[] }>('variables', { variablesReference })
+    const session = this.active()
+    if (session.state && session.state !== 'stopped') throw fail('not_stopped', 'Phiên gỡ lỗi không ở trạng thái dừng')
+    const gen = session.generation ?? 0
+    const signal = session.stopAbort?.signal
+    const body = await session.control.request<{ variables?: { name: string; value: string; type?: string; variablesReference: number }[] }>('variables', { variablesReference }, 30_000, signal)
+    if (this.session !== session || (session.generation ?? 0) !== gen || (session.state && session.state !== 'stopped')) {
+      throw fail('stale_generation', 'Thế hệ dừng đã thay đổi trước khi nhận variables')
+    }
     return (body.variables ?? []).map((v) => ({ name: v.name, value: v.value, type: v.type ?? '', variablesReference: v.variablesReference }))
   }
 
@@ -385,6 +566,7 @@ export class DebugManager {
 
   private finish(session: Session) {
     if (this.session !== session) return
+    this.invalidateStopped(session, 'terminated')
     this.session = null
     for (const waiter of session.threadWaiters) waiter(null)
     session.threadWaiters.clear()

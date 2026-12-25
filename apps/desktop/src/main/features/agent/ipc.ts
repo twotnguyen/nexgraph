@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type {
   AgentContextItem,
+  AgentContextItemM5Extension,
   AgentEditorState,
   AgentExecutionSettings,
   AgentMode,
@@ -17,14 +18,15 @@ import type {
 } from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
+import type { VoiceTranscribeResult } from '@nexgraph/contracts/m5-extensions'
 import type { WebContents } from 'electron'
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, webContents } from 'electron'
 import { EngineApi } from '../../platform/engine/api'
 import { externalWebUrl } from '../../platform/external-links'
 import { assertTrustedSender, type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
 import { toIpcResult } from '../../platform/ipc-result'
 import { prefsFile, readJson, secretBox } from '../../platform/prefs'
-import { resolveInside } from '../../platform/project-fs'
+import { isProtectedRel, resolveInside } from '../../platform/project-fs'
 import { SecretStore, writeJson } from '../../platform/settings'
 import { UserError } from '../../platform/user-error'
 import { git } from '../git/repo'
@@ -43,7 +45,14 @@ import { verifyCitationClick } from './citations'
 import { type CompactionSourceMessage, executeCompaction, formatCompactionForNex, previewCompaction } from './compaction'
 import { previewAgentContext, simulateContextBudget } from './context'
 import { EditorStateRegistry } from './editor-state'
+import { FormBridge, FormCancelledError, FormToolFailure } from './form-bridge'
 import { validatePromptImages } from './images'
+import {
+  buildToolCatalog,
+  deleteQueryTemplateFromPrefs,
+  readQueryTemplatesFromPrefs,
+  saveQueryTemplateToPrefs
+} from './tool-catalog'
 import { checkNexAuthUrl, NexAccountManager, nexAuthNoOpenAllowed, withAppKeys, withCustomProviders } from './nex/accounts'
 import { NexClient } from './nex/client'
 import {type NexProvider,
@@ -58,8 +67,10 @@ import { detectProjectCommands } from './process-tools'
 import { formatRuntimeCapabilitiesForNex, RuntimeCapabilitiesRegistry } from './runtime-capabilities'
 import { AgentError, AgentService } from './session'
 import { formatSessionUsageForNex, reduceTurnUsageEvents, type UsageEventInput } from './session-transcript'
+import { formatTasksStatusText, SUBAGENT_FEATURE_ENABLED, SubagentTreeError, SubagentTreeManager } from './subagent-tree'
 import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profiles'
 import { createWorkspaceTrustStore, type EffectiveToolPolicyReport, formatToolPolicyMentionText, resolveEffectiveToolPolicy } from './trust'
+import { VoiceDictationService } from './voice-dictation'
 import { WindowOwners } from './window-owners'
 
 let agents: AgentService | null = null
@@ -780,8 +791,49 @@ export function registerAgentIpc(ctx: IpcContext): void {
   const editorStates = (editors = new EditorStateRegistry(rootOf))
   const trustStore = createWorkspaceTrustStore({ persistedFile: join(dirname(prefsFile()), 'workspace-trust.json') })
   const runtimeCapabilitiesRegistry = new RuntimeCapabilitiesRegistry()
+  const formOwnerFor = (projectId: string, ownerWebContentsId?: number): WebContents | null => {
+    if (typeof ownerWebContentsId === 'number') {
+      const target = webContents.fromId(ownerWebContentsId)
+      if (target && !target.isDestroyed()) return target
+    }
+    return agentOwners.ownerOf(projectId) ?? getWindow()?.webContents ?? null
+  }
+  const formBridge = new FormBridge({
+    onRequested: (event) => {
+      sendOwned(formOwnerFor(event.projectId, event.ownerWebContentsId), 'agent:form-event', {
+        projectId: event.projectId,
+        request: event.request
+      })
+    },
+    onResolved: (event) => {
+      sendOwned(formOwnerFor(event.projectId, event.ownerWebContentsId), 'agent:form-event', {
+        projectId: event.projectId,
+        request: null
+      })
+    }
+  })
+  // P0-16: subagent luôn tắt mặc định (`SUBAGENT_FEATURE_ENABLED === false`); chỉ cung cấp cây trạng thái đọc.
+  const subagentTree = new SubagentTreeManager({
+    subagentFeatureEnabled: SUBAGENT_FEATURE_ENABLED,
+    isSourceAllowed: (src) => !isProtectedRel(src)
+  })
+  const voiceService = new VoiceDictationService({
+    getEngineHandle: ctx.getHandle,
+    fetchImpl: (...args) => globalThis.fetch(...args)
+  })
   ctx.onProjectRemove((pid) => {
     runtimeCapabilitiesRegistry.clearProject(pid)
+    formBridge.cancelForProject(pid, 'project_closed')
+    voiceService.cleanupProjectVoice(pid)
+  })
+  ctx.onProjectLeave((pid, owner) => {
+    formBridge.cancelForProject(pid, 'project_closed')
+    voiceService.cleanupProjectVoice(pid)
+    if (owner) {
+      const wid = ownerIdOf(owner)
+      voiceService.cleanupWindowVoice(wid)
+      subagentTree.releaseWindow(wid)
+    }
   })
   const inspectProjectRuntimeCapabilities = async (pid: string, root: string): Promise<RuntimeCapabilitiesReport> => {
     const mode = agent.getMode(pid)
@@ -1004,6 +1056,38 @@ export function registerAgentIpc(ctx: IpcContext): void {
     return formatExportPreviewForNex(manifest, formats)
   }
 
+  const resolveSessionFormText = async (
+    pid: string,
+    item: Extract<AgentContextItemM5Extension, { kind: 'session_form' }>
+  ): Promise<string> => {
+    const snap = await agent.snapshot(pid)
+    const sessionId = item.sessionId ?? snap.session?.id ?? `session-${pid}`
+    if (!item.requestId) {
+      return '## @session.form (chỉ đọc · approval_granting: false)\n- Phiếu hỏi cấu trúc hoạt động ở cả 3 chế độ Hỏi/Kế hoạch/Sửa và không cấp quyền duyệt ghi.'
+    }
+    const payload = formBridge.buildMentionPayload(pid, sessionId, item.requestId)
+    return JSON.stringify(payload)
+  }
+
+  const resolveTasksStatusText = async (
+    pid: string,
+    item: Extract<AgentContextItemM5Extension, { kind: 'tasks_status' }>
+  ): Promise<string> => {
+    const snap = await agent.snapshot(pid)
+    const sessionId = item.sessionId ?? snap.session?.id ?? `session-${pid}`
+    return formatTasksStatusText(subagentTree.getTree(sessionId, undefined, { recheckSources: true }))
+  }
+
+  const resolveComposerDraftText = (
+    item: Extract<AgentContextItemM5Extension, { kind: 'composer_draft' }>
+  ): string => {
+    const text = typeof item.transcript === 'string' ? item.transcript.trim() : ''
+    return [
+      '## @composer.draft (chỉ đọc · cục bộ · auto_sent: false)',
+      text ? `- Bản nháp giọng nói: ${text}` : '- Chưa có bản nháp giọng nói.'
+    ].join('\n')
+  }
+
   const agent = (agents = new AgentService({
     api: liveApi, dataDir,
     accounts: async () => {
@@ -1015,6 +1099,9 @@ export function registerAgentIpc(ctx: IpcContext): void {
     getToolPolicyText: async (pid) => formatToolPolicyMentionText(await buildToolPolicyReport(pid, await rootOf(pid))),
     getDiagramReviewText: (pid, item) => resolveDiagramReviewText(pid, item),
     getExportPreviewText: (pid, item) => resolveExportPreviewText(pid, item),
+    getSessionFormText: (pid, item) => resolveSessionFormText(pid, item),
+    getTasksStatusText: (pid, item) => resolveTasksStatusText(pid, item),
+    getComposerDraftText: (_pid, item) => resolveComposerDraftText(item),
     editorState: (projectId) => editorStates.get(projectId),
     emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event }),
     createSession: (spec) => createNexSession(spec, {
@@ -1081,6 +1168,72 @@ export function registerAgentIpc(ctx: IpcContext): void {
     return agent.reopenApproval(pid, rejectedRequestId.trim())
   }, 'owner')
   agentOn('agent:tool-policy', async (pid: string) => buildToolPolicyReport(pid, await rootOf(pid)))
+  agentOn('agent:tool-catalog', async (pid: string, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new AgentError('bad_param', 'Tuỳ chọn danh mục công cụ không hợp lệ')
+    }
+    const rec = (rawOpts ?? {}) as Record<string, unknown>
+    const snap = await agent.snapshot(safePid)
+    let mode = snap.mode
+    if (rec.mode !== undefined && rec.mode !== null) {
+      if (rec.mode !== 'ask' && rec.mode !== 'plan' && rec.mode !== 'edit') {
+        throw new AgentError('bad_param', 'Chế độ danh mục công cụ không hợp lệ')
+      }
+      mode = rec.mode
+    }
+    let runtimeTools: string[] | undefined
+    if (rec.runtimeTools !== undefined && rec.runtimeTools !== null) {
+      if (!Array.isArray(rec.runtimeTools) || rec.runtimeTools.length > 256 || !rec.runtimeTools.every((x) => typeof x === 'string')) {
+        throw new AgentError('bad_param', 'Danh sách runtimeTools không hợp lệ')
+      }
+      runtimeTools = rec.runtimeTools as string[]
+    }
+    return buildToolCatalog({
+      mode,
+      execution: snap.execution,
+      projectId: safePid,
+      disabledTools: getDisabledTools(safePid),
+      trusted: trustStore.getTrust(root).trusted,
+      subagentControl: {
+        enabled: SUBAGENT_FEATURE_ENABLED,
+        isolationVerified: false
+      },
+      runtimeTools,
+      batchQueryEnabled: true
+    })
+  })
+  agentOn('agent:query-studio-list', async (pid: string) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return readQueryTemplatesFromPrefs(prefsFile(), safePid)
+  })
+  agentOn('agent:query-studio-save', async (pid: string, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu mẫu Query Studio không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    try {
+      return saveQueryTemplateToPrefs(prefsFile(), {
+        ...(typeof rec.id === 'string' && rec.id.trim() ? { id: rec.id.trim() } : {}),
+        name: typeof rec.name === 'string' ? rec.name : '',
+        ...(typeof rec.description === 'string' ? { description: rec.description } : {}),
+        projectId: safePid,
+        steps: Array.isArray(rec.steps) ? rec.steps : []
+      })
+    } catch (err) {
+      throw new AgentError('bad_param', err instanceof Error ? err.message : 'Mẫu truy vấn Query Studio không hợp lệ')
+    }
+  })
+  agentOn('agent:query-studio-delete', async (pid: string, templateId: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeId = assertSafeId(templateId, 'Mã mẫu truy vấn', 128)
+    return { deleted: deleteQueryTemplateFromPrefs(prefsFile(), safeId) }
+  })
   agentOn('agent:get-workspace-trust', async (pid: string) => trustStore.getTrust(await rootOf(pid)))
   agentOn('agent:set-workspace-trust', async (pid: string, trusted: unknown) => {
     if (typeof trusted !== 'boolean') {
@@ -1090,6 +1243,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
   }, 'owner')
   agentClose('agent:close', async (pid: string) => {
     editorStates.clear(pid)
+    formBridge.cancelForProject(pid, 'project_closed')
+    voiceService.cleanupProjectVoice(pid)
     return agent.close(pid)
   })
   agentOn('agent:snapshot', (pid: string) => agent.snapshot(pid))
@@ -1350,8 +1505,203 @@ export function registerAgentIpc(ctx: IpcContext): void {
         return { mention: '@diagram.plan', readOnly: true, suggestion }
       },
       getDiagramReviewText: (item) => resolveDiagramReviewText(safePid, item),
-      getExportPreviewText: (item) => resolveExportPreviewText(safePid, item)
+      getExportPreviewText: (item) => resolveExportPreviewText(safePid, item),
+      getSessionFormText: (item) => resolveSessionFormText(safePid, item),
+      getTasksStatusText: (item) => resolveTasksStatusText(safePid, item),
+      getComposerDraftText: (item) => resolveComposerDraftText(item)
     })
+  })
+  const mapFormError = (err: unknown): never => {
+    if (err instanceof FormToolFailure) {
+      throw new AgentError(err.code, err.reason)
+    }
+    if (err instanceof FormCancelledError) {
+      throw new AgentError('cancelled', err.message)
+    }
+    throw err
+  }
+  onFrom('agent:submit-form', async (owner, pid: unknown, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu trả lời phiếu hỏi không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    const requestId = assertSafeId(rec.requestId, 'Mã phiếu hỏi', 128)
+    const sessionId = assertSafeId(rec.sessionId, 'Mã phiên', 128)
+    const idempotencyKey =
+      typeof rec.idempotencyKey === 'string' && rec.idempotencyKey.trim()
+        ? rec.idempotencyKey.trim().slice(0, 128)
+        : undefined
+    if (!rec.answers || typeof rec.answers !== 'object' || Array.isArray(rec.answers)) {
+      throw new AgentError('invalid_schema', 'Thiếu câu trả lời hợp lệ cho phiếu hỏi')
+    }
+    try {
+      formBridge.submitAnswer({
+        projectId: safePid,
+        sessionId,
+        requestId,
+        answers: rec.answers as Record<string, string | string[]>,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        callerWebContentsId: ownerIdOf(owner)
+      })
+      return { ok: true, approval_granting: false as const }
+    } catch (err) {
+      return mapFormError(err)
+    }
+  })
+  onFrom('agent:cancel-form', async (owner, pid: unknown, rawInput: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu huỷ phiếu hỏi không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    const requestId = assertSafeId(rec.requestId, 'Mã phiếu hỏi', 128)
+    const sessionId = assertSafeId(rec.sessionId, 'Mã phiên', 128)
+    const note = typeof rec.note === 'string' ? rec.note.slice(0, 2000) : undefined
+    try {
+      formBridge.cancel({
+        projectId: safePid,
+        sessionId,
+        requestId,
+        ...(note ? { note } : {}),
+        callerWebContentsId: ownerIdOf(owner)
+      })
+      return { ok: true, approval_granting: false as const }
+    } catch (err) {
+      return mapFormError(err)
+    }
+  })
+  onFrom('agent:list-background-tasks', async (owner, pid: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const snap = await agent.snapshot(safePid)
+    const safeSessionId =
+      typeof sessionId === 'string' && sessionId.trim()
+        ? assertSafeId(sessionId, 'Mã phiên', 128)
+        : (snap.session?.id ?? `session-${safePid}`)
+    try {
+      return subagentTree.getTree(safeSessionId, ownerIdOf(owner), { recheckSources: true })
+    } catch (err) {
+      if (err instanceof SubagentTreeError) throw new AgentError(err.code, err.message)
+      throw err
+    }
+  })
+  onFrom('agent:unfollow-task', async (owner, pid: unknown, taskId: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const snap = await agent.snapshot(safePid)
+    const safeSessionId =
+      typeof sessionId === 'string' && sessionId.trim()
+        ? assertSafeId(sessionId, 'Mã phiên', 128)
+        : (snap.session?.id ?? `session-${safePid}`)
+    try {
+      subagentTree.unfollowTask(safeTaskId, ownerIdOf(owner))
+      return subagentTree.getTree(safeSessionId, ownerIdOf(owner), { recheckSources: true })
+    } catch (err) {
+      if (err instanceof SubagentTreeError) throw new AgentError(err.code, err.message)
+      throw err
+    }
+  })
+  onFrom('agent:cancel-task-tree', async (owner, pid: unknown, taskId: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeTaskId = assertSafeId(taskId, 'Mã tác vụ', 128)
+    const snap = await agent.snapshot(safePid)
+    const safeSessionId =
+      typeof sessionId === 'string' && sessionId.trim()
+        ? assertSafeId(sessionId, 'Mã phiên', 128)
+        : (snap.session?.id ?? `session-${safePid}`)
+    try {
+      subagentTree.cancelTree(safeTaskId, ownerIdOf(owner))
+      return subagentTree.getTree(safeSessionId, ownerIdOf(owner), { recheckSources: true })
+    } catch (err) {
+      if (err instanceof SubagentTreeError) throw new AgentError(err.code, err.message)
+      throw err
+    }
+  })
+  on('agent:voice-status', async (pid?: unknown, modelId?: unknown) => {
+    if (pid !== undefined && pid !== null && pid !== '') {
+      const safePid = assertSafeId(pid, 'Mã dự án', 128)
+      await rootOf(safePid)
+    }
+    const requestedModel = typeof modelId === 'string' && modelId.trim() ? modelId.trim().slice(0, 64) : undefined
+    const status = await voiceService.checkEngineStatus(requestedModel)
+    return { ...status, local_only: true as const }
+  })
+  onFrom('agent:voice-transcribe', async (owner, pid: unknown, rawInput: unknown): Promise<
+    VoiceTranscribeResult & {
+      status: VoiceTranscribeResult['status'] | 'model_missing'
+      deferred_unavailable?: boolean
+      error_code?: string
+      message?: string
+    }
+  > => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new AgentError('bad_param', 'Dữ liệu ghi âm không hợp lệ')
+    }
+    const rec = rawInput as Record<string, unknown>
+    const captureId = assertSafeId(rec.captureId, 'Mã thu âm', 128)
+    const sessionId =
+      typeof rec.sessionId === 'string' && rec.sessionId.trim()
+        ? assertSafeId(rec.sessionId, 'Mã phiên', 128)
+        : null
+    const mimeType = typeof rec.mimeType === 'string' ? rec.mimeType.trim() : ''
+    const audioBase64 = typeof rec.audioBase64 === 'string' ? rec.audioBase64.trim() : ''
+    if (!mimeType || !audioBase64) {
+      throw new AgentError('bad_param', 'Thiếu dữ liệu âm thanh hoặc mimeType')
+    }
+    const audioBuf = Buffer.from(audioBase64, 'base64')
+    const durationMs = typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs) && rec.durationMs >= 0
+      ? Math.round(rec.durationMs)
+      : undefined
+    const modelId = typeof rec.modelId === 'string' && rec.modelId.trim() ? rec.modelId.trim().slice(0, 64) : undefined
+    const outcome = await voiceService.transcribe({
+      projectId: safePid,
+      captureId,
+      sessionId,
+      windowId: ownerIdOf(owner),
+      audio: audioBuf,
+      mimeType,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(modelId ? { modelId } : {})
+    })
+    if (outcome.result) return outcome.result
+    const preservedStatus =
+      outcome.status === 'model_missing' || outcome.status === 'cancelled'
+        ? outcome.status
+        : 'error'
+    return {
+      capture_id: captureId,
+      project_id: safePid,
+      session_id: sessionId,
+      status: preservedStatus,
+      transcript: '',
+      model_id: outcome.model_id,
+      ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+      ...(outcome.deferred_unavailable !== undefined ? { deferred_unavailable: outcome.deferred_unavailable } : {}),
+      ...(outcome.error_code ? { error_code: outcome.error_code } : {}),
+      ...(outcome.message ? { message: outcome.message } : {}),
+      local_only: true,
+      temp_file_cleaned: true,
+      auto_sent: false,
+      logged_draft: false
+    }
+  })
+  onFrom('agent:voice-cancel-transcribe', async (_owner, pid: unknown, captureId: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeCaptureId = assertSafeId(captureId, 'Mã thu âm', 128)
+    return { cancelled: voiceService.cancelCapture(safeCaptureId) }
+  })
+  onFrom('agent:voice-cleanup-project', async (_owner, pid: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return { cleaned: voiceService.cleanupProjectVoice(safePid) }
   })
   agentOn('agent:runtime-capabilities', async (pid: unknown) => {
     const safePid = assertSafeId(pid, 'Mã dự án', 128)

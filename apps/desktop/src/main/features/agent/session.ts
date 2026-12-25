@@ -8,7 +8,7 @@ import type {
 export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 
 import {type AgentActivityEventInput, type AgentActivityTimeline,
-  type AgentCheckpointInfo, type AgentContextItem, type AgentContextUsage,
+  type AgentCheckpointInfo, type AgentContextItem, type AgentContextItemM5Extension, type AgentContextUsage,
   type AgentEvent, type AgentExecutionPolicy,
   type AgentExecutionSettings, type AgentMode, type AgentPromptOptions,type AgentRollbackResult,type AgentSessionInfo, type AgentSessionSnapshot,
   type AgentTask, type AgentToolRun, type AgentUsage, type AiConsentTarget, type ApprovalRequest,
@@ -154,6 +154,18 @@ export type AgentDeps = {
   getExportPreviewText?(
     projectId: string,
     item: Extract<AgentContextItem, { kind: 'export_preview' }>
+  ): Promise<string> | string
+  getSessionFormText?(
+    projectId: string,
+    item: Extract<AgentContextItemM5Extension, { kind: 'session_form' }>
+  ): Promise<string> | string
+  getTasksStatusText?(
+    projectId: string,
+    item: Extract<AgentContextItemM5Extension, { kind: 'tasks_status' }>
+  ): Promise<string> | string
+  getComposerDraftText?(
+    projectId: string,
+    item: Extract<AgentContextItemM5Extension, { kind: 'composer_draft' }>
   ): Promise<string> | string
 }
 
@@ -1410,6 +1422,9 @@ export class AgentService {
         const getToolPolicyText = this.deps.getToolPolicyText
         const getDiagramReviewText = this.deps.getDiagramReviewText
         const getExportPreviewText = this.deps.getExportPreviewText
+        const getSessionFormText = this.deps.getSessionFormText
+        const getTasksStatusText = this.deps.getTasksStatusText
+        const getComposerDraftText = this.deps.getComposerDraftText
         const context = await prepareAgentContext({
           root: entry.stored.scope.root,
           api: this.deps.api,
@@ -1418,6 +1433,9 @@ export class AgentService {
           ...(getToolPolicyText ? { getToolPolicyText: () => getToolPolicyText(projectId) } : {}),
           ...(getDiagramReviewText ? { getDiagramReviewText: (item) => getDiagramReviewText(projectId, item) } : {}),
           ...(getExportPreviewText ? { getExportPreviewText: (item) => getExportPreviewText(projectId, item) } : {}),
+          ...(getSessionFormText ? { getSessionFormText: (item) => getSessionFormText(projectId, item) } : {}),
+          ...(getTasksStatusText ? { getTasksStatusText: (item) => getTasksStatusText(projectId, item) } : {}),
+          ...(getComposerDraftText ? { getComposerDraftText: (item) => getComposerDraftText(projectId, item) } : {}),
           getApprovalPreviewText: (requestId, feedback) => this.previewApprovalForContext(projectId, requestId, feedback)
         })
         this.assertTaskCurrent(projectId, entry)

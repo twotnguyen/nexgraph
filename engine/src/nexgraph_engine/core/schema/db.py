@@ -6,7 +6,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-GRAPH_SCHEMA_VERSION = 13
+GRAPH_SCHEMA_VERSION = 14
 APP_SCHEMA_VERSION = 9
 GLOBAL_SCHEMA_VERSION = 2  # <data_dir>/global.db (W8 + W2.6 HTTP_CALLS)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
@@ -135,45 +135,44 @@ def _run_migration_step(conn: sqlite3.Connection, sql_name: Literal["graph", "ap
         conn.execute(stmt)
 
 
+_GRAPH_FK_OFF_STEPS = frozenset({9, 13})
+
+
 def _migrate(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"], target: int) -> None:
-    """Nâng cấp từng bậc trong giao dịch (bật PRAGMA foreign_keys = OFF ngoài giao dịch khi tái tạo bảng ở v9→v10)."""
+    """Nâng cấp từng bậc trong giao dịch (bật PRAGMA foreign_keys = OFF ngoài giao dịch khi tái tạo bảng ở v9→v10, v13→v14)."""
     conn.isolation_level = None
     fk_disabled = False
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version >= target:
             return
-        pre_steps = [v for v in range(version, target) if not (sql_name == "graph" and v == 9)]
-        run_v9_to_10 = sql_name == "graph" and version <= 9 < target
-
-        if pre_steps:
-            conn.execute("BEGIN IMMEDIATE")
-            actual = conn.execute("PRAGMA user_version").fetchone()[0]
-            for v in range(actual, min(target, 9) if run_v9_to_10 else target):
-                _run_migration_step(conn, sql_name, v)
-            conn.execute("COMMIT")
-
-        if run_v9_to_10:
-            # SQLite chỉ cho phép đổi PRAGMA foreign_keys ngoài giao dịch (quy trình tái tạo bảng 12 bước).
-            conn.execute("PRAGMA foreign_keys = OFF")
-            fk_disabled = True
-            conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("PRAGMA user_version").fetchone()[0] == 9:
-                _run_migration_step(conn, sql_name, 9)
-                fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
-                if fk_violations:
-                    raise sqlite3.IntegrityError(f"Vi phạm khoá ngoại sau di trú v9→v10: {fk_violations[:3]}")
-            conn.execute("COMMIT")
-            conn.execute("PRAGMA foreign_keys = ON")
-            fk_disabled = False
-
-        post_from = conn.execute("PRAGMA user_version").fetchone()[0]
-        if run_v9_to_10 and post_from < target:
-            # Các bậc sau v10 (v10 → v11 ...) chạy trong giao dịch thường, khoá ngoại đã bật lại.
-            conn.execute("BEGIN IMMEDIATE")
-            for v in range(conn.execute("PRAGMA user_version").fetchone()[0], target):
-                _run_migration_step(conn, sql_name, v)
-            conn.execute("COMMIT")
+        v = version
+        while v < target:
+            if sql_name == "graph" and v in _GRAPH_FK_OFF_STEPS:
+                # SQLite chỉ cho phép đổi PRAGMA foreign_keys ngoài giao dịch (quy trình tái tạo bảng 12 bước).
+                conn.execute("PRAGMA foreign_keys = OFF")
+                fk_disabled = True
+                conn.execute("BEGIN IMMEDIATE")
+                actual = conn.execute("PRAGMA user_version").fetchone()[0]
+                if actual == v:
+                    _run_migration_step(conn, sql_name, v)
+                    fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+                    if fk_violations:
+                        raise sqlite3.IntegrityError(
+                            f"Vi phạm khoá ngoại sau di trú v{v}→v{v + 1}: {fk_violations[:3]}"
+                        )
+                conn.execute("COMMIT")
+                conn.execute("PRAGMA foreign_keys = ON")
+                fk_disabled = False
+                v = conn.execute("PRAGMA user_version").fetchone()[0]
+            else:
+                conn.execute("BEGIN IMMEDIATE")
+                actual = conn.execute("PRAGMA user_version").fetchone()[0]
+                while actual < target and not (sql_name == "graph" and actual in _GRAPH_FK_OFF_STEPS):
+                    _run_migration_step(conn, sql_name, actual)
+                    actual += 1
+                conn.execute("COMMIT")
+                v = conn.execute("PRAGMA user_version").fetchone()[0]
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")

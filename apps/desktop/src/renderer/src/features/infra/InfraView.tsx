@@ -4,6 +4,7 @@ import type {
   InfraPipelineItem
 } from '@nexgraph/contracts/m2-views'
 import type { EnvVarRef, HelmValuesLink, OciArtifactRef } from '@nexgraph/contracts/m3-analysis'
+import type { ReleaseManifestEntry, ReleaseManifestPayload } from '@nexgraph/contracts/m5-extensions'
 import type {
   CreatePinnedReportInput,
   CrossLinkEntity,
@@ -22,9 +23,17 @@ import { Icon } from '../../shared/ui/icons'
 import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
 import './infra-view.css'
 
+type InfraConfigDataWithRelease = InfraConfigData & {
+  release_manifest?: ReleaseManifestPayload | null
+}
+
 interface InfraBridge {
   infra?: {
-    get?: (projectId: string) => Promise<InfraConfigData>
+    get?: (projectId: string) => Promise<InfraConfigDataWithRelease>
+    releaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
+  }
+  stack?: {
+    releaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
   }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
@@ -36,9 +45,13 @@ export interface InfraViewProps {
   projectName?: string
   revision?: number
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
-  data?: InfraConfigData | null
+  data?: InfraConfigDataWithRelease | null
+  /** Metadata bản phát hành truyền trực tiếp hoặc liên kết chế độ đọc (G047 E09). */
+  releaseManifest?: ReleaseManifestPayload | null
   /** Bộ nạp tuỳ chọn; mặc định gọi `window.nexgraph.infra.get(projectId)`. */
-  loadInfra?: (projectId: string) => Promise<InfraConfigData>
+  loadInfra?: (projectId: string) => Promise<InfraConfigDataWithRelease>
+  /** Bộ nạp tuỳ chọn metadata bản phát hành chỉ đọc (G047 E09). */
+  loadReleaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -47,6 +60,41 @@ export interface InfraViewProps {
   onExport?: (format: ViewExportFormat, data: InfraConfigData) => void | Promise<void>
   onCrossLink?: (target: CrossLinkTarget, entity?: CrossLinkEntity) => void
   onReindex?: () => void
+}
+
+const RELEASE_FORMAT_LABELS: Record<ReleaseManifestEntry['format'], string> = {
+  oci: 'OCI',
+  gradle: 'Gradle',
+  cargo: 'Cargo',
+  python_wheel: 'Python Wheel',
+  package_json: 'package.json',
+  source_map: 'Source Map',
+  asar: 'ASAR'
+}
+
+const RELEASE_STATUS_META: Record<
+  ReleaseManifestEntry['status'],
+  { label: string; badgeClass: string }
+> = {
+  mapped: { label: 'Đã ánh xạ nguồn', badgeClass: 'is-ok' },
+  unmapped: { label: 'Chưa có source map', badgeClass: 'is-warn' },
+  declared_only: { label: 'Chỉ khai báo', badgeClass: 'is-muted' },
+  unreadable: { label: 'Không đọc được', badgeClass: 'is-warn' },
+  exceeds_limit: { label: 'Vượt trần dung lượng', badgeClass: 'is-warn' }
+}
+
+function isSafeInfraSourcePath(filePath: string): boolean {
+  if (!filePath || filePath.startsWith('/') || filePath.startsWith('\\') || /^[a-zA-Z]:/.test(filePath)) {
+    return false
+  }
+  return !filePath.replace(/\\/g, '/').split('/').some((seg) => seg === '..')
+}
+
+function infraReleaseEntryKey(entry: ReleaseManifestEntry, seen: Map<string, number>): string {
+  const base = `${entry.bundle_path}::${entry.format}::${entry.package_name ?? ''}`
+  const count = seen.get(base) ?? 0
+  seen.set(base, count + 1)
+  return count === 0 ? base : `${base}#${count}`
 }
 
 const CONTAINER_KIND_LABELS: Record<string, string> = {
@@ -302,7 +350,9 @@ export function InfraView({
   projectName,
   revision = 0,
   data: injectedData,
+  releaseManifest: injectedReleaseManifest,
   loadInfra,
+  loadReleaseManifest,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -312,12 +362,18 @@ export function InfraView({
   onCrossLink,
   onReindex
 }: InfraViewProps) {
-  const [fetchedData, setFetchedData] = useState<InfraConfigData | null>(injectedData ?? null)
+  const [fetchedData, setFetchedData] = useState<InfraConfigDataWithRelease | null>(injectedData ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
 
   const [missingOnly, setMissingOnly] = useState(false)
+  const [releaseModeOpen, setReleaseModeOpen] = useState(Boolean(injectedReleaseManifest))
+  const [fetchedRelease, setFetchedRelease] = useState<ReleaseManifestPayload | null>(
+    injectedReleaseManifest ?? null
+  )
+  const [releaseLoading, setReleaseLoading] = useState(false)
+  const [releaseError, setReleaseError] = useState<Message | null>(null)
   const [query, setQuery] = useState('')
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
@@ -360,6 +416,69 @@ export function InfraView({
 
   const rawInfraData = injectedData !== undefined ? injectedData : fetchedData
   const infraData = useMemo(() => (rawInfraData ? normalizeInfraData(rawInfraData) : null), [rawInfraData])
+  const embeddedRelease = rawInfraData?.release_manifest ?? null
+  const activeReleaseManifest =
+    injectedReleaseManifest !== undefined
+      ? injectedReleaseManifest
+      : (embeddedRelease ?? fetchedRelease)
+
+  useEffect(() => {
+    if (injectedReleaseManifest !== undefined) {
+      setFetchedRelease(injectedReleaseManifest)
+      setReleaseLoading(false)
+      setReleaseError(null)
+      if (injectedReleaseManifest) setReleaseModeOpen(true)
+      return
+    }
+    if (embeddedRelease) {
+      setReleaseModeOpen(true)
+      return
+    }
+    if (!releaseModeOpen) return
+
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as InfraBridge | undefined) : undefined
+    const loader =
+      loadReleaseManifest ?? bridge?.infra?.releaseManifest ?? bridge?.stack?.releaseManifest
+    if (!loader) {
+      setReleaseLoading(false)
+      return
+    }
+
+    let alive = true
+    setReleaseLoading(true)
+    setReleaseError(null)
+    void loader(projectId)
+      .then((res) => {
+        if (!alive) return
+        setFetchedRelease(res ?? null)
+        setReleaseLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setReleaseError(errorMsg(err))
+        setReleaseLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, releaseModeOpen, injectedReleaseManifest, embeddedRelease, loadReleaseManifest])
+
+  const filteredReleaseEntries = useMemo(() => {
+    if (!activeReleaseManifest) return []
+    const needle = query.trim().toLowerCase()
+    if (!needle) return activeReleaseManifest.entries
+    return activeReleaseManifest.entries.filter((entry) =>
+      [
+        entry.bundle_path,
+        entry.format,
+        entry.package_name ?? '',
+        entry.version ?? '',
+        entry.status,
+        entry.warning ?? '',
+        ...entry.source_files
+      ].some((v) => v.toLowerCase().includes(needle))
+    )
+  }, [activeReleaseManifest, query])
 
   const filteredEnvVars = useMemo(() => {
     if (!infraData) return []
@@ -519,8 +638,24 @@ export function InfraView({
         })
       }
     }
+    for (const relEntry of activeReleaseManifest?.entries ?? []) {
+      for (const src of relEntry.source_files.slice(0, 2)) {
+        if (!isSafeInfraSourcePath(src)) continue
+        const key = `${src}:1`
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push({
+          id: `release:${relEntry.bundle_path}:${src}`,
+          file: src,
+          line: 1,
+          label: `${relEntry.bundle_path} (${relEntry.format})`,
+          snippet: relEntry.package_name ?? undefined,
+          confidence: relEntry.status === 'mapped' ? 'EXTRACTED' : 'INFERRED'
+        })
+      }
+    }
     return items
-  }, [infraData])
+  }, [infraData, activeReleaseManifest])
 
   const handleExport = useCallback(
     async (format: ViewExportFormat) => {
@@ -609,6 +744,7 @@ export function InfraView({
     )
   }
 
+  const hasReleaseEntries = Boolean(activeReleaseManifest && activeReleaseManifest.entries.length > 0)
   const isEmpty =
     !infraData ||
     (infraData.containers.length === 0 &&
@@ -616,7 +752,8 @@ export function InfraView({
       infraData.env_vars.length === 0 &&
       infraData.env_refs.length === 0 &&
       infraData.helm_values_links.length === 0 &&
-      infraData.oci_artifacts.length === 0)
+      infraData.oci_artifacts.length === 0 &&
+      !hasReleaseEntries)
 
   const toolbar = !isEmpty && (
     <div className="infra-toolbar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
@@ -627,6 +764,15 @@ export function InfraView({
         onClick={() => setMissingOnly((v) => !v)}
       >
         {tr('Chỉ biến thiếu trong mẫu')} ({infraData.stats.missing_in_example})
+      </button>
+      <button
+        type="button"
+        className="infra-toggle-btn"
+        aria-pressed={releaseModeOpen}
+        onClick={() => setReleaseModeOpen((v) => !v)}
+      >
+        {tr('Bản phát hành (Release Metadata)')}
+        {activeReleaseManifest ? ` (${formatNumber(activeReleaseManifest.entries.length)})` : ''}
       </button>
       <input
         type="search"
@@ -808,8 +954,19 @@ export function InfraView({
           {infraData.oci_artifacts.length > 0 && (
             <section className="infra-section" aria-label={tr('OCI Artifacts & Nguồn build CI')}>
               <header className="infra-section-head">
-                <h3 className="infra-section-title">{tr('OCI Artifacts & Nguồn build CI')}</h3>
-                <span className="infra-count">{formatNumber(filteredOciArtifacts.length)}</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                  <h3 className="infra-section-title">{tr('OCI Artifacts & Nguồn build CI')}</h3>
+                  <span className="infra-count">{formatNumber(filteredOciArtifacts.length)}</span>
+                </div>
+                {onOpenTab && (
+                  <button
+                    type="button"
+                    className="infra-link-btn"
+                    onClick={() => onOpenTab('stack')}
+                  >
+                    {tr('Đối chiếu bản phát hành (Tech Stack) →')}
+                  </button>
+                )}
               </header>
               {filteredOciArtifacts.length === 0 ? (
                 <p className="infra-empty-sub">{tr('Không có OCI artifact nào khớp bộ lọc.')}</p>
@@ -866,6 +1023,179 @@ export function InfraView({
               )}
             </section>
           )}
+
+          {/* Mục 3b: Chế độ đọc metadata bản phát hành (G047 E09 — chia sẻ DTO 1 chiều qua contracts) */}
+          {(releaseModeOpen || hasReleaseEntries || releaseError !== null) && (() => {
+            const releaseKeyCounts = new Map<string, number>()
+            return (
+              <section
+                className="infra-section"
+                aria-label={tr('Bản phát hành & Thành phần Build (Chỉ đọc)')}
+              >
+                <header className="infra-section-head" style={{ flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    <h3 className="infra-section-title">
+                      {tr('Bản phát hành & Thành phần Build (Chỉ đọc)')}
+                    </h3>
+                    {activeReleaseManifest && (
+                      <span className="infra-count">
+                        {formatNumber(filteredReleaseEntries.length)}
+                      </span>
+                    )}
+                    {(!activeReleaseManifest || activeReleaseManifest.redacted_sources_content === true) && (
+                      <span className="infra-status-badge is-ok">
+                        {tr('Đã che sourcesContent')}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    {onOpenTab && (
+                      <button
+                        type="button"
+                        className="infra-toggle-btn"
+                        onClick={() => onOpenTab('stack')}
+                      >
+                        {tr('Mở trong Tech Stack › Bản phát hành')}
+                      </button>
+                    )}
+                    {onAskNex && (
+                      <button
+                        type="button"
+                        className="infra-toggle-btn"
+                        onClick={() =>
+                          onAskNex({
+                            viewId: 'infra',
+                            title: tr('Bản phát hành & Hạ tầng'),
+                            summary: activeReleaseManifest
+                              ? `Hạ tầng › Bản phát hành có ${activeReleaseManifest.entries.length} thành phần (${activeReleaseManifest.unmapped_count} chưa có source map, ${activeReleaseManifest.unreadable_count} bị chặn/vượt trần). Thành phần nào chưa đối chiếu được với nguồn?`
+                              : 'Kiểm tra đối chiếu gói phát hành với mã nguồn từ Hạ tầng.',
+                            filters: { releaseModeOpen: true }
+                          })
+                        }
+                      >
+                        {tr('Hỏi Nex')}
+                      </button>
+                    )}
+                  </div>
+                </header>
+
+                {releaseError && (
+                  <p
+                    className="infra-notice"
+                    role="alert"
+                    style={{
+                      borderColor: 'var(--color-error-red)',
+                      background: 'var(--error-soft)',
+                      color: 'var(--color-error-red)'
+                    }}
+                  >
+                    {msgText(releaseError)}
+                  </p>
+                )}
+
+                {releaseLoading ? (
+                  <p className="infra-empty-sub">{tr('Đang đọc metadata bản phát hành chỉ-đọc…')}</p>
+                ) : !activeReleaseManifest || activeReleaseManifest.entries.length === 0 ? (
+                  <p className="infra-empty-sub">
+                    {tr(
+                      'Chưa nạp gói bản phát hành nào. Mở Tech Stack › Bản phát hành để chọn hoặc đọc tĩnh header ASAR, Python Wheel, Source Map, OCI/Gradle/Cargo.'
+                    )}
+                  </p>
+                ) : (
+                  <>
+                    <div className="infra-chips">
+                      {activeReleaseManifest.revision && (
+                        <span className="infra-chip">rev:{activeReleaseManifest.revision}</span>
+                      )}
+                      <span className="infra-chip">
+                        {tr('Chưa đối chiếu')}: {formatNumber(activeReleaseManifest.unmapped_count)}
+                      </span>
+                      <span className="infra-chip">
+                        {tr('Không đọc được / Vượt trần')}: {formatNumber(activeReleaseManifest.unreadable_count)}
+                      </span>
+                      {activeReleaseManifest.cancelled && (
+                        <span className="infra-status-badge is-warn">{tr('Đã hủy đọc gói')}</span>
+                      )}
+                    </div>
+
+                    {filteredReleaseEntries.length === 0 ? (
+                      <p className="infra-empty-sub">{tr('Không có thành phần bản phát hành nào khớp bộ lọc.')}</p>
+                    ) : (
+                      <div className="infra-table-wrap">
+                        <table className="infra-table">
+                          <thead>
+                            <tr>
+                              <th>{tr('Đường dẫn gói')}</th>
+                              <th>{tr('Định dạng')}</th>
+                              <th>{tr('Gói / Phiên bản')}</th>
+                              <th>{tr('Trạng thái')}</th>
+                              <th>{tr('Mã nguồn & Cảnh báo')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredReleaseEntries.map((entry) => {
+                              const stMeta = RELEASE_STATUS_META[entry.status]
+                              return (
+                                <tr key={infraReleaseEntryKey(entry, releaseKeyCounts)}>
+                                  <td>
+                                    <code className="infra-env-key">{breakablePath(entry.bundle_path)}</code>
+                                  </td>
+                                  <td>
+                                    <span className="infra-kind-badge">
+                                      {RELEASE_FORMAT_LABELS[entry.format] ?? entry.format}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <span className="infra-muted">
+                                      {[entry.package_name, entry.version].filter(Boolean).join(' · ') || '—'}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <span className={`infra-status-badge ${stMeta.badgeClass}`}>
+                                      {tr(stMeta.label)}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                      {entry.source_files.length === 0 ? (
+                                        <span className="infra-muted">—</span>
+                                      ) : (
+                                        entry.source_files.map((src) =>
+                                          isSafeInfraSourcePath(src) ? (
+                                            <button
+                                              key={`${entry.bundle_path}:src:${src}`}
+                                              type="button"
+                                              className="infra-link-btn"
+                                              onClick={() => onOpenCode(src, 1)}
+                                            >
+                                              {breakablePath(src)}
+                                            </button>
+                                          ) : (
+                                            <span key={`${entry.bundle_path}:src:${src}`} className="infra-muted">
+                                              {src}
+                                            </span>
+                                          )
+                                        )
+                                      )}
+                                      {entry.warning && (
+                                        <span style={{ fontSize: 11.5, color: 'var(--color-error-red)' }}>
+                                          {entry.warning}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+            )
+          })()}
 
           {/* Mục 4: Liên kết Helm .Values (E05) */}
           {infraData.helm_values_links.length > 0 && (

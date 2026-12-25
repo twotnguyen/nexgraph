@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.analysis.bridge.to_nx import _top_by_degree, build_nx
+from nexgraph_engine.analysis.global_graph.contracts import get_global_contract, list_global_contracts
 from nexgraph_engine.analysis.global_graph.link import Member, gid
 from nexgraph_engine.analysis.query.contracts import edge_json, node_json, search_json
 from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.projects import ProjectRegistry
 
 GLOBAL_EXPORT_NAME = "nexgraph-global-graph.json"
 _RELATION = {"member_call": "calls", "import_symbol": "calls", "same_type_as": "same_type_as", "http_route": "http_calls"}
@@ -144,3 +147,51 @@ def export_global(members: list[Member], cross: list[dict], out_dir: Path) -> di
                             lambda path: write_json_atomic(path, data, compact=True))
     return {"files": [str(target)], "nodes": merged.number_of_nodes(), "edges": merged.number_of_edges(),
             "truncated": truncated}
+
+
+def contracts_global(
+    data_dir: Path,
+    registry: ProjectRegistry,
+    *,
+    project_ids: list[str] | None = None,
+    cursor: str | None = None,
+    limit: int = 50,
+    protocol: str | None = None,
+    status: str | None = None,
+    repo_id: str | None = None,
+    include_unmatched: bool = False,
+    for_model: bool = True,
+    q: str | None = None,
+) -> dict[str, Any]:
+    """Khung nhìn hợp đồng liên repo theo 5 khóa, luôn kiểm thành viên active và `SourcePolicy`."""
+    return list_global_contracts(
+        data_dir,
+        registry,
+        project_ids=project_ids,
+        cursor=cursor,
+        limit=limit,
+        protocol=protocol,
+        status=status,
+        repo_id=repo_id,
+        include_unmatched=include_unmatched,
+        for_model=for_model,
+        q=q,
+    )
+
+
+def contract_detail_global(
+    data_dir: Path,
+    registry: ProjectRegistry,
+    contract_id: str,
+    *,
+    project_ids: list[str] | None = None,
+    for_model: bool = True,
+) -> dict[str, Any] | None:
+    """Tra cứu 1 hợp đồng liên repo theo ID đã lưu; trả `None` nếu đã thu hồi hoặc bị ẩn."""
+    return get_global_contract(
+        data_dir,
+        registry,
+        contract_id,
+        project_ids=project_ids,
+        for_model=for_model,
+    )

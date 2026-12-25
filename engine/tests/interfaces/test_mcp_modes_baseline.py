@@ -24,7 +24,7 @@ from support import call, payload
 
 SNAPSHOT = Path(__file__).parent / "__snapshots__" / "mcp_tools_cc3323df.json"
 MODES = {"default": {}, "global": {"global_graph": True}, "compact": {"compact_tools": True}}
-COUNTS = {"default": 44, "global": 45, "compact": 1}
+COUNTS = {"default": 46, "global": 47, "compact": 1}
 MODEL_HEADERS = {"X-NexGraph-Audience": "model"}
 
 
@@ -74,7 +74,7 @@ def test_mode_tool_sets_do_not_leak_out_of_scope(indexed_flow):
     compact_srv = build_server(root, app_dir, compact_tools=True)
     compact = {t.name: t for t in _tools(compact_srv)}
 
-    assert (len(default), len(global_), len(compact)) == (44, 45, 1)
+    assert (len(default), len(global_), len(compact)) == (46, 47, 1)
     assert set(compact) == {"nexgraph_explore"}
     assert set(default) - set(global_) == set()
     assert set(global_) - set(default) == {"list_repositories"}

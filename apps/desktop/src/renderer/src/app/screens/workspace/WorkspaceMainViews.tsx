@@ -207,6 +207,21 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
     Record<string, { hunk: PrDiffTourHunk; repoKey?: string | null; initialCursor?: { side?: 'left' | 'right'; line?: number } }>
   >({})
   const [cachedPrRepoKey, setCachedPrRepoKey] = useState<{ projectId: string; repoKey: string | null } | null>(null)
+  const onAskNexRef = useRef(p.onAskNex)
+  onAskNexRef.current = p.onAskNex
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string; mode?: AgentMode; context?: AgentContextItem }>).detail
+      if (!detail || typeof detail.text !== 'string') return
+      onAskNexRef.current?.(detail.text, {
+        ...(detail.mode ? { mode: detail.mode } : {}),
+        ...(detail.context ? { context: detail.context } : {})
+      })
+    }
+    window.addEventListener('nexgraph:ask-nex', handler)
+    return () => window.removeEventListener('nexgraph:ask-nex', handler)
+  }, [])
 
   const openPrHunkInDiff = useCallback(
     (filePath: string, line?: number, hunk?: PrDiffTourHunk, repoKey?: string | null) => {
@@ -779,6 +794,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           onClose={() => p.onCloseFile(f.file)} onDirtyChange={p.onDirtyChange} onContextReady={p.onContextReady}
           onSplit={() => p.onSplitFile(f.file)}
           onOpenFile={(file, line, column) => p.onOpenCode(file, line, undefined, column)}
+          onAskNex={p.onAskNex}
           onReadOnlyChange={p.onReadOnlyChange}
           onLoadError={p.onLoadError}
           onSavedAs={p.onSavedAs} />
@@ -940,6 +956,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
                     onClose={() => closePreviewOverlay(p.projectId)}
                     onDirtyChange={p.onDirtyChange}
                     onContextReady={p.onContextReady}
+                    onAskNex={p.onAskNex}
                     onOpenFile={(file, line) => p.onOpenCode(file, line)}
                   />
                 )
@@ -974,6 +991,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
                   onClose={() => closePreviewOverlay(p.projectId)}
                   onDirtyChange={p.onDirtyChange}
                   onContextReady={p.onContextReady}
+                  onAskNex={p.onAskNex}
                   onOpenFile={(file, line) => p.onOpenCode(file, line)}
                 />
               )}

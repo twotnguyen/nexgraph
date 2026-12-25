@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import posixpath
 import re
+import threading
 import tomllib
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from nexgraph_engine.analysis.stack.release_manifest import inspect_release_manifests
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.indexing.sources.manifests import ManifestDependency, ManifestScanResult, scan_manifests
@@ -29,7 +31,7 @@ VALID_CATEGORIES: tuple[str, ...] = (
 )
 
 RADAR_RINGS: tuple[str, ...] = ("Adopt", "Trial", "Assess", "Hold")
-_STACK_SECTIONS = frozenset({"usage", "deprecations"})
+_STACK_SECTIONS = frozenset({"usage", "deprecations", "release_manifest"})
 
 _CATEGORY_PACKAGES: dict[str, frozenset[str]] = {
     "web": frozenset({
@@ -915,12 +917,15 @@ def build_tech_stack(
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
     sections: list[str] | str | None = None,
+    cancel_event: threading.Event | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Tổng hợp Tech Stack, phân loại, số tệp import thực tế, unused và Tech Radar."""
     del lang  # reserved for localized narrative expansion
     req_sections = _parse_stack_sections(sections)
     want_usage = "usage" in req_sections
     want_deprecations = "deprecations" in req_sections
+    want_release_manifest = "release_manifest" in req_sections
 
     root_path = Path(root)
     scan = scan_manifests(root_path, keep_file=keep_file)
@@ -1086,4 +1091,12 @@ def build_tech_stack(
         result["usage_details"] = usage_details
     if want_deprecations:
         result["deprecations"] = deprecations_out
+    if want_release_manifest:
+        result["release_manifest"] = inspect_release_manifests(
+            root_path,
+            store=store,
+            keep_file=keep_file,
+            cancel_event=cancel_event,
+            is_cancelled=is_cancelled,
+        )
     return result

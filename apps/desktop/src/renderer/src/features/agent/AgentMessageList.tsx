@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { AgentActivityTimeline, ClaimCitationEvidence, ClaimRole, VerifiedClaim } from '@nexgraph/contracts/agent-types'
+import type { AgentActivityTimeline, AgentMode, ClaimCitationEvidence, ClaimRole, VerifiedClaim } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
@@ -11,6 +11,13 @@ import { CitationText } from '../chat/CitationText'
 import { AnswerRating } from './AnswerRating'
 import { sharedAnimationDelayMs, sharedPreviewMedia } from './agentActivity'
 import { extractMermaidDiagrams, fileReference, NO_CITATIONS, questionBefore, type AgentMsg } from './agentPanelModel'
+import {
+  QuestionFormCard,
+  type QuestionFormCancelResult,
+  type QuestionFormRequest,
+  type QuestionFormSkipResult,
+  type QuestionFormSubmitResult
+} from './QuestionFormCard'
 import './AgentMessageList.css'
 
 export const CHAT_WINDOW_SIZE = 40
@@ -60,6 +67,13 @@ export interface AgentMessageListProps {
   onPinDiagram?: (req: PinDiagramRequest) => Promise<boolean> | boolean
   onCreateInvestigationQuestion?: (req: CreateInvestigationQuestionRequest) => Promise<boolean> | boolean | undefined
   onMarkClaimStatus?: (req: MarkClaimStatusRequest) => void
+  mode?: AgentMode | null
+  activeFormRequest?: QuestionFormRequest | null
+  formSubmitting?: boolean
+  formError?: string | null
+  onSubmitForm?: (result: QuestionFormSubmitResult) => void | Promise<void>
+  onCancelForm?: (result: QuestionFormCancelResult) => void | Promise<void>
+  onSkipForm?: (result: QuestionFormSkipResult) => void | Promise<void>
 }
 
 function keyedTools(messageId: number | string, tools: string[]): { key: string; name: string }[] {
@@ -445,7 +459,14 @@ export function AgentMessageList({
   onToggleTools,
   onPinDiagram,
   onCreateInvestigationQuestion,
-  onMarkClaimStatus
+  onMarkClaimStatus,
+  mode,
+  activeFormRequest,
+  formSubmitting,
+  formError,
+  onSubmitForm,
+  onCancelForm,
+  onSkipForm
 }: AgentMessageListProps) {
   const [pinningKey, setPinningKey] = useState<string | null>(null)
   const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => new Set())
@@ -649,6 +670,17 @@ export function AgentMessageList({
         <div role="alert" className="ai error agent-citation-warning">
           <span className="error-text">{msgText(citationWarning)}</span>
         </div>
+      )}
+      {activeFormRequest && onSubmitForm && onCancelForm && (
+        <QuestionFormCard
+          request={activeFormRequest}
+          mode={mode ?? undefined}
+          submitting={formSubmitting}
+          error={formError}
+          onSubmit={onSubmitForm}
+          onCancel={onCancelForm}
+          onSkip={onSkipForm}
+        />
       )}
       {busy && draft && (
         <div className="ai">

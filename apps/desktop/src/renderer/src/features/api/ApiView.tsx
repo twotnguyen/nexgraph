@@ -6,6 +6,7 @@ import type {
   RouteConsumerHop,
   RouteContractDetail
 } from '@nexgraph/contracts/m3-screens'
+import type { ObservedHttpDiffItem, ObservedHttpDiffReport } from '@nexgraph/contracts/m5-extensions'
 import type {
   ApiRouteItem,
   ApiRouteSequence,
@@ -38,9 +39,14 @@ import {
 } from '../../shared/ui/ViewShell'
 import { collectGlobalGuards, splitRouteMiddlewares } from './apiGuards'
 import { ChannelInspector } from './ChannelInspector'
+import {
+  ObservedRoutesDiffPanel,
+  type ObservedTraceImportPayload,
+  type ObservedTraceRunSummary
+} from './ObservedRoutesDiffPanel'
 import './api-view.css'
 
-export type ApiSubView = 'catalog' | 'sequence' | 'matrix' | 'channels'
+export type ApiSubView = 'catalog' | 'sequence' | 'matrix' | 'channels' | 'observed'
 
 export type ApiRouteItemWithContract = ApiRouteItem & {
   contract?: RouteContractDetail | null
@@ -77,6 +83,11 @@ interface ApiBridge {
     sequence?: (projectId: string, routeId: string, opts?: SequenceLoadOpts) => Promise<ApiRouteSequenceWithContract>
     contract?: (projectId: string, routeId: string) => Promise<RouteContractDetail | null>
     crossService?: (projectId: string) => Promise<CrossServiceTraceView>
+    observedDiff?: (projectId: string, opts?: { runId?: string }) => Promise<ObservedHttpDiffReport | null>
+    pickObservedTrace?: (projectId: string) => Promise<{ path: string; sizeBytes?: number } | null>
+    importObservedTrace?: (projectId: string, req: ObservedTraceImportPayload) => Promise<ObservedHttpDiffReport>
+    deleteObservedRun?: (projectId: string, runId: string) => Promise<{ run_id: string; deleted: boolean }>
+    listObservedRuns?: (projectId: string) => Promise<ObservedTraceRunSummary[]>
     export?: (
       projectId: string,
       opts?: { format?: string; routeId?: string; full?: boolean }
@@ -121,6 +132,14 @@ export interface ApiViewProps {
   loadRouteContract?: (projectId: string, routeId: string) => Promise<RouteContractDetail | null>
   /** Bộ nạp góc nhìn kênh xuyên tiến trình (G025 E03, tuỳ chọn). */
   loadCrossService?: (projectId: string) => Promise<CrossServiceTraceView>
+  /** Dữ liệu đối chiếu HTTP runtime thực tế (M5 G043 E11). */
+  observedDiff?: ObservedHttpDiffReport | null
+  observedRuns?: ObservedTraceRunSummary[]
+  loadObservedDiff?: (projectId: string, opts?: { runId?: string }) => Promise<ObservedHttpDiffReport | null>
+  pickObservedTraceFile?: (projectId: string) => Promise<{ path: string; sizeBytes?: number } | null>
+  importObservedTrace?: (projectId: string, req: ObservedTraceImportPayload) => Promise<ObservedHttpDiffReport>
+  deleteObservedRun?: (projectId: string, runId: string) => Promise<{ run_id: string; deleted: boolean }>
+  listObservedRuns?: (projectId: string) => Promise<ObservedTraceRunSummary[]>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -405,6 +424,13 @@ export function ApiView({
   loadSequence,
   loadRouteContract,
   loadCrossService,
+  observedDiff,
+  observedRuns,
+  loadObservedDiff,
+  pickObservedTraceFile,
+  importObservedTrace,
+  deleteObservedRun,
+  listObservedRuns,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -663,6 +689,21 @@ export function ApiView({
     setSubView('sequence')
   }, [])
 
+  const handleSelectObservedStaticRoute = useCallback(
+    (routeNodeId: string, item: ObservedHttpDiffItem) => {
+      const target = catalog?.routes.find(
+        (r) =>
+          r.id === routeNodeId ||
+          (r.method.toUpperCase() === item.method.toUpperCase() && r.path === item.path_pattern)
+      )
+      if (!target) return
+      setSelectedRouteKey(routeSelectionKey(target))
+      setContractOpen(true)
+      setSubView('catalog')
+    },
+    [catalog]
+  )
+
   const orphanRoutes = useMemo(
     () => (catalog?.routes ?? []).filter((r) => r.clients.length === 0),
     [catalog]
@@ -843,9 +884,13 @@ export function ApiView({
     )
   }
 
+  const observedCount = observedDiff?.items.length ?? 0
+  const hasObservedData = observedDiff != null
   const isEmpty =
     (!catalog || (catalog.routes.length === 0 && catalog.unmatched_client_calls.length === 0)) &&
-    totalCrossChannels === 0
+    totalCrossChannels === 0 &&
+    !hasObservedData &&
+    initialSubView !== 'observed'
 
   const toolbar = !isEmpty && (
     <div className="api-toolbar">
@@ -900,6 +945,18 @@ export function ApiView({
           <span>{tr('Kênh')}</span>
           {totalCrossChannels > 0 && (
             <span className="api-subtab-count">{totalCrossChannels}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'observed'}
+          className="api-subtab"
+          onClick={() => setSubView('observed')}
+        >
+          <span>{tr('Quan sát HTTP')}</span>
+          {observedCount > 0 && (
+            <span className="api-subtab-count">{observedCount}</span>
           )}
         </button>
       </div>
@@ -996,7 +1053,7 @@ export function ApiView({
         onAction: onReindex ?? (onOpenTab ? () => onOpenTab('graph') : undefined)
       }}
     >
-      {!isEmpty && (catalog || effectiveCrossService) && (
+      {!isEmpty && (catalog || effectiveCrossService || hasObservedData || subView === 'observed') && (
         <div className="api-root">
           {actionError && (
             <p className="api-note is-warn" role="alert">
@@ -1687,6 +1744,34 @@ export function ApiView({
               loading={crossServiceLoading}
               error={crossServiceError}
               onRetry={() => void fetchCrossService()}
+            />
+          )}
+
+          {subView === 'observed' && (
+            <ObservedRoutesDiffPanel
+              projectId={projectId}
+              currentRevision={catalog?.revision ?? null}
+              report={observedDiff}
+              runs={observedRuns}
+              onLoadDiff={
+                loadObservedDiff
+                  ? (runId) => loadObservedDiff(projectId, runId ? { runId } : undefined)
+                  : undefined
+              }
+              onPickTraceFile={
+                pickObservedTraceFile ? () => pickObservedTraceFile(projectId) : undefined
+              }
+              onImportTrace={
+                importObservedTrace ? (req) => importObservedTrace(projectId, req) : undefined
+              }
+              onDeleteRun={
+                deleteObservedRun ? (runId) => deleteObservedRun(projectId, runId) : undefined
+              }
+              onListRuns={
+                listObservedRuns ? () => listObservedRuns(projectId) : undefined
+              }
+              onSelectStaticRoute={handleSelectObservedStaticRoute}
+              onAskNex={onAskNex}
             />
           )}
         </div>

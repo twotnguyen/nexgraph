@@ -1,4 +1,4 @@
-import type { AgentContextItem, AgentContextPreviewResult, AgentMode, AgentSessionUsageDetails, ContextBudgetBreakdown, DeliveryQueueItem, DeliveryQueueKind, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentContextItemM5Extension, AgentContextPreviewResult, AgentMode, AgentSessionUsageDetails, ContextBudgetBreakdown, DeliveryQueueItem, DeliveryQueueKind, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier, formatSnippetWithPathAnchor, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -30,9 +30,25 @@ import {
 } from './agentPanelModel'
 import type { AgentProfile } from './agentProfiles'
 import { ContextRing } from './ContextRing'
-import { completionToken, filterSlashCommands, imageError } from './composer'
+import {
+  appendVoiceDraft,
+  arrayBufferToBase64,
+  buildM5MentionItem,
+  completionToken,
+  extractM5DirectiveMentions,
+  filterSlashCommands,
+  imageError,
+  type M5MentionOption,
+  m5SpecialMentions
+} from './composer'
 import { SavedPrompts } from './SavedPrompts'
+import {
+  type QueryStudioTemplateView,
+  type ToolCatalogPopoverEntry,
+  ToolCatalogPopover
+} from './ToolCatalogPopover'
 import type { AgentWorkbench } from './useAgentWorkbench'
+import { VoiceDraftButton } from './VoiceDraftButton'
 
 export interface AgentComposerProps {
   projectId: string
@@ -252,6 +268,70 @@ export function AgentComposer({
   const usageDetails = usageState?.projectId === projectId ? usageState.details : null
   const activeUsageError = usageErrorState?.projectId === projectId ? usageErrorState.message : null
   const usageSeq = useRef(0)
+  const [catalogOpen, setCatalogOpen] = useState(false)
+  const [catalogEntries, setCatalogEntries] = useState<ToolCatalogPopoverEntry[] | undefined>(undefined)
+  const [studioTemplates, setStudioTemplates] = useState<QueryStudioTemplateView[] | undefined>(undefined)
+  const [voiceModelStatus, setVoiceModelStatus] = useState<'ready' | 'model_missing' | 'checking'>(() =>
+    typeof window.nexgraph.agent?.voiceStatus === 'function' ? 'checking' : 'ready'
+  )
+  const [voiceModelId, setVoiceModelId] = useState('small')
+
+  useEffect(() => {
+    void projectId
+    setCatalogOpen(false)
+    setCatalogEntries(undefined)
+    setStudioTemplates(undefined)
+  }, [projectId])
+
+  useEffect(() => {
+    const voiceStatusFn = window.nexgraph.agent?.voiceStatus
+    if (typeof voiceStatusFn !== 'function') {
+      setVoiceModelStatus('ready')
+      return
+    }
+    let alive = true
+    setVoiceModelStatus('checking')
+    void voiceStatusFn(projectId)
+      .then((res) => {
+        if (!alive) return
+        if (res.modelId) setVoiceModelId(res.modelId)
+        setVoiceModelStatus(res.status === 'model_missing' || !res.available ? 'model_missing' : 'ready')
+      })
+      .catch(() => {
+        if (alive) setVoiceModelStatus('model_missing')
+      })
+    return () => { alive = false }
+  }, [projectId])
+
+  const openOrToggleCatalog = useCallback(() => {
+    setCatalogOpen((prev) => {
+      const next = !prev
+      if (next) {
+        const catalogFn = window.nexgraph.agent?.toolCatalog
+        if (typeof catalogFn === 'function') {
+          void catalogFn(projectId, mode ? { mode } : undefined)
+            .then((report) => setCatalogEntries(report.tools))
+            .catch((err) => onError(errorMsg(err)))
+        }
+        const listFn = window.nexgraph.agent?.queryStudioList
+        if (typeof listFn === 'function') {
+          void listFn(projectId)
+            .then((list) => setStudioTemplates(list))
+            .catch((err) => onError(errorMsg(err)))
+        }
+      }
+      return next
+    })
+  }, [mode, onError, projectId])
+
+  const insertDraftText = useCallback((inserted: string) => {
+    const clean = inserted.trim()
+    if (!clean) return
+    const next = text.trim() ? `${text.trimEnd()}\n${clean}` : clean
+    onTextChange(next, next.length)
+    setCatalogOpen(false)
+    inputRef.current?.focus()
+  }, [inputRef, onTextChange, text])
 
   const refreshUsageDetails = useCallback(() => {
     const fn = window.nexgraph.agent?.usageDetails
@@ -292,7 +372,10 @@ export function AgentComposer({
       onSubmit()
       return
     }
-    const { cleanedText, addedItems } = extractDirectiveMentions(text, attachments)
+    const baseDirectives = extractDirectiveMentions(text, attachments)
+    const m5Directives = extractM5DirectiveMentions(baseDirectives.cleanedText, [...attachments, ...baseDirectives.addedItems])
+    const cleanedText = m5Directives.cleanedText
+    const addedItems = [...baseDirectives.addedItems, ...m5Directives.addedItems]
     if (addedItems.length === 0) {
       onSubmit()
       return
@@ -398,7 +481,16 @@ export function AgentComposer({
   }, [completion?.kind, projectFiles, fileListError, projectId])
 
   const commandRows = completion?.kind === 'command' ? filterSlashCommands(slashCommands(), completion.query) : []
-  const specialRows = completion?.kind === 'mention' ? filterSpecialMentions(specialMentions(), completion.query) : []
+  const m5Mentions: MentionCommandItem[] = useMemo(() => (
+    m5SpecialMentions().map((m) => ({
+      name: m.name as unknown as MentionCommandItem['name'],
+      kind: m.kind as unknown as MentionCommandItem['kind'],
+      detail: m.detail
+    }))
+  ), [])
+  const specialRows = completion?.kind === 'mention'
+    ? filterSpecialMentions([...specialMentions(), ...m5Mentions], completion.query)
+    : []
   const fileRows = completion?.kind === 'mention' ? rankFiles(projectFiles ?? [], completion.query).slice(0, 50).map((row) => row.item) : []
   const mentionRows: ({ type: 'special'; item: MentionCommandItem } | { type: 'file'; file: string })[] = completion?.kind === 'mention'
     ? [...specialRows.map((item) => ({ type: 'special' as const, item })), ...fileRows.map((file) => ({ type: 'file' as const, file }))]
@@ -416,8 +508,16 @@ export function AgentComposer({
       const picked = mentionRows[index]
       if (!picked) return
       if (picked.type === 'special') {
+        const pickedKind = picked.item.kind as string
         let newItem: AgentContextItem
-        if (picked.item.kind === 'study_trail') {
+        if (
+          pickedKind === 'debug_snapshot'
+          || pickedKind === 'session_form'
+          || pickedKind === 'tasks_status'
+          || pickedKind === 'composer_draft'
+        ) {
+          newItem = buildM5MentionItem(pickedKind as M5MentionOption['kind'])
+        } else if (picked.item.kind === 'study_trail') {
           newItem = { kind: 'study_trail', label: '@study.trail' }
         } else if (picked.item.kind === 'investigation') {
           newItem = { kind: 'investigation', label: '@investigation' }
@@ -593,6 +693,7 @@ export function AgentComposer({
           ))}
         </div>
       )}
+      <div className="agent-composer-slot" style={{ position: 'relative', minWidth: 0 }}>
       <div
         className="agent-composer"
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
@@ -631,9 +732,17 @@ export function AgentComposer({
         )}
         {(attachments.length > 0 || fileContext || images.length > 0 || stagingImages) && (
           <div className="agent-attachments">
-            {keyedAttachments(attachments).map(({ key, item, index }) => (
+            {keyedAttachments(attachments).map(({ key, item, index }) => {
+              const displayLabel = (() => {
+                const ext = item as AgentContextItem | AgentContextItemM5Extension
+                if (ext.kind === 'session_form' || ext.kind === 'tasks_status' || ext.kind === 'composer_draft') {
+                  return ext.label ?? (ext.kind === 'session_form' ? '@session.form' : ext.kind === 'tasks_status' ? '@tasks.status' : '@composer.draft')
+                }
+                return contextLabel(item)
+              })()
+              return (
               <div className="agent-attachment" key={key}>
-                <span className="mono" title={contextLabel(item)}>{item.kind === 'file' ? '@' : ''}{contextLabel(item)}</span>
+                <span className="mono" title={displayLabel}>{item.kind === 'file' ? '@' : ''}{displayLabel}</span>
                 {item.kind === 'file' && (
                   <>
                     {onPreview && (
@@ -669,7 +778,8 @@ export function AgentComposer({
                   <Icon name="close" size={11} />
                 </button>
               </div>
-            ))}
+              )
+            })}
             {fileContext && (
               <div className="agent-attachment">
                 <span className="mono" title={escapeDisplayIdentifier(fileReference(fileContext))}>{escapeDisplayIdentifier(fileReference(fileContext))}</span>
@@ -837,6 +947,75 @@ export function AgentComposer({
           <button type="button" className="agent-round" aria-label={tr('Đính kèm ảnh')} title={tr('Đính kèm ảnh')} disabled={composerLocked || stagingImages} onClick={() => imageInput.current?.click()}><Icon name="plus" size={17} /></button>
           <button type="button" className="agent-round" aria-label={vi.chat.attachFile} disabled={composerLocked || !activeFile || (!getEditorContext && fileReference(activeFile) === (fileContext && fileReference(fileContext)))}
             title={activeFile ? `${vi.chat.attachFile}: ${fileReference(activeFile)}` : vi.chat.noActiveFile} onClick={onAttachEditor}><Icon name="folder" size={15} /></button>
+          {(() => {
+            const voiceTranscribe = window.nexgraph.agent?.voiceTranscribe
+            const voiceCancelRemote = window.nexgraph.agent?.voiceCancelTranscribe
+            const voiceCleanupProject = window.nexgraph.agent?.voiceCleanupProject
+            return (
+              <VoiceDraftButton
+                projectId={projectId}
+                disabled={composerLocked}
+                modelStatus={voiceModelStatus}
+                modelId={voiceModelId}
+                onTranscribe={voiceTranscribe
+                  ? async (params) => {
+                      const res = await voiceTranscribe(projectId, {
+                        captureId: params.captureId,
+                        sessionId: params.sessionId,
+                        audioBase64: arrayBufferToBase64(params.audioBuffer),
+                        mimeType: params.mimeType,
+                        durationMs: params.durationMs,
+                        modelId: params.modelId
+                      })
+                      const rawStatus: string | undefined = res.status
+                      const preservedStatus =
+                        rawStatus === 'draft_ready'
+                        || rawStatus === 'cancelled'
+                        || rawStatus === 'model_missing'
+                        || rawStatus === 'deferred_unavailable'
+                        || rawStatus === 'runtime_unavailable'
+                          ? rawStatus
+                          : 'error'
+                      return {
+                        status: preservedStatus,
+                        ...(res.deferred_unavailable !== undefined ? { deferred_unavailable: res.deferred_unavailable } : {}),
+                        ...(res.error_code ? { error_code: res.error_code } : {}),
+                        ...(res.message ? { message: res.message } : {}),
+                        result: res,
+                        transcript: res.transcript,
+                        language: res.language,
+                        model_id: res.model_id,
+                        duration_ms: res.duration_ms
+                      }
+                    }
+                  : undefined}
+                onCancelRemote={voiceCancelRemote
+                  ? (captureId, pid) => voiceCancelRemote(pid, captureId).then(() => undefined)
+                  : undefined}
+                onCleanupProject={voiceCleanupProject
+                  ? (pid) => voiceCleanupProject(pid).then(() => undefined)
+                  : undefined}
+                onDraftReady={(payload) => {
+              // Chỉ điền bản nháp vào ô soạn (`auto_sent: false`), KHÔNG tự gọi onSubmit().
+              const next = appendVoiceDraft(text, payload.result.transcript)
+              onTextChange(next, next.length)
+              if (payload.result.capture_id && attachments.length < 12) {
+                const draftItem: AgentContextItemM5Extension = {
+                  kind: 'composer_draft',
+                  captureId: payload.result.capture_id,
+                  transcript: payload.result.transcript.slice(0, 500),
+                  label: '@composer.draft'
+                }
+                onAttachmentsChange((current) => resetViewSummaryConfirmed([
+                  ...current.filter((item) => (item as AgentContextItem | AgentContextItemM5Extension).kind !== 'composer_draft'),
+                  draftItem as unknown as AgentContextItem
+                ]))
+              }
+              inputRef.current?.focus()
+            }}
+              />
+            )
+          })()}
           <SavedPrompts
             open={savedOpen}
             onOpenChange={onSavedOpenChange}
@@ -869,6 +1048,17 @@ export function AgentComposer({
               <Icon name="graph" size={14} />{tr('Đồ thị')}
             </button>
           )}
+          <button
+            type="button"
+            className="agent-chip"
+            aria-label={tr('Danh mục công cụ và Query Studio')}
+            aria-expanded={catalogOpen}
+            disabled={composerLocked}
+            title={tr('Danh mục công cụ (@tools.catalog) & Query Studio chỉ đọc')}
+            onClick={openOrToggleCatalog}
+          >
+            <Icon name="shield" size={13} />{tr('Công cụ')}
+          </button>
           {availableModels.length > 0 ? (
             <select ref={modelSelectRef} className="agent-model-select" aria-label={tr('Mô hình AI')}
               title={availableModels.find((m) => m.provider === cfg?.provider && m.id === cfg?.model)?.label ?? cfg?.model}
@@ -915,6 +1105,75 @@ export function AgentComposer({
             <button type="button" className="agent-send" aria-label={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} title={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} disabled={(text.trim() !== '/login' && composerLocked) || stagingImages || summaryGateLocked || (!text.trim() && !attachments.length && !fileContext && !images.length)} onClick={handleSubmit}><Icon name="send" size={15} /></button>
           )}
         </div>
+      </div>
+      {catalogOpen && (() => {
+        const saveTemplateFn = window.nexgraph.agent?.queryStudioSave
+        const deleteTemplateFn = window.nexgraph.agent?.queryStudioDelete
+        const batchQueryFn = window.nexgraph.graph?.batchQuery
+        return (
+          <div
+            className="agent-composer-catalog"
+            style={{
+              position: 'absolute',
+              zIndex: 12,
+              left: 0,
+              right: 0,
+              bottom: 'calc(100% + 6px)',
+              maxWidth: '100%',
+              maxHeight: 'min(420px, 55vh)',
+              overflowX: 'auto',
+              overflowY: 'auto'
+            }}
+          >
+            <ToolCatalogPopover
+              open
+              mode={mode ?? 'ask'}
+              allowCommands={false}
+              disabledTools={disabledTools}
+              subagentEnabled={false}
+              projectId={projectId}
+              entries={catalogEntries}
+              templates={studioTemplates}
+              onInsert={(snippet) => insertDraftText(snippet)}
+              onInsertCatalog={(catalogText) => {
+                if (!attachments.some((a) => a.kind === 'tools_policy') && attachments.length < 12) {
+                  onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, { kind: 'tools_policy' }]))
+                }
+                insertDraftText(catalogText)
+              }}
+              onSaveTemplate={typeof saveTemplateFn === 'function'
+                ? async (draft) => {
+                    const saved = await saveTemplateFn(projectId, draft)
+                    setStudioTemplates((prev) => {
+                      const base = prev ?? []
+                      return [saved, ...base.filter((t) => t.id !== saved.id)]
+                    })
+                    return saved
+                  }
+                : undefined}
+              onDeleteTemplate={typeof deleteTemplateFn === 'function'
+                ? async (templateId) => {
+                    await deleteTemplateFn(projectId, templateId)
+                    setStudioTemplates((prev) => (prev ?? []).filter((t) => t.id !== templateId))
+                  }
+                : undefined}
+              onRunTemplate={typeof batchQueryFn === 'function'
+                ? async (template) => {
+                    const res = await batchQueryFn(projectId, { steps: template.steps, compact: true })
+                    const summary = tr('Kết quả mẫu "{name}" ({count} bước, {bytes} byte): {status}', {
+                      name: template.name,
+                      count: res.steps.length,
+                      bytes: res.total_bytes,
+                      status: res.truncated ? tr('đã cắt theo ngân sách') : tr('đầy đủ')
+                    })
+                    insertDraftText(summary)
+                  }
+                : undefined}
+              onClose={() => setCatalogOpen(false)}
+            />
+          </div>
+        )
+      })()}
       </div>
       <div className="agent-composer-foot">
         <span className="mode" role="group" aria-label={vi.agent.modeTitle} title={mode ? modeHint : undefined}>

@@ -22,6 +22,7 @@ from nexgraph_engine.interfaces.api import (
     routes_query,
     routes_report,
     routes_tools,
+    routes_voice,
 )
 from nexgraph_engine.interfaces.api import routes_sources
 from nexgraph_engine.interfaces.api import routes_memory
@@ -160,5 +161,6 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app.include_router(routes_m4.router)
     app.include_router(routes_screens.router)
     app.include_router(routes_taint.router)
+    app.include_router(routes_voice.router)
     app.add_middleware(Guard, token=token, allowed_hosts=allowed_hosts)
     return app

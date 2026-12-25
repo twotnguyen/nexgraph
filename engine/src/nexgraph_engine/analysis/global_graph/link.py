@@ -49,6 +49,7 @@ _ROUTE_QNAME_RE = re.compile(r"^__route__([A-Z]+)__(.+)$")
 _PARAM_SEG_RE = re.compile(r"(?:\{[^}]*\}|:[\w-]+|<[^>]+>|\$\{[^}]+\})")
 _GENERIC_HTTP_PATHS = frozenset({"/", "/health", "/healthz", "/ping", "/status", "/ready", "/live", "/metrics"})
 _API_PREFIX_RE = re.compile(r"^/(?:api(?:/v\d+)?|v\d+)(?=/|$)", re.IGNORECASE)
+_HTTP_VER_PREFIX_RE = re.compile(r"^/(?:api/)?(v\d+(?:\.\d+)?)(?=/|$)", re.IGNORECASE)
 _MAX_SOURCE = 1024 * 1024
 _MAX_GRAPH_JSON = 256 * 1024 * 1024  # graph.json lớn hơn: bỏ nhánh vendor, không giữ khoá relink lâu
 _LOCK = threading.Lock()  # một lần relink tại một thời điểm trong tiến trình
@@ -454,6 +455,11 @@ def _methods_compatible(caller_method: str, handler_method: str) -> bool:
     return caller_method == handler_method or caller_method == "ANY" or handler_method == "ANY"
 
 
+def _extract_http_version(path: str) -> str | None:
+    m = _HTTP_VER_PREFIX_RE.match(path)
+    return m.group(1).lower() if m else None
+
+
 def _match_http_handlers(
     src_pid: str,
     c_method: str,
@@ -462,6 +468,7 @@ def _match_http_handlers(
 ) -> tuple[float, list[tuple[str, str]]] | None:
     c_stripped = _strip_api_prefix(c_path)
     c_segs = [s for s in c_stripped.split("/") if s]
+    c_ver = _extract_http_version(c_path)
     tier1: dict[tuple[str, str], None] = {}
     tier2: dict[tuple[str, str], None] = {}
     tier3: dict[tuple[str, str], None] = {}
@@ -471,6 +478,9 @@ def _match_http_handlers(
             continue
         for handler_id, h_method, h_path in handlers:
             if not _methods_compatible(c_method, h_method):
+                continue
+            h_ver = _extract_http_version(h_path)
+            if c_ver is not None and h_ver is not None and c_ver != h_ver:
                 continue
             key = (dst_pid, handler_id)
             if h_path == c_path:
@@ -642,10 +652,15 @@ def visible_cross_repo(data_dir: Path, project_id: str, entries: list[dict], *, 
     tương ứng cho phép (mẫu loại trừ + .gitignore), để nút đã loại khỏi AI không lộ qua repo bên kia.
     Dự án đã gỡ hay không mở được thì mục bị bỏ.
     """
+    active_ids = {pid for pid, _ in GlobalStore(data_dir).members(read_only=True)}
+    if project_id not in active_ids:
+        return []
     registry = ProjectRegistry(data_dir, read_only=True)
     opened: dict[str, tuple[sqlite3.Connection, GraphStore, ModelGraph | None] | None] = {}
 
     def allows(pid: str, node_id: str) -> bool:
+        if pid not in active_ids:
+            return False
         if pid not in opened:
             opened[pid] = None
             try:

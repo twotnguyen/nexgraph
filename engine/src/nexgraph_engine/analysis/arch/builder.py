@@ -24,7 +24,7 @@ KEEP = MAX_BLOCKS - 1          # số mục giữ lại khi phải gộp phần 
 MANY_LOOSE_FILES = 8           # từ ngần này tệp rời trở lên (và quá nhiều mục) thì chia theo cộng đồng
 LINK_TYPES = ("IMPORTS", "CALLS")
 UNGROUPED_BLOCK_ID = "ungrouped:overview"
-ARCH_VIEWS = frozenset({"blocks", "folder", "logic", "capability", "swimlane", "c4"})
+ARCH_VIEWS = frozenset({"blocks", "folder", "logic", "capability", "swimlane", "c4", "atlas"})
 _MANIFEST_NAMES = frozenset({"package.json", "pyproject.toml", "pubspec.yaml"})
 _TOML_NAME_RE = re.compile(r'(?m)^\s*name\s*=\s*["\']([^"\']+)["\']')
 _YAML_NAME_RE = re.compile(r"(?m)^\s*name\s*:\s*([A-Za-z0-9_.\-/]+)")

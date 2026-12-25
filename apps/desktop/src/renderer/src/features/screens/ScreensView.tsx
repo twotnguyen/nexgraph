@@ -1,4 +1,5 @@
 import type { ComponentTreeData, ComponentTreeNode, ScreenEventBinding, ScreenPropDef, ScreensBundleData, ScreensStoryboardData, ScreensSubView, StateEventFlow, StateManagementData, StateStoreItem, UserJourneyItem, UserJourneysData } from '@nexgraph/contracts/m3-screens'
+import type { DesignTokensPayload } from '@nexgraph/contracts/m5-extensions'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewEvidenceItem, ViewExportFormat, ViewSummaryData } from '@nexgraph/contracts/view-shell'
 import { Background, Controls, getNodesBounds, getViewportForBounds, ReactFlow, useReactFlow, useStore } from '@xyflow/react'
 import { Fragment, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -10,10 +11,17 @@ import { useTheme } from '../../shared/lib/useTheme'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { breakablePath, ConfidenceBadge, CrossLinkMenu, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
 import { ComponentTreeRows } from './ComponentTreeRows'
+import { DesignTokensPanel } from './DesignTokensPanel'
 import { screenFlowNodeTypes } from './ScreenFlowNode'
 import { buildScreensCsv, buildScreensMarkdown, buildScreensMermaid, buildScreensSvg, triggerDownload } from './screensExport'
 import { apiCallKey, apiCallLabel, collectTreemapItems, computeTreemapTiles, countComponents, filterComponentTree, findComponentById, layoutScreenNodes, resolveNodeLoc, rwFile, rwLabel, rwLine, screenRouteText } from './screensModel'
 import './screens-view.css'
+
+type ScreensLocalSubView = ScreensSubView | 'design_tokens'
+
+type BundleWithOptionalTokens = ScreensBundleData & {
+  design_tokens?: DesignTokensPayload | null
+}
 
 type ScreensLoadOpts = 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }
 
@@ -24,6 +32,7 @@ interface ScreensBridge {
     components?: (projectId: string, opts?: ScreensLoadOpts) => Promise<ComponentTreeData>
     state?: (projectId: string, lang?: 'vi' | 'en') => Promise<StateManagementData>
     journeys?: (projectId: string, lang?: 'vi' | 'en') => Promise<UserJourneysData>
+    designTokens?: (projectId: string, opts?: ScreensLoadOpts) => Promise<DesignTokensPayload>
   }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
@@ -102,15 +111,18 @@ export interface ScreensViewProps {
   projectId: string
   projectName?: string
   revision?: number
-  initialSubView?: ScreensSubView
+  initialSubView?: ScreensLocalSubView
   /** Dữ liệu truyền trực tiếp cho unit test hoặc trạng thái nạp sẵn. */
   data?: ScreensBundleData | null
+  /** Dữ liệu Design Tokens truyền trực tiếp (G046). */
+  designTokens?: DesignTokensPayload | null
   /** Bộ nạp tổng hợp tuỳ chọn; mặc định ưu tiên `window.nexgraph.screens.bundle` hoặc 4 endpoint lẻ. */
   loadBundle?: (projectId: string) => Promise<ScreensBundleData>
   loadStoryboard?: (projectId: string) => Promise<ScreensStoryboardData>
   loadComponents?: (projectId: string) => Promise<ComponentTreeData>
   loadState?: (projectId: string) => Promise<StateManagementData>
   loadJourneys?: (projectId: string) => Promise<UserJourneysData>
+  loadDesignTokens?: (projectId: string) => Promise<DesignTokensPayload>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -231,11 +243,13 @@ export function ScreensView({
   revision = 0,
   initialSubView,
   data: injectedData,
+  designTokens: injectedTokens,
   loadBundle,
   loadStoryboard,
   loadComponents,
   loadState,
   loadJourneys,
+  loadDesignTokens,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -250,8 +264,13 @@ export function ScreensView({
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
 
+  const [fetchedTokens, setFetchedTokens] = useState<DesignTokensPayload | null>(injectedTokens ?? null)
+  const [tokensLoading, setTokensLoading] = useState(false)
+  const [tokensError, setTokensError] = useState<Message | null>(null)
+  const [tokensReloadSeq, setTokensReloadSeq] = useState(0)
+
   const theme = useTheme()
-  const [subView, setSubView] = useState<ScreensSubView>(initialSubView ?? 'storyboard')
+  const [subView, setSubView] = useState<ScreensLocalSubView>(initialSubView ?? 'storyboard')
   const [frameworkFilter, setFrameworkFilter] = useState<string>('ALL')
   const [query, setQuery] = useState('')
   const [wireframeMode, setWireframeMode] = useState(false)
@@ -264,6 +283,7 @@ export function ScreensView({
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
   const flowCanvasRef = useRef<HTMLDivElement | null>(null)
+  const tokensLoadedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     void revision
@@ -348,6 +368,57 @@ export function ScreensView({
   ])
 
   const bundle = injectedData !== undefined ? injectedData : fetchedData
+  const bundleTokens = (bundle as BundleWithOptionalTokens | null)?.design_tokens ?? null
+
+  useEffect(() => {
+    if (injectedTokens !== undefined) {
+      setFetchedTokens(injectedTokens)
+      setTokensLoading(false)
+      setTokensError(null)
+      return
+    }
+    if (bundleTokens) {
+      setFetchedTokens(bundleTokens)
+      setTokensLoading(false)
+      setTokensError(null)
+      return
+    }
+    if (subView !== 'design_tokens') {
+      return
+    }
+    const loadKey = `${projectId}:${revision}:${tokensReloadSeq}`
+    if (tokensLoadedKeyRef.current === loadKey) {
+      return
+    }
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as ScreensBridge | undefined) : undefined
+    const tokensLoader = loadDesignTokens ?? bridge?.screens?.designTokens
+    if (!tokensLoader) {
+      setTokensLoading(false)
+      return
+    }
+    let alive = true
+    setTokensLoading(true)
+    setTokensError(null)
+    void tokensLoader(projectId)
+      .then((res) => {
+        if (!alive) return
+        tokensLoadedKeyRef.current = loadKey
+        setFetchedTokens(res)
+        setTokensLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        tokensLoadedKeyRef.current = loadKey
+        setTokensError(errorMsg(err))
+        setTokensLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, tokensReloadSeq, subView, injectedTokens, bundleTokens, loadDesignTokens])
+
+  const effectiveTokens = injectedTokens !== undefined ? injectedTokens : (bundleTokens ?? fetchedTokens)
+  const designTokensList = effectiveTokens?.tokens ?? []
 
   const screens = bundle?.storyboard?.screens ?? []
   const navEdges = bundle?.storyboard?.edges ?? []
@@ -374,18 +445,24 @@ export function ScreensView({
     return componentFlat.reduce((acc, n) => acc + Math.max(0, n.loc), 0)
   }, [bundle?.components, componentTree, componentFlat])
 
-  const isEmpty =
-    !bundle ||
-    (screens.length === 0 &&
-      componentTree.length === 0 &&
-      componentFlat.length === 0 &&
-      stores.length === 0 &&
-      eventFlows.length === 0 &&
-      journeys.length === 0)
+  const hasScreensCoreData =
+    Boolean(bundle) &&
+    (screens.length > 0 ||
+      componentTree.length > 0 ||
+      componentFlat.length > 0 ||
+      stores.length > 0 ||
+      eventFlows.length > 0 ||
+      journeys.length > 0)
+
+  const hasDesignTokensData =
+    designTokensList.length > 0 ||
+    (subView === 'design_tokens' && (tokensLoading || tokensError !== null || effectiveTokens !== null))
+
+  const isEmpty = !hasScreensCoreData && !hasDesignTokensData
 
   // Nếu dự án chưa phát hiện screen nhưng có component/state, chuyển tự động tới tab có dữ liệu khi không ép initialSubView.
   useEffect(() => {
-    if (initialSubView || !bundle || isEmpty) return
+    if (initialSubView || isEmpty) return
     if (screens.length === 0) {
       if (componentTree.length > 0 || componentFlat.length > 0) {
         setSubView('components')
@@ -393,9 +470,11 @@ export function ScreensView({
         setSubView('state')
       } else if (journeys.length > 0) {
         setSubView('journeys')
+      } else if (designTokensList.length > 0) {
+        setSubView('design_tokens')
       }
     }
-  }, [initialSubView, bundle, isEmpty, screens.length, componentTree.length, componentFlat.length, stores.length, eventFlows.length, journeys.length])
+  }, [initialSubView, isEmpty, screens.length, componentTree.length, componentFlat.length, stores.length, eventFlows.length, journeys.length, designTokensList.length])
 
   const frameworks = useMemo(() => {
     const set = new Set<string>(bundle?.storyboard?.frameworks ?? [])
@@ -568,7 +647,17 @@ export function ScreensView({
   }, [journeys, frameworkFilter, needle])
 
   const summaryData: ViewSummaryData | undefined = useMemo(() => {
-    if (!bundle) return undefined
+    if (!bundle && designTokensList.length === 0) return undefined
+    const metrics = [
+      { id: 'screens', label: tr('Màn hình'), value: formatNumber(screens.length), tone: 'blue' as const },
+      { id: 'nav_edges', label: tr('Chuyển màn hình'), value: formatNumber(navEdges.length), tone: 'teal' as const },
+      { id: 'components', label: 'Component', value: formatNumber(totalComponents), tone: 'green' as const },
+      { id: 'state_stores', label: 'State Store', value: formatNumber(stores.length), tone: 'violet' as const },
+      { id: 'journeys', label: tr('Luồng người dùng'), value: formatNumber(journeys.length), tone: 'amber' as const },
+      ...(designTokensList.length > 0
+        ? [{ id: 'design_tokens', label: 'Design Tokens', value: formatNumber(designTokensList.length), tone: 'orange' as const }]
+        : [])
+    ]
     return {
       title: tr('Màn hình & Giao diện'),
       description: tr('{screens} màn hình ({edges} điều hướng), {comps} component ({loc} LOC), {stores} state store và {journeys} luồng người dùng.', {
@@ -579,16 +668,10 @@ export function ScreensView({
         stores: formatNumber(stores.length),
         journeys: formatNumber(journeys.length)
       }),
-      confidence: bundle.confidence ?? bundle.storyboard?.confidence ?? (screens.length > 0 ? 'EXTRACTED' : 'INFERRED'),
-      metrics: [
-        { id: 'screens', label: tr('Màn hình'), value: formatNumber(screens.length), tone: 'blue' },
-        { id: 'nav_edges', label: tr('Chuyển màn hình'), value: formatNumber(navEdges.length), tone: 'teal' },
-        { id: 'components', label: 'Component', value: formatNumber(totalComponents), tone: 'green' },
-        { id: 'state_stores', label: 'State Store', value: formatNumber(stores.length), tone: 'violet' },
-        { id: 'journeys', label: tr('Luồng người dùng'), value: formatNumber(journeys.length), tone: 'amber' }
-      ]
+      confidence: bundle?.confidence ?? bundle?.storyboard?.confidence ?? (screens.length > 0 ? 'EXTRACTED' : 'INFERRED'),
+      metrics
     }
-  }, [bundle, screens.length, navEdges.length, totalComponents, totalLoc, stores.length, journeys.length])
+  }, [bundle, screens.length, navEdges.length, totalComponents, totalLoc, stores.length, journeys.length, designTokensList.length])
 
   const evidenceItems: ViewEvidenceItem[] = useMemo(() => {
     if (!bundle) return []
@@ -813,6 +896,16 @@ export function ScreensView({
           <span>{tr('Luồng người dùng')}</span>
           <span className="screens-subtab-count">{journeys.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'design_tokens'}
+          className="screens-subtab"
+          onClick={() => setSubView('design_tokens')}
+        >
+          <span>Design Tokens</span>
+          <span className="screens-subtab-count">{designTokensList.length}</span>
+        </button>
       </div>
 
       {frameworks.length > 0 && (
@@ -873,7 +966,7 @@ export function ScreensView({
         onAction: onReindex ?? (onOpenTab ? () => onOpenTab('graph') : undefined)
       }}
     >
-      {bundle && !isEmpty && (
+      {!isEmpty && (
         <div className="screens-root">
           {actionError && (
             <p className="screens-notice is-error" role="alert">
@@ -1686,6 +1779,18 @@ export function ScreensView({
                 ))}
               </div>
             )
+          )}
+
+          {subView === 'design_tokens' && (
+            <DesignTokensPanel
+              data={effectiveTokens}
+              loading={tokensLoading}
+              error={tokensError}
+              onRetry={() => setTokensReloadSeq((n) => n + 1)}
+              onOpenCode={onOpenCode}
+              searchQuery={query}
+              hideSearch
+            />
           )}
         </div>
       )}

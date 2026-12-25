@@ -10,6 +10,10 @@ import type {
   TechUsageKind
 } from '@nexgraph/contracts/m3-analysis'
 import type {
+  ReleaseManifestEntry,
+  ReleaseManifestPayload
+} from '@nexgraph/contracts/m5-extensions'
+import type {
   CreatePinnedReportInput,
   CrossLinkEntity,
   CrossLinkTarget,
@@ -17,18 +21,25 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
+import { ReleaseManifestPanel } from './ReleaseManifestPanel'
 import './stack-view.css'
+
+type TechStackDataWithRelease = TechStackData & {
+  release_manifest?: ReleaseManifestPayload | null
+}
 
 interface StackBridge {
   stack?: {
-    get?: (projectId: string) => Promise<TechStackData>
+    get?: (projectId: string, opts?: unknown) => Promise<TechStackDataWithRelease>
+    releaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
+    inspectArchive?: (projectId: string, relPath: string) => Promise<ReleaseManifestEntry | null>
   }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
@@ -46,10 +57,17 @@ export interface TechStackViewProps {
   projectId: string
   projectName?: string
   revision?: number
+  initialDisplayMode?: StackDisplayMode
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
-  data?: TechStackData | null
+  data?: TechStackDataWithRelease | null
+  /** Dữ liệu đối chiếu bản phát hành truyền trực tiếp (G047 E09). */
+  releaseManifest?: ReleaseManifestPayload | null
   /** Bộ nạp tuỳ chọn; mặc định gọi `window.nexgraph.stack.get(projectId)`. */
-  loadTechStack?: (projectId: string) => Promise<TechStackData>
+  loadTechStack?: (projectId: string) => Promise<TechStackDataWithRelease>
+  /** Bộ nạp tuỳ chọn cho metadata bản phát hành (G047 E09). */
+  loadReleaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
+  /** Đọc tĩnh header archive/source map theo đường dẫn tương đối trong dự án. */
+  onInspectArchive?: (relPath: string, opts?: { signal?: AbortSignal }) => Promise<ReleaseManifestEntry | null>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -60,7 +78,7 @@ export interface TechStackViewProps {
   onReindex?: () => void
 }
 
-export type StackDisplayMode = 'all' | 'table' | 'radar'
+export type StackDisplayMode = 'all' | 'table' | 'radar' | 'release'
 
 const USAGE_KIND_ORDER: readonly TechUsageKind[] = [
   'direct_import',
@@ -462,8 +480,12 @@ export function TechStackView({
   projectId,
   projectName,
   revision = 0,
+  initialDisplayMode = 'all',
   data: injectedData,
+  releaseManifest: injectedReleaseManifest,
   loadTechStack,
+  loadReleaseManifest,
+  onInspectArchive,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -473,12 +495,12 @@ export function TechStackView({
   onCrossLink,
   onReindex
 }: TechStackViewProps) {
-  const [fetchedData, setFetchedData] = useState<TechStackData | null>(injectedData ?? null)
+  const [fetchedData, setFetchedData] = useState<TechStackDataWithRelease | null>(injectedData ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
 
-  const [displayMode, setDisplayMode] = useState<StackDisplayMode>('all')
+  const [displayMode, setDisplayMode] = useState<StackDisplayMode>(initialDisplayMode)
   const [ecosystemFilter, setEcosystemFilter] = useState<string>('ALL')
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL')
   const [ringFilter, setRingFilter] = useState<TechRadarRing | 'ALL'>('ALL')
@@ -487,10 +509,32 @@ export function TechStackView({
   const [query, setQuery] = useState('')
   const [selectedDepId, setSelectedDepId] = useState<string | null>(null)
 
+  const [fetchedRelease, setFetchedRelease] = useState<ReleaseManifestPayload | null>(
+    injectedReleaseManifest ?? null
+  )
+  const [releaseLoading, setReleaseLoading] = useState(false)
+  const [releaseError, setReleaseError] = useState<Message | null>(null)
+  const [releaseReloadSeq, setReleaseReloadSeq] = useState(0)
+  const [selectedPackagePath, setSelectedPackagePath] = useState<string | null>(null)
+  const [inspectedEntry, setInspectedEntry] = useState<ReleaseManifestEntry | null>(null)
+  const [inspectingArchive, setInspectingArchive] = useState(false)
+  const inspectAbortRef = useRef<AbortController | null>(null)
+
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
+
+  useEffect(() => {
+    void projectId
+    void revision
+    inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
+    setSelectedPackagePath(null)
+    setInspectedEntry(null)
+    setInspectingArchive(false)
+    setReleaseError(null)
+  }, [projectId, revision])
 
   useEffect(() => {
     if (injectedData !== undefined) {
@@ -528,6 +572,123 @@ export function TechStackView({
 
   const rawStackData = injectedData !== undefined ? injectedData : fetchedData
   const stackData = useMemo(() => (rawStackData ? normalizeTechStack(rawStackData) : null), [rawStackData])
+
+  const embeddedRelease = rawStackData?.release_manifest ?? null
+  const baseReleaseManifest =
+    injectedReleaseManifest !== undefined
+      ? injectedReleaseManifest
+      : (embeddedRelease ?? fetchedRelease)
+
+  useEffect(() => {
+    void revision
+    if (injectedReleaseManifest !== undefined) {
+      setFetchedRelease(injectedReleaseManifest)
+      setReleaseLoading(false)
+      setReleaseError(null)
+      return
+    }
+    if (embeddedRelease) return
+    if (displayMode !== 'release' && releaseReloadSeq === 0) return
+
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StackBridge | undefined) : undefined
+    const stackGet = bridge?.stack?.get
+    const releaseLoader =
+      loadReleaseManifest ??
+      bridge?.stack?.releaseManifest ??
+      (stackGet
+        ? (pid: string) =>
+            stackGet(pid, { sections: ['release_manifest'] })
+              .then((res) => res?.release_manifest ?? null)
+        : undefined)
+
+    if (!releaseLoader) {
+      setReleaseLoading(false)
+      return
+    }
+
+    let alive = true
+    setReleaseLoading(true)
+    setReleaseError(null)
+    void releaseLoader(projectId)
+      .then((res) => {
+        if (!alive) return
+        setFetchedRelease(res ?? null)
+        setReleaseLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setReleaseError(errorMsg(err))
+        setReleaseLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, displayMode, releaseReloadSeq, injectedReleaseManifest, embeddedRelease, loadReleaseManifest])
+
+  const effectiveReleaseManifest = useMemo<ReleaseManifestPayload | null>(() => {
+    if (!baseReleaseManifest && !inspectedEntry) return null
+    const baseEntries = baseReleaseManifest?.entries ?? []
+    const entries = inspectedEntry
+      ? [inspectedEntry, ...baseEntries.filter((e) => e.bundle_path !== inspectedEntry.bundle_path)]
+      : baseEntries
+    return {
+      revision: baseReleaseManifest?.revision ?? null,
+      entries,
+      unmapped_count: entries.filter((e) => e.status === 'unmapped').length,
+      unreadable_count: entries.filter((e) => e.status === 'unreadable' || e.status === 'exceeds_limit').length,
+      cancelled: Boolean(baseReleaseManifest?.cancelled),
+      redacted_sources_content: true
+    }
+  }, [baseReleaseManifest, inspectedEntry])
+
+  const handleInspectArchivePath = useCallback(
+    async (relPath: string) => {
+      const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StackBridge | undefined) : undefined
+      const bridgeInspect = bridge?.stack?.inspectArchive
+      const inspector =
+        onInspectArchive ??
+        (bridgeInspect ? (path: string) => bridgeInspect(projectId, path) : undefined)
+      if (!inspector) return
+      inspectAbortRef.current?.abort()
+      const controller = new AbortController()
+      inspectAbortRef.current = controller
+      setInspectingArchive(true)
+      setReleaseError(null)
+      setSelectedPackagePath(relPath)
+      try {
+        const result = await inspector(relPath, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        if (result) {
+          setInspectedEntry(result)
+        }
+      } catch (err: unknown) {
+        if (!controller.signal.aborted) {
+          setReleaseError(errorMsg(err))
+        }
+      } finally {
+        if (inspectAbortRef.current === controller) {
+          inspectAbortRef.current = null
+        }
+        setInspectingArchive(false)
+      }
+    },
+    [onInspectArchive, projectId]
+  )
+
+  const handleCancelInspectArchive = useCallback(() => {
+    inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
+    setInspectingArchive(false)
+  }, [])
+
+  const handleClearInspectPackage = useCallback(() => {
+    inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
+    setInspectingArchive(false)
+    setSelectedPackagePath(null)
+    setInspectedEntry(null)
+    setReleaseError(null)
+  }, [])
 
   const ecosystems = useMemo(() => {
     if (!stackData) return []
@@ -681,8 +842,23 @@ export function TechStackView({
         })
       }
     }
+    for (const relEntry of effectiveReleaseManifest?.entries ?? []) {
+      for (const src of relEntry.source_files.slice(0, 3)) {
+        const key = `${src}:1`
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push({
+          id: `release:${relEntry.bundle_path}:${src}`,
+          file: src,
+          line: 1,
+          label: `${relEntry.bundle_path} (${relEntry.format})`,
+          snippet: relEntry.package_name ?? undefined,
+          confidence: relEntry.status === 'mapped' ? 'EXTRACTED' : 'INFERRED'
+        })
+      }
+    }
     return items
-  }, [stackData])
+  }, [stackData, effectiveReleaseManifest])
 
   const handleExport = useCallback(
     async (format: ViewExportFormat) => {
@@ -784,7 +960,11 @@ export function TechStackView({
     )
   }
 
-  const isEmpty = !stackData || (stackData.manifests.length === 0 && stackData.dependencies.length === 0)
+  const hasReleaseEntries = Boolean(effectiveReleaseManifest && effectiveReleaseManifest.entries.length > 0)
+  const isEmpty =
+    (!stackData || (stackData.manifests.length === 0 && stackData.dependencies.length === 0)) &&
+    !hasReleaseEntries &&
+    displayMode !== 'release'
 
   const toolbar = !isEmpty && (
     <div className="stack-toolbar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
@@ -815,6 +995,18 @@ export function TechStackView({
           onClick={() => setDisplayMode('radar')}
         >
           Tech Radar
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={displayMode === 'release'}
+          className="stack-mode-tab"
+          onClick={() => setDisplayMode('release')}
+        >
+          {tr('Bản phát hành')}
+          {effectiveReleaseManifest && effectiveReleaseManifest.entries.length > 0
+            ? ` (${formatNumber(effectiveReleaseManifest.entries.length)})`
+            : ''}
         </button>
       </div>
 
@@ -850,14 +1042,16 @@ export function TechStackView({
         </select>
       )}
 
-      <button
-        type="button"
-        className="stack-toggle-btn"
-        aria-pressed={unusedOnly}
-        onClick={() => setUnusedOnly((v) => !v)}
-      >
-        {tr('Chỉ xem chưa dùng')} ({stackData.stats.unused_declared})
-      </button>
+      {stackData && (
+        <button
+          type="button"
+          className="stack-toggle-btn"
+          aria-pressed={unusedOnly}
+          onClick={() => setUnusedOnly((v) => !v)}
+        >
+          {tr('Chỉ xem chưa dùng')} ({stackData.stats.unused_declared})
+        </button>
+      )}
 
       <input
         type="search"
@@ -907,7 +1101,7 @@ export function TechStackView({
         onAction: onReindex ?? (onOpenTab ? () => onOpenTab('overview') : undefined)
       }}
     >
-      {stackData && !isEmpty && (
+      {!isEmpty && (
         <div className="stack-root">
           {actionError && (
             <p
@@ -924,7 +1118,7 @@ export function TechStackView({
             </p>
           )}
 
-          {stackData.manifests.length > 0 && (
+          {stackData && stackData.manifests.length > 0 && displayMode !== 'release' && (
             <div className="stack-manifests" aria-label={tr('Danh sách tệp manifest')}>
               {stackData.manifests.map((m) => (
                 <button
@@ -942,7 +1136,7 @@ export function TechStackView({
             </div>
           )}
 
-          {(displayMode === 'all' || displayMode === 'radar') && (
+          {stackData && (displayMode === 'all' || displayMode === 'radar') && (
             <section className="stack-radar-section" aria-label="Tech Radar">
               <div className="stack-radar-head">
                 <h3 className="stack-section-title">Tech Radar</h3>
@@ -1260,7 +1454,7 @@ export function TechStackView({
             </section>
           )}
 
-          {(displayMode === 'all' || displayMode === 'table') && (
+          {stackData && (displayMode === 'all' || displayMode === 'table') && (
             <section className="stack-table-card" aria-label={tr('Bảng thư viện phụ thuộc')}>
               {filteredDeps.length === 0 ? (
                 <p className="stack-notice">{tr('Không có thư viện nào khớp bộ lọc hiện tại.')}</p>
@@ -1373,6 +1567,38 @@ export function TechStackView({
                 </div>
               )}
             </section>
+          )}
+
+          {(displayMode === 'release' ||
+            (displayMode === 'all' &&
+              (Boolean(effectiveReleaseManifest &&
+                (effectiveReleaseManifest.entries.length > 0 || effectiveReleaseManifest.cancelled)) ||
+                releaseError !== null ||
+                selectedPackagePath !== null))) && (
+            <ReleaseManifestPanel
+              projectId={projectId}
+              data={effectiveReleaseManifest}
+              loading={releaseLoading}
+              error={releaseError}
+              selectedPackagePath={selectedPackagePath}
+              inspecting={inspectingArchive}
+              onOpenCode={onOpenCode}
+              onRetry={() => setReleaseReloadSeq((n) => n + 1)}
+              onInspectPath={
+                onInspectArchive ||
+                Boolean(
+                  typeof window !== 'undefined' &&
+                    (window.nexgraph as unknown as StackBridge | undefined)?.stack?.inspectArchive
+                )
+                  ? handleInspectArchivePath
+                  : undefined
+              }
+              onClearPackage={selectedPackagePath || inspectedEntry ? handleClearInspectPackage : undefined}
+              onCancelInspect={inspectingArchive ? handleCancelInspectArchive : undefined}
+              onAskNex={onAskNex}
+              searchQuery={query}
+              hideSearch
+            />
           )}
         </div>
       )}

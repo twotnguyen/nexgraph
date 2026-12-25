@@ -5,6 +5,7 @@ import { tr } from '../../i18n/strings'
 import type { AgentInspection, AgentWorkbench } from './useAgentWorkbench'
 import type { AgentPreviewRequest } from './agentPanelModel'
 import { HunkRollbackPreview } from './HunkRollbackPreview'
+import { ToolCatalogPopover, type QueryStudioTemplateView, type ToolCatalogPopoverEntry } from './ToolCatalogPopover'
 import './agent-history.css'
 import { msgText } from '../../shared/lib/messages'
 import type { Message } from '../../shared/lib/messages'
@@ -155,6 +156,9 @@ export function WorkbenchSettings({
   const [commandsLoading, setCommandsLoading] = useState(false)
   const [loadedPolicy, setLoadedPolicy] = useState<ToolPolicyMetadataView | null>(null)
   const [policyLoading, setPolicyLoading] = useState(false)
+  const [catalogOpen, setCatalogOpen] = useState(false)
+  const [catalogEntries, setCatalogEntries] = useState<ToolCatalogPopoverEntry[] | undefined>(undefined)
+  const [studioTemplates, setStudioTemplates] = useState<QueryStudioTemplateView[] | undefined>(undefined)
   const commandRead = useRef(0)
   const policyRead = useRef(0)
   useEffect(() => {
@@ -163,6 +167,7 @@ export function WorkbenchSettings({
     policyRead.current++
     setCommands(null); setLocalError(''); setCommandsLoading(false)
     setLoadedPolicy(null); setPolicyLoading(false)
+    setCatalogOpen(false); setCatalogEntries(undefined); setStudioTemplates(undefined)
     return () => { commandRead.current++; policyRead.current++ }
   }, [projectId])
   const locked = busy || work.pending || work.loading
@@ -242,12 +247,71 @@ export function WorkbenchSettings({
               </button>
             )}
             <p className="muted small">
-              {tr('Subagent: TẮT · Chỉ đọc {readOnly} · Cần duyệt {ask} · Bị chặn {blocked}', {
+              {tr('Subagent: TẮT (Hoãn có điều kiện · P0-16) · Chỉ đọc {readOnly} · Cần duyệt {ask} · Bị chặn {blocked}', {
                 readOnly: activePolicy.summary.readOnly,
                 ask: activePolicy.summary.ask,
                 blocked: activePolicy.summary.blocked
               })}
             </p>
+            <div style={{ margin: '6px 0' }}>
+              <button
+                type="button"
+                aria-expanded={catalogOpen}
+                onClick={() => {
+                  const next = !catalogOpen
+                  setCatalogOpen(next)
+                  if (next) {
+                    const catalogFn = window.nexgraph.agent?.toolCatalog
+                    if (typeof catalogFn === 'function') {
+                      void catalogFn(projectId, mode ? { mode } : undefined)
+                        .then((r) => setCatalogEntries(r.tools))
+                        .catch((err) => setLocalError(errorMsg(err)))
+                    }
+                    const listFn = window.nexgraph.agent?.queryStudioList
+                    if (typeof listFn === 'function') {
+                      void listFn(projectId)
+                        .then(setStudioTemplates)
+                        .catch((err) => setLocalError(errorMsg(err)))
+                    }
+                  }
+                }}
+              >
+                {tr('Danh mục công cụ (@tools.catalog)')}
+              </button>
+              {catalogOpen && (() => {
+                const saveFn = window.nexgraph.agent?.queryStudioSave
+                const delFn = window.nexgraph.agent?.queryStudioDelete
+                return (
+                  <div style={{ marginTop: 6, maxWidth: '100%', overflowX: 'auto' }}>
+                    <ToolCatalogPopover
+                      open
+                      mode={mode ?? 'ask'}
+                      allowCommands={work.execution.allowCommands}
+                      subagentEnabled={false}
+                      projectId={projectId}
+                      entries={catalogEntries}
+                      templates={studioTemplates}
+                      onInsert={(snippet) => { onSuggest?.(snippet); setCatalogOpen(false) }}
+                      onInsertCatalog={(catalogText) => { onSuggest?.(catalogText); setCatalogOpen(false) }}
+                      onSaveTemplate={typeof saveFn === 'function'
+                        ? async (draft) => {
+                            const saved = await saveFn(projectId, draft)
+                            setStudioTemplates((prev) => [saved, ...(prev ?? []).filter((t) => t.id !== saved.id)])
+                            return saved
+                          }
+                        : undefined}
+                      onDeleteTemplate={typeof delFn === 'function'
+                        ? async (tid) => {
+                            await delFn(projectId, tid)
+                            setStudioTemplates((prev) => (prev ?? []).filter((t) => t.id !== tid))
+                          }
+                        : undefined}
+                      onClose={() => setCatalogOpen(false)}
+                    />
+                  </div>
+                )
+              })()}
+            </div>
             <details>
               <summary>{tr('Công cụ ({count})', { count: activePolicy.tools.length })}</summary>
               <ul>

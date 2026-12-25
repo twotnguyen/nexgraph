@@ -396,9 +396,9 @@ def kiem_thu_do_thi():
     am(G, "v7 bo_nho_dem_ngu_nghia trùng khoa", con,
        "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
 
-    # v9/v12: db_bang, db_cot, db_khoa_ngoai, db_chi_muc, resolution_inputs_digest
-    duong(G, "graph.sql đặt PRAGMA user_version = 13",
-          con.execute("PRAGMA user_version").fetchone()[0] == 13)
+    # v9/v12/v14: db_bang, db_cot, db_khoa_ngoai, db_chi_muc, resolution_inputs_digest
+    duong(G, "graph.sql đặt PRAGMA user_version = 14",
+          con.execute("PRAGMA user_version").fetchone()[0] == 14)
     duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận SHA-256 hex 64 ký tự", con,
                "update lan_lap_chi_muc set resolution_inputs_digest = ? where ma_lan = ?", (sha("cfg"), lan))
     duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận NULL", con,
@@ -655,6 +655,57 @@ def kiem_thu_do_thi():
         ("v13 vet_chay_quan_sat so_luong âm", dict(so_luong=-0.5), CHECK),
     ]:
         s, p = vcqs_sql(**doi); am(G, ten, con, s, p, mong)
+
+    # v14: vet_chay_lan.dinh_dang ('playwright_trace') & vet_chay_http_quan_sat (G043 E11)
+    r_pw = chen(con, "vet_chay_lan", run_id="run-pw", dinh_dang="playwright_trace", loai_tin_hieu="http_request",
+                source_fingerprint=sha("run-pw"), commit_sha=None, nap_luc=6000)
+    duong(G, "v14 vet_chay_lan nhận dinh_dang = 'playwright_trace'", r_pw > 0)
+    h1 = chen(con, "vet_chay_http_quan_sat", ma_lan_chay=r_pw, method="GET", path_pattern="/orders",
+              status_code=200, so_luong=3, ma_nut_route=n_route)
+    h_null = chen(con, "vet_chay_http_quan_sat", ma_lan_chay=r_pw, method="POST", path_pattern="/orders/:id",
+                  status_code=None, so_luong=1, ma_nut_route=None)
+    duong(G, "v14 ghi vet_chay_http_quan_sat hợp lệ (status 200 & status NULL)", h1 > 0 and h_null > 0)
+    duong_chay(G, "v14 vet_chay_http_quan_sat nhận đủ 8 method hợp lệ", con,
+               "insert into vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, status_code, so_luong) values"
+               " (?, 'PUT', '/a', 201, 1), (?, 'PATCH', '/b', 204, 1), (?, 'DELETE', '/c', 404, 1),"
+               " (?, 'HEAD', '/d', 100, 1), (?, 'OPTIONS', '/e', 599, 1), (?, 'ALL', '/f', 500, 1)",
+               (r_pw, r_pw, r_pw, r_pw, r_pw, r_pw))
+
+    con.execute("savepoint s_vchttp_nut")
+    con.execute("delete from nut where ma_nut = ?", (n_route,))
+    duong(G, "v14 xóa nut route đặt vet_chay_http_quan_sat.ma_nut_route về NULL",
+          con.execute("select ma_nut_route from vet_chay_http_quan_sat where ma_http_qs = ?", (h1,)).fetchone()[0] is None)
+    con.execute("rollback to s_vchttp_nut"); con.execute("release s_vchttp_nut")
+
+    con.execute("savepoint s_vchttp_del")
+    con.execute("delete from vet_chay_lan where ma_lan_chay = ?", (r_pw,))
+    duong(G, "v14 xóa vet_chay_lan xóa dây chuyền vet_chay_http_quan_sat",
+          con.execute("select count(*) from vet_chay_http_quan_sat where ma_lan_chay = ?", (r_pw,)).fetchone()[0] == 0)
+    con.execute("rollback to s_vchttp_del"); con.execute("release s_vchttp_del")
+
+    def vchttp_sql(**doi):
+        d = dict(ma_lan_chay=r_pw, method="GET", path_pattern="/items", status_code=200, so_luong=1, ma_nut_route=None)
+        d.update(doi)
+        return ("insert into vet_chay_http_quan_sat (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v14 vet_chay_http_quan_sat ma_lan_chay không tồn tại", dict(ma_lan_chay=999999), FK),
+        ("v14 vet_chay_http_quan_sat ma_nut_route không tồn tại", dict(ma_nut_route=999999), FK),
+        ("v14 vet_chay_http_quan_sat method không hợp lệ", dict(method="TRACE"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern chứa ?query", dict(path_pattern="/orders?token=secret"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern chứa #fragment", dict(path_pattern="/orders#top"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern không bắt đầu bằng /", dict(path_pattern="orders"), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern rỗng", dict(path_pattern="   "), CHECK),
+        ("v14 vet_chay_http_quan_sat path_pattern quá 512 ký tự", dict(path_pattern="/" + "a" * 512), CHECK),
+        ("v14 vet_chay_http_quan_sat status_code < 100", dict(status_code=99), CHECK),
+        ("v14 vet_chay_http_quan_sat status_code > 599", dict(status_code=600), CHECK),
+        ("v14 vet_chay_http_quan_sat so_luong < 1", dict(so_luong=0), CHECK),
+        ("v14 vet_chay_http_quan_sat uq_vchttp_entry trùng khi status_code IS NULL",
+         dict(method="POST", path_pattern="/orders/:id", status_code=None), UNIQUE),
+        ("v14 vet_chay_http_quan_sat uq_vchttp_entry trùng khi status_code = 200",
+         dict(method="GET", path_pattern="/orders", status_code=200), UNIQUE),
+    ]:
+        s, p = vchttp_sql(**doi); am(G, ten, con, s, p, mong)
     con.close()
 
 

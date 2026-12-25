@@ -1,6 +1,6 @@
-"""Nạp vết chạy kiểm thử / runtime tùy chọn vào SQLite v13 (F04, opt-in tường minh).
+"""Nạp vết chạy kiểm thử / runtime tùy chọn vào SQLite v14 (F04 / G043 E11, opt-in tường minh).
 
-Hỗ trợ 8 định dạng theo lược đồ `vet_chay_lan` + `vet_chay_quan_sat`:
+Hỗ trợ 9 định dạng theo lược đồ `vet_chay_lan` + `vet_chay_quan_sat` + `vet_chay_http_quan_sat`:
 1. `nexgraph_json`: `{"calls": [...], "tests": [...]}`
 2. `coverage_py`: `{"files": {"rel.py": {"executed_lines": [...], "contexts": {...}}}}`
 3. `istanbul`: `{"rel.ts": {"fnMap": ..., "f": ..., "statementMap": ..., "s": ..., "l": ...}}`
@@ -9,10 +9,11 @@ Hỗ trợ 8 định dạng theo lược đồ `vet_chay_lan` + `vet_chay_quan_s
 6. `pprof`: pprof JSON / folded stacks / protobuf profile nén gzip (giới hạn giải nén)
 7. `har`: HTTP Archive 1.2 (`{"log": {"entries": [...]}}`) — loại bỏ toàn bộ header/cookie/query/body
 8. `otlp`: OpenTelemetry JSON (`{"resourceSpans": [...]}`) — lọc bỏ thuộc tính nhạy cảm
+9. `playwright_trace`: Playwright trace ZIP (`trace.network` / `trace.trace`) — chặn ZIP bomb/Zstd & lọc bí mật
 
 An toàn:
 - Mặc định `opt_in=False` (từ chối nếu không bật tường minh).
-- Lưu vào `vet_chay_lan` & `vet_chay_quan_sat` trong 1 giao dịch `BEGIN IMMEDIATE` (không ghi đè `canh`).
+- Lưu vào `vet_chay_lan`, `vet_chay_quan_sat`, `vet_chay_http_quan_sat` trong 1 giao dịch `BEGIN IMMEDIATE` (không ghi đè `canh`).
 - Chặn path traversal, symlink, `.env`, tệp > 32 MiB, độ sâu JSON > 64, `NaN`/`Infinity`.
 - Tước bỏ đệ quy mọi trường bí mật (`token`, `secret`, `password`, `api_key`, `cookie`, `bearer`, ...).
 - Bảo đảm `PRAGMA trusted_schema = OFF` trên kết nối SQLite.
@@ -20,12 +21,10 @@ An toàn:
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import re
 import time
 import urllib.parse
-import zipfile
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,6 +34,17 @@ from typing import Any, Literal
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.indexing.index.discovery import _is_blocked_sensitive
+from nexgraph_engine.indexing.runtime_trace.http_adapter import (
+    HttpObservation,
+    RuntimeTraceParseError,
+    extract_http_observations,
+    is_playwright_trace_zip,
+    parse_playwright_trace_zip_bytes,
+    read_safe_single_json_zip,
+    sanitize_har_payload,
+    sanitize_playwright_dict_payload,
+    summarize_observed_shapes,
+)
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 MAX_TRACE_BYTES = 32 * 1024 * 1024
@@ -51,6 +61,7 @@ VALID_RUNTIME_FORMATS: tuple[str, ...] = (
     "pprof",
     "har",
     "otlp",
+    "playwright_trace",
 )
 VALID_SIGNAL_TYPES: tuple[str, ...] = (
     "call_count",
@@ -133,6 +144,15 @@ ADAPTER_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "error_kind": None,
         "note": "Đọc span và thuộc tính code.*/http.route đã lọc bỏ bí mật.",
     },
+    {
+        "format": "playwright_trace",
+        "supported": True,
+        "signal_type": "http_request",
+        "has_call_stack": False,
+        "unit": "requests",
+        "error_kind": None,
+        "note": "Đọc trace.network/trace.trace từ Playwright trace ZIP; chặn ZIP bomb/Zstd và lọc sạch bí mật.",
+    },
 )
 
 _ENV_BLOCK_RE = re.compile(r"(?:^|/)\.env(?:\.|$)|(?:^|/)\.git(?:/|$)", re.IGNORECASE)
@@ -162,14 +182,6 @@ _SECRET_KEY_MARKERS = (
 
 class RuntimeTraceOptInError(ValueError):
     """Nhập runtime trace khi chưa bật tường minh (opt-in)."""
-
-
-class RuntimeTraceParseError(ValueError):
-    """Lỗi phân tích định dạng runtime trace có phân loại `unrecognized` vs `truncated`."""
-
-    def __init__(self, message: str, *, error_kind: Literal["unrecognized", "truncated"]) -> None:
-        super().__init__(message)
-        self.error_kind: Literal["unrecognized", "truncated"] = error_kind
 
 
 @dataclass
@@ -348,24 +360,7 @@ def _decompress_bytes(raw_bytes: bytes) -> bytes:
         return bytes(out)
 
     if raw_bytes.startswith(b"PK\x03\x04") or raw_bytes.startswith(b"PK\x05\x06"):
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-                infos = [i for i in zf.infolist() if not i.is_dir()]
-                if not infos:
-                    raise RuntimeTraceParseError("Lưu trữ ZIP không chứa dữ liệu trace", error_kind="unrecognized")
-                first = infos[0]
-                if first.file_size > MAX_DECOMPRESSED_BYTES:
-                    raise RuntimeTraceParseError("Mục trong ZIP vượt giới hạn 32 MiB", error_kind="truncated")
-                with zf.open(first, "r") as stream:
-                    data = stream.read(MAX_DECOMPRESSED_BYTES + 1)
-                    if len(data) > MAX_DECOMPRESSED_BYTES:
-                        raise RuntimeTraceParseError("Dữ liệu giải nén ZIP vượt giới hạn 32 MiB", error_kind="truncated")
-                    return data
-        except (zipfile.BadZipFile, EOFError, zlib.error) as exc:
-            msg = str(exc).lower()
-            if isinstance(exc, EOFError) or "truncated" in msg or "eof" in msg or "bad crc" in msg:
-                raise RuntimeTraceParseError(f"Lưu trữ ZIP bị cắt cụt: {exc}", error_kind="truncated") from exc
-            raise RuntimeTraceParseError(f"Lưu trữ ZIP không nhận dạng được: {exc}", error_kind="unrecognized") from exc
+        return read_safe_single_json_zip(raw_bytes)
     return raw_bytes
 
 
@@ -396,7 +391,10 @@ def _load_trace_payload(root: Path, trace: Path | str | dict[str, Any]) -> dict[
         raise ValueError("Dữ liệu runtime trace phải là JSON object")
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > MAX_TRACE_BYTES:
         raise ValueError(f"Dữ liệu runtime trace vượt quá giới hạn {MAX_TRACE_BYTES // (1024 * 1024)} MB")
-    return _strip_secret_fields(data)
+    stripped = _strip_secret_fields(data)
+    if isinstance(stripped.get("log"), dict) and isinstance(stripped["log"].get("entries"), list):
+        return sanitize_har_payload(stripped)
+    return stripped
 
 
 def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
@@ -578,6 +576,8 @@ def _load_trace_source(
 
     if isinstance(trace, dict):
         payload = _load_trace_payload(root, trace)
+        if format_hint == "playwright_trace":
+            payload = sanitize_playwright_dict_payload(payload)
         canon = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
         return payload, hashlib.sha256(canon).hexdigest()
 
@@ -591,6 +591,9 @@ def _load_trace_source(
         raise ValueError(f"Tệp runtime trace vượt quá giới hạn {MAX_TRACE_BYTES // (1024 * 1024)} MB hoặc không an toàn") from exc
 
     fingerprint = hashlib.sha256(raw_bytes).hexdigest()
+    if format_hint == "playwright_trace" or (format_hint is None and is_playwright_trace_zip(raw_bytes)):
+        return parse_playwright_trace_zip_bytes(raw_bytes), fingerprint
+
     decompressed = _decompress_bytes(raw_bytes)
     if not decompressed:
         raise RuntimeTraceParseError("Tệp runtime trace rỗng (truncated)", error_kind="truncated")
@@ -612,7 +615,10 @@ def _load_trace_source(
         _check_depth_and_numbers(data)
         if not isinstance(data, dict):
             raise RuntimeTraceParseError("Dữ liệu runtime trace phải là JSON object", error_kind="unrecognized")
-        return _strip_secret_fields(data), fingerprint
+        stripped = _strip_secret_fields(data)
+        if isinstance(stripped.get("log"), dict) and isinstance(stripped["log"].get("entries"), list):
+            return sanitize_har_payload(stripped), fingerprint
+        return stripped, fingerprint
 
     if format_hint == "pprof" or path.suffix.lower() in (".pb", ".pprof", ".folded", ".gz"):
         # Thử folded text trước nếu decode UTF-8 sạch
@@ -641,11 +647,15 @@ def _looks_like_istanbul(payload: dict[str, Any]) -> bool:
 
 
 def detect_trace_format(payload: dict[str, Any], format_hint: str | None = None) -> str:
-    """Xác định định dạng trong 8 adapter được hỗ trợ hoặc báo `unrecognized`."""
+    """Xác định định dạng trong 9 adapter được hỗ trợ hoặc báo `unrecognized`."""
     if format_hint is not None:
         if format_hint not in VALID_RUNTIME_FORMATS:
             raise RuntimeTraceParseError(f"Định dạng không hỗ trợ: {format_hint}", error_kind="unrecognized")
+        if format_hint == "playwright_trace" and not payload.get("_playwright_trace_decoded"):
+            raise RuntimeTraceParseError("Payload không phải định dạng playwright_trace hợp lệ", error_kind="unrecognized")
         return format_hint
+    if payload.get("_playwright_trace_decoded"):
+        return "playwright_trace"
     if payload.get("_pprof_decoded") or ("samples" in payload and "locations" in payload and "functions" in payload):
         return "pprof"
     if "resourceSpans" in payload:
@@ -1300,12 +1310,31 @@ def _collect_pprof(
     return skipped_blocked
 
 
-def _normalize_http_path(raw_url: str) -> str:
-    parsed = urllib.parse.urlparse(raw_url.strip())
-    path = parsed.path or "/"
-    if not path.startswith("/"):
-        path = "/" + path
-    return path
+def _is_route_param_segment(seg: str) -> bool:
+    return seg.startswith((":", "{"))
+
+
+def _route_match_score(route_path: str, obs_path: str) -> int | None:
+    """Trả điểm khớp (càng cao càng ưu tiên exact match), `None` nếu không khớp.
+
+    Chỉ segment động ở route tĩnh (`{}`/`:id`) mới được phép khớp với `:id`/literal của quan sát;
+    `:id` quan sát không bao giờ khớp ngược vào segment tĩnh cố định như `/orders/health`.
+    """
+    if route_path == obs_path:
+        return 1000
+    route_segs = [s for s in route_path.strip("/").split("/") if s]
+    obs_segs = [s for s in obs_path.strip("/").split("/") if s]
+    if len(route_segs) != len(obs_segs):
+        return None
+    exact_literals = 0
+    for rs, ns in zip(route_segs, obs_segs, strict=True):
+        if rs == ns:
+            exact_literals += 1
+        elif _is_route_param_segment(rs):
+            continue
+        else:
+            return None
+    return exact_literals
 
 
 def _match_route(
@@ -1313,58 +1342,55 @@ def _match_route(
     path: str,
     routes: list[tuple[int, str, str, str, int | None, int | None]],
 ) -> tuple[int, str, int | None, int | None] | None:
-    target_prefix = f"{method.upper()} "
-    norm_segs = [s for s in path.strip("/").split("/") if s]
+    req_method = method.upper()
+    best: tuple[tuple[int, int], tuple[int, str, int | None, int | None]] | None = None
+
     for pk, nid, label, _qname, fpk, line in routes:
-        if not label.upper().startswith(target_prefix):
+        parts = label.strip().split(None, 1)
+        if len(parts) != 2:
             continue
-        route_path = label[len(target_prefix) :].strip()
-        if route_path == path:
-            return pk, nid, fpk, line
-        route_segs = [s for s in route_path.strip("/").split("/") if s]
-        if len(route_segs) == len(norm_segs) and all(
-            rs == ns or rs.startswith((":", "{")) for rs, ns in zip(route_segs, norm_segs, strict=True)
-        ):
-            return pk, nid, fpk, line
-    return None
+        rmeth = parts[0].upper()
+        route_path = parts[1].strip()
+        exact_method = rmeth == req_method
+        wildcard_method = rmeth in ("ANY", "ALL") or req_method == "ALL"
+        if not exact_method and not wildcard_method:
+            continue
+        path_score = _route_match_score(route_path, path)
+        if path_score is None:
+            continue
+        rank = (1 if exact_method else 0, path_score)
+        if best is None or rank > best[0]:
+            best = (rank, (pk, nid, fpk, line))
+    return best[1] if best is not None else None
 
 
-def _collect_har(
+def _collect_http_observations(
     payload: dict[str, Any],
     lookup: _StoreLookup,
     observations: list[_ObservationSpec],
-) -> None:
-    log = payload.get("log")
-    if not isinstance(log, dict):
-        return
-    for entry in log.get("entries") or []:
-        if not isinstance(entry, dict):
-            continue
-        req = entry.get("request")
-        if not isinstance(req, dict):
-            continue
-        method = str(req.get("method") or "GET").upper()
-        raw_url = str(req.get("url") or "")
-        if not raw_url:
-            continue
-        path = _normalize_http_path(raw_url)
-        matched = _match_route(method, path, lookup.routes)
-        if matched is None:
-            continue
-        r_pk, r_id, fpk, line = matched
-        observations.append(
-            _ObservationSpec(
-                source_pk=r_pk,
-                target_pk=None,
-                file_pk=fpk,
-                line=line,
-                col=None,
-                signal_type="http_request",
-                unit="requests",
-                count=1.0,
-                source_id=r_id,
+) -> list[tuple[HttpObservation, int | None]]:
+    http_obs = extract_http_observations(payload)
+    out: list[tuple[HttpObservation, int | None]] = []
+    for obs in http_obs:
+        matched = _match_route(obs.method, obs.path_pattern, lookup.routes)
+        route_pk = matched[0] if matched is not None else None
+        out.append((obs, route_pk))
+        if matched is not None:
+            r_pk, r_id, fpk, line = matched
+            observations.append(
+                _ObservationSpec(
+                    source_pk=r_pk,
+                    target_pk=None,
+                    file_pk=fpk,
+                    line=line,
+                    col=None,
+                    signal_type="http_request",
+                    unit="requests",
+                    count=float(obs.count),
+                    source_id=r_id,
+                )
             )
-        )
+    return out
 
 
 def _otlp_attr_map(attrs: Any) -> dict[str, Any]:
@@ -1495,10 +1521,11 @@ def _extract_observations(
     root: Path,
     payload: dict[str, Any],
     fmt: str,
-) -> tuple[str, list[_ObservationSpec], int, int, int, list[dict[str, str]]]:
+) -> tuple[str, list[_ObservationSpec], list[tuple[HttpObservation, int | None]], int, int, int, list[dict[str, str]]]:
     lookup = _build_lookup(store)
     resolve_node = _make_node_resolver(lookup, root)
     raw_obs: list[_ObservationSpec] = []
+    http_obs: list[tuple[HttpObservation, int | None]] = []
     skipped_items: list[dict[str, str]] = []
     matched_tests = 0
     matched_calls = 0
@@ -1527,8 +1554,8 @@ def _extract_observations(
     elif fmt == "pprof":
         skipped_blocked += _collect_pprof(payload, root, lookup, resolve_node, raw_obs, skipped_items)
         run_signal = "cpu_sample"
-    elif fmt == "har":
-        _collect_har(payload, lookup, raw_obs)
+    elif fmt in ("har", "playwright_trace"):
+        http_obs = _collect_http_observations(payload, lookup, raw_obs)
         run_signal = "http_request"
     elif fmt == "otlp":
         skipped_blocked += _collect_otlp(payload, root, lookup, resolve_node, raw_obs, skipped_items)
@@ -1537,7 +1564,7 @@ def _extract_observations(
         raise RuntimeTraceParseError(f"Định dạng không hỗ trợ: {fmt}", error_kind="unrecognized")
 
     aggregated = _aggregate_observations(raw_obs)
-    return run_signal, aggregated, matched_tests, matched_calls, skipped_blocked, skipped_items
+    return run_signal, aggregated, http_obs, matched_tests, matched_calls, skipped_blocked, skipped_items
 
 
 def _count_novel_static_edges(store: GraphStore, aggregated: list[_ObservationSpec]) -> tuple[int, int]:
@@ -1582,7 +1609,7 @@ def preview_runtime_trace(
     payload, fingerprint = _load_trace_source(root_path, trace, format_hint=format)
     fmt = detect_trace_format(payload, format_hint=format)
     resolved_sha = _resolve_commit_sha(commit_sha, payload)
-    run_signal, aggregated, _mt, _mc, _sb, skipped_items = _extract_observations(store, root_path, payload, fmt)
+    run_signal, aggregated, http_obs, _mt, _mc, _sb, skipped_items = _extract_observations(store, root_path, payload, fmt)
     matched_nodes = len(
         {pk for obs in aggregated for pk in (obs.source_pk, obs.target_pk) if pk is not None}
     )
@@ -1600,16 +1627,31 @@ def preview_runtime_trace(
         }
         for obs in aggregated[:20]
     ]
-    return {
+    is_http = fmt in ("har", "playwright_trace")
+    http_preview = [
+        {
+            "method": obs.method,
+            "path_pattern": obs.path_pattern,
+            "status_code": obs.status_code,
+            "count": obs.count,
+            "matched_static": route_pk is not None,
+        }
+        for obs, route_pk in http_obs[:50]
+    ]
+    out: dict[str, Any] = {
         "format": fmt,
         "signal_type": run_signal,
         "source_fingerprint": fingerprint,
         "commit_sha": resolved_sha,
-        "observation_count": len(aggregated),
+        "observation_count": len(http_obs) if is_http else len(aggregated),
         "matched_nodes": matched_nodes,
         "skipped_items": skipped_items[:50],
         "sample_observations": sample_obs,
     }
+    if is_http:
+        out["http_observations"] = http_preview
+        out["observed_shapes"] = summarize_observed_shapes([obs for obs, _ in http_obs])
+    return out
 
 
 def list_runtime_trace_runs(store: GraphStore) -> list[dict[str, Any]]:
@@ -1618,27 +1660,36 @@ def list_runtime_trace_runs(store: GraphStore) -> list[dict[str, Any]]:
     rows = store.conn.execute(
         "SELECT l.ma_lan_chay, l.run_id, l.dinh_dang, l.loai_tin_hieu, l.source_fingerprint,"
         " l.commit_sha, l.nap_luc, count(q.ma_quan_sat) AS obs_rows,"
-        " COALESCE(sum(q.so_luong), 0) AS total_count, min(q.don_vi) AS unit"
+        " COALESCE(sum(q.so_luong), 0) AS total_count, min(q.don_vi) AS unit,"
+        " (SELECT count(*) FROM vet_chay_http_quan_sat h WHERE h.ma_lan_chay = l.ma_lan_chay) AS http_rows,"
+        " COALESCE((SELECT sum(h.so_luong) FROM vet_chay_http_quan_sat h WHERE h.ma_lan_chay = l.ma_lan_chay), 0) AS http_total"
         " FROM vet_chay_lan l"
         " LEFT JOIN vet_chay_quan_sat q ON q.ma_lan_chay = l.ma_lan_chay"
         " GROUP BY l.ma_lan_chay"
         " ORDER BY l.nap_luc DESC, l.ma_lan_chay DESC"
     ).fetchall()
-    return [
-        {
-            "ma_lan_chay": int(r[0]),
-            "run_id": str(r[1]),
-            "format": str(r[2]),
-            "signal_type": str(r[3]),
-            "source_fingerprint": str(r[4]),
-            "commit_sha": str(r[5]) if r[5] is not None else None,
-            "imported_at": int(r[6]),
-            "observation_count": int(r[7]),
-            "total_count": float(r[8]),
-            "unit": str(r[9]) if r[9] is not None else None,
-        }
-        for r in rows
-    ]
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        fmt = str(r[2])
+        is_http = fmt in ("har", "playwright_trace")
+        obs_cnt = int(r[10]) if is_http and int(r[10]) > 0 else int(r[7])
+        tot_cnt = float(r[11]) if is_http and int(r[10]) > 0 else float(r[8])
+        unit = "requests" if is_http else (str(r[9]) if r[9] is not None else None)
+        out.append(
+            {
+                "ma_lan_chay": int(r[0]),
+                "run_id": str(r[1]),
+                "format": fmt,
+                "signal_type": str(r[3]),
+                "source_fingerprint": str(r[4]),
+                "commit_sha": str(r[5]) if r[5] is not None else None,
+                "imported_at": int(r[6]),
+                "observation_count": obs_cnt,
+                "total_count": tot_cnt,
+                "unit": unit,
+            }
+        )
+    return out
 
 
 def delete_runtime_trace_run(store: GraphStore, run_id: str) -> dict[str, Any]:
@@ -1648,21 +1699,29 @@ def delete_runtime_trace_run(store: GraphStore, run_id: str) -> dict[str, Any]:
     if not clean_id or len(clean_id) > MAX_RUN_ID_LEN:
         raise ValueError(f"run_id không hợp lệ: {run_id!r}")
     row = store.conn.execute(
-        "SELECT ma_lan_chay FROM vet_chay_lan WHERE run_id = ?",
+        "SELECT ma_lan_chay, dinh_dang FROM vet_chay_lan WHERE run_id = ?",
         (clean_id,),
     ).fetchone()
     if row is None:
         return {"run_id": clean_id, "deleted": False, "observations_removed": 0}
     ma_lan_chay = int(row[0])
+    fmt = str(row[1])
     obs_count = int(
         store.conn.execute(
             "SELECT count(*) FROM vet_chay_quan_sat WHERE ma_lan_chay = ?",
             (ma_lan_chay,),
         ).fetchone()[0]
     )
+    http_count = int(
+        store.conn.execute(
+            "SELECT count(*) FROM vet_chay_http_quan_sat WHERE ma_lan_chay = ?",
+            (ma_lan_chay,),
+        ).fetchone()[0]
+    )
+    removed = http_count if fmt in ("har", "playwright_trace") else obs_count
     with store.atomic():
         store.conn.execute("DELETE FROM vet_chay_lan WHERE ma_lan_chay = ?", (ma_lan_chay,))
-    return {"run_id": clean_id, "deleted": True, "observations_removed": obs_count}
+    return {"run_id": clean_id, "deleted": True, "observations_removed": removed}
 
 
 def clear_runtime_trace(store: GraphStore, *, run_id: str | None = None) -> int:
@@ -1670,13 +1729,26 @@ def clear_runtime_trace(store: GraphStore, *, run_id: str | None = None) -> int:
     _ensure_safe_sqlite(store)
     if run_id is not None:
         return int(delete_runtime_trace_run(store, run_id)["observations_removed"])
-    obs_count = int(store.conn.execute("SELECT count(*) FROM vet_chay_quan_sat").fetchone()[0])
+    obs_count = int(
+        store.conn.execute(
+            "SELECT count(*) FROM vet_chay_quan_sat q"
+            " JOIN vet_chay_lan l ON l.ma_lan_chay = q.ma_lan_chay"
+            " WHERE l.dinh_dang NOT IN ('har', 'playwright_trace')"
+        ).fetchone()[0]
+    )
+    http_count = int(
+        store.conn.execute(
+            "SELECT count(*) FROM vet_chay_http_quan_sat h"
+            " JOIN vet_chay_lan l ON l.ma_lan_chay = h.ma_lan_chay"
+            " WHERE l.dinh_dang IN ('har', 'playwright_trace')"
+        ).fetchone()[0]
+    )
     legacy_count = int(store.conn.execute("SELECT count(*) FROM canh WHERE loai_con = 'runtime_trace'").fetchone()[0])
     with store.atomic():
         store.conn.execute("DELETE FROM vet_chay_lan")
         if legacy_count:
             store.conn.execute("DELETE FROM canh WHERE loai_con = 'runtime_trace'")
-    return obs_count + legacy_count
+    return obs_count + http_count + legacy_count
 
 
 def import_runtime_trace(
@@ -1691,7 +1763,7 @@ def import_runtime_trace(
     commit_sha: str | None = None,
     opt_in: bool = False,
 ) -> dict[str, Any]:
-    """Nạp tệp/payload runtime trace vào `vet_chay_lan` & `vet_chay_quan_sat` trong 1 giao dịch `BEGIN IMMEDIATE`.
+    """Nạp tệp/payload runtime trace vào `vet_chay_lan`, `vet_chay_quan_sat`, `vet_chay_http_quan_sat` trong 1 giao dịch `BEGIN IMMEDIATE`.
 
     Bắt buộc `opt_in=True` tường minh: mặc định `False`, không tự nạp khi quét hoặc hỏi Nex.
     """
@@ -1705,7 +1777,7 @@ def import_runtime_trace(
     resolved_sha = _resolve_commit_sha(commit_sha, payload)
     do_replace = replace if replace_run is None else bool(replace_run)
 
-    run_signal, aggregated, matched_tests, matched_calls, skipped_blocked, _skipped_items = _extract_observations(
+    run_signal, aggregated, http_obs, matched_tests, matched_calls, skipped_blocked, _skipped_items = _extract_observations(
         store, root_path, payload, fmt
     )
     novel_calls, novel_tests = _count_novel_static_edges(store, aggregated)
@@ -1748,10 +1820,35 @@ def import_runtime_trace(
                     for obs in aggregated
                 ],
             )
+        if http_obs:
+            store.conn.executemany(
+                "INSERT INTO vet_chay_http_quan_sat"
+                " (ma_lan_chay, method, path_pattern, status_code, so_luong, ma_nut_route)"
+                " VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(ma_lan_chay, method, path_pattern, ifnull(status_code, -1))"
+                " DO UPDATE SET"
+                "   so_luong = vet_chay_http_quan_sat.so_luong + excluded.so_luong,"
+                "   ma_nut_route = COALESCE(vet_chay_http_quan_sat.ma_nut_route, excluded.ma_nut_route)",
+                [
+                    (
+                        ma_lan_chay,
+                        obs.method,
+                        obs.path_pattern,
+                        obs.status_code,
+                        obs.count,
+                        route_pk,
+                    )
+                    for obs, route_pk in http_obs
+                ],
+            )
 
-    unit = aggregated[0].unit if aggregated else next(
-        (cap["unit"] for cap in ADAPTER_CAPABILITIES if cap["format"] == fmt),
-        None,
+    is_http = fmt in ("har", "playwright_trace")
+    obs_recorded = len(http_obs) if is_http else len(aggregated)
+    unit = "requests" if is_http else (
+        aggregated[0].unit if aggregated else next(
+            (cap["unit"] for cap in ADAPTER_CAPABILITIES if cap["format"] == fmt),
+            None,
+        )
     )
     run_info = {
         "ma_lan_chay": ma_lan_chay,
@@ -1761,12 +1858,12 @@ def import_runtime_trace(
         "source_fingerprint": fingerprint,
         "commit_sha": resolved_sha,
         "imported_at": imported_at,
-        "observation_count": len(aggregated),
+        "observation_count": obs_recorded,
         "unit": unit,
     }
-    return {
+    result: dict[str, Any] = {
         "run": run_info,
-        "observations_recorded": len(aggregated),
+        "observations_recorded": obs_recorded,
         "edges_added": novel_calls + novel_tests,
         "tested_by_added": novel_tests,
         "calls_added": novel_calls,
@@ -1775,3 +1872,7 @@ def import_runtime_trace(
         "skipped_blocked": skipped_blocked,
         "skipped_count": skipped_blocked,
     }
+    if is_http:
+        result["http_observations_recorded"] = len(http_obs)
+        result["observed_shapes"] = summarize_observed_shapes([obs for obs, _ in http_obs])
+    return result

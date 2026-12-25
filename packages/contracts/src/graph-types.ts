@@ -489,7 +489,7 @@ export interface AstSearchResult {
 
 export type BlockKind = 'directory' | 'package' | 'community' | 'file' | 'group'
 
-export type ArchViewName = 'blocks' | 'features' | 'folder' | 'logic' | 'capability' | 'swimlane' | 'c4'
+export type ArchViewName = 'blocks' | 'features' | 'folder' | 'logic' | 'capability' | 'swimlane' | 'c4' | 'atlas'
 
 export interface ArchViewOptions {
   parent?: string

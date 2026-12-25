@@ -2,7 +2,7 @@
 -- Lược đồ theo docs/srs/csdl/2026-10-24-nexgraph-csdl-chuan-hoa.md. Số RBn là mã ràng buộc toàn vẹn ở tài liệu đó.
 -- Mỗi kết nối phải chạy: PRAGMA foreign_keys = ON;  (SQLite tắt mặc định, không lưu trong tệp)
 
-PRAGMA user_version = 13;
+PRAGMA user_version = 14;
 
 -- 1. DU_AN ---------------------------------------------------------------
 CREATE TABLE du_an (
@@ -433,7 +433,7 @@ CREATE TABLE vet_chay_lan (
     ma_lan_chay        INTEGER PRIMARY KEY,
     run_id             TEXT    NOT NULL UNIQUE CHECK (length(trim(run_id)) BETWEEN 1 AND 128),
     dinh_dang          TEXT    NOT NULL CHECK (dinh_dang IN
-                           ('nexgraph_json', 'coverage_py', 'istanbul', 'v8', 'cpu_profile', 'pprof', 'har', 'otlp')),
+                           ('nexgraph_json', 'coverage_py', 'istanbul', 'v8', 'cpu_profile', 'pprof', 'har', 'otlp', 'playwright_trace')),
     loai_tin_hieu      TEXT    NOT NULL CHECK (loai_tin_hieu IN
                            ('call_count', 'line_coverage', 'cpu_sample', 'http_request', 'span')),
     source_fingerprint TEXT    NOT NULL CHECK (length(source_fingerprint) = 64
@@ -462,3 +462,22 @@ CREATE INDEX idx_vcqs_lan_chay ON vet_chay_quan_sat (ma_lan_chay);
 CREATE INDEX idx_vcqs_nguon ON vet_chay_quan_sat (ma_nut_nguon);
 CREATE INDEX idx_vcqs_dich ON vet_chay_quan_sat (ma_nut_dich);
 CREATE INDEX idx_vcqs_tep ON vet_chay_quan_sat (ma_tep, dong);
+
+-- v14 (G043 E11): quan sát HTTP runtime (HAR / Playwright trace) tách riêng khỏi nút tĩnh.
+-- 25. VET_CHAY_HTTP_QUAN_SAT ---------------------------------------------
+CREATE TABLE vet_chay_http_quan_sat (
+    ma_http_qs    INTEGER PRIMARY KEY,
+    ma_lan_chay   INTEGER NOT NULL REFERENCES vet_chay_lan (ma_lan_chay) ON DELETE CASCADE,
+    method        TEXT    NOT NULL CHECK (method IN ('GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS','ALL')),
+    path_pattern  TEXT    NOT NULL CHECK (length(trim(path_pattern)) BETWEEN 1 AND 512
+                                          AND instr(path_pattern, '?') = 0
+                                          AND instr(path_pattern, '#') = 0
+                                          AND substr(path_pattern, 1, 1) = '/'),
+    status_code   INTEGER CHECK (status_code IS NULL OR status_code BETWEEN 100 AND 599),
+    so_luong      INTEGER NOT NULL CHECK (so_luong >= 1),
+    ma_nut_route  INTEGER REFERENCES nut (ma_nut) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX uq_vchttp_entry
+    ON vet_chay_http_quan_sat (ma_lan_chay, method, path_pattern, ifnull(status_code, -1));
+CREATE INDEX idx_vchttp_lan ON vet_chay_http_quan_sat (ma_lan_chay);
+CREATE INDEX idx_vchttp_route ON vet_chay_http_quan_sat (ma_nut_route);

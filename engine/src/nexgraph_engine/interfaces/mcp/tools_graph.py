@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -21,6 +22,7 @@ from nexgraph_engine.analysis.arch.arch_rules import (
     compute_scope_digest,
     normalize_scope,
 )
+from nexgraph_engine.analysis.arch.atlas import AtlasMode, build_atlas
 from nexgraph_engine.analysis.arch.builder import (
     ARCH_VIEWS,
     UnknownBlock,
@@ -95,6 +97,7 @@ from nexgraph_engine.analysis.query.contracts import (
     stats_json,
 )
 from nexgraph_engine.analysis.query.model_view import ModelGraph
+from nexgraph_engine.analysis.query.eval_summary import EvalReportError, build_eval_stats_section
 from nexgraph_engine.analysis.query.paths import impact_of
 from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
@@ -715,7 +718,7 @@ def _vendor_partial_extraction(
 
 
 _STATS_SECTIONS = frozenset({
-    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip", "retrieval_health",
+    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip", "retrieval_health", "eval",
 })
 
 
@@ -726,7 +729,7 @@ def _parse_stats_sections(sections: list[str] | str) -> list[str]:
         raw_items = [str(part).strip() for part in sections if str(part).strip()]
     if not raw_items:
         raise ToolError(
-            "sections không được rỗng; chọn trong: coverage, freshness, health, stats, preflight, index_runs, scip, retrieval_health"
+            "sections không được rỗng; chọn trong: coverage, freshness, health, stats, preflight, index_runs, scip, retrieval_health, eval"
         )
     invalid = [item for item in raw_items if item not in _STATS_SECTIONS]
     if invalid:
@@ -848,6 +851,16 @@ def _select_stats_sections(
                 mroot,
                 source=policy,
             )
+        elif sec == "eval":
+            try:
+                out["eval"] = build_eval_stats_section(
+                    store,
+                    rt.root,
+                    data_dir=rt.data_dir,
+                    source=policy,
+                )
+            except EvalReportError as exc:
+                raise ToolError(str(exc)) from exc
     return ModelGraph(store, rt.root, source=policy).filter(out)
 
 
@@ -2558,22 +2571,115 @@ def _arch_c4_body(
     return ModelGraph(s, rt.root, source=policy).filter(payload)
 
 
+def _arch_atlas_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    req_sections: list[str],
+    parent: str | None,
+    scope: CouplingScope,
+    lang: Literal["vi", "en"],
+    detail: int,
+    mode: AtlasMode | None,
+    webgl_available: bool,
+    reduced_motion: bool,
+    selected_id: str | None,
+    scene_id: str | None,
+    community_filter: list[str] | str | None,
+    relation_filter: list[str] | str | None,
+    search_query: str | None,
+    evidence_only: bool,
+) -> dict:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    comm_val: list[str] | str | None = (
+        _parse_csv_list(community_filter) if isinstance(community_filter, str) else community_filter
+    )
+    rel_val: list[str] | str | None = (
+        _parse_csv_list(relation_filter) if isinstance(relation_filter, str) else relation_filter
+    )
+    try:
+        base = build_atlas(
+            s.conn,
+            parent=parent or None,
+            detail=max(1, min(detail, 2000)),
+            source=policy,
+            keep_file=policy.allows,
+            mode=mode,
+            webgl_available=webgl_available,
+            reduced_motion=reduced_motion,
+            selected_id=selected_id,
+            scene_id=scene_id,
+            community_filter=comm_val,
+            relation_filter=rel_val,
+            search_query=search_query,
+            evidence_only=evidence_only,
+            locale=lang,
+        )
+    except UnknownBlock as exc:
+        raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    payload = _attach_arch_sections(
+        base,
+        sections=req_sections,
+        store=s,
+        root=rt.root,
+        parent=parent,
+        scope=scope,
+        policy=policy,
+    )
+    return ModelGraph(s, rt.root, source=policy).filter(payload)
+
+
 async def _run_get_architecture(
     rt: McpRuntime,
     parent: str | None,
-    view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "deployment", "story"],
+    view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "deployment", "story", "atlas"],
     focus: str | None,
     sections: list[str] | str | None,
     scope: CouplingScope,
     lang: Literal["vi", "en"],
     projection: Literal["structure", "sequence", "deployment"] | None = None,
     level: Literal["context", "container", "component"] = "container",
+    *,
+    detail: int = 400,
+    mode: AtlasMode | None = None,
+    webgl_available: bool = True,
+    reduced_motion: bool = False,
+    selected_id: str | None = None,
+    scene_id: str | None = None,
+    community_filter: list[str] | str | None = None,
+    relation_filter: list[str] | str | None = None,
+    search_query: str | None = None,
+    evidence_only: bool = False,
 ) -> dict:
     if view not in ("features", "story", "deployment") and view not in ARCH_VIEWS:
         raise ToolError(f"Chế độ xem kiến trúc không hợp lệ: {view}")
     if projection is not None and view != "c4":
         raise ToolError("Tham số projection chỉ dùng cùng view='c4'")
     req_sections = _parse_arch_sections(sections)
+    if view == "atlas":
+        return await rt.run(
+            "get_architecture",
+            lambda s: _arch_atlas_body(
+                s,
+                rt,
+                req_sections=req_sections,
+                parent=parent,
+                scope=scope,
+                lang=lang,
+                detail=detail,
+                mode=mode,
+                webgl_available=webgl_available,
+                reduced_motion=reduced_motion,
+                selected_id=selected_id,
+                scene_id=scene_id,
+                community_filter=community_filter,
+                relation_filter=relation_filter,
+                search_query=search_query,
+                evidence_only=evidence_only,
+            ),
+        )
     if view == "deployment":
         return await rt.run(
             "get_architecture",
@@ -2596,119 +2702,199 @@ async def _run_get_architecture(
             ),
         )
     if view == "story":
-        def story_body(s: GraphStore) -> dict:
-            policy = SourcePolicy(rt.root, s.last_exclude())
-            model = ModelGraph(s, rt.root, source=policy)
-            if focus is not None and (not model.allows_node(focus) or not model._allows_ref(_focus_to_canonical(focus))):
-                raise protected_source()
-            try:
-                story = build_architecture_story(
-                    s,
-                    project_id=s.project_id() or rt.project_id(),
-                    parent_block=parent or None,
-                    focus_node_ids=[focus] if focus else None,
-                    lang=lang,
-                    source=policy,
-                    root=rt.root,
-                )
-            except ValueError as exc:
-                raise ToolError(str(exc)) from exc
-            except UnknownBlock as exc:
-                raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
-            payload = _attach_arch_sections(
-                story,
-                sections=req_sections,
-                store=s,
-                root=rt.root,
-                parent=parent,
-                scope=scope,
-                policy=policy,
-            )
-            return model.filter(payload)
-
-        return await rt.run("get_architecture", story_body)
-    if view == "features":
-        def feat_body(s: GraphStore) -> dict:
-            base = _architecture_features_body(rt, s, parent)
-            if not req_sections:
-                return base
-            policy = SourcePolicy(rt.root, s.last_exclude())
-            return _attach_arch_sections(
-                base,
-                sections=req_sections,
-                store=s,
-                root=rt.root,
-                parent=parent,
-                scope=scope,
-                policy=policy,
-            )
-
-        return await rt.run("get_architecture", feat_body)
-    if view == "blocks" and focus is None:
-        def blocks_body(s: GraphStore) -> dict:
-            base = architecture_json(s.conn, parent)
-            if not req_sections:
-                return base
-            policy = SourcePolicy(rt.root, s.last_exclude())
-            return _attach_arch_sections(
-                base,
-                sections=req_sections,
-                store=s,
-                root=rt.root,
-                parent=parent,
-                scope=scope,
-                policy=policy,
-            )
-
-        return await rt.run("get_architecture", blocks_body)
-
-    def proj_body(s: GraphStore) -> dict:
-        policy = SourcePolicy(rt.root, s.last_exclude())
-        if focus is not None:
-            model = ModelGraph(s, rt.root, source=policy)
-            if not model._allows_ref(_focus_to_canonical(focus)):
-                raise protected_source()
-        try:
-            base = build_architecture_projection(
-                s.conn,
-                view=view,
-                parent=parent or None,
-                focus=focus,
-                root=rt.root,
-                keep_file=policy.allows,
-            )
-        except UnknownBlock as exc:
-            raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
-        return _attach_arch_sections(
-            base,
-            sections=req_sections,
-            store=s,
-            root=rt.root,
-            parent=parent,
-            scope=scope,
-            policy=policy,
+        return await rt.run(
+            "get_architecture",
+            lambda s: _arch_story_body(
+                s, rt, req_sections=req_sections, parent=parent, focus=focus, scope=scope, lang=lang,
+            ),
         )
+    if view == "features":
+        return await rt.run(
+            "get_architecture",
+            lambda s: _arch_features_body(s, rt, req_sections=req_sections, parent=parent, scope=scope),
+        )
+    if view == "blocks" and focus is None:
+        return await rt.run(
+            "get_architecture",
+            lambda s: _arch_blocks_body(s, rt, req_sections=req_sections, parent=parent, scope=scope),
+        )
+    return await rt.run(
+        "get_architecture",
+        lambda s: _arch_proj_body(s, rt, view=view, req_sections=req_sections, parent=parent, focus=focus, scope=scope),
+    )
 
-    return await rt.run("get_architecture", proj_body)
+
+def _arch_story_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    req_sections: list[str],
+    parent: str | None,
+    focus: str | None,
+    scope: CouplingScope,
+    lang: Literal["vi", "en"],
+) -> dict:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    model = ModelGraph(s, rt.root, source=policy)
+    if focus is not None and (not model.allows_node(focus) or not model._allows_ref(_focus_to_canonical(focus))):
+        raise protected_source()
+    try:
+        story = build_architecture_story(
+            s,
+            project_id=s.project_id() or rt.project_id(),
+            parent_block=parent or None,
+            focus_node_ids=[focus] if focus else None,
+            lang=lang,
+            source=policy,
+            root=rt.root,
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except UnknownBlock as exc:
+        raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+    payload = _attach_arch_sections(
+        story,
+        sections=req_sections,
+        store=s,
+        root=rt.root,
+        parent=parent,
+        scope=scope,
+        policy=policy,
+    )
+    return model.filter(payload)
+
+
+def _arch_features_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    req_sections: list[str],
+    parent: str | None,
+    scope: CouplingScope,
+) -> dict:
+    base = _architecture_features_body(rt, s, parent)
+    if not req_sections:
+        return base
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    return _attach_arch_sections(
+        base,
+        sections=req_sections,
+        store=s,
+        root=rt.root,
+        parent=parent,
+        scope=scope,
+        policy=policy,
+    )
+
+
+def _arch_blocks_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    req_sections: list[str],
+    parent: str | None,
+    scope: CouplingScope,
+) -> dict:
+    base = architecture_json(s.conn, parent)
+    if not req_sections:
+        return base
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    return _attach_arch_sections(
+        base,
+        sections=req_sections,
+        store=s,
+        root=rt.root,
+        parent=parent,
+        scope=scope,
+        policy=policy,
+    )
+
+
+def _arch_proj_body(
+    s: GraphStore,
+    rt: McpRuntime,
+    *,
+    view: str,
+    req_sections: list[str],
+    parent: str | None,
+    focus: str | None,
+    scope: CouplingScope,
+) -> dict:
+    policy = SourcePolicy(rt.root, s.last_exclude())
+    if focus is not None:
+        model = ModelGraph(s, rt.root, source=policy)
+        if not model._allows_ref(_focus_to_canonical(focus)):
+            raise protected_source()
+    try:
+        base = build_architecture_projection(
+            s.conn,
+            view=view,
+            parent=parent or None,
+            focus=focus,
+            root=rt.root,
+            keep_file=policy.allows,
+        )
+    except UnknownBlock as exc:
+        raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+    return _attach_arch_sections(
+        base,
+        sections=req_sections,
+        store=s,
+        root=rt.root,
+        parent=parent,
+        scope=scope,
+        policy=policy,
+    )
 
 
 def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture(
         parent: str | None = None,
-        view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "deployment", "story"] = "blocks",
+        view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "deployment", "story", "atlas"] = "blocks",
         focus: str | None = None,
         sections: list[str] | str | None = None,
         scope: CouplingScope = "module",
         lang: Literal["vi", "en"] = "vi",
         projection: Literal["structure", "sequence", "deployment"] | None = None,
         level: Literal["context", "container", "component"] = "container",
+        detail: int = 400,
+        mode: AtlasMode | None = None,
+        webgl_available: bool = True,
+        reduced_motion: bool = False,
+        selected_id: str | None = None,
+        scene_id: str | None = None,
+        community_filter: list[str] | str | None = None,
+        relation_filter: list[str] | str | None = None,
+        search_query: str | None = None,
+        evidence_only: bool = False,
     ) -> dict:
         """Bản đồ kiến trúc: mặc định `view="blocks"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).
         Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` (kèm `projection="structure"|"sequence"|"deployment"`,
         `level="context"|"container"|"component"` hoặc `focus`), `view="deployment"` (hạ tầng/mạng/CI-CD),
-        `view="features"` (`feature_groups`), `view="story"`, và `sections` (`"coupling"`, `"hyperedges"`) đã lọc qua `SourcePolicy`."""
-        return await _run_get_architecture(rt, parent, view, focus, sections, scope, lang, projection, level)
+        `view="features"` (`feature_groups`), `view="story"`, `view="atlas"` (Architecture Atlas 2D/danh sách với marker bằng chứng),
+        và `sections` (`"coupling"`, `"hyperedges"`) đã lọc qua `SourcePolicy`."""
+        return await _run_get_architecture(
+            rt,
+            parent,
+            view,
+            focus,
+            sections,
+            scope,
+            lang,
+            projection,
+            level,
+            detail=detail,
+            mode=mode,
+            webgl_available=webgl_available,
+            reduced_motion=reduced_motion,
+            selected_id=selected_id,
+            scene_id=scene_id,
+            community_filter=community_filter,
+            relation_filter=relation_filter,
+            search_query=search_query,
+            evidence_only=evidence_only,
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_evidence(
@@ -3271,7 +3457,7 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
         Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);
         khi truyền `sections` (`"coverage"`, `"freshness"`, `"health"`, `"stats"`, `"preflight"`,
-        `"index_runs"`, `"scip"`, `"retrieval_health"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua
+        `"index_runs"`, `"scip"`, `"retrieval_health"`, `"eval"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua
         `SourcePolicy`/`ModelGraph`.
         """
         def work() -> str | dict:
@@ -3374,8 +3560,22 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         query: str | None = None,
         limit: int = 100,
         drift: bool = False,
+        view: Literal["observed_diff"] | None = None,
+        run_id: str | None = None,
     ) -> dict:
-        """Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới, client gọi tới và kiểm tra `drift`."""
+        """Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới, client gọi tới, kiểm tra `drift` và đối chiếu `view='observed_diff'` với `run_id`."""
+        clean_run_id: str | None = None
+        if run_id is not None:
+            stripped = run_id.strip()
+            if (
+                not stripped
+                or stripped.startswith("-")
+                or ".." in stripped
+                or not re.match(r"^[A-Za-z0-9._:@+-]{1,128}$", stripped)
+            ):
+                raise ToolError(f"run_id không hợp lệ: {run_id!r}")
+            clean_run_id = stripped
+
         def work() -> dict:
             try:
                 conn = open_graph_db(rt.graph_db, read_only=True)
@@ -3395,6 +3595,8 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     q=query,
                     limit=max(1, min(limit, 2000)),
                     drift=drift,
+                    view=view,
+                    run_id=clean_run_id,
                 )
                 rt.guard_state["consulted"] = True
                 return result
@@ -3448,7 +3650,7 @@ def _register_stack_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         sections: list[str] | str | None = None,
     ) -> dict:
         """Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.
-        Hỗ trợ `sections=['usage', 'deprecations']` để xem nơi gọi chi tiết theo gói và dấu hiệu API lỗi thời."""
+        Hỗ trợ `sections=['usage', 'deprecations', 'release_manifest']` để xem nơi gọi chi tiết, API lỗi thời và Release Manifests / Source Maps / ASAR."""
         def work() -> dict:
             try:
                 conn = open_graph_db(rt.graph_db, read_only=True)
@@ -3485,7 +3687,7 @@ def _register_screen_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         sections: list[str] | str | None = None,
         include_events: bool = False,
     ) -> dict:
-        """Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng, props (`sections="props"`) và luồng sự kiện (`include_events=True`)."""
+        """Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng, props (`sections="props"`), design tokens (`sections="design_tokens"`) và luồng sự kiện (`include_events=True`)."""
         def work() -> dict:
             try:
                 conn = open_graph_db(rt.graph_db, read_only=True)

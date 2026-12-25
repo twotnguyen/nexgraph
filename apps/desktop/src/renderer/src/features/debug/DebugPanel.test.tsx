@@ -399,3 +399,133 @@ it('nối đúng window.nexgraph.debug.tracebackInvestigate mặc định của 
   }))
   expect(screen.getByText('Kiểm tra đầu vào hàm run()')).toBeInTheDocument()
 })
+
+it('G044: chọn biến chia sẻ @debug.snapshot, gửi 0 evaluate cho Nex và vô hiệu sau continue', async () => {
+  const evaluate = vi.fn(async () => ({ result: 'nope', variablesReference: 0 }))
+  const step = vi.fn(async () => {})
+  const onSendDebugSnapshot = vi.fn()
+  const onAskNex = vi.fn()
+
+  vi.stubGlobal('nexgraph', {
+    debug: {
+      adapterStatus: async () => ({ node: true, python: true }),
+      configs: async () => [],
+      onEvent,
+      modules: async () => [],
+      loadedSources: async () => [],
+      stackTrace: async () => [
+        { id: 10, name: 'processItem', file: 'src/worker.py', line: 18, column: 1 }
+      ],
+      scopes: async () => [
+        { name: 'Locals', variablesReference: 501, expensive: false }
+      ],
+      variables: async () => [
+        { name: 'count', value: '5', type: 'int', variablesReference: 0 },
+        { name: 'secretToken', value: 'tok-abc-123456', type: 'str', variablesReference: 0 }
+      ],
+      step,
+      evaluate
+    }
+  })
+
+  setDebugProject('g044-snapshot-panel')
+  render(
+    <DebugPanel
+      projectId="g044-snapshot-panel"
+      target="src/worker.py"
+      onOpenFile={() => {}}
+      onAskNex={onAskNex}
+      onSendDebugSnapshot={onSendDebugSnapshot}
+    />
+  )
+
+  const sendBtn = screen.getByRole('button', { name: 'Gửi snapshot cho Nex (@debug.snapshot)' })
+  expect(sendBtn).toBeDisabled()
+
+  act(() => emit({ type: 'state', state: 'stopped', threadId: 1 }))
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Chọn biến count cho snapshot' })).toBeInTheDocument())
+
+  // Biến nhạy cảm được che sẵn ở giao diện, nhưng không tự đưa vào snapshot
+  expect(screen.getByText('[REDACTED]')).toBeInTheDocument()
+  expect(sendBtn).toBeDisabled()
+
+  // Chọn duy nhất count
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Chọn biến count cho snapshot' }))
+  expect(sendBtn).toBeEnabled()
+  fireEvent.click(sendBtn)
+
+  await waitFor(() => expect(onSendDebugSnapshot).toHaveBeenCalledTimes(1))
+  const [payload, prompt] = onSendDebugSnapshot.mock.calls[0]
+  expect(payload).toMatchObject({
+    mention: '@debug.snapshot',
+    readOnly: true,
+    evaluate_invoked: 0,
+    shared_names: ['count'],
+    invalidated: false
+  })
+  expect(payload.variables).toHaveLength(1)
+  expect(payload.variables[0].name).toBe('count')
+  expect(prompt).toContain('@debug.snapshot')
+  expect(prompt).toContain('count')
+  expect(prompt).not.toContain('secretToken')
+  expect(onAskNex).toHaveBeenCalledWith(prompt, expect.objectContaining({ mode: 'ask', snapshot: payload }))
+  expect(evaluate).not.toHaveBeenCalled()
+
+  // Continue -> xoá sạch preview, biến và khoá nút gửi
+  fireEvent.click(screen.getByRole('button', { name: 'Chạy tiếp' }))
+  expect(step).toHaveBeenCalledWith('continue', 1)
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Chọn biến count cho snapshot' })).toBeNull())
+  expect(sendBtn).toBeDisabled()
+  expect(screen.getByText('Chỉ gửi @debug.snapshot khi đang dừng tại một frame.')).toBeInTheDocument()
+  act(() => emit({ type: 'state', state: 'terminated' }))
+})
+
+it('G044: console tự làm mới khi có output, toolbar wrap khi dock hẹp và không nuốt lỗi adapter/biến con', async () => {
+  const variables = vi.fn(async (ref: number) => {
+    if (ref === 601) return [{ name: 'nested', value: '{...}', type: 'dict', variablesReference: 602 }]
+    throw new Error('Không đọc được biến con từ adapter')
+  })
+  const installAdapter = vi.fn(async () => {})
+  const adapterStatus = vi.fn(async () => ({ node: false, python: false }))
+
+  vi.stubGlobal('nexgraph', {
+    debug: {
+      adapterStatus,
+      installAdapter,
+      configs: async () => [],
+      onEvent,
+      modules: async () => [],
+      loadedSources: async () => [],
+      stackTrace: async () => [{ id: 1, name: 'main', file: 'app.py', line: 5, column: 1 }],
+      scopes: async () => [{ name: 'Locals', variablesReference: 601, expensive: false }],
+      variables
+    }
+  })
+
+  setDebugProject('g044-ux-errors')
+  const { container } = render(<DebugPanel projectId="g044-ux-errors" target="app.py" onOpenFile={() => {}} />)
+
+  // Toolbar tự wrap khi dock hẹp
+  const toolbar = screen.getByRole('toolbar', { name: 'Điều khiển gỡ lỗi' })
+  expect(toolbar.style.flexWrap).toBe('wrap')
+
+  // Tách bước tải và bước giải nén/xác minh adapter: nếu adapterStatus vẫn false sau tải -> báo alert rõ ràng
+  const downloadBtns = await screen.findAllByRole('button', { name: 'Tải về' })
+  fireEvent.click(downloadBtns[0])
+  await waitFor(() => expect(installAdapter).toHaveBeenCalledWith('python'))
+  expect(await screen.findByRole('alert')).toHaveTextContent('giải nén hoặc xác minh chưa hoàn tất')
+
+  // Output mới làm mới console ngay lập tức
+  act(() => emit({ type: 'output', category: 'stdout', text: 'dòng log 1\n' }))
+  const consoleEl = container.querySelector('.dbg-output') as HTMLPreElement
+  expect(consoleEl.textContent).toContain('dòng log 1')
+  act(() => emit({ type: 'output', category: 'stdout', text: 'dòng log 2\n' }))
+  expect(consoleEl.textContent).toContain('dòng log 2')
+
+  // Mở biến con bị lỗi -> hiển thị role="alert", không nuốt lỗi
+  act(() => emit({ type: 'state', state: 'stopped', threadId: 1 }))
+  const nestedBtn = await screen.findByRole('button', { name: /nested/ })
+  fireEvent.click(nestedBtn)
+  await waitFor(() => expect(screen.getByText(/Không đọc được biến con từ adapter/)).toBeInTheDocument())
+  act(() => emit({ type: 'state', state: 'terminated' }))
+})

@@ -124,6 +124,26 @@ import type {
   StudyProgressResult
 } from './m4-views'
 import type {
+  AgentFormRequest,
+  BatchQueryRequest,
+  BatchQueryResult,
+  BatchQueryStep,
+  DebugSnapshotPayload,
+  DesignTokensPayload,
+  EvalSummaryPayload,
+  GlobalContractItem,
+  GlobalContractsResult,
+  ObservedHttpDiffReport,
+  ObservedHttpStatus,
+  ReleaseManifestEntry,
+  ReleaseManifestPayload,
+  SubagentTaskTree,
+  TabularInspectInput,
+  TabularInspectResult,
+  ToolCatalogEntry,
+  VoiceTranscribeResult
+} from './m5-extensions'
+import type {
   ComponentTreeData,
   CrossServiceTraceView,
   ScreensBundleData,
@@ -324,7 +344,7 @@ export interface NexGraphApi {
     onEvent(cb: (e: EngineEvent) => void): () => void
   }
   graph: {
-    stats(projectId: string, opts?: { sections?: string[] | string }): Promise<GraphStats>
+    stats(projectId: string, opts?: { sections?: string[] | string }): Promise<GraphStats & { eval?: EvalSummaryPayload }>
     neighbors(projectId: string, q: NeighborQuery): Promise<Neighborhood>
     node(projectId: string, id: string, opts?: { sections?: string[] | string; anchor?: string; readingLevel?: 'plain' | 'technical' }): Promise<GraphNodeDetail>
     implementations?(projectId: string, opts: { node: string; line?: number; argCount?: number }): Promise<ImplementationsResult>
@@ -339,6 +359,16 @@ export interface NexGraphApi {
         sections?: string[] | string
         scope?: string
         lang?: 'vi' | 'en'
+        detail?: number
+        mode?: '2d' | 'list'
+        webglAvailable?: boolean
+        reducedMotion?: boolean
+        selectedId?: string
+        sceneId?: string
+        communityFilter?: string
+        relationFilter?: string
+        searchQuery?: string
+        evidenceOnly?: boolean
       })
     ): Promise<ArchView>
     community?(projectId: string, cid: string, opts?: { limit?: number; includeBoundary?: boolean; sections?: string[] | string }): Promise<CommunityViewResult>
@@ -588,6 +618,8 @@ export interface NexGraphApi {
         violations: ArchRuleViolation[]
       }
     ): Promise<ArchBaselineRecord>
+    /** G041 (D06): Truy vấn gộp READ_ONLY tối đa 10 bước trong phạm vi 1 dự án. */
+    batchQuery?(projectId: string, request: BatchQueryRequest & { compact?: boolean }): Promise<BatchQueryResult>
   }
   /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100), Dead Code 5 lượt (W2.4 / F09) và các mục ghim vào Báo cáo (M0, M4). */
   report: {
@@ -653,24 +685,28 @@ export interface NexGraphApi {
       lang?: 'vi' | 'en'
     ): Promise<C4ModelData>
   }
-  /** Danh mục Tech Stack, manifest/lockfile, import thực tế và Tech Radar (M2 & M3 G027). */
+  /** Danh mục Tech Stack, manifest/lockfile, import thực tế và Tech Radar (M2 & M3 G027 & M5 G047). */
   stack: {
-    get(projectId: string, langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string }): Promise<TechStackData>
+    get(projectId: string, langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string }): Promise<TechStackData & { release_manifest?: ReleaseManifestPayload | null }>
+    releaseManifest?(projectId: string, opts?: { lang?: 'vi' | 'en' }): Promise<ReleaseManifestPayload | null>
+    inspectArchive?(projectId: string, relPath: string): Promise<ReleaseManifestEntry | null>
   }
-  /** Hạ tầng Container/K8s, CI/CD pipeline và khoá biến môi trường (M2 & M3 G027). */
+  /** Hạ tầng Container/K8s, CI/CD pipeline và khoá biến môi trường (M2 & M3 G027 & M5 G047). */
   infra: {
     get(
       projectId: string,
       langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; view?: 'config' | 'deployment' }
-    ): Promise<InfraConfigData & Partial<Omit<InfraDeploymentView, 'security_note'>>>
+    ): Promise<InfraConfigData & Partial<Omit<InfraDeploymentView, 'security_note'>> & { release_manifest?: ReleaseManifestPayload | null }>
+    releaseManifest?(projectId: string, opts?: { lang?: 'vi' | 'en' }): Promise<ReleaseManifestPayload | null>
   }
-  /** Màn hình & Giao diện: Storyboard, cây Component/Treemap, State Management và Luồng người dùng (M3). */
+  /** Màn hình & Giao diện: Storyboard, cây Component/Treemap, State Management và Luồng người dùng (M3 & M5 G046). */
   screens: {
     bundle(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<ScreensBundleData>
-    storyboard(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<ScreensStoryboardData>
+    storyboard(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<ScreensStoryboardData & { design_tokens?: DesignTokensPayload | null }>
     components(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<ComponentTreeData>
     state(projectId: string, lang?: 'vi' | 'en'): Promise<StateManagementData>
     journeys(projectId: string, lang?: 'vi' | 'en'): Promise<UserJourneysData>
+    designTokens?(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<DesignTokensPayload | null>
   }
   /** Xác minh tất định 4 lớp sau khi sửa mã nguồn (Structural Delta, LSP, Kiến trúc, Test mục tiêu — 2D). */
   verify: {
@@ -747,12 +783,20 @@ export interface NexGraphApi {
   overview: {
     get(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; goal?: ReadingOrderGoal }): Promise<ProjectOverviewData>
   }
-  /** Danh mục HTTP API routes, sơ đồ tuần tự end-to-end và xuất OpenAPI/Markdown (M1). */
+  /** Danh mục HTTP API routes, sơ đồ tuần tự end-to-end, đối chiếu trace thực tế (G043) và xuất OpenAPI/Markdown (M1). */
   apiRoutes: {
     list(projectId: string, opts?: { method?: string; module?: string; q?: string; limit?: number; drift?: boolean }): Promise<ApiRoutesCatalog>
     sequence(projectId: string, routeId: string, opts?: boolean | { full?: boolean; includeContract?: boolean }): Promise<ApiRouteSequence>
     crossService?(projectId: string): Promise<CrossServiceTraceView>
     export(projectId: string, opts?: { format?: 'openapi' | 'markdown'; method?: string; module?: string; q?: string }): Promise<ApiRoutesExportResult>
+    observedDiff?(projectId: string, opts?: { runId?: string; status?: ObservedHttpStatus; method?: string; q?: string }): Promise<ObservedHttpDiffReport | null>
+    pickObservedTrace?(projectId: string): Promise<{ path: string; sizeBytes?: number } | null>
+    importObservedTrace?(
+      projectId: string,
+      req: { run_id: string; file_path: string; format?: 'har' | 'playwright_trace'; opt_in: true; replace_run?: boolean }
+    ): Promise<ObservedHttpDiffReport>
+    deleteObservedRun?(projectId: string, runId: string): Promise<{ run_id: string; deleted: boolean }>
+    listObservedRuns?(projectId: string): Promise<Array<{ run_id: string; format: 'har' | 'playwright_trace'; imported_at?: number; observation_count?: number; revision?: string | null }>>
   }
   /** Phân tích lược đồ cơ sở dữ liệu (ERD), truy vết DB ↔ Code, chẩn đoán và xuất offline (PR-3). */
   database: {
@@ -813,6 +857,12 @@ export interface NexGraphApi {
     searchText?(projectId: string, query: TextSearchQuery): Promise<TextSearchResult>
     /** Thay mọi chỗ khớp trong các tệp `files`; tệp đổi giữa chừng nằm trong `skipped`. */
     replaceText?(projectId: string, query: TextSearchQuery, replacement: string, files: string[]): Promise<TextReplaceResult>
+    /** G048: Liệt kê bảng hợp lệ từ tệp SQLite ngoài chỉ đọc qua Engine Python. */
+    listTabularTables?(projectId: string, relPath: string): Promise<string[]>
+    /** G048: Truy vấn bảng CSV/TSV/SQLite ngoài chỉ đọc qua Engine Python (`PRAGMA trusted_schema = OFF`). */
+    inspectTabular?(projectId: string, input: TabularInspectInput): Promise<TabularInspectResult>
+    /** G047: Đọc tĩnh chỉ-đọc metadata của gói phát hành (.asar/.whl/.map/.js/package.json). */
+    inspectArchive?(projectId: string, relPath: string): Promise<ReleaseManifestEntry | null>
   }
   /** Language server (TypeScript/JavaScript, Python) cho editor; mỗi yêu cầu gửi kèm nội dung hiện tại của tệp. */
   lsp?: {
@@ -969,6 +1019,11 @@ export interface NexGraphApi {
       projectId: string,
       opts: { rawTraceback: string; selectedCandidates?: Record<number, string> }
     ): Promise<TracebackInvestigationResult>
+    /** G044: Thu thập lát cắt biến `@debug.snapshot` chỉ đọc theo frame generation (0 `evaluate`). */
+    captureSnapshot?(
+      projectId: string,
+      opts?: { sessionId?: string; threadId?: number; frameId?: number; sharedNames?: string[]; maxVariables?: number; maxValueBytes?: number }
+    ): Promise<DebugSnapshotPayload>
     onEvent(cb: (event: DebugEvent) => void): () => void
   }
   /** Cộng tác trong LAN (WebSocket ngang hàng): chia sẻ một tệp đang mở, người khác nối bằng địa chỉ + mã. */
@@ -1259,9 +1314,80 @@ export interface NexGraphApi {
       projectId: string,
       opts?: { sessionId?: string; reserveTokens?: number; backgroundTokens?: number }
     ): Promise<CompactionPreviewResult & { compacted: boolean }>
+    /** G049: Gửi/huỷ phiếu hỏi cấu trúc (`@session.form`, `approval_granting: false`). */
+    submitForm?(
+      projectId: string,
+      input: { requestId: string; sessionId: string; turnId?: string; idempotencyKey?: string; answers: Record<string, string | string[]> }
+    ): Promise<{ ok: boolean; approval_granting: false }>
+    cancelForm?(
+      projectId: string,
+      input: { requestId: string; sessionId: string; reason?: string; note?: string }
+    ): Promise<{ ok: boolean; approval_granting: false }>
+    /** G050: Theo dõi & điều khiển cây tác vụ nền chỉ đọc (`subagentEnabled: false` theo P0-16). */
+    listBackgroundTasks?(projectId: string, sessionId?: string): Promise<SubagentTaskTree>
+    unfollowTask?(projectId: string, taskId: string, sessionId?: string): Promise<SubagentTaskTree>
+    cancelTaskTree?(projectId: string, taskId: string, sessionId?: string): Promise<SubagentTaskTree>
+    /** G051: Đọc giọng nói cục bộ (`@composer.draft`, `local_only: true`, `auto_sent: false`). */
+    voiceStatus?(projectId?: string, modelId?: string): Promise<{ available: boolean; status: 'ready' | 'model_missing'; modelId: string; local_only: true }>
+    voiceTranscribe?(
+      projectId: string,
+      input: { captureId: string; sessionId?: string | null; audioBase64: string; mimeType: string; durationMs?: number; modelId?: string }
+    ): Promise<VoiceTranscribeResult>
+    voiceCancelTranscribe?(projectId: string, captureId: string): Promise<{ cancelled: boolean }>
+    voiceCleanupProject?(projectId: string): Promise<{ cleaned: number }>
+    /** G041 (J09): Danh mục công cụ `@tools.catalog` và Query Studio mini (lưu ở prefs.json, P0-16 subagent tắt). */
+    toolCatalog?(
+      projectId: string,
+      opts?: { mode?: AgentMode; runtimeTools?: string[] }
+    ): Promise<{
+      mention: '@tools.catalog'
+      mode: AgentMode
+      allowCommands: boolean
+      subagentEnabled: boolean
+      counts: { total: number; read_only: number; write_gated: number; disabled: number; loaded: number }
+      groups: Array<'graph' | 'file' | 'edit' | 'command' | 'web' | 'memory' | 'mcp' | 'builtin_disabled'>
+      tools: Array<
+        ToolCatalogEntry & {
+          permission_label: 'read_only' | 'write_gated' | 'disabled'
+          group: 'graph' | 'file' | 'edit' | 'command' | 'web' | 'memory' | 'mcp' | 'builtin_disabled'
+          version: string
+          limits: string
+          runtime_sources: readonly string[]
+        }
+      >
+      metadataOnly: true
+    }>
+    queryStudioList?(projectId: string): Promise<Array<{
+      id: string
+      version: number
+      name: string
+      description?: string
+      projectId?: string
+      steps: BatchQueryStep[]
+      readOnly: true
+      createdAt: number
+      updatedAt: number
+    }>>
+    queryStudioSave?(
+      projectId: string,
+      input: { id?: string; name: string; description?: string; projectId?: string; steps: BatchQueryStep[] }
+    ): Promise<{
+      id: string
+      version: number
+      name: string
+      description?: string
+      projectId?: string
+      steps: BatchQueryStep[]
+      readOnly: true
+      createdAt: number
+      updatedAt: number
+    }>
+    queryStudioDelete?(projectId: string, templateId: string): Promise<{ deleted: boolean }>
     /** Thông báo hệ thống; bấm vào thì đưa cửa sổ lên. Renderer tự quyết định có gửi hay không (cửa sổ không focus, đúng cài đặt). Vắng ở host không có thông báo. */
     notify?(title: string, body: string): Promise<void>
     onEvent(cb: (projectId: string, e: AgentEvent) => void): () => void
+    /** G049: Sự kiện mở/đóng phiếu hỏi cấu trúc từ Main (`FormBridge`) sang AgentPanel. */
+    onFormEvent?(cb: (projectId: string, request: AgentFormRequest | null) => void): () => void
   }
   mcp: {
     /** JSON `mcpServers` cho trợ lý AI chạy MCP qua stdio. */
@@ -1464,7 +1590,7 @@ export interface NexGraphApi {
       input?: { relPath?: string; annotationId?: string }
     ): Promise<{ annotations: AnchorAnnotation[]; updated: number }>
   }
-  /** Graph chung nhiều repo (W8). Thêm/gỡ chạy lại job nối cạnh liên repo; theo dõi bằng `index.status`. */
+  /** Graph chung nhiều repo (W8 & M5 G042). Thêm/gỡ chạy lại job nối cạnh liên repo; theo dõi bằng `index.status`. */
   globalGraph: {
     list(): Promise<GlobalMember[]>
     add(projectId: string): Promise<{ jobId: string }>
@@ -1474,6 +1600,18 @@ export interface NexGraphApi {
     graph(projectIds: string[], limit?: number): Promise<GlobalGraph>
     /** Hộp thoại chọn thư mục ở main rồi ghi graph.json gộp; `null` khi huỷ. */
     export(projectIds: string[]): Promise<GlobalExportResult | null>
+    /** G042: Truy vấn hợp đồng API liên repo với lọc giao thức, phân trang cursor. */
+    contracts?(query: {
+      projectIds: string[]
+      protocol?: string
+      repoId?: string
+      cursor?: string | null
+      limit?: number
+      status?: string
+      includeUnmatched?: boolean
+      q?: string
+    }): Promise<GlobalContractsResult>
+    contractDetail?(contractId: string, query?: { projectIds?: string[] }): Promise<GlobalContractItem | null>
   }
   /** Pull request của GitHub qua `gh` (W7), chỉ đọc. Lỗi có `code`: `gh_missing` | `gh_auth` | `not_github` | `gh_timeout` | `gh_failed` | `pr_not_found`. */
   prs: {
