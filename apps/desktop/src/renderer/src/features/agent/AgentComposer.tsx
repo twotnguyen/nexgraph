@@ -438,6 +438,10 @@ export function AgentComposer({
         } else if (picked.item.kind === 'diagram_plan') {
           const cleanIntent = next.trim() || 'Lập kế hoạch sơ đồ kiến trúc và luồng chính'
           newItem = { kind: 'diagram_plan', intent: cleanIntent, title: '@diagram.plan' }
+        } else if (picked.item.kind === 'diagram_review') {
+          newItem = { kind: 'diagram_review', title: '@diagram.review' }
+        } else if (picked.item.kind === 'export_preview') {
+          newItem = { kind: 'export_preview', title: '@export.preview' }
         } else {
           const firstDiagram = extractMermaidDiagrams(next)[0]
           newItem = {

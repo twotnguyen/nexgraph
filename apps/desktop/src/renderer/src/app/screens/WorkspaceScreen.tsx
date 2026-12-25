@@ -539,7 +539,7 @@ export function WorkspaceScreen({
           finder={dockAndTasks.finder} recentFiles={editorTabs.recentFiles}
           taskPicker={dockAndTasks.taskPicker} taskHistory={dockAndTasks.taskHistory} worktrees={dockAndTasks.worktrees}
           openWorktree={openWorktree || undefined} joining={dockAndTasks.joining}
-          onOpenCode={editorTabs.openCode} onOpenDiagnostics={() => dockAndTasks.togglePanel('diagnostics')}
+          onOpenCode={editorTabs.openCode} onOpenNodeId={graph.openNodeId} onOpenDiagnostics={() => dockAndTasks.togglePanel('diagnostics')}
           onError={setFeedback} onCloseExport={graph.closeExport}
           onCloseConnectOpenCode={() => dockAndTasks.setConnectOpenCode(false)}
           onCloseIntegrations={() => setIntegrationsOpen(false)}

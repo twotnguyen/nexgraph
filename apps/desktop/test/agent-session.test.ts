@@ -81,7 +81,14 @@ class FakeSession {
   async setModel(m: { provider: string; id: string }) { this.model = m }
 }
 
-function setup(over: { consent?: boolean; selected?: null; accounts?: () => Promise<AgentAccounts>; rootOf?: (pid: string) => Promise<string> } = {}) {
+function setup(over: {
+  consent?: boolean
+  selected?: null
+  accounts?: () => Promise<AgentAccounts>
+  rootOf?: (pid: string) => Promise<string>
+  getDiagramReviewText?: (pid: string) => Promise<string> | string
+  getExportPreviewText?: (pid: string) => Promise<string> | string
+} = {}) {
   const base = mkdtempSync(join(tmpdir(), 'ng-sess-'))
   const roots: Record<string, string> = { p1: join(base, 'p1'), p2: join(base, 'p2') }
   for (const r of Object.values(roots)) { mkdirSync(r); writeFileSync(join(r, 'a.py'), 'x\n') }
@@ -91,9 +98,20 @@ function setup(over: { consent?: boolean; selected?: null; accounts?: () => Prom
     if (file !== 'a.py') throw Object.assign(new Error('no'), { code: 'file_not_found' })
     return { file, start, end, text: 'x' }
   })
+  const stats = vi.fn(async () => ({
+    files: 1,
+    nodes_by_kind: {},
+    edges_by_type: {},
+    languages: {},
+    unresolved: 0,
+    indexed_at: null,
+    index_commit: null
+  }))
+  const aiSourceExcludes = vi.fn(async () => [])
   const fakeModel = { ...TARGET, id: 'm1' }
+  const { getDiagramReviewText, getExportPreviewText } = over
   const svc = new AgentService({
-    api: { code } as unknown as EngineApi,
+    api: { code, stats, aiSourceExcludes } as unknown as EngineApi,
     dataDir: join(base, 'data'),
     accounts: over.accounts ?? (async () => ({
       modelRuntime: { getModel: () => fakeModel } as never,
@@ -101,6 +119,8 @@ function setup(over: { consent?: boolean; selected?: null; accounts?: () => Prom
       hasConsent: async () => over.consent ?? true,
     })),
     rootOf: over.rootOf ?? (async (pid) => { if (!roots[pid]) throw new Error('unknown'); return roots[pid] }),
+    ...(getDiagramReviewText ? { getDiagramReviewText: (pid) => getDiagramReviewText(pid) } : {}),
+    ...(getExportPreviewText ? { getExportPreviewText: (pid) => getExportPreviewText(pid) } : {}),
     emit: (pid, e) => events.push({ pid, e }),
     createSession: async (spec) => { const s = new FakeSession(spec); sessions.push(s); return s as unknown as PiSession }
   })
@@ -1269,6 +1289,30 @@ describe('G034 K01 & K02: Branching, Rewind Workspace Isolation, Delivery Queue 
       const afterDrop = (await svc.getDeliveryState('p1', s2Id)).items.find((i) => i.id === qLive.id)
       expect(afterDrop?.status).toBe('unknown_ack')
       expect(afterDrop?.autoRetryAllowed).toBe(false)
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('M3.3-int: AgentService.prompt nối getDiagramReviewText & getExportPreviewText vào prepareAgentContext cho Nex thật', async () => {
+    const getDiagramReviewText = vi.fn(async () => '## @diagram.review\n- Khớp nguồn: 100% · Cổng fail-closed: ĐẠT')
+    const getExportPreviewText = vi.fn(async () => '## @export.preview\n- privateMarkerCount: 0 · Yêu cầu mạng ngoài: 0')
+    const { svc, sessions, base } = setup({ getDiagramReviewText, getExportPreviewText })
+    let capturedPrompt = ''
+    try {
+      await svc.prompt('p1', 'khởi tạo', TARGET)
+      sessions[0].script = async (s, promptText) => {
+        capturedPrompt = promptText
+        s.finish()
+      }
+      await svc.prompt('p1', 'Đánh giá trước khi xuất', TARGET, {
+        context: [{ kind: 'diagram_review' }, { kind: 'export_preview' }]
+      })
+      expect(getDiagramReviewText).toHaveBeenCalledWith('p1')
+      expect(getExportPreviewText).toHaveBeenCalledWith('p1')
+      expect(capturedPrompt).toContain('Khớp nguồn: 100%')
+      expect(capturedPrompt).toContain('privateMarkerCount: 0')
     } finally {
       svc.closeAll()
       rmSync(base, { recursive: true, force: true })

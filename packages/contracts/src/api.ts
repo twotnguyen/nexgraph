@@ -15,6 +15,7 @@ import type {
   DiagramIr,
   DiagramKind,
   DiagramPlanSuggestion,
+  DiagramReviewResult,
   DiagnosticOrigin,
   DiagnosticSeverity,
   DocContributionItem,
@@ -22,6 +23,9 @@ import type {
   HyperedgeLayerData,
   InfraDeploymentView,
   NodeHideSimulationResult,
+  OfflineExportFormat,
+  OfflineExportManifest,
+  OfflineExportRunResult,
   RoleGraphDirection,
   RoleMetricKind,
   RoleMetricsReport,
@@ -925,6 +929,71 @@ export interface NexGraphApi {
     ): Promise<string | null>
     /** Chỉ cho path nằm trong gốc dự án hoặc thư mục xuất đã lưu. */
     reveal(projectId: string, path: string): Promise<void>
+    /** Kiểm chất lượng 4 nhóm I04 + xem trước manifest I05 cho hộp thoại xuất (G032). */
+    qualityCheck?(
+      projectId: string,
+      params?: {
+        scope?: ExportScope
+        format?: ExportFormat | 'png' | 'neo4j' | 'falkordb'
+        lang?: 'vi' | 'en'
+        density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
+        direction?: 'TB' | 'LR' | 'TD'
+        fontSize?: number
+        labelLimit?: number
+        targetWidth?: number
+        targetHeight?: number
+        measureGeometry?: boolean
+        includeNotes?: boolean
+        expectedRevision?: string | null
+        svgText?: string | null
+        boxes?: Array<Record<string, unknown>>
+        privateMarkers?: string[]
+        requireEvidence?: boolean
+        formats?: OfflineExportFormat[]
+      }
+    ): Promise<{ review: DiagramReviewResult; manifest?: OfflineExportManifest | null }>
+    /** Xem trước manifest xuất bản ngoại tuyến (không ghi tệp, G032 I05). */
+    previewManifest?(
+      projectId: string,
+      params?: {
+        scope?: ExportScope
+        format?: ExportFormat | 'png' | 'neo4j' | 'falkordb'
+        lang?: 'vi' | 'en'
+        density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
+        direction?: 'TB' | 'LR' | 'TD'
+        fontSize?: number
+        labelLimit?: number
+        targetWidth?: number
+        targetHeight?: number
+        includeNotes?: boolean
+        requireEvidence?: boolean
+        formats?: OfflineExportFormat[]
+      }
+    ): Promise<OfflineExportManifest>
+    /** Xuất bản trọn gói ngoại tuyến 7 định dạng M3 qua atomic publish + SourcePolicy (G032 I05). */
+    offline?(
+      projectId: string,
+      req?: {
+        formats?: OfflineExportFormat[]
+        outDir?: string
+        scope?: ExportScope
+        lang?: 'vi' | 'en'
+        includeNotes?: boolean
+        overwrite?: boolean
+        allowQualityOverride?: boolean
+        expectedRevision?: string | null
+        density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
+        direction?: 'TB' | 'LR' | 'TD'
+        fontSize?: number
+        labelLimit?: number
+        targetWidth?: number
+        targetHeight?: number
+        requireEvidence?: boolean
+        cancelled?: boolean
+      }
+    ): Promise<OfflineExportRunResult>
+    /** Hủy tác vụ xuất đang chạy trên main/engine cho dự án (giữ nguyên tệp đích cũ). */
+    cancel?(projectId: string): Promise<boolean>
   }
   hook: {
     status(projectId: string): Promise<'no_git' | 'off' | 'on' | 'outdated' | 'outside_repo'>

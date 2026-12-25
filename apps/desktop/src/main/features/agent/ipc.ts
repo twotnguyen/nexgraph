@@ -28,6 +28,12 @@ import { resolveInside } from '../../platform/project-fs'
 import { SecretStore, writeJson } from '../../platform/settings'
 import { UserError } from '../../platform/user-error'
 import { git } from '../git/repo'
+import {
+  buildOfflineExportManifest,
+  formatDiagramReviewForNex,
+  formatExportPreviewForNex,
+  OFFLINE_EXPORT_FORMATS
+} from '../export/quality-gate-ipc'
 import { planDiagramFromIpc } from '../graph-pages/ipc'
 import { nexComplete } from '../semantic/semantic-models'
 import { type AccountDevHooks, type AccountNexBackend, AccountService } from './accounts'
@@ -892,6 +898,60 @@ export function registerAgentIpc(ctx: IpcContext): void {
     })
   }
   // Runtime duy nhất là Nex (OpenCode 2.4.1 — ADR 0029).
+  const resolveDiagramReviewText = async (
+    pid: string,
+    item: Extract<AgentContextItem, { kind: 'diagram_review' }>
+  ): Promise<string> => {
+    if (typeof liveApi.reviewDiagramExport === 'function') {
+      const review = await liveApi.reviewDiagramExport(pid, {
+        ...(item.scope ? { scope: item.scope } : {}),
+        ...(item.density ? { density: item.density } : {}),
+        ...(item.direction ? { direction: item.direction } : {}),
+        ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+        ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+      })
+      return formatDiagramReviewForNex(review)
+    }
+    const manifest = buildOfflineExportManifest({
+      ...(item.scope ? { scope: item.scope } : {}),
+      ...(item.density
+        ? { density: item.density === 'normal' ? 'balanced' : item.density === 'spacious' ? 'detailed' : item.density }
+        : {}),
+      ...(item.direction ? { direction: item.direction === 'TD' ? 'TB' : item.direction } : {}),
+      ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+      ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+    })
+    return formatDiagramReviewForNex(manifest.quality_gate)
+  }
+
+  const resolveExportPreviewText = async (
+    pid: string,
+    item: Extract<AgentContextItem, { kind: 'export_preview' }>
+  ): Promise<string> => {
+    const formats = item.formats && item.formats.length > 0 ? item.formats : [...OFFLINE_EXPORT_FORMATS]
+    if (typeof liveApi.previewOfflineExport === 'function') {
+      const preview = await liveApi.previewOfflineExport(pid, {
+        formats,
+        ...(item.scope ? { scope: item.scope } : {}),
+        ...(item.density ? { density: item.density } : {}),
+        ...(item.direction ? { direction: item.direction } : {}),
+        ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+        ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+      })
+      return formatExportPreviewForNex(preview.manifest, formats)
+    }
+    const manifest = buildOfflineExportManifest({
+      ...(item.scope ? { scope: item.scope } : {}),
+      ...(item.density
+        ? { density: item.density === 'normal' ? 'balanced' : item.density === 'spacious' ? 'detailed' : item.density }
+        : {}),
+      ...(item.direction ? { direction: item.direction === 'TD' ? 'TB' : item.direction } : {}),
+      ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+      ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {})
+    })
+    return formatExportPreviewForNex(manifest, formats)
+  }
+
   const agent = (agents = new AgentService({
     api: liveApi, dataDir,
     accounts: async () => {
@@ -901,6 +961,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
     },
     rootOf,
     getToolPolicyText: async (pid) => formatToolPolicyMentionText(await buildToolPolicyReport(pid, await rootOf(pid))),
+    getDiagramReviewText: (pid, item) => resolveDiagramReviewText(pid, item),
+    getExportPreviewText: (pid, item) => resolveExportPreviewText(pid, item),
     editorState: (projectId) => editorStates.get(projectId),
     emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event }),
     createSession: (spec) => createNexSession(spec, {
@@ -1204,7 +1266,9 @@ export function registerAgentIpc(ctx: IpcContext): void {
           ...(item.title ? { title: item.title } : {})
         })
         return { mention: '@diagram.plan', readOnly: true, suggestion }
-      }
+      },
+      getDiagramReviewText: (item) => resolveDiagramReviewText(safePid, item),
+      getExportPreviewText: (item) => resolveExportPreviewText(safePid, item)
     })
   })
   agentOn('agent:runtime-capabilities', async (pid: unknown) => {

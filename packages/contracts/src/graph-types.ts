@@ -1586,6 +1586,10 @@ export type ExportIdMode = 'nexgraph' | 'graphify'
 export interface ExportOptions {
   /** Chế độ ID khi xuất `graph.json` (tương thích 1:1 công cụ ngoài, Trụ cột 1). */
   idMode?: ExportIdMode
+  /** Bật cổng chất lượng fail-closed trên Engine (G032 I04). */
+  qualityGate?: boolean
+  /** Ép áp dụng SourcePolicy khi xuất (G032 I05). */
+  enforcePolicy?: boolean
 }
 
 export interface ExportResult {

@@ -29,9 +29,12 @@ from nexgraph_engine.analysis.memory import (
     normalize,
     remember,
     soft_delete_memory,
+    source_filter,
     update_memory,
 )
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.core.ids import membership_signature
+from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 PACK_DIR = ".nexgraph-shared"
@@ -98,17 +101,38 @@ def _read_rules(root_res: Path) -> tuple[str, int]:
     return "---\n".join(parts), len(paths)
 
 
-def export_shared_pack(store: GraphStore, root: Path, out_dir: Path | None = None) -> dict:
+def export_shared_pack(
+    store: GraphStore,
+    root: Path,
+    out_dir: Path | None = None,
+    *,
+    source: SourcePolicy | None = None,
+    redact_secrets: bool = False,
+    private_markers: tuple[str, ...] = ("PRIVATE_SECRET_MARKER",),
+) -> dict:
     """Ghi gói tri thức dùng chung; trả stats `{memory, labels, rule_files, out_dir}`."""
     root_res = _resolve_root(root)
     target = _pack_dir(root_res, out_dir)
     target.mkdir(parents=True, exist_ok=True)
     conn = store.conn
+    allows = source_filter(source, conn) if source is not None else None
     marks = ",".join("?" * len(KINDS))
     rows = conn.execute(
         f"SELECT * FROM ky_uc WHERE loai IN ({marks}) ORDER BY tao_luc ASC, id ASC", KINDS
     ).fetchall()
-    items = [_row_to_item(row) for row in rows]
+    items: list[dict] = []
+    for row in rows:
+        item = _row_to_item(row)
+        if allows is not None:
+            nids = item.get("node_ids") or []
+            if any(not allows(str(nid)) for nid in nids):
+                continue
+        text = str(item.get("text") or "")
+        if redact_secrets:
+            if any(m and m in text for m in private_markers):
+                continue
+            item["text"] = redact_doc_secrets(text)
+        items.append(item)
     _write_atomic(
         target / MEMORY_FILE,
         "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items),

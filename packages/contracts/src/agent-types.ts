@@ -1,5 +1,5 @@
-import type { Citation } from './graph-types'
-import type { DiagramKind, DiagramReviewResult, OfflineExportManifest } from './m3-analysis'
+import type { Citation, ExportScope } from './graph-types'
+import type { DiagramKind, DiagramReviewResult, OfflineExportFormat, OfflineExportManifest } from './m3-analysis'
 
 export type AgentMode = 'ask' | 'plan' | 'edit'
 export type AgentExecutionPolicy = 'review' | 'auto'
@@ -332,6 +332,25 @@ export type AgentContextItem =
       diagramKind?: DiagramKind
       focusNodeIds?: string[]
       parentBlock?: string
+      title?: string
+    }
+  | {
+      kind: 'diagram_review'
+      scope?: ExportScope
+      density?: 'compact' | 'normal' | 'spacious'
+      direction?: 'TD' | 'LR'
+      fontSize?: number
+      labelLimit?: number
+      title?: string
+    }
+  | {
+      kind: 'export_preview'
+      scope?: ExportScope
+      formats?: OfflineExportFormat[]
+      density?: 'compact' | 'normal' | 'spacious'
+      direction?: 'TD' | 'LR'
+      fontSize?: number
+      labelLimit?: number
       title?: string
     }
   | {

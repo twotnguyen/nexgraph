@@ -24,9 +24,9 @@ Cần đã `pnpm install`, vì dependency-cruiser dùng TypeScript của `apps/d
 
 | Tầng | Thư mục | Package |
 |---|---|---|
-| Giao diện | `interfaces/` | `api` (gồm `routes_api_catalog.py`, `routes_m2.py`, `routes_m4.py`, `routes_screens.py`, `routes_verify.py`, `routes_workspace.py` và các router `routes_*.py`), `mcp`, `cli`, `hook_guard`, `selftest`, `resources` |
+| Giao diện | `interfaces/` | `api` (gồm `routes_api_catalog.py`, `routes_diagnostics.py`, `routes_export.py`, `routes_m2.py`, `routes_m4.py`, `routes_screens.py`, `routes_semantic_search.py`, `routes_taint.py`, `routes_verify.py`, `routes_workspace.py` và các router `routes_*.py`), `mcp`, `cli`, `hook_guard`, `selftest`, `resources` |
 | Điều phối | `pipeline/` | đường pipeline Graphify, `job_manager`, `refresh_service`, `legacy_indexer`, `legacy_refresh` |
-| Phân tích | `analysis/` | `query`, `arch`, `flows`, `impact`, `changes`, `prs`, `semantic`, `tour`, `report` (gồm `bundle_export.py`), `memory`, `global_graph`, `bridge`, `export`, `advisor`, `db`, `overview`, `routes`, `c4`, `stack`, `infra`, `screens`, `history`, `study`, `verify`, `diagnostics` |
+| Phân tích | `analysis/` | `query`, `arch`, `flows`, `impact`, `changes`, `prs`, `semantic`, `semantic_search`, `tour`, `report` (gồm `bundle_export.py`), `memory`, `global_graph`, `bridge`, `export` (phụ thuộc một chiều `export → arch`), `advisor`, `db`, `overview`, `routes`, `c4`, `stack`, `infra`, `screens`, `history`, `study`, `verify`, `diagnostics`, `taint` |
 | Lập chỉ mục | `indexing/` | `index`, `graphify_import`, `sources` (gồm `manifests.py`), `dart`, `docs`, `db` (gồm `orm_{jvm,go,php,swift,ruby,rust}.py`), `routes` (gồm `lang_{jvm,go,php,swift,ruby,rust}.py`), `cross_layer` (gồm `ui_navigation_resolver.py`, `jvm_resolver.py`, `php_resolver.py`, `ruby_resolver.py`, `swift_resolver.py`…), `pascal`, `scip`, `runtime_trace` |
 | Lưu trữ | `storage/` | `store` (`graph_store`, `db_store`, `app_prefs_store`, `projects`, `search`, `publication`…) |
 | Lõi | `core/` | `schema`, `ids`, `errors`, `logging_setup`, `subprocesses`, `text`, `tasks`, `paths` |

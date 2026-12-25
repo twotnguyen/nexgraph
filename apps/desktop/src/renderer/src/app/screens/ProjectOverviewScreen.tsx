@@ -28,6 +28,7 @@ export type { WorkspaceTab }
 interface Props {
   project: ProjectSummary
   onOpenWorkspace: (tab?: WorkspaceTab, layerId?: string) => void
+  onOpenCode?: (file: string, line?: number) => void
   onReindex: (opts: IndexOptions) => void
   onBack: () => void
   onOpenSettings?: () => void
@@ -46,7 +47,7 @@ function Card({ title, desc, status, onClick, disabled, icon, tone = 'blue' }: {
   )
 }
 
-export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onBack, onOpenSettings }: Props) {
+export function ProjectOverviewScreen({ project, onOpenWorkspace, onOpenCode, onReindex, onBack, onOpenSettings }: Props) {
   const pid = project.project_id
   const instanceId = useId()
   const [stats, setStats] = useState<GraphStats | null>(null)
@@ -394,7 +395,22 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
       )}
       {semantic && <SemanticDialog projectId={pid} target={semantic === 'labels' ? 'labels' : undefined} onSettings={setAi} onClose={() => setSemantic(null)} />}
       {integrating && <IntegrationsDialog project={project} onClose={() => setIntegrating(false)} />}
-      {exporting && <ExportDialog projectId={pid} projectName={project.name} scope={{ kind: 'all' }} onClose={() => setExporting(false)} />}
+      {exporting && (
+        <ExportDialog
+          projectId={pid}
+          projectName={project.name}
+          scope={{ kind: 'all' }}
+          onJumpToIssue={(issue) => {
+            setExporting(false)
+            if (issue.file && onOpenCode) {
+              onOpenCode(issue.file, issue.line ?? 1)
+              return
+            }
+            onOpenWorkspace(issue.file ? 'overview' : 'graph')
+          }}
+          onClose={() => setExporting(false)}
+        />
+      )}
       </div>
     </main>
   )

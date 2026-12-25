@@ -687,3 +687,488 @@ def test_callflow_mermaid_edge_label_with_count_is_translated():
     html = localize_callflow_html("A -->|calls x4| B\nB -->|contains x2| C\nC -->|contains| A\nD -->|recalls x2| E", "vi")
     assert "A -->|gọi x4| B" in html and "B -->|chứa x2| C" in html and "C -->|chứa| A" in html
     assert "|recalls x2|" in html  # chỉ đổi đúng tên quan hệ
+
+
+def _build_g032_fixture(tmp_path: Path):
+    """Dựng đồ thị mẫu G032: A -> B -> C với B có nhãn tiếng Việt dài (U+1E00-U+1EFF), C bị loại,
+    1 ghi chú công khai (`shared=1`) và 1 ghi chú riêng (`shared=0`) chứa `PRIVATE_SECRET_MARKER`.
+    """
+    from nexgraph_engine.core.ids import node_id
+    from nexgraph_engine.core.schema.db import open_app_db, open_graph_db
+    from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+    from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+    root = tmp_path / "g032_repo"
+    root.mkdir()
+    (root / ".gitignore").write_text("revoked/\n", encoding="utf-8")
+    (root / "a.py").write_text("def A_entry():\n    return B_handler()\n", encoding="utf-8")
+    (root / "b.py").write_text("def B_handler():\n    return C_secret()\n", encoding="utf-8")
+    (root / "revoked").mkdir()
+    (root / "revoked" / "c.py").write_text("def C_secret():\n    return 42\n", encoding="utf-8")
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    project_id = "00000000-0000-0000-0000-000000000032"
+    vi_b_label = "Xử lý đơn hàng tiếng Việt Ắ Ặ Ự Ở Ệ"
+
+    conn = open_graph_db(tmp_path / "graph.db")
+    store = GraphStore(conn)
+    store.init_project("G032 Demo", False, project_id=project_id)
+    run_id = store.begin_run(files_total=3)
+    store.add_file(run_id, FileRec("a.py", "python", 40, 2, "a" * 64))
+    store.add_file(run_id, FileRec("b.py", "python", 40, 2, "b" * 64))
+    store.add_file(run_id, FileRec("revoked/c.py", "python", 40, 2, "c" * 64))
+
+    na = node_id("a.py", "A_entry", NodeKind.FUNCTION)
+    nb = node_id("b.py", vi_b_label, NodeKind.FUNCTION)
+    nc = node_id("revoked/c.py", "C_secret", NodeKind.FUNCTION)
+    store.add_nodes([
+        Node(na, NodeKind.FUNCTION, "A_entry", "A_entry", file="a.py", line_start=1, line_end=2),
+        Node(nb, NodeKind.FUNCTION, vi_b_label, vi_b_label, file="b.py", line_start=1, line_end=2),
+        Node(nc, NodeKind.FUNCTION, "C_secret", "C_secret", file="revoked/c.py", line_start=1, line_end=2),
+    ])
+    store.insert_edges([
+        Edge(na, nb, EdgeType.CALLS, confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.AST, line=2, col=4),
+        Edge(nb, nc, EdgeType.CALLS, confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.AST, line=2, col=4),
+    ])
+    store.set_run_state(run_id, "hoan_tat", files_done=3, files_total=3)
+    store.commit()
+
+    app_conn = open_app_db(data_dir / "app.db")
+    prefs = AppPrefsStore(app_conn)
+    prefs.save_annotation(project_id, {
+        "id": "ann-public-1",
+        "rel_path": "b.py",
+        "line": 1,
+        "node_id": nb,
+        "line_text": "def B_handler():",
+        "body": "Ghi chú công khai về luồng B",
+        "shared": True,
+    })
+    prefs.save_annotation(project_id, {
+        "id": "ann-private-1",
+        "rel_path": "a.py",
+        "line": 1,
+        "node_id": na,
+        "line_text": "def A_entry():",
+        "body": "Nội dung riêng tư PRIVATE_SECRET_MARKER không được lọt",
+        "shared": False,
+    })
+    app_conn.close()
+    return store, root, data_dir, project_id, na, nb, nc, vi_b_label
+
+
+def test_export_filters_embedded_data(tmp_path: Path):
+    """G032 I05 Bước 01/03/04: lọc sạch nút C & ghi chú riêng, xuất đủ 7 định dạng 0 CDN, kiểm đọc ngược."""
+    import xml.etree.ElementTree as ET
+    from nexgraph_engine.analysis.export.offline_formats import OFFLINE_EXPORT_FORMATS, run_offline_export
+    from nexgraph_engine.analysis.export.svg_deterministic import verify_svg_geometry
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    store, root, data_dir, project_id, na, nb, nc, vi_b_label = _build_g032_fixture(tmp_path)
+    try:
+        out_dir = tmp_path / "offline_out"
+        out_dir.mkdir()
+        res = run_offline_export(
+            store,
+            out_dir,
+            formats=OFFLINE_EXPORT_FORMATS,  # type: ignore[arg-type]
+            scope=Scope(),
+            root=root,
+            project_id=project_id,
+            project_name="G032 Demo",
+            data_dir=data_dir,
+            source=SourcePolicy(root),
+            lang="vi",
+        )
+        assert res["cancelled"] is False
+        manifest = res["manifest"]
+        assert manifest["included_node_ids"] == [na, nb]
+        assert manifest["included_edge_count"] == 1
+        assert manifest["excluded_node_count"] == 1
+        assert manifest["included_annotation_ids"] == ["ann-public-1"]
+        assert manifest["private_marker_count"] == 0
+        assert manifest["external_network_requests"] == 0
+        assert manifest["quality_gate"]["fail_closed_blocked"] is False
+
+        by_fmt = {r["format"]: r for r in res["results"]}
+        assert set(by_fmt) == set(OFFLINE_EXPORT_FORMATS)
+
+        # 1. HTML & Handout: 0 CDN/script ngoài, không có C hoặc PRIVATE_SECRET_MARKER, có nhãn Việt và ghi chú công khai
+        for html_fmt in ("html", "handout"):
+            p = Path(by_fmt[html_fmt]["output_paths"][0])
+            text = p.read_text(encoding="utf-8")
+            assert vi_b_label in text
+            assert "Ghi chú công khai về luồng B" in text
+            assert "PRIVATE_SECRET_MARKER" not in text
+            assert "C_secret" not in text and "revoked" not in text
+            assert "<script" not in text.lower()
+            assert "@import" not in text.lower()
+            stripped = text.replace('xmlns="http://www.w3.org/2000/svg"', "")
+            assert not re.search(r"https?://", stripped, re.IGNORECASE)
+
+        # 2. PDF vector ngoại tuyến (%PDF-, %%EOF, 0 marker riêng tư)
+        pdf_bytes = Path(by_fmt["pdf"]["output_paths"][0]).read_bytes()
+        assert pdf_bytes.startswith(b"%PDF-") and b"%%EOF" in pdf_bytes[-64:]
+        assert b"PRIVATE_SECRET_MARKER" not in pdf_bytes
+        assert b"C_secret" not in pdf_bytes
+
+        # 3. SVG tất định
+        svg_text = Path(by_fmt["svg"]["output_paths"][0]).read_text(encoding="utf-8")
+        assert verify_svg_geometry(svg_text) == []
+        assert vi_b_label in svg_text
+        assert "PRIVATE_SECRET_MARKER" not in svg_text and "C_secret" not in svg_text
+
+        # 4. GraphML & GEXF: đọc ngược 2 nút, 1 cạnh đúng hướng A -> B
+        for xml_fmt in ("graphml", "gexf"):
+            assert by_fmt[xml_fmt]["roundtrip_verified"] is True
+            assert by_fmt[xml_fmt]["nodes_read_back"] == 2
+            assert by_fmt[xml_fmt]["edges_read_back"] == 1
+            xml_text = Path(by_fmt[xml_fmt]["output_paths"][0]).read_text(encoding="utf-8")
+            assert "PRIVATE_SECRET_MARKER" not in xml_text and "C_secret" not in xml_text
+            xml_root = ET.fromstring(xml_text)
+            edges_found = [
+                (el.attrib.get("source"), el.attrib.get("target"))
+                for el in xml_root.iter()
+                if el.tag.endswith("edge")
+            ]
+            assert edges_found == [(na, nb)]
+
+        # 5. Obsidian: containment, liên kết hai chiều, 0 marker riêng tư
+        vault = Path(by_fmt["obsidian"]["output_paths"][0])
+        assert vault.is_dir()
+        assert by_fmt["obsidian"]["nodes_read_back"] == 2
+        assert by_fmt["obsidian"]["edges_read_back"] == 1
+        md_a = (vault / "A_entry.md").read_text(encoding="utf-8")
+        md_b = (vault / f"{vi_b_label}.md").read_text(encoding="utf-8")
+        assert f"[[{vi_b_label}]]" in md_a
+        assert "[[A_entry]]" in md_b
+        assert "Ghi chú công khai về luồng B" in md_b
+        all_vault_text = "\n".join(p.read_text(encoding="utf-8") for p in vault.rglob("*") if p.is_file())
+        assert "PRIVATE_SECRET_MARKER" not in all_vault_text and "C_secret" not in all_vault_text
+    finally:
+        store.conn.close()
+
+
+def test_quality_gate_four_groups_and_fail_closed(tmp_path: Path):
+    """G032 I04 Bước 02: phát hiện đủ 4 nhóm lỗi, cổng fail-closed chặn xuất và giữ nguyên tệp đích cũ."""
+    from nexgraph_engine.analysis.export.offline_formats import run_offline_export
+    from nexgraph_engine.analysis.export.quality_gate import QualityLayoutOptions, review_diagram
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    store, root, data_dir, project_id, na, nb, nc, vi_b_label = _build_g032_fixture(tmp_path)
+    try:
+        policy = SourcePolicy(root)
+        # 1. Chưa đo hình học -> measured_geometry = False, cảnh báo GEOMETRY_NOT_MEASURED
+        unmeasured = review_diagram(
+            store,
+            root=root,
+            project_id=project_id,
+            data_dir=data_dir,
+            source=policy,
+            layout=QualityLayoutOptions(measure_geometry=False),
+        )
+        assert unmeasured["measured_geometry"] is False
+        assert any(i["code"] == "GEOMETRY_NOT_MEASURED" for i in unmeasured["issues"])
+
+        # 2. Chồng hộp + tràn chữ Việt U+1E00-U+1EFF + thiếu bằng chứng + rò marker + URL ngoài + nút thu hồi C
+        review_bad = review_diagram(
+            store,
+            root=root,
+            project_id=project_id,
+            data_dir=data_dir,
+            source=policy,
+            candidate_nodes=[
+                {"id": na, "label": "A_entry", "file": "a.py", "line": 1, "in_graph": True},
+                {"id": nc, "label": "C_secret", "file": "revoked/c.py", "line": 1, "in_graph": True},
+            ],
+            candidate_edges=[
+                {"id": "e_ungrounded", "source": na, "target": nb, "type": "CALLS", "has_evidence": False},
+            ],
+            boxes=[
+                {"node_id": na, "label": "A_entry", "x": 10, "y": 10, "width": 140, "height": 60, "file": "a.py", "line": 1},
+                {"node_id": nb, "label": vi_b_label, "x": 80, "y": 30, "width": 120, "height": 60, "file": "b.py", "line": 1},
+            ],
+            embedded_payloads=[
+                "PRIVATE_SECRET_MARKER",
+                "@import url('https://cdn.example.com/font.css');",
+            ],
+        )
+        codes = {i["code"] for i in review_bad["issues"]}
+        groups = {i["group"] for i in review_bad["issues"]}
+        assert review_bad["fail_closed_blocked"] is True
+        assert review_bad["measured_geometry"] is True
+        assert {"geometry", "readability", "source"}.issubset(groups)
+        assert "LABEL_BOX_OVERLAP" in codes
+        assert "VIETNAMESE_LABEL_OVERFLOW" in codes
+        assert "MISSING_SOURCE_EVIDENCE" in codes
+        assert "REVOKED_SOURCE_LEAK" in codes
+        assert "PRIVATE_DATA_LEAK" in codes
+        assert "EXTERNAL_URL_OR_UNSAFE_MARKUP" in codes
+        assert review_bad["stats"]["overlapping_labels"] >= 1
+        assert review_bad["stats"]["clipped_labels"] >= 1
+        assert review_bad["stats"]["private_marker_count"] >= 2
+
+        overlap_issue = next(i for i in review_bad["issues"] if i["code"] == "LABEL_BOX_OVERLAP")
+        assert overlap_issue["bounds"] == {"x": 80, "y": 30, "width": 70, "height": 40}
+
+        # 3. Cổng fail-closed chặn xuất khi label_limit quá nhỏ làm cắt chữ Việt -> giữ nguyên tệp đích cũ
+        out_dir = tmp_path / "blocked_out"
+        out_dir.mkdir()
+        existing = out_dir / "G032 Demo-offline.html"
+        existing.write_text("BAN_CU_GIU_NGUYEN", encoding="utf-8")
+
+        blocked = run_offline_export(
+            store,
+            out_dir,
+            formats=["html", "svg"],
+            root=root,
+            project_id=project_id,
+            project_name="G032 Demo",
+            data_dir=data_dir,
+            source=policy,
+            layout=QualityLayoutOptions(label_limit=12),
+        )
+        assert blocked["cancelled"] is True
+        assert blocked["destination_preserved"] is True
+        assert blocked["results"] == []
+        assert blocked["manifest"]["quality_gate"]["fail_closed_blocked"] is True
+        assert existing.read_text(encoding="utf-8") == "BAN_CU_GIU_NGUYEN"
+        assert [p.name for p in out_dir.iterdir()] == ["G032 Demo-offline.html"]
+    finally:
+        store.conn.close()
+
+
+def test_offline_export_cancel_preserves_destination_and_cleans_staging(tmp_path: Path):
+    """G032 Bước 05: hủy giữa chừng dọn sạch staging tạm và giữ nguyên tệp đích cũ."""
+    from nexgraph_engine.analysis.export.offline_formats import run_offline_export
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    store, root, data_dir, project_id, *_ = _build_g032_fixture(tmp_path)
+    try:
+        out_dir = tmp_path / "cancel_out"
+        out_dir.mkdir()
+        existing = out_dir / "G032 Demo-report.pdf"
+        existing.write_bytes(b"OLD_PDF_BYTES")
+
+        calls = 0
+
+        def cancel_after_stage() -> bool:
+            nonlocal calls
+            calls += 1
+            return calls >= 2
+
+        res = run_offline_export(
+            store,
+            out_dir,
+            formats=["html", "pdf"],
+            root=root,
+            project_id=project_id,
+            project_name="G032 Demo",
+            data_dir=data_dir,
+            source=SourcePolicy(root),
+            overwrite=True,
+            cancel_check=cancel_after_stage,
+        )
+        assert res["cancelled"] is True
+        assert res["destination_preserved"] is True
+        assert res["results"] == []
+        assert existing.read_bytes() == b"OLD_PDF_BYTES"
+        assert [p.name for p in out_dir.iterdir()] == ["G032 Demo-report.pdf"]
+    finally:
+        store.conn.close()
+
+
+@pytest.mark.slow
+def test_export_api_g032_review_preview_offline_and_new_formats(api, tmp_path: Path):
+    """Kiểm thử API HTTP /v1/projects/{pid}/export/{review,preview,offline} và 3 định dạng mới qua /export."""
+    root = tmp_path / "api_g032"
+    root.mkdir()
+    (root / ".gitignore").write_text("private_dir/\n", encoding="utf-8")
+    (root / "a.py").write_text(
+        "from xu_ly_don_hang_tieng_viet import xu_ly_don_hang_tieng_viet_rat_dai_vuot_qua_36_ky_tu\n\n"
+        "def entry():\n    return xu_ly_don_hang_tieng_viet_rat_dai_vuot_qua_36_ky_tu()\n",
+        encoding="utf-8",
+    )
+    (root / "xu_ly_don_hang_tieng_viet.py").write_text(
+        "def xu_ly_don_hang_tieng_viet_rat_dai_vuot_qua_36_ky_tu():\n    return 1\n",
+        encoding="utf-8",
+    )
+    (root / "private_dir").mkdir()
+    (root / "private_dir" / "secret.py").write_text("def secret_fn():\n    return 0\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    r_review = api.post(f"/v1/projects/{pid}/export/review", json={"lang": "vi", "label_limit": 64})
+    assert r_review.status_code == 200, r_review.text
+    rev_body = r_review.json()
+    assert rev_body["measured_geometry"] is True
+    assert rev_body["stats"]["private_marker_count"] == 0
+
+    r_preview = api.post(f"/v1/projects/{pid}/export/preview", json={"lang": "vi", "label_limit": 64})
+    assert r_preview.status_code == 200, r_preview.text
+    prev_body = r_preview.json()
+    assert prev_body["manifest"]["external_network_requests"] == 0
+    assert prev_body["manifest"]["private_marker_count"] == 0
+    assert len(prev_body["formats"]) == 7
+
+    out_dir = tmp_path / "api_out"
+    out_dir.mkdir()
+    r_off = api.post(
+        f"/v1/projects/{pid}/export/offline",
+        json={
+            "formats": ["html", "handout", "pdf", "svg", "graphml", "gexf", "obsidian"],
+            "out_dir": str(out_dir),
+            "lang": "vi",
+            "label_limit": 64,
+        },
+    )
+    assert r_off.status_code == 200, r_off.text
+    off_body = r_off.json()
+    assert off_body["cancelled"] is False
+    assert len(off_body["results"]) == 7
+
+    # 3 định dạng mới cũng gọi được qua /export tiêu chuẩn
+    for fmt in ("handout", "pdf", "gexf"):
+        r_std = api.post(
+            f"/v1/projects/{pid}/export",
+            json={"format": fmt, "scope": {"kind": "all"}, "out_dir": str(out_dir), "lang": "vi"},
+        )
+        assert r_std.status_code == 200, r_std.text
+        assert Path(r_std.json()["files"][0]).exists()
+
+    # Kiểm soát fail-closed khi label_limit không đủ (review) và trả 422 khi strict quality_gate bị chặn
+    r_blocked = api.post(
+        f"/v1/projects/{pid}/export/review",
+        json={"lang": "vi", "label_limit": 8},
+    )
+    assert r_blocked.status_code == 200
+    assert r_blocked.json()["fail_closed_blocked"] is True
+    assert any(i["code"] in ("LABEL_CLIPPED", "VIETNAMESE_LABEL_OVERFLOW") for i in r_blocked.json()["issues"])
+
+    r_422 = api.post(
+        f"/v1/projects/{pid}/export",
+        json={
+            "format": "handout",
+            "scope": {"kind": "all"},
+            "out_dir": str(out_dir),
+            "quality_gate": True,
+        },
+    )
+    assert r_422.status_code == 422
+    assert r_422.json()["error"]["code"] == "quality_gate_blocked"
+
+
+def test_quality_gate_blocks_shadowrootmode_entity_xss_and_invalid_svg_dimensions(tmp_path: Path):
+    """Vá bảo mật HIGH & MEDIUM: chặn <template shadowrootmode>, entity-encoded XSS và SVG width='100%'."""
+    from nexgraph_engine.analysis.export.quality_gate import review_diagram
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    store, root, data_dir, project_id, *_ = _build_g032_fixture(tmp_path)
+    try:
+        policy = SourcePolicy(root)
+        payloads = [
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d" width="320" height="200">'
+                '<title id="t">T</title><desc id="d">D</desc>'
+                '<template shadowrootmode="open">bad</template></svg>'
+            ),
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d" width="320" height="200">'
+                '<title id="t">T</title><desc id="d">D</desc>'
+                '<text x="10" y="30">&#x3C;script&#x3E;alert(1)</text></svg>'
+            ),
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d" width="320" height="200">'
+                '<title id="t">T</title><desc id="d">D</desc>'
+                '<a href="&#x6a;avascript:alert(1)"><text x="10" y="30">x</text></a></svg>'
+            ),
+        ]
+        for bad_svg in payloads:
+            rev = review_diagram(
+                store,
+                root=root,
+                project_id=project_id,
+                data_dir=data_dir,
+                source=policy,
+                svg_text=bad_svg,
+            )
+            assert rev["fail_closed_blocked"] is True
+            assert any(i["code"] == "EXTERNAL_URL_OR_UNSAFE_MARKUP" for i in rev["issues"])
+
+        pct_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t d" width="100%" height="auto">'
+            '<title id="t">T</title><desc id="d">D</desc></svg>'
+        )
+        rev_dim = review_diagram(
+            store,
+            root=root,
+            project_id=project_id,
+            data_dir=data_dir,
+            source=policy,
+            svg_text=pct_svg,
+        )
+        assert rev_dim["fail_closed_blocked"] is True
+        assert any(
+            i["code"] == "SVG_GEOMETRY_INVALID" and "invalid_svg_dimensions" in i["message"]
+            for i in rev_dim["issues"]
+        )
+    finally:
+        store.conn.close()
+
+
+@pytest.mark.slow
+def test_export_routes_cancel_on_client_disconnect(api, tmp_path: Path, monkeypatch):
+    """Kiểm tra request.is_disconnected() hủy sạch /export/offline và /export trước khi ghi tệp đích."""
+    import starlette.requests
+
+    root = tmp_path / "disconnect_repo"
+    root.mkdir()
+    (root / "a.py").write_text("def entry():\n    return 1\n", encoding="utf-8")
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    out_dir = tmp_path / "disconnect_out"
+    out_dir.mkdir()
+    existing = out_dir / "disconnect_repo-offline.html"
+    existing.write_text("KEEP_OLD", encoding="utf-8")
+
+    # 1. Ngắt kết nối ngay từ đầu trên /export/offline
+    async def always_disconnected(self) -> bool:
+        return True
+
+    monkeypatch.setattr(starlette.requests.Request, "is_disconnected", always_disconnected)
+    r_off = api.post(
+        f"/v1/projects/{pid}/export/offline",
+        json={"formats": ["html", "pdf"], "out_dir": str(out_dir), "overwrite": True},
+    )
+    assert r_off.status_code == 200, r_off.text
+    body = r_off.json()
+    assert body["cancelled"] is True
+    assert body["destination_preserved"] is True
+    assert body["results"] == []
+    assert existing.read_text(encoding="utf-8") == "KEEP_OLD"
+    assert [p.name for p in out_dir.iterdir()] == ["disconnect_repo-offline.html"]
+
+    # 2. Ngắt kết nối ngay trước bước atomic rename publish trên /export
+    calls = 0
+
+    async def disconnect_before_publish(self) -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 2
+
+    monkeypatch.setattr(starlette.requests.Request, "is_disconnected", disconnect_before_publish)
+    r_std = api.post(
+        f"/v1/projects/{pid}/export",
+        json={"format": "json", "scope": {"kind": "all"}, "out_dir": str(out_dir)},
+    )
+    assert r_std.status_code == 200, r_std.text
+    std_body = r_std.json()
+    assert std_body["cancelled"] is True
+    assert std_body["destination_preserved"] is True
+    assert std_body["files"] == []
+    assert [p.name for p in out_dir.iterdir()] == ["disconnect_repo-offline.html"]

@@ -61,6 +61,8 @@ type ContextDeps = {
   getSessionDeliveryText?: (sessionId?: string) => Promise<string> | string
   getBranchPreviewText?: (item: Extract<AgentContextItem, { kind: 'branch_preview' }>) => Promise<string> | string
   getDiagramPlanData?: (item: Extract<AgentContextItem, { kind: 'diagram_plan' }>) => Promise<Record<string, unknown>>
+  getDiagramReviewText?: (item: Extract<AgentContextItem, { kind: 'diagram_review' }>) => Promise<string> | string
+  getExportPreviewText?: (item: Extract<AgentContextItem, { kind: 'export_preview' }>) => Promise<string> | string
 }
 
 type ResolvedEntitySummary = {
@@ -193,7 +195,9 @@ async function evaluateAgentContext(
     getContextCompactionText,
     getSessionDeliveryText,
     getBranchPreviewText,
-    getDiagramPlanData
+    getDiagramPlanData,
+    getDiagramReviewText,
+    getExportPreviewText
   }: ContextDeps,
   previewOnly: boolean
 ): Promise<{
@@ -814,6 +818,65 @@ async function evaluateAgentContext(
         ...(title ? { title } : {})
       }
       allowedEntry = { kind: 'diagram_plan', reference, label: title ?? '@diagram.plan' }
+    } else if (item.kind === 'diagram_review') {
+      const scope = item.scope
+      const title = typeof item.title === 'string' && item.title.trim() ? escapeDisplayIdentifier(item.title).slice(0, 200) : undefined
+      reference = scope && scope.kind !== 'all' ? `diagram.review:${scope.kind}` : 'diagram.review'
+      let text: string
+      if (getDiagramReviewText) {
+        try {
+          text = await getDiagramReviewText(item)
+        } catch (err) {
+          if (previewOnly && isExclusionError(err)) {
+            excluded.push({ reference, reason: err instanceof Error ? err.message : 'Nguồn kiểm chất lượng sơ đồ bị loại khỏi phạm vi AI' })
+            continue
+          }
+          throw err
+        }
+      } else {
+        text = '## @diagram.review (chỉ đọc)\n- Đọc kết quả cổng chất lượng 4 nhóm I04 qua Main IPC `export:quality-check`.'
+      }
+      data = { mention: '@diagram.review', readOnly: true, text }
+      normalizedItem = {
+        kind: 'diagram_review',
+        ...(scope ? { scope } : {}),
+        ...(item.density ? { density: item.density } : {}),
+        ...(item.direction ? { direction: item.direction } : {}),
+        ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+        ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {}),
+        title: title ?? '@diagram.review'
+      }
+      allowedEntry = { kind: 'diagram_review', reference, label: title ?? '@diagram.review' }
+    } else if (item.kind === 'export_preview') {
+      const scope = item.scope
+      const title = typeof item.title === 'string' && item.title.trim() ? escapeDisplayIdentifier(item.title).slice(0, 200) : undefined
+      reference = scope && scope.kind !== 'all' ? `export.preview:${scope.kind}` : 'export.preview'
+      let text: string
+      if (getExportPreviewText) {
+        try {
+          text = await getExportPreviewText(item)
+        } catch (err) {
+          if (previewOnly && isExclusionError(err)) {
+            excluded.push({ reference, reason: err instanceof Error ? err.message : 'Nguồn xem trước manifest xuất bị loại khỏi phạm vi AI' })
+            continue
+          }
+          throw err
+        }
+      } else {
+        text = '## @export.preview (chỉ đọc)\n- Đọc manifest xuất bản ngoại tuyến qua Main IPC `export:preview-manifest` (không tự ghi tệp).'
+      }
+      data = { mention: '@export.preview', readOnly: true, text }
+      normalizedItem = {
+        kind: 'export_preview',
+        ...(scope ? { scope } : {}),
+        ...(item.formats ? { formats: item.formats } : {}),
+        ...(item.density ? { density: item.density } : {}),
+        ...(item.direction ? { direction: item.direction } : {}),
+        ...(item.fontSize !== undefined ? { fontSize: item.fontSize } : {}),
+        ...(item.labelLimit !== undefined ? { labelLimit: item.labelLimit } : {}),
+        title: title ?? '@export.preview'
+      }
+      allowedEntry = { kind: 'export_preview', reference, label: title ?? '@export.preview' }
     } else if (item.kind === 'investigation') {
       const requestedId = typeof item.investigationId === 'string' && item.investigationId.trim()
         ? item.investigationId.trim().slice(0, 128)
@@ -1193,6 +1256,16 @@ export async function simulateContextBudget(
       scopeKey = `diagram_plan:${item.diagramKind ?? 'auto'}`
       ref = '@diagram.plan'
       est = 240
+    } else if (item.kind === 'diagram_review') {
+      layerKey = 'selection'
+      scopeKey = `diagram_review:${item.scope?.kind ?? 'all'}`
+      ref = '@diagram.review'
+      est = 220
+    } else if (item.kind === 'export_preview') {
+      layerKey = 'selection'
+      scopeKey = `export_preview:${item.scope?.kind ?? 'all'}`
+      ref = '@export.preview'
+      est = 200
     } else if (item.kind === 'investigation') {
       layerKey = 'neighbors'
       scopeKey = `investigation:${item.investigationId ?? 'all'}`

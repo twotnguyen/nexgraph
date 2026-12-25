@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from html import escape as html_escape
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 
 from nexgraph_engine.analysis.bridge.to_nx import (EXPORT_NODE_LIMIT, OTHER_COMMUNITY, BridgeGraph, Scope, build_nx,
                                                    write_graph_json)
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 os.environ.setdefault("GRAPHIFY_BACKEND", "none")  # không bao giờ để Graphify tự dò claude-cli (spec F10 §5)
@@ -25,6 +27,7 @@ os.environ.setdefault("GRAPHIFY_BACKEND", "none")  # không bao giờ để Grap
 ExportFormat = Literal[
     "html", "callflow_html", "obsidian", "wiki", "svg", "graphml", "cypher", "json", "markdown",
     "canvas", "tree_html", "mermaid", "svg_deterministic", "static_site",
+    "handout", "pdf", "gexf",
 ]
 FORMATS: tuple[str, ...] = get_args(ExportFormat)
 TREE_HTML_TOP_K_EDGES = 12
@@ -45,6 +48,9 @@ _TARGETS = {
     "mermaid": "{p}-architecture.mmd",
     "svg_deterministic": "{p}-architecture.svg",
     "static_site": "{p}-site",
+    "handout": "{p}-handout.html",
+    "pdf": "{p}-report.pdf",
+    "gexf": "{p}.gexf",
 }
 
 
@@ -190,20 +196,60 @@ def validate_push_uri(uri: str) -> str:
     return scheme
 
 
+class ExportCancelledError(RuntimeError):
+    """Yêu cầu xuất bị hủy hoặc client ngắt kết nối trước khi công bố tệp đích."""
+
+
 def export_graph(store: GraphStore, fmt: ExportFormat, scope: Scope, out_dir: Path, project_name: str,
-                 *, lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph") -> ExportResult:
+                 *, lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph",
+                 source: SourcePolicy | None = None, root: Path | None = None,
+                 project_id: str | None = None, data_dir: Path | None = None,
+                 strict_quality_gate: bool = False,
+                 cancel_check: Callable[[], bool] | None = None) -> ExportResult:
     from nexgraph_engine.adapters.graphify.export import export as gx
+    from nexgraph_engine.analysis.export.offline_formats import (
+        QualityGateBlockedError,
+        build_filtered_export_data,
+        has_non_overridable_errors,
+    )
     from nexgraph_engine.analysis.report.i18n import check_lang
     if fmt not in FORMATS:
         raise ValueError(f"Định dạng không hỗ trợ: {fmt}")
+    if cancel_check is not None and cancel_check():
+        raise ExportCancelledError("Đã hủy xuất bản trước khi ghi tệp tạm.")
     lang = check_lang(lang, "en")  # HTML callflow theo ngôn ngữ của lần xuất (M2, review 23/11)
     effective_id_mode: Literal["nexgraph", "graphify"] = id_mode if fmt == "json" else "nexgraph"
+
+    if strict_quality_gate:
+        data = build_filtered_export_data(
+            store,
+            scope=scope,
+            root=root,
+            project_id=project_id,
+            project_name=project_name,
+            data_dir=data_dir,
+            source=source,
+            lang="vi" if lang == "vi" else "en",
+        )
+        gate = data.manifest["quality_gate"]
+        if gate["fail_closed_blocked"] or has_non_overridable_errors(gate):
+            raise QualityGateBlockedError("Cổng chất lượng sơ đồ (I04) đã chặn xuất bản.", gate)
+
+    if cancel_check is not None and cancel_check():
+        raise ExportCancelledError("Đã hủy xuất bản trước khi ghi staging.")
+
     directory = fmt in ("obsidian", "wiki", "static_site")
     base = Path(out_dir) / _TARGETS[fmt].format(p=safe_name(project_name))
     if directory:
         target = unique_dir(base)
         try:
-            truncated, collapsed = _write(store, fmt, scope, target, project_name, gx, lang=lang, id_mode=effective_id_mode)
+            truncated, collapsed = _write(
+                store, fmt, scope, target, project_name, gx,
+                lang=lang, id_mode=effective_id_mode, source=source,
+                root=root, project_id=project_id, data_dir=data_dir,
+            )
+            if cancel_check is not None and cancel_check():
+                raise ExportCancelledError("Đã hủy xuất bản trước khi công bố thư mục đích.")
             return ExportResult([str(target)], truncated, collapsed)
         except BaseException:
             shutil.rmtree(target, ignore_errors=True)  # không để lại thư mục dở dang
@@ -212,7 +258,13 @@ def export_graph(store: GraphStore, fmt: ExportFormat, scope: Scope, out_dir: Pa
     holder: dict[str, int | bool] = {}
 
     def writer(tmp: Path) -> None:
-        truncated, collapsed = _write(store, fmt, scope, tmp, project_name, gx, lang=lang, id_mode=effective_id_mode)
+        truncated, collapsed = _write(
+            store, fmt, scope, tmp, project_name, gx,
+            lang=lang, id_mode=effective_id_mode, source=source,
+            root=root, project_id=project_id, data_dir=data_dir,
+        )
+        if cancel_check is not None and cancel_check():
+            raise ExportCancelledError("Đã hủy xuất bản trước khi công bố tệp đích.")
         holder["truncated"] = truncated
         holder["collapsed_edges"] = collapsed
 
@@ -260,14 +312,42 @@ def _static_site_index(project_name: str, callflow_name: str) -> str:
 
 
 def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, project_name: str, gx,
-           lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph") -> tuple[bool, int]:
+           lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph",
+           source: SourcePolicy | None = None, root: Path | None = None,
+           project_id: str | None = None, data_dir: Path | None = None) -> tuple[bool, int]:
+    if fmt in ("handout", "pdf", "gexf"):
+        from nexgraph_engine.analysis.export.offline_formats import (
+            build_filtered_export_data,
+            render_offline_gexf,
+            render_offline_handout,
+            render_offline_pdf,
+        )
+
+        data = build_filtered_export_data(
+            store,
+            scope=scope,
+            root=root,
+            project_id=project_id,
+            project_name=project_name,
+            data_dir=data_dir,
+            source=source,
+            lang="vi" if lang == "vi" else "en",
+        )
+        if fmt == "handout":
+            target.write_text(render_offline_handout(data), encoding="utf-8")
+        elif fmt == "pdf":
+            target.write_bytes(render_offline_pdf(data))
+        else:
+            target.write_text(render_offline_gexf(data), encoding="utf-8")
+        return False, 0
     if fmt in ("mermaid", "svg_deterministic"):
         from nexgraph_engine.analysis.arch.builder import build_view
         from nexgraph_engine.analysis.export.mermaid_arch import render_mermaid_arch
         from nexgraph_engine.analysis.export.svg_deterministic import render_deterministic_svg
 
         parent = scope.value if scope.kind == "community" else None
-        view = build_view(store.conn, parent, commit_sha=_graph_commit(store))
+        keep_file = source.allows if source is not None else None
+        view = build_view(store.conn, parent, commit_sha=_graph_commit(store), keep_file=keep_file)
         if fmt == "mermaid":
             target.write_text(render_mermaid_arch(view, project_name, lang=lang), encoding="utf-8")
         else:
@@ -276,7 +356,8 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
                 encoding="utf-8",
             )
         return False, 0
-    bg = build_nx(store, scope, id_mode=id_mode)
+    keep_file = source.allows if source is not None else None
+    bg = build_nx(store, scope, keep_file=keep_file, id_mode=id_mode)
     if fmt == "markdown":
         from nexgraph_engine.analysis.report.build import lessons_for_report, render_report_markdown
         files = store.stats()["files"] if scope.kind == "all" else len({

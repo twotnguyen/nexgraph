@@ -59,12 +59,16 @@ import type {
   DiagramIr,
   DiagramKind,
   DiagramPlanSuggestion,
+  DiagramReviewResult,
   DiagnosticOrigin,
   DiagnosticSeverity,
   FlowMotifsComparisonResult,
   HyperedgeLayerData,
   InfraDeploymentView,
   NodeHideSimulationResult,
+  OfflineExportFormat,
+  OfflineExportManifest,
+  OfflineExportRunResult,
   RoleGraphDirection,
   RoleMetricKind,
   RoleMetricsReport,
@@ -910,15 +914,138 @@ export class EngineApi {
     scope: ExportScope,
     outDir: string,
     lang?: 'vi' | 'en',
-    opts?: ExportOptions
+    opts?: ExportOptions,
+    signal?: AbortSignal
   ): Promise<ExportResult> {
+    const reqSignal = signal ? AbortSignal.any([AbortSignal.timeout(120_000), signal]) : AbortSignal.timeout(120_000)
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export`, {
       format,
       scope,
       out_dir: outDir,
       ...(lang ? { lang } : {}),
-      ...(opts?.idMode ? { id_mode: opts.idMode } : {})
+      ...(opts?.idMode ? { id_mode: opts.idMode } : {}),
+      ...(opts?.qualityGate !== undefined ? { quality_gate: opts.qualityGate } : {}),
+      ...(opts?.enforcePolicy !== undefined ? { enforce_policy: opts.enforcePolicy } : {})
+    }, reqSignal)
+  }
+  reviewDiagramExport(
+    pid: string,
+    opts?: {
+      scope?: ExportScope
+      lang?: 'vi' | 'en'
+      density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
+      direction?: 'TB' | 'LR' | 'TD'
+      fontSize?: number
+      labelLimit?: number
+      targetWidth?: number
+      targetHeight?: number
+      measureGeometry?: boolean
+      includeNotes?: boolean
+      expectedRevision?: string | null
+      svgText?: string | null
+      boxes?: Array<Record<string, unknown>>
+      privateMarkers?: string[]
+      requireEvidence?: boolean
+    }
+  ): Promise<DiagramReviewResult> {
+    const density = opts?.density === 'balanced' ? 'normal' : opts?.density === 'detailed' ? 'spacious' : opts?.density
+    const direction = opts?.direction === 'TB' ? 'TD' : opts?.direction
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/review`, {
+      ...(opts?.scope ? { scope: opts.scope } : {}),
+      ...(opts?.lang ? { lang: opts.lang } : {}),
+      ...(density ? { density } : {}),
+      ...(direction ? { direction } : {}),
+      ...(opts?.fontSize !== undefined ? { font_size: opts.fontSize } : {}),
+      ...(opts?.labelLimit !== undefined ? { label_limit: opts.labelLimit } : {}),
+      ...(opts?.targetWidth !== undefined ? { target_width: opts.targetWidth } : {}),
+      ...(opts?.targetHeight !== undefined ? { target_height: opts.targetHeight } : {}),
+      ...(opts?.measureGeometry !== undefined ? { measure_geometry: opts.measureGeometry } : {}),
+      ...(opts?.includeNotes !== undefined ? { include_notes: opts.includeNotes } : {}),
+      ...(opts?.expectedRevision !== undefined ? { expected_revision: opts.expectedRevision } : {}),
+      ...(opts?.svgText !== undefined ? { svg_text: opts.svgText } : {}),
+      ...(opts?.boxes !== undefined ? { boxes: opts.boxes } : {}),
+      ...(opts?.privateMarkers !== undefined ? { private_markers: opts.privateMarkers } : {}),
+      ...(opts?.requireEvidence !== undefined ? { require_evidence: opts.requireEvidence } : {})
     })
+  }
+  previewOfflineExport(
+    pid: string,
+    opts?: {
+      formats?: OfflineExportFormat[]
+      scope?: ExportScope
+      lang?: 'vi' | 'en'
+      includeNotes?: boolean
+      density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
+      direction?: 'TB' | 'LR' | 'TD'
+      fontSize?: number
+      labelLimit?: number
+      targetWidth?: number
+      targetHeight?: number
+      requireEvidence?: boolean
+    }
+  ): Promise<{
+    manifest: OfflineExportManifest
+    formats: Array<{ format: OfflineExportFormat; estimated_filename: string; ready: boolean }>
+  }> {
+    const density = opts?.density === 'balanced' ? 'normal' : opts?.density === 'detailed' ? 'spacious' : opts?.density
+    const direction = opts?.direction === 'TB' ? 'TD' : opts?.direction
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/preview`, {
+      ...(opts?.formats ? { formats: opts.formats } : {}),
+      ...(opts?.scope ? { scope: opts.scope } : {}),
+      ...(opts?.lang ? { lang: opts.lang } : {}),
+      ...(opts?.includeNotes !== undefined ? { include_notes: opts.includeNotes } : {}),
+      ...(density ? { density } : {}),
+      ...(direction ? { direction } : {}),
+      ...(opts?.fontSize !== undefined ? { font_size: opts.fontSize } : {}),
+      ...(opts?.labelLimit !== undefined ? { label_limit: opts.labelLimit } : {}),
+      ...(opts?.targetWidth !== undefined ? { target_width: opts.targetWidth } : {}),
+      ...(opts?.targetHeight !== undefined ? { target_height: opts.targetHeight } : {}),
+      ...(opts?.requireEvidence !== undefined ? { require_evidence: opts.requireEvidence } : {})
+    })
+  }
+  runOfflineExport(
+    pid: string,
+    req: {
+      formats?: OfflineExportFormat[]
+      outDir: string
+      scope?: ExportScope
+      lang?: 'vi' | 'en'
+      includeNotes?: boolean
+      overwrite?: boolean
+      allowQualityOverride?: boolean
+      expectedRevision?: string | null
+      density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
+      direction?: 'TB' | 'LR' | 'TD'
+      fontSize?: number
+      labelLimit?: number
+      targetWidth?: number
+      targetHeight?: number
+      requireEvidence?: boolean
+      cancelled?: boolean
+    },
+    signal?: AbortSignal
+  ): Promise<OfflineExportRunResult> {
+    const density = req.density === 'balanced' ? 'normal' : req.density === 'detailed' ? 'spacious' : req.density
+    const direction = req.direction === 'TB' ? 'TD' : req.direction
+    const reqSignal = signal ? AbortSignal.any([AbortSignal.timeout(120_000), signal]) : AbortSignal.timeout(120_000)
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/offline`, {
+      ...(req.formats ? { formats: req.formats } : {}),
+      out_dir: req.outDir,
+      ...(req.scope ? { scope: req.scope } : {}),
+      ...(req.lang ? { lang: req.lang } : {}),
+      ...(req.includeNotes !== undefined ? { include_notes: req.includeNotes } : {}),
+      ...(req.overwrite !== undefined ? { overwrite: req.overwrite } : {}),
+      ...(req.allowQualityOverride !== undefined ? { allow_quality_override: req.allowQualityOverride } : {}),
+      ...(req.expectedRevision !== undefined ? { expected_revision: req.expectedRevision } : {}),
+      ...(density ? { density } : {}),
+      ...(direction ? { direction } : {}),
+      ...(req.fontSize !== undefined ? { font_size: req.fontSize } : {}),
+      ...(req.labelLimit !== undefined ? { label_limit: req.labelLimit } : {}),
+      ...(req.targetWidth !== undefined ? { target_width: req.targetWidth } : {}),
+      ...(req.targetHeight !== undefined ? { target_height: req.targetHeight } : {}),
+      ...(req.requireEvidence !== undefined ? { require_evidence: req.requireEvidence } : {}),
+      ...(req.cancelled !== undefined ? { cancelled: req.cancelled } : {})
+    }, reqSignal)
   }
   pushGraph(pid: string, req: PushRequest): Promise<PushResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/push`, req)

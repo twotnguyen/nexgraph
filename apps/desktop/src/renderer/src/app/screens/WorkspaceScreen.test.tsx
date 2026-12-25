@@ -1897,4 +1897,61 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     await userEvent.click(within(sidePane).getByRole('tab', { name: 'Giải mã' }))
     expect(within(sidePane).getByTestId('twin-sync-frozen')).toBeInTheDocument()
   })
+
+  it('M3.3-int: ExportDialog trong WorkspaceDialogs không truyền Git SHA làm expectedRevision và onJumpToIssue nhảy thẳng tới mã nguồn', async () => {
+    const cleanReview = {
+      revision: 'rev:run-9:abcdef0123456789',
+      measured_geometry: true,
+      fail_closed_blocked: true,
+      issues: [
+        {
+          id: 'iss-jump-1',
+          group: 'source' as const,
+          severity: 'error' as const,
+          code: 'missing_evidence',
+          message: 'Thiếu neo nguồn tại src/app.ts:4',
+          file: 'src/app.ts',
+          line: 4,
+          label: 'appHandler'
+        }
+      ],
+      stats: {
+        source_match_pct: 50,
+        simplified_edges: 0,
+        hidden_nodes: 0,
+        overlapping_labels: 0,
+        clipped_labels: 0,
+        private_marker_count: 0
+      },
+      fix_suggestions: []
+    }
+    const qualityCheck = vi.fn(async () => ({ review: cleanReview }))
+    const read = vi.fn(async () => ({
+      text: 'const a = 1\nconst b = 2\nconst c = 3\nconst d = 4\n',
+      eol: '\n' as const,
+      bom: false,
+      mtimeMs: 1,
+      version: 'v1',
+      readOnly: false
+    }))
+    installNexgraph({
+      fs: { read },
+      exporter: { qualityCheck }
+    })
+
+    render(
+      <div style={{ width: 1000, height: 700 }}>
+        <WorkspaceScreen project={project({ last_index_commit: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' })} />
+      </div>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất…' }))
+    await waitFor(() => expect(qualityCheck).toHaveBeenCalled())
+    expect((qualityCheck.mock.calls[0] as unknown[])[1]).not.toHaveProperty('expectedRevision')
+
+    const jumpBtn = await screen.findByRole('button', { name: /Nhảy tới appHandler/ })
+    await userEvent.click(jumpBtn)
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Xuất đồ thị: demo' })).toBeNull())
+    expect(await screen.findByLabelText('editor')).toBeInTheDocument()
+  })
 })

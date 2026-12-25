@@ -22,7 +22,8 @@ const h = vi.hoisted(() => ({
   showItemInFolder: vi.fn(async (_path: string) => {}),
   rebuildMenu: vi.fn(),
   engineStatus: vi.fn(() => ({ state: 'ready' as const, engineVersion: '0.2.0', vendorCommit: 'abc' })),
-  engineRestart: vi.fn(async () => {})
+  engineRestart: vi.fn(async () => {}),
+  reviewDiagramError: null as Error | null
 }))
 
 vi.mock('electron', () => ({
@@ -76,7 +77,13 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
         ]
       }
     }
-    exportGraph(...args: unknown[]) { h.exports.push(args); return { files: [join(args.at(-1) as string, 'a.html')], truncated: false } }
+    exportGraph(pid: string, format: unknown, scope: unknown, outDir: string, lang?: unknown, opts?: unknown) {
+      const rec: unknown[] = [pid, format, scope, outDir]
+      if (lang !== undefined) rec.push(lang)
+      if (opts !== undefined) rec.push(opts)
+      h.exports.push(rec)
+      return { files: [join(outDir, 'a.html')], truncated: false }
+    }
     affected(...args: unknown[]) {
       h.affectedCalls.push(args)
       return { seeds: [], hits: [], total: 0, depth: (args[1] as { depth?: number })?.depth ?? 3, relations: ['CALLS'], exclude_hubs: false, truncated: false }
@@ -127,6 +134,54 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
         }
       }
       return { containers: [], pipelines: [], env_vars: [], stats: {} }
+    }
+    reviewDiagramExport() {
+      if (h.reviewDiagramError) throw h.reviewDiagramError
+      return {
+        revision: 'rev-sec-1',
+        measured_geometry: true,
+        fail_closed_blocked: false,
+        issues: [],
+        stats: {
+          source_match_pct: 100,
+          simplified_edges: 0,
+          hidden_nodes: 0,
+          overlapping_labels: 0,
+          clipped_labels: 0,
+          private_marker_count: 0
+        },
+        fix_suggestions: []
+      }
+    }
+    previewOfflineExport() {
+      const review = this.reviewDiagramExport()
+      return {
+        manifest: {
+          revision: 'rev-sec-1',
+          scope: 'all',
+          included_node_ids: ['A'],
+          included_edge_count: 0,
+          excluded_node_count: 0,
+          included_annotation_ids: [],
+          private_marker_count: 0,
+          external_network_requests: 0,
+          quality_gate: review
+        },
+        formats: [{ format: 'html', estimated_filename: 'demo.html', ready: true }]
+      }
+    }
+    runOfflineExport(_pid: string, req: { outDir: string; formats?: string[] }) {
+      const preview = this.previewOfflineExport()
+      return {
+        manifest: preview.manifest,
+        results: (req.formats ?? ['html']).map((format) => ({
+          format,
+          output_paths: [join(req.outDir, `demo.${format}`)],
+          bytes: 64
+        })),
+        cancelled: false,
+        destination_preserved: false
+      }
     }
   }
   return { ...actual, EngineApi: FakeEngineApi }
@@ -1062,5 +1117,85 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
         ]
       }
     })
+  })
+
+  it('M3.3-int: kiểm tra ranh giới NEXGRAPH_EXPORT_ROOT, symlink, traversal cho export:offline / quality-gate và @diagram.review / @export.preview', async () => {
+    expect(await invokeAs({}, 'export:quality-check', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'export:quality-check', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'export:preview-manifest', 'p1', { scope: { kind: 'all' } }))
+      .toMatchObject({ ok: true, data: { external_network_requests: 0, private_marker_count: 0 } })
+
+    expect(await invokeAs({}, 'export:offline', 'p1', { formats: ['html'] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'export:offline', 'nope', { formats: ['html'] }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'export:offline', 'p1', { formats: ['bogus'] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    const exportSandbox = join(h.userData, 'offline-export-sandbox')
+    const outsideDir = join(h.userData, 'outside-export-dir')
+    const nestedDir = join(exportSandbox, 'bundle-1')
+    const symlinkTarget = join(exportSandbox, 'linked-out')
+    mkdirSync(nestedDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+    symlinkSync(outsideDir, symlinkTarget, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const prevRoot = process.env.NEXGRAPH_EXPORT_ROOT
+    process.env.NEXGRAPH_EXPORT_ROOT = exportSandbox
+    try {
+      expect(await invokeAs(appEvent, 'export:offline', 'p1', { formats: ['html'], outDir: '../outside-export-dir' }))
+        .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+      expect(await invokeAs(appEvent, 'export:offline', 'p1', { formats: ['html'], outDir: outsideDir }))
+        .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+      expect(await invokeAs(appEvent, 'export:offline', 'p1', { formats: ['html'], outDir: 'linked-out' }))
+        .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+      expect(await invokeAs(appEvent, 'export:offline', 'p1', { formats: ['html', 'handout'], outDir: 'bundle-1' }))
+        .toMatchObject({
+          ok: true,
+          data: {
+            cancelled: false,
+            results: expect.arrayContaining([
+              expect.objectContaining({ format: 'html' }),
+              expect.objectContaining({ format: 'handout' })
+            ])
+          }
+        })
+    } finally {
+      if (prevRoot === undefined) delete process.env.NEXGRAPH_EXPORT_ROOT
+      else process.env.NEXGRAPH_EXPORT_ROOT = prevRoot
+    }
+
+    const m33Ctx = await invokeAs(appEvent, 'agent:preview-context', 'p1', [
+      { kind: 'diagram_review' },
+      { kind: 'export_preview' }
+    ])
+    expect(m33Ctx).toMatchObject({
+      ok: true,
+      data: {
+        allowed: [
+          { kind: 'diagram_review', reference: 'diagram.review' },
+          { kind: 'export_preview', reference: 'export.preview' }
+        ]
+      }
+    })
+
+    // Không nuốt lỗi 5xx của Engine khi @diagram.review thất bại
+    h.reviewDiagramError = Object.assign(new Error('Engine 500 boom'), { status: 500, code: 'internal_error' })
+    try {
+      expect(await invokeAs(appEvent, 'agent:preview-context', 'p1', [{ kind: 'diagram_review' }]))
+        .toMatchObject({ ok: false, error: { code: 'internal' } })
+    } finally {
+      h.reviewDiagramError = null
+    }
+
+    // Kiểm bảo mật export:cancel
+    expect(await invokeAs({}, 'export:cancel', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'export:cancel', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'export:cancel', 'p1'))
+      .toMatchObject({ ok: true, data: false })
   })
 })

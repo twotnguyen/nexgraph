@@ -8,7 +8,7 @@ import type {
 export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 
 import {type AgentActivityEventInput, type AgentActivityTimeline,
-  type AgentCheckpointInfo, type AgentContextUsage,
+  type AgentCheckpointInfo, type AgentContextItem, type AgentContextUsage,
   type AgentEvent, type AgentExecutionPolicy,
   type AgentExecutionSettings, type AgentMode, type AgentPromptOptions,type AgentRollbackResult,type AgentSessionInfo, type AgentSessionSnapshot,
   type AgentTask, type AgentToolRun, type AgentUsage, type AiConsentTarget, type ApprovalRequest,
@@ -137,6 +137,14 @@ export type AgentDeps = {
   createSession?: (spec: SessionSpec) => Promise<AgentSession>
   editorState?(projectId: string): { file: string; dirty: boolean }[]
   getToolPolicyText?(projectId: string): Promise<string> | string
+  getDiagramReviewText?(
+    projectId: string,
+    item: Extract<AgentContextItem, { kind: 'diagram_review' }>
+  ): Promise<string> | string
+  getExportPreviewText?(
+    projectId: string,
+    item: Extract<AgentContextItem, { kind: 'export_preview' }>
+  ): Promise<string> | string
 }
 
 const missingRuntime = (): Promise<AgentSession> =>
@@ -1267,12 +1275,16 @@ export class AgentService {
       })
       try {
         const getToolPolicyText = this.deps.getToolPolicyText
+        const getDiagramReviewText = this.deps.getDiagramReviewText
+        const getExportPreviewText = this.deps.getExportPreviewText
         const context = await prepareAgentContext({
           root: entry.stored.scope.root,
           api: this.deps.api,
           projectId,
           items: options?.context ?? [],
           ...(getToolPolicyText ? { getToolPolicyText: () => getToolPolicyText(projectId) } : {}),
+          ...(getDiagramReviewText ? { getDiagramReviewText: (item) => getDiagramReviewText(projectId, item) } : {}),
+          ...(getExportPreviewText ? { getExportPreviewText: (item) => getExportPreviewText(projectId, item) } : {}),
           getApprovalPreviewText: (requestId, feedback) => this.previewApprovalForContext(projectId, requestId, feedback)
         })
         this.assertTaskCurrent(projectId, entry)

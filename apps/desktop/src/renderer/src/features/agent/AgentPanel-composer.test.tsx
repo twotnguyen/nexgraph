@@ -847,4 +847,24 @@ describe('AgentPanel composer', () => {
     expect(failedQ?.status).toBe('unknown_ack')
     expect(failedQ?.autoRetryAllowed).toBe(false)
   })
+
+  it('M3.3-int: gõ trực tiếp @diagram.review và @export.preview tự đính kèm AgentContextItem tương ứng', async () => {
+    const prompt = vi.fn(async () => {})
+    installNexgraph({ ai, agent: { prompt } })
+    render(<AgentPanel {...props} />)
+    const input = await box()
+    await userEvent.type(input, 'Kiểm tra @diagram.review và @export.preview giúp tôi{Enter}')
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
+    expect(prompt).toHaveBeenCalledWith(
+      props.projectId,
+      'Kiểm tra và giúp tôi',
+      target,
+      expect.objectContaining({
+        context: expect.arrayContaining([
+          expect.objectContaining({ kind: 'diagram_review', title: '@diagram.review' }),
+          expect.objectContaining({ kind: 'export_preview', title: '@export.preview' })
+        ])
+      })
+    )
+  })
 })

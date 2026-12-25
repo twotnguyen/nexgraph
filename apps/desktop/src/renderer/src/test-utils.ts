@@ -3,7 +3,7 @@ import type { AgentContextItem, AgentEvent, AgentSessionSnapshot } from '@nexgra
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type {
-  ArchDelta, ArchPattern, Changes, DeadCodeReport, EngineEvent, GitMergeDriverStatus, HealthScore, Job, JobState,
+  ArchDelta, ArchPattern, Changes, DeadCodeReport, EngineEvent, ExportScope, GitMergeDriverStatus, HealthScore, Job, JobState,
   MemoryAddResult, MemoryDeleteResult, MemoryItem, MemoryRecall, ProjectSummary, VerificationReport
 } from '@nexgraph/contracts/graph-types'
 import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
@@ -1082,9 +1082,46 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     },
     fs: { read: vi.fn(async () => ({ text: '', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'initial', readOnly: false })),
       write: vi.fn(async () => ({ mtimeMs: 2, version: 'saved' })), ...over.fs },
-    exporter: { pickDir: vi.fn(async () => '/Đồ án/xuất'), run: vi.fn(async () => ({ files: [], truncated: false })),
-      push: vi.fn(async () => ({ nodes: 0, edges: 0, truncated: false })), png: vi.fn(async () => null),
-      reveal: vi.fn(async () => {}), ...over.exporter },
+    exporter: {
+      pickDir: vi.fn(async () => '/Đồ án/xuất'),
+      run: vi.fn(async () => ({ files: [], truncated: false })),
+      push: vi.fn(async () => ({ nodes: 0, edges: 0, truncated: false })),
+      png: vi.fn(async () => null),
+      reveal: vi.fn(async () => {}),
+      offline: vi.fn(async (_pid: string, req?: { scope?: ExportScope; expectedRevision?: string | null }) => ({
+        manifest: {
+          revision: req?.expectedRevision ?? null,
+          scope: req?.scope?.kind ?? 'all',
+          ...(req?.scope && req.scope.kind !== 'all' ? { scope_value: req.scope.value } : {}),
+          included_node_ids: [],
+          included_edge_count: 0,
+          excluded_node_count: 0,
+          included_annotation_ids: [],
+          private_marker_count: 0,
+          external_network_requests: 0,
+          quality_gate: {
+            revision: req?.expectedRevision ?? null,
+            measured_geometry: true,
+            fail_closed_blocked: false,
+            issues: [],
+            stats: {
+              source_match_pct: 100,
+              simplified_edges: 0,
+              hidden_nodes: 0,
+              overlapping_labels: 0,
+              clipped_labels: 0,
+              private_marker_count: 0
+            },
+            fix_suggestions: []
+          }
+        },
+        results: [],
+        cancelled: false,
+        destination_preserved: false
+      })),
+      cancel: vi.fn(async () => true),
+      ...over.exporter
+    } as NexGraphApi['exporter'],
     hook: {
       status: vi.fn(async () => 'off' as const),
       preview: vi.fn(async () => '# >>> nexgraph >>>'),

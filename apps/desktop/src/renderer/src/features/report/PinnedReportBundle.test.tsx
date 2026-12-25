@@ -116,3 +116,70 @@ describe('renderDataSummaryEntries — lồng nhau', () => {
     ])
   })
 })
+
+describe('PinnedReportBundle — xử lý huỷ và lỗi xuất ngoại tuyến (G032 I05)', () => {
+  it('hiển thị thông báo huỷ gọn gàng khi người dùng huỷ lưu gói PDF', async () => {
+    const user = userEvent.setup()
+    const items = samplePins()
+    const onExportBundle = vi.fn(async (format) => ({
+      format,
+      cancelled: true,
+      pinned_count: items.length
+    }))
+
+    render(
+      <PinnedReportBundle
+        projectId="p1"
+        projectName="demo"
+        items={items}
+        onExportBundle={onExportBundle}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: /Xuất PDF/ }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Đã huỷ xuất gói báo cáo PDF.')
+  })
+
+  it('hiển thị thông báo lỗi khi xuất gói HTML ngoại tuyến thất bại', async () => {
+    const user = userEvent.setup()
+    const items = samplePins()
+    const onExportBundle = vi.fn(async () => {
+      throw new Error('Không thể ghi tệp đích')
+    })
+
+    render(
+      <PinnedReportBundle
+        projectId="p1"
+        projectName="demo"
+        items={items}
+        onExportBundle={onExportBundle}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: /Xuất HTML/ }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Xuất báo cáo thất bại')
+  })
+
+  it('gọi cầu nối window.nexgraph.report.exportBundle kèm title và lang khi không truyền onExportBundle', async () => {
+    const user = userEvent.setup()
+    const items = samplePins()
+    const exportBundle = vi.fn(async () => ({
+      format: 'html' as const,
+      path: '/tmp/demo-bundle.html',
+      pinned_count: items.length
+    }))
+    Object.defineProperty(window, 'nexgraph', {
+      configurable: true,
+      value: { report: { exportBundle } }
+    })
+
+    try {
+      render(<PinnedReportBundle projectId="p1" projectName="demo-vi" items={items} />)
+      await user.click(screen.getByRole('button', { name: /Xuất HTML/ }))
+      expect(exportBundle).toHaveBeenCalledWith('p1', 'html', { title: 'demo-vi', lang: 'vi' })
+      expect(await screen.findByRole('status')).toHaveTextContent('/tmp/demo-bundle.html')
+    } finally {
+      Reflect.deleteProperty(window, 'nexgraph')
+    }
+  })
+})

@@ -344,7 +344,11 @@ const api: NexGraphApi = {
     run: (pid, format, scope, lang, opts) => call('export:run', pid, format, scope, lang, opts),
     push: (pid, req) => call('export:push', pid, req),
     png: (pid, rect, options) => call('export:png', pid, rect, options),
-    reveal: (pid, path) => call('export:reveal', pid, path)
+    reveal: (pid, path) => call('export:reveal', pid, path),
+    qualityCheck: (pid, params) => call('export:quality-check', pid, params),
+    previewManifest: (pid, params) => call('export:preview-manifest', pid, params),
+    offline: (pid, req) => call('export:offline', pid, req),
+    cancel: (pid) => call('export:cancel', pid)
   },
   hook: {
     status: (pid) => call('hook:status', pid),
