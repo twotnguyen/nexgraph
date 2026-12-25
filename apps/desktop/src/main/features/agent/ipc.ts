@@ -1,41 +1,57 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
-import type { WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { AgentContextItem, AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
+import type {
+  AgentContextItem,
+  AgentEditorState,
+  AgentExecutionSettings,
+  AgentMode,
+  AgentPromptOptions,
+  AgentSessionUsageDetails,
+  AiConsentTarget,
+  AuthEventView,
+  AuthPromptView,
+  CompactionPreviewResult,
+  RuntimeCapabilitiesReport
+} from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
-import { AccountService, type AccountDevHooks, type AccountNexBackend } from './accounts'
+import type { WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { EngineApi } from '../../platform/engine/api'
+import { externalWebUrl } from '../../platform/external-links'
+import { assertTrustedSender, type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
+import { toIpcResult } from '../../platform/ipc-result'
+import { prefsFile, readJson, secretBox } from '../../platform/prefs'
+import { resolveInside } from '../../platform/project-fs'
+import { SecretStore, writeJson } from '../../platform/settings'
+import { UserError } from '../../platform/user-error'
+import { git } from '../git/repo'
+import { planDiagramFromIpc } from '../graph-pages/ipc'
+import { nexComplete } from '../semantic/semantic-models'
+import { type AccountDevHooks, type AccountNexBackend, AccountService } from './accounts'
+import { sanitizeApprovalFeedback } from './approval'
+import { ARTIFACT_DEFAULT_PAGE_BYTES, readSessionArtifact } from './artifacts'
+import { verifyCitationClick } from './citations'
+import { type CompactionSourceMessage, executeCompaction, formatCompactionForNex, previewCompaction } from './compaction'
+import { previewAgentContext, simulateContextBudget } from './context'
 import { EditorStateRegistry } from './editor-state'
-import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profiles'
 import { validatePromptImages } from './images'
-import { NexAccountManager, checkNexAuthUrl, nexAuthNoOpenAllowed, withAppKeys, withCustomProviders } from './nex/accounts'
+import { checkNexAuthUrl, NexAccountManager, nexAuthNoOpenAllowed, withAppKeys, withCustomProviders } from './nex/accounts'
 import { NexClient } from './nex/client'
-import {
-  nexAccountsSidecarConfig, nexGenerateConfig, nexNonChatConfigFiles, nexProjectKey, nexProviderEnv, type NexProvider
+import {type NexProvider,
+  nexAccountsSidecarConfig, nexGenerateConfig, nexNonChatConfigFiles, nexProjectKey, nexProviderEnv
 } from './nex/config'
 import { NexConsentStore, nexAgentAccounts, nexDestination, nexReady } from './nex/destination'
 import { nexGenerateText } from './nex/generate'
 import { createNexSession, nexAvailable } from './nex/runtime'
 import { NexSidecar, resolveNexBinary } from './nex/sidecar'
 import { notifyAgent } from './notify'
-import { sanitizeApprovalFeedback } from './approval'
-import { createWorkspaceTrustStore, formatToolPolicyMentionText, resolveEffectiveToolPolicy, type EffectiveToolPolicyReport } from './trust'
-import { verifyCitationClick } from './citations'
-import { previewAgentContext, simulateContextBudget } from './context'
-import { ARTIFACT_DEFAULT_PAGE_BYTES, readSessionArtifact } from './artifacts'
 import { detectProjectCommands } from './process-tools'
+import { formatRuntimeCapabilitiesForNex, RuntimeCapabilitiesRegistry } from './runtime-capabilities'
 import { AgentError, AgentService } from './session'
-import { nexComplete } from '../semantic/semantic-models'
-import { SecretStore, writeJson } from '../../platform/settings'
-import { EngineApi } from '../../platform/engine/api'
-import { externalWebUrl } from '../../platform/external-links'
-import { resolveInside } from '../../platform/project-fs'
-import { git } from '../git/repo'
-import { toIpcResult } from '../../platform/ipc-result'
-import { assertTrustedSender, type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
-import { prefsFile, readJson, secretBox } from '../../platform/prefs'
-import { UserError } from '../../platform/user-error'
+import { formatSessionUsageForNex, reduceTurnUsageEvents, type UsageEventInput } from './session-transcript'
+import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profiles'
+import { createWorkspaceTrustStore, type EffectiveToolPolicyReport, formatToolPolicyMentionText, resolveEffectiveToolPolicy } from './trust'
 import { WindowOwners } from './window-owners'
 
 let agents: AgentService | null = null
@@ -703,6 +719,141 @@ export function registerAgentIpc(ctx: IpcContext): void {
   const liveApi = new EngineApi({ get baseUrl() { return handle().baseUrl }, get token() { return handle().token } })
   const editorStates = (editors = new EditorStateRegistry(rootOf))
   const trustStore = createWorkspaceTrustStore({ persistedFile: join(dirname(prefsFile()), 'workspace-trust.json') })
+  const runtimeCapabilitiesRegistry = new RuntimeCapabilitiesRegistry()
+  ctx.onProjectRemove((pid) => {
+    runtimeCapabilitiesRegistry.clearProject(pid)
+  })
+  const inspectProjectRuntimeCapabilities = async (pid: string, root: string): Promise<RuntimeCapabilitiesReport> => {
+    const mode = agent.getMode(pid)
+    const trust = trustStore.getTrust(root)
+    const settings = await derivedSettings({ passive: true }).catch(() => null)
+    const disabledTools = getDisabledTools(pid)
+    const allowedMcpTools = allToolNames().filter((name) => !disabledTools.includes(name))
+    const usageDetails = accountsInstance ? await collectProjectUsageDetails(pid).catch(() => null) : null
+    const observedUsage =
+      usageDetails &&
+      (usageDetails.turns.length > 0 || usageDetails.total.inputTokens > 0 || usageDetails.total.outputTokens > 0)
+        ? usageDetails
+        : null
+    return runtimeCapabilitiesRegistry.inspect(pid, {
+      mode,
+      readOnly: mode !== 'edit' || !trust.trusted,
+      allowNetwork: false,
+      allowedMcpTools,
+      observedUsage,
+      provider: settings
+        ? {
+            id: settings.provider ?? null,
+            model: settings.model ?? null,
+            supportsTools: null
+          }
+        : undefined
+    })
+  }
+  const collectProjectUsageDetails = async (pid: string, requestedSessionId?: string): Promise<AgentSessionUsageDetails> => {
+    const snap = await agent.snapshot(pid)
+    const sessionId = requestedSessionId ?? snap.session?.id ?? `session-${pid}`
+    const events: UsageEventInput[] = []
+    if (!requestedSessionId || snap.session?.id === requestedSessionId) {
+      let turnIndex = 0
+      for (const msg of snap.messages) {
+        if (msg.role === 'assistant') {
+          turnIndex += 1
+          const msgUsage = (msg as { usage?: AgentSessionUsageDetails['total'] }).usage
+          if (msgUsage) {
+            events.push({
+              turnId: msg.id || `turn-${turnIndex}`,
+              eventId: `${sessionId}:${msg.id || turnIndex}`,
+              inputTokens: msgUsage.inputTokens,
+              outputTokens: msgUsage.outputTokens,
+              cacheReadTokens: msgUsage.cacheReadTokens,
+              cacheWriteTokens: msgUsage.cacheWriteTokens,
+              costUsd: msgUsage.costUsd,
+              timestamp: msg.timestamp
+            })
+          }
+        }
+      }
+      if (events.length === 0 && (snap.usage.inputTokens > 0 || snap.usage.outputTokens > 0)) {
+        events.push({
+          turnId: 'session-total',
+          eventId: `${sessionId}:total`,
+          inputTokens: snap.usage.inputTokens,
+          outputTokens: snap.usage.outputTokens,
+          cacheReadTokens: snap.usage.cacheReadTokens,
+          cacheWriteTokens: snap.usage.cacheWriteTokens,
+          costUsd: snap.usage.costUsd
+        })
+      }
+    }
+    return reduceTurnUsageEvents(sessionId, events)
+  }
+  const runProjectCompaction = async (
+    pid: string,
+    rawOpts: unknown,
+    execute: boolean
+  ): Promise<CompactionPreviewResult & { compacted?: boolean }> => {
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new AgentError('bad_param', 'Tuỳ chọn nén ngữ cảnh không hợp lệ')
+    }
+    const rec = (rawOpts ?? {}) as Record<string, unknown>
+    const requestedSessionId =
+      rec.sessionId !== undefined && rec.sessionId !== null && rec.sessionId !== ''
+        ? assertSafeId(rec.sessionId, 'Mã phiên', 128)
+        : undefined
+    let reserveTokens: number | undefined
+    if (rec.reserveTokens !== undefined && rec.reserveTokens !== null) {
+      if (typeof rec.reserveTokens !== 'number' || !Number.isSafeInteger(rec.reserveTokens) || rec.reserveTokens < 512 || rec.reserveTokens > 200_000) {
+        throw new AgentError('bad_param', 'reserveTokens không hợp lệ')
+      }
+      reserveTokens = rec.reserveTokens
+    }
+    let backgroundTokens: number | undefined
+    if (rec.backgroundTokens !== undefined && rec.backgroundTokens !== null) {
+      if (typeof rec.backgroundTokens !== 'number' || !Number.isSafeInteger(rec.backgroundTokens) || rec.backgroundTokens < 1024 || rec.backgroundTokens > 1_000_000) {
+        throw new AgentError('bad_param', 'backgroundTokens không hợp lệ')
+      }
+      backgroundTokens = rec.backgroundTokens
+    }
+    const snap = await agent.snapshot(pid)
+    const sessionId = requestedSessionId ?? snap.session?.id ?? `session-${pid}`
+    const messages: CompactionSourceMessage[] =
+      !requestedSessionId || snap.session?.id === requestedSessionId ? snap.messages : []
+    let sourcePolicyUnavailable = false
+    let excludePatterns: string[] = []
+    if (typeof liveApi.aiSourceExcludes === 'function') {
+      try {
+        excludePatterns = await liveApi.aiSourceExcludes(pid)
+      } catch {
+        sourcePolicyUnavailable = true
+      }
+    }
+    const thresholds =
+      reserveTokens !== undefined || backgroundTokens !== undefined
+        ? {
+            ...(reserveTokens !== undefined ? { reserveTokens } : {}),
+            ...(backgroundTokens !== undefined ? { backgroundTokens } : {})
+          }
+        : undefined
+    const input = {
+      sessionId,
+      messages,
+      contextWindow: snap.context?.window ?? undefined,
+      modelId: snap.session?.model ?? undefined,
+      thresholds,
+      excludePatterns,
+      sourcePolicyUnavailable
+    }
+    if (!execute) {
+      const res = await previewCompaction(input)
+      return res.preview
+    }
+    const executed = await executeCompaction({ ...input, confirmed: true })
+    return {
+      ...executed.preview,
+      compacted: executed.committed
+    }
+  }
   const buildToolPolicyReport = async (pid: string, root: string): Promise<EffectiveToolPolicyReport> => {
     const mode = agent.getMode(pid)
     const execution = agent.getExecution(pid)
@@ -845,17 +996,66 @@ export function registerAgentIpc(ctx: IpcContext): void {
   }, 'owner')
   agentOn('agent:editor-state', (pid: string, states: AgentEditorState[]) => editorStates.update(pid, states))
   agentOn('agent:preview-context', async (pid: string, rawItems: unknown) => {
-    const root = await rootOf(pid)
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
     if (!Array.isArray(rawItems)) throw new AgentError('bad_param', 'Danh sách ngữ cảnh không hợp lệ')
     return previewAgentContext({
       root,
       api: liveApi,
-      projectId: pid,
+      projectId: safePid,
       items: rawItems as AgentContextItem[],
-      getToolPolicyText: async () => formatToolPolicyMentionText(await buildToolPolicyReport(pid, root)),
-      getApprovalPreviewText: (requestId, feedback) => agent.previewApprovalForContext(pid, requestId, feedback)
+      getToolPolicyText: async () => formatToolPolicyMentionText(await buildToolPolicyReport(safePid, root)),
+      getApprovalPreviewText: (requestId, feedback) => agent.previewApprovalForContext(safePid, requestId, feedback),
+      getRuntimeCapabilitiesText: async () =>
+        formatRuntimeCapabilitiesForNex(await inspectProjectRuntimeCapabilities(safePid, root)),
+      getSessionUsageText: async (sessionId) =>
+        formatSessionUsageForNex(await collectProjectUsageDetails(safePid, sessionId)),
+      getContextCompactionText: async (sessionId) =>
+        formatCompactionForNex(await runProjectCompaction(safePid, sessionId ? { sessionId } : undefined, false)),
+      getDiagramPlanData: async (item) => {
+        if (typeof liveApi.diagramPlan === 'function') {
+          const planned = await liveApi.diagramPlan(safePid, {
+            intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
+            ...(item.question ? { question: item.question } : {}),
+            ...(item.diagramKind ? { kind: item.diagramKind } : {}),
+            ...(item.focusNodeIds ? { focusNodeIds: item.focusNodeIds } : {}),
+            ...(item.parentBlock ? { parentBlock: item.parentBlock } : {})
+          })
+          return { mention: '@diagram.plan', readOnly: true, suggestion: planned }
+        }
+        const suggestion = await planDiagramFromIpc({ rootOf }, safePid, {
+          intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
+          ...(item.diagramKind ? { kind: item.diagramKind } : {}),
+          ...(item.title ? { title: item.title } : {})
+        })
+        return { mention: '@diagram.plan', readOnly: true, suggestion }
+      }
     })
   })
+  agentOn('agent:runtime-capabilities', async (pid: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
+    return inspectProjectRuntimeCapabilities(safePid, root)
+  })
+  agentOn('agent:usage-details', async (pid: unknown, sessionId?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId =
+      sessionId === undefined || sessionId === null || sessionId === ''
+        ? undefined
+        : assertSafeId(sessionId, 'Mã phiên', 128)
+    return collectProjectUsageDetails(safePid, safeSessionId)
+  })
+  agentOn('agent:preview-compaction', async (pid: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return runProjectCompaction(safePid, rawOpts, false)
+  })
+  agentOn('agent:execute-compaction', async (pid: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    return runProjectCompaction(safePid, rawOpts, true)
+  }, 'owner')
   agentOn('agent:read-artifact', async (pid: unknown, sessionId: unknown, artifactId: unknown, offset?: unknown, limitBytes?: unknown) => {
     const safePid = assertSafeId(pid, 'Mã dự án', 128)
     await rootOf(safePid)

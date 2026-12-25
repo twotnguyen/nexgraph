@@ -1,8 +1,16 @@
 import type {
+  CrossServiceTraceView,
+  DtoFieldDrift,
+  DtoFieldDriftKind,
+  RouteCatalogDriftSummary,
+  RouteConsumerHop,
+  RouteContractDetail
+} from '@nexgraph/contracts/m3-screens'
+import type {
   ApiRouteItem,
   ApiRouteSequence,
-  ApiRouteTableTouch,
-  ApiRoutesCatalog
+  ApiRoutesCatalog,
+  ApiRouteTableTouch
 } from '@nexgraph/contracts/overview-api'
 import type {
   CreatePinnedReportInput,
@@ -16,31 +24,66 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
 import { SequenceDiagram } from '../../shared/ui/sequence/SequenceDiagram'
 import { sequenceToMermaid } from '../../shared/ui/sequence/sequenceLabels'
 import {
+  breakablePath,
   ConfidenceBadge,
   CrossLinkMenu,
-  ViewShell,
-  breakablePath,
-  type ViewAskContext
+  type ViewAskContext,
+  ViewShell
 } from '../../shared/ui/ViewShell'
 import { collectGlobalGuards, splitRouteMiddlewares } from './apiGuards'
+import { ChannelInspector } from './ChannelInspector'
 import './api-view.css'
 
-export type ApiSubView = 'catalog' | 'sequence' | 'matrix'
+export type ApiSubView = 'catalog' | 'sequence' | 'matrix' | 'channels'
+
+export type ApiRouteItemWithContract = ApiRouteItem & {
+  contract?: RouteContractDetail | null
+  drifts?: DtoFieldDrift[]
+  field_drifts?: DtoFieldDrift[]
+  direct_consumers?: RouteConsumerHop[]
+  indirect_consumers?: RouteConsumerHop[]
+  status_codes?: number[]
+  middleware_parser_supported?: boolean
+  service_id?: string | null
+  input_dto_fields?: Array<{ name: string; type: string | null }>
+  output_dto_fields?: Array<{ name: string; type: string | null }>
+}
+
+export type ApiRoutesCatalogWithM3 = Omit<ApiRoutesCatalog, 'routes'> & {
+  routes: ApiRouteItemWithContract[]
+  drift?: RouteCatalogDriftSummary | null
+  drift_summary?: RouteCatalogDriftSummary | null
+  cross_service?: CrossServiceTraceView | null
+}
+
+export type ApiRouteSequenceWithContract = ApiRouteSequence & {
+  contract?: RouteContractDetail | null
+}
+
+type SequenceLoadOpts = boolean | { full?: boolean; includeContract?: boolean }
 
 interface ApiBridge {
   apiRoutes?: {
-    list?: (projectId: string, opts?: { method?: string; module?: string; q?: string }) => Promise<ApiRoutesCatalog>
-    sequence?: (projectId: string, routeId: string, full?: boolean) => Promise<ApiRouteSequence>
+    list?: (
+      projectId: string,
+      opts?: { method?: string; module?: string; q?: string; limit?: number; drift?: boolean }
+    ) => Promise<ApiRoutesCatalogWithM3>
+    sequence?: (projectId: string, routeId: string, opts?: SequenceLoadOpts) => Promise<ApiRouteSequenceWithContract>
+    contract?: (projectId: string, routeId: string) => Promise<RouteContractDetail | null>
+    crossService?: (projectId: string) => Promise<CrossServiceTraceView>
     export?: (
       projectId: string,
       opts?: { format?: string; routeId?: string; full?: boolean }
     ) => Promise<{ content?: string; path?: string } | string | null>
+  }
+  flows?: {
+    crossService?: (projectId: string) => Promise<CrossServiceTraceView>
   }
   report?: {
     pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
@@ -60,14 +103,24 @@ export interface ApiViewProps {
   revision?: number
   initialSubView?: ApiSubView
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
-  catalog?: ApiRoutesCatalog | null
+  catalog?: ApiRoutesCatalogWithM3 | null
+  /** Dữ liệu kênh xuyên tiến trình truyền trực tiếp cho unit test hoặc preloaded state (G025 E03). */
+  crossService?: CrossServiceTraceView | null
   /** Bộ nạp danh mục route tuỳ chọn. */
   loadCatalog?: (
     projectId: string,
-    opts?: { method?: string; module?: string; q?: string }
-  ) => Promise<ApiRoutesCatalog>
+    opts?: { method?: string; module?: string; q?: string; limit?: number; drift?: boolean }
+  ) => Promise<ApiRoutesCatalogWithM3>
   /** Bộ nạp sơ đồ tuần tự cho một route. */
-  loadSequence?: (projectId: string, routeId: string, full?: boolean) => Promise<ApiRouteSequence>
+  loadSequence?: (
+    projectId: string,
+    routeId: string,
+    opts?: SequenceLoadOpts
+  ) => Promise<ApiRouteSequenceWithContract>
+  /** Bộ nạp chi tiết contract/DTO drift của một route (tuỳ chọn). */
+  loadRouteContract?: (projectId: string, routeId: string) => Promise<RouteContractDetail | null>
+  /** Bộ nạp góc nhìn kênh xuyên tiến trình (G025 E03, tuỳ chọn). */
+  loadCrossService?: (projectId: string) => Promise<CrossServiceTraceView>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onAskNex?: (context: ViewAskContext) => void
@@ -124,6 +177,57 @@ function tableKey(entry: string | ApiRouteTableTouch): string {
 
 function routeSelectionKey(r: Pick<ApiRouteItem, 'id' | 'handler_id'>): string {
   return `${r.id}::${r.handler_id ?? ''}`
+}
+
+function getRouteDrifts(
+  route: ApiRouteItemWithContract,
+  catalogDrifts?: RouteCatalogDriftSummary | null,
+  loadedContract?: RouteContractDetail | null
+): DtoFieldDrift[] {
+  if (loadedContract?.drifts?.length) return loadedContract.drifts
+  if (route.contract?.drifts?.length) return route.contract.drifts
+  const inlineDrifts = route.drifts ?? route.field_drifts
+  if (inlineDrifts?.length) return inlineDrifts
+  const summaryHit = catalogDrifts?.items?.find((it) => it.route_id === route.id)
+  return summaryHit?.drifts ?? []
+}
+
+function getRouteConsumers(
+  route: ApiRouteItemWithContract,
+  loadedContract?: RouteContractDetail | null
+): { direct: RouteConsumerHop[]; oneHop: RouteConsumerHop[] } {
+  const directRaw = loadedContract?.direct_consumers ?? route.contract?.direct_consumers ?? route.direct_consumers
+  const oneHopRaw = loadedContract?.indirect_consumers ?? route.contract?.indirect_consumers ?? route.indirect_consumers
+  if (directRaw || oneHopRaw) {
+    return {
+      direct: (directRaw ?? []).filter((c) => c.hop_kind !== 'one_hop'),
+      oneHop: [
+        ...(directRaw ?? []).filter((c) => c.hop_kind === 'one_hop'),
+        ...(oneHopRaw ?? [])
+      ]
+    }
+  }
+  return {
+    direct: route.clients.map((cl) => ({
+      consumer_id: cl.id,
+      label: cl.label,
+      file: cl.file,
+      line: cl.line,
+      hop_kind: 'direct' as const,
+      method: cl.method ?? null,
+      confidence: cl.confidence
+    })),
+    oneHop: []
+  }
+}
+
+function driftKindLabel(kind: DtoFieldDriftKind): string {
+  if (kind === 'type_changed') return tr('Lệch kiểu')
+  if (kind === 'type_uninferable') return tr('Chưa suy ra kiểu')
+  if (kind === 'added') return tr('Thêm trường')
+  if (kind === 'removed') return tr('Thiếu trường')
+  if (kind === 'nullable_changed') return tr('Đổi nullable')
+  return kind
 }
 
 function methodClass(method: string): string {
@@ -296,8 +400,11 @@ export function ApiView({
   revision = 0,
   initialSubView,
   catalog: injectedCatalog,
+  crossService: injectedCrossService,
   loadCatalog,
   loadSequence,
+  loadRouteContract,
+  loadCrossService,
   onOpenCode,
   onOpenTab,
   onAskNex,
@@ -307,7 +414,7 @@ export function ApiView({
   onCrossLink,
   onReindex
 }: ApiViewProps) {
-  const [fetchedCatalog, setFetchedCatalog] = useState<ApiRoutesCatalog | null>(injectedCatalog ?? null)
+  const [fetchedCatalog, setFetchedCatalog] = useState<ApiRoutesCatalogWithM3 | null>(injectedCatalog ?? null)
   const [loading, setLoading] = useState(injectedCatalog === undefined)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
@@ -315,18 +422,29 @@ export function ApiView({
   const [subView, setSubView] = useState<ApiSubView>(initialSubView ?? 'catalog')
   const [methodFilter, setMethodFilter] = useState<string>('ALL')
   const [moduleFilter, setModuleFilter] = useState<string>('ALL')
+  const [onlyDriftFilter, setOnlyDriftFilter] = useState(false)
   const [query, setQuery] = useState('')
   const [groupByModule, setGroupByModule] = useState(true)
 
   const [selectedRouteKey, setSelectedRouteKey] = useState<string | null>(null)
+  const [contractOpen, setContractOpen] = useState(false)
+  const [loadedContract, setLoadedContract] = useState<RouteContractDetail | null>(null)
+  const [contractError, setContractError] = useState<Message | null>(null)
   const [sequenceFull, setSequenceFull] = useState(false)
-  const [sequenceData, setSequenceData] = useState<ApiRouteSequence | null>(null)
+  const [sequenceData, setSequenceData] = useState<ApiRouteSequenceWithContract | null>(null)
   const [sequenceLoading, setSequenceLoading] = useState(false)
   const [sequenceError, setSequenceError] = useState<Message | null>(null)
+
+  const [fetchedCrossService, setFetchedCrossService] = useState<CrossServiceTraceView | null>(
+    injectedCrossService ?? null
+  )
+  const [crossServiceLoading, setCrossServiceLoading] = useState(false)
+  const [crossServiceError, setCrossServiceError] = useState<Message | null>(null)
 
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const [actionError, setActionError] = useState<Message | null>(null)
 
   useEffect(() => {
     void revision
@@ -346,7 +464,7 @@ export function ApiView({
     }
     setLoading(true)
     setError(null)
-    void loader(projectId)
+    void loader(projectId, { drift: true })
       .then((res) => {
         if (!alive) return
         setFetchedCatalog(res)
@@ -363,14 +481,42 @@ export function ApiView({
   }, [projectId, revision, reloadSeq, injectedCatalog, loadCatalog])
 
   const catalog = injectedCatalog !== undefined ? injectedCatalog : fetchedCatalog
+  const catalogDrift = catalog?.drift ?? catalog?.drift_summary ?? null
+  const effectiveCrossService = injectedCrossService ?? catalog?.cross_service ?? fetchedCrossService
+  const totalCrossChannels =
+    (effectiveCrossService?.channels.length ?? 0) + (effectiveCrossService?.unlinked_channels.length ?? 0)
+
+  const fetchCrossService = useCallback(async () => {
+    if (injectedCrossService !== undefined) return
+    const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
+    const loader = loadCrossService ?? bridge?.apiRoutes?.crossService ?? bridge?.flows?.crossService
+    if (!loader) return
+    setCrossServiceLoading(true)
+    setCrossServiceError(null)
+    try {
+      const res = await loader(projectId)
+      setFetchedCrossService(res)
+    } catch (err: unknown) {
+      setCrossServiceError(errorMsg(err))
+    } finally {
+      setCrossServiceLoading(false)
+    }
+  }, [injectedCrossService, loadCrossService, projectId])
+
+  useEffect(() => {
+    if (subView !== 'channels' || injectedCrossService !== undefined || catalog?.cross_service) return
+    void fetchCrossService()
+  }, [subView, injectedCrossService, catalog?.cross_service, fetchCrossService])
 
   // Nếu dự án chỉ có client HTTP calls (frontend/mobile) mà không có server route, mặc định mở Ma trận để người dùng thấy ngay.
   useEffect(() => {
-    if (initialSubView || !catalog) return
-    if (catalog.routes.length === 0 && catalog.unmatched_client_calls.length > 0) {
+    if (initialSubView) return
+    if (catalog && catalog.routes.length === 0 && catalog.unmatched_client_calls.length > 0) {
       setSubView('matrix')
+    } else if ((!catalog || (catalog.routes.length === 0 && catalog.unmatched_client_calls.length === 0)) && totalCrossChannels > 0) {
+      setSubView('channels')
     }
-  }, [catalog, initialSubView])
+  }, [catalog, initialSubView, totalCrossChannels])
 
   const modules = useMemo(() => {
     if (!catalog) return []
@@ -391,12 +537,19 @@ export function ApiView({
 
   const globalGuards = useMemo(() => (catalog ? collectGlobalGuards(catalog.routes) : []), [catalog])
 
+  const routesWithDriftsCount = useMemo(() => {
+    if (!catalog) return 0
+    return catalog.routes.filter((r) => getRouteDrifts(r, catalogDrift).length > 0).length
+  }, [catalog, catalogDrift])
+
   const filteredRoutes = useMemo(() => {
     if (!catalog) return []
     const needle = query.trim().toLowerCase()
     return catalog.routes.filter((r) => {
       if (methodFilter !== 'ALL' && r.method.toUpperCase() !== methodFilter) return false
       if (moduleFilter !== 'ALL' && (r.controller_or_module ?? '') !== moduleFilter) return false
+      const drifts = getRouteDrifts(r, catalogDrift)
+      if (onlyDriftFilter && drifts.length === 0) return false
       if (!needle) return true
       const hay = [
         r.method,
@@ -407,18 +560,19 @@ export function ApiView({
         r.file ?? '',
         formatDtoList(r.input_dto),
         formatDtoList(r.output_dto),
+        ...drifts.map((d) => `${d.field} ${d.expected_type ?? ''} ${d.actual_type ?? ''} ${d.drift_kind}`),
         ...r.middlewares,
         ...r.tables_touched.map(tableDisplayLabel)
       ]
       return hay.some((item) => item.toLowerCase().includes(needle))
     })
-  }, [catalog, methodFilter, moduleFilter, query])
+  }, [catalog, catalogDrift, methodFilter, moduleFilter, onlyDriftFilter, query])
 
   const groupedRoutes = useMemo(() => {
     if (!groupByModule) {
       return [{ moduleName: null as string | null, routes: filteredRoutes }]
     }
-    const map = new Map<string, ApiRouteItem[]>()
+    const map = new Map<string, ApiRouteItemWithContract[]>()
     for (const r of filteredRoutes) {
       const key = r.controller_or_module || tr('Chưa phân nhóm')
       const list = map.get(key) ?? []
@@ -443,6 +597,39 @@ export function ApiView({
   )
   const effectiveRouteId = selectedRoute?.id ?? null
 
+  useEffect(() => {
+    setContractError(null)
+    if (!effectiveRouteId || !selectedRoute) {
+      setLoadedContract(null)
+      return
+    }
+    if (selectedRoute.contract) {
+      setLoadedContract(selectedRoute.contract)
+      return
+    }
+    const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
+    const loader = loadRouteContract ?? bridge?.apiRoutes?.contract
+    if (!loader) {
+      setLoadedContract(null)
+      return
+    }
+    let alive = true
+    void loader(projectId, effectiveRouteId)
+      .then((res) => {
+        if (!alive) return
+        setLoadedContract(res)
+        setContractError(null)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setLoadedContract(null)
+        setContractError(errorMsg(err))
+      })
+    return () => {
+      alive = false
+    }
+  }, [effectiveRouteId, selectedRoute, loadRouteContract, projectId])
+
   const fetchRouteSequence = useCallback(
     async (routeId: string, full: boolean) => {
       const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
@@ -451,8 +638,12 @@ export function ApiView({
       setSequenceLoading(true)
       setSequenceError(null)
       try {
-        const res = await loader(projectId, routeId, full)
+        const res = await loader(projectId, routeId, { full, includeContract: true })
         setSequenceData(res)
+        if (res.contract) {
+          setLoadedContract(res.contract)
+          setContractError(null)
+        }
       } catch (err: unknown) {
         setSequenceError(errorMsg(err))
       } finally {
@@ -548,6 +739,7 @@ export function ApiView({
       if (!catalog) return
       setBusyAction('export')
       setNotice(null)
+      setActionError(null)
       try {
         if (onExport) {
           await onExport(format, { catalog, sequence: sequenceData })
@@ -581,6 +773,8 @@ export function ApiView({
           const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'api', hiRes: true })
           if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
+      } catch (err: unknown) {
+        setActionError(errorMsg(err))
       } finally {
         setBusyAction(null)
       }
@@ -591,6 +785,7 @@ export function ApiView({
   const handlePin = useCallback(async () => {
     if (!catalog) return
     setBusyAction('pin')
+    setActionError(null)
     try {
       const payload: CreatePinnedReportInput = {
         view_id: 'api',
@@ -614,6 +809,8 @@ export function ApiView({
       }
       setPinned(true)
       setNotice(msg('Đã ghim danh mục API vào Báo cáo.'))
+    } catch (err: unknown) {
+      setActionError(errorMsg(err))
     } finally {
       setBusyAction(null)
     }
@@ -646,7 +843,9 @@ export function ApiView({
     )
   }
 
-  const isEmpty = !catalog || (catalog.routes.length === 0 && catalog.unmatched_client_calls.length === 0)
+  const isEmpty =
+    (!catalog || (catalog.routes.length === 0 && catalog.unmatched_client_calls.length === 0)) &&
+    totalCrossChannels === 0
 
   const toolbar = !isEmpty && (
     <div className="api-toolbar">
@@ -659,14 +858,14 @@ export function ApiView({
           onClick={() => setSubView('catalog')}
         >
           <span>{tr('Danh mục Endpoint')}</span>
-          <span className="api-subtab-count">{catalog.routes.length}</span>
+          <span className="api-subtab-count">{catalog?.routes.length ?? 0}</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={subView === 'sequence'}
           className="api-subtab"
-          disabled={catalog.routes.length === 0}
+          disabled={!catalog || catalog.routes.length === 0}
           onClick={() => setSubView('sequence')}
         >
           <span>{tr('Sequence Diagram')}</span>
@@ -679,16 +878,28 @@ export function ApiView({
           onClick={() => setSubView('matrix')}
         >
           <span>{tr('Ma trận Client ↔ Endpoint')}</span>
-          {(orphanRoutes.length > 0 || catalog.unmatched_client_calls.length > 0) && (
+          {(orphanRoutes.length > 0 || (catalog?.unmatched_client_calls.length ?? 0) > 0) && (
             <span
               className="api-subtab-count is-warn"
               title={tr('{o} endpoint mồ côi · {u} lời gọi không khớp route', {
                 o: orphanRoutes.length,
-                u: catalog.unmatched_client_calls.length
+                u: catalog?.unmatched_client_calls.length ?? 0
               })}
             >
-              {orphanRoutes.length + catalog.unmatched_client_calls.length}
+              {orphanRoutes.length + (catalog?.unmatched_client_calls.length ?? 0)}
             </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'channels'}
+          className="api-subtab"
+          onClick={() => setSubView('channels')}
+        >
+          <span>{tr('Kênh')}</span>
+          {totalCrossChannels > 0 && (
+            <span className="api-subtab-count">{totalCrossChannels}</span>
           )}
         </button>
       </div>
@@ -731,6 +942,16 @@ export function ApiView({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          {routesWithDriftsCount > 0 && (
+            <button
+              type="button"
+              className="api-pill-btn"
+              aria-pressed={onlyDriftFilter}
+              onClick={() => setOnlyDriftFilter((v) => !v)}
+            >
+              {tr('Lệch DTO ({n})', { n: routesWithDriftsCount })}
+            </button>
+          )}
           <button
             type="button"
             className="api-pill-btn"
@@ -775,8 +996,13 @@ export function ApiView({
         onAction: onReindex ?? (onOpenTab ? () => onOpenTab('graph') : undefined)
       }}
     >
-      {catalog && !isEmpty && (
+      {!isEmpty && (catalog || effectiveCrossService) && (
         <div className="api-root">
+          {actionError && (
+            <p className="api-note is-warn" role="alert">
+              {msgText(actionError)}
+            </p>
+          )}
           {notice && (
             <p className="api-note" role="status">
               {msgText(notice)}
@@ -833,6 +1059,9 @@ export function ApiView({
                           const dtoText = [formatDtoList(route.input_dto), formatDtoList(route.output_dto)]
                             .filter(Boolean)
                             .join(' → ')
+                          const routeDrifts = getRouteDrifts(route, catalogDrift, rowKey === effectiveRouteKey ? loadedContract : null)
+                          const changedDrifts = routeDrifts.filter((d) => d.drift_kind !== 'type_uninferable')
+                          const uninferableDrifts = routeDrifts.filter((d) => d.drift_kind === 'type_uninferable')
                           return (
                             <tr
                               key={rowKey}
@@ -891,6 +1120,20 @@ export function ApiView({
                               </td>
                               <td className="api-col-dto">
                                 <span className="api-dto">{dtoText || '—'}</span>
+                                {changedDrifts.length > 0 && (
+                                  <div className="api-chips" style={{ marginTop: 4 }}>
+                                    <span className="api-chip is-orphan">
+                                      {tr('{n} lệch DTO', { n: changedDrifts.length })}
+                                    </span>
+                                  </div>
+                                )}
+                                {uninferableDrifts.length > 0 && (
+                                  <div className="api-chips" style={{ marginTop: 4 }}>
+                                    <span className="api-chip is-global">
+                                      {tr('{n} chưa suy ra kiểu', { n: uninferableDrifts.length })}
+                                    </span>
+                                  </div>
+                                )}
                               </td>
                               <td>
                                 {route.tables_touched.length > 0 ? (
@@ -921,6 +1164,18 @@ export function ApiView({
                               </td>
                               <td>
                                 <div className="api-row-actions">
+                                  <button
+                                    type="button"
+                                    className="api-seq-btn"
+                                    title={tr('Xem contract & DTO drift')}
+                                    aria-label={tr('Xem contract')}
+                                    onClick={() => {
+                                      setSelectedRouteKey(rowKey)
+                                      setContractOpen((prev) => (rowKey === effectiveRouteKey ? !prev : true))
+                                    }}
+                                  >
+                                    <span>Contract</span>
+                                  </button>
                                   <button
                                     type="button"
                                     className="api-seq-btn"
@@ -958,6 +1213,210 @@ export function ApiView({
             )
           )}
 
+          {subView === 'catalog' && selectedRoute && (() => {
+            const activeContract = loadedContract ?? selectedRoute.contract ?? null
+            const activeDrifts = getRouteDrifts(selectedRoute, catalogDrift, loadedContract)
+            const { direct, oneHop } = getRouteConsumers(selectedRoute, loadedContract)
+            const statusCodes = activeContract?.status_codes ?? selectedRoute.status_codes ?? []
+            const mwSupported = activeContract?.middleware_parser_supported ?? selectedRoute.middleware_parser_supported
+            const hasM3Detail =
+              contractOpen ||
+              contractError !== null ||
+              activeContract !== null ||
+              activeDrifts.length > 0 ||
+              oneHop.length > 0 ||
+              Boolean(selectedRoute.direct_consumers?.length) ||
+              mwSupported === false ||
+              statusCodes.length > 0
+            if (!hasM3Detail) return null
+            const inFields = activeContract?.input_dto_fields ?? selectedRoute.input_dto_fields ?? []
+            const outFields = activeContract?.output_dto_fields ?? selectedRoute.output_dto_fields ?? []
+            return (
+              <section className="api-diag-card" aria-label={tr('Chi tiết Contract, DTO Drift & Consumer')}>
+                <header className="api-diag-title" style={{ flexWrap: 'wrap' }}>
+                  <div className="api-diag-item-main">
+                    <span className={`api-method ${methodClass(selectedRoute.method)}`}>
+                      {selectedRoute.method.toUpperCase()}
+                    </span>
+                    <span className="api-path">{selectedRoute.path}</span>
+                    {statusCodes.length > 0 && (
+                      <span className="api-chip">
+                        HTTP {statusCodes.join(', ')}
+                      </span>
+                    )}
+                    <span className="api-chip is-global">
+                      {tr('Thiết kế & Contract tĩnh (M3 E02) — tách biệt khỏi observed HTTP traffic (M5)')}
+                    </span>
+                  </div>
+                  <ConfidenceBadge confidence={activeContract?.confidence ?? selectedRoute.confidence} />
+                </header>
+
+                {contractError && (
+                  <p className="api-note is-warn" role="alert">
+                    {tr('Không tải được chi tiết contract/DTO: {err}', { err: msgText(contractError) })}
+                  </p>
+                )}
+
+                {mwSupported === false && (
+                  <p className="api-note is-warn" role="status">
+                    {tr('Parser chưa hỗ trợ trích xuất middleware cho framework này — không kết luận thiếu middleware.')}
+                  </p>
+                )}
+
+                {(inFields.length > 0 || outFields.length > 0) && (
+                  <div className="api-matrix-grid">
+                    {inFields.length > 0 && (
+                      <div className="api-diag-card">
+                        <span className="api-muted">{tr('Trường Input DTO')}</span>
+                        <div className="api-chips">
+                          {inFields.map((f) => (
+                            <span key={`in:${f.name}`} className="api-chip">
+                              {f.name}: {f.type ?? tr('chưa suy ra')}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {outFields.length > 0 && (
+                      <div className="api-diag-card">
+                        <span className="api-muted">{tr('Trường Output DTO')}</span>
+                        <div className="api-chips">
+                          {outFields.map((f) => (
+                            <span key={`out:${f.name}`} className="api-chip">
+                              {f.name}: {f.type ?? tr('chưa suy ra')}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <section className="api-diag-card is-orphan" aria-label={tr('So lệch kiểu Contract & DTO')}>
+                  <h4 className="api-diag-title">
+                    <span>{tr('So lệch kiểu Contract / DTO (drifts)')}</span>
+                    <span className="api-chip is-orphan">{activeDrifts.length}</span>
+                  </h4>
+                  {activeDrifts.length > 0 ? (
+                    <ul className="api-diag-list">
+                      {activeDrifts.map((drift, idx) => (
+                        <li
+                          key={`${selectedRoute.id}:drift:${drift.field}:${drift.location}:${drift.drift_kind}:${idx}`}
+                          className="api-diag-item"
+                        >
+                          <div className="api-diag-item-main">
+                            <span className={`api-chip ${drift.drift_kind === 'type_uninferable' ? 'is-global' : 'is-orphan'}`}>
+                              {driftKindLabel(drift.drift_kind)}
+                            </span>
+                            <strong>{drift.field}</strong>
+                            <span className="api-chip">{drift.location}</span>
+                            <span className="api-dto">
+                              {drift.expected_type ?? tr('chưa suy ra')} → {drift.actual_type ?? tr('chưa suy ra')}
+                            </span>
+                          </div>
+                          <div className="api-chips">
+                            {drift.handler_file && (
+                              <button
+                                type="button"
+                                className="api-link-btn"
+                                onClick={() => onOpenCode(drift.handler_file as string, drift.handler_line ?? 1)}
+                              >
+                                Handler: {breakablePath(drift.handler_file)}:{drift.handler_line ?? 1}
+                              </button>
+                            )}
+                            {drift.client_file && (
+                              <button
+                                type="button"
+                                className="api-link-btn"
+                                onClick={() => onOpenCode(drift.client_file as string, drift.client_line ?? 1)}
+                              >
+                                Client: {breakablePath(drift.client_file)}:{drift.client_line ?? 1}
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : contractError ? (
+                    <p className="api-muted">{tr('Chưa thể xác định lệch kiểu DTO do lỗi tải contract.')}</p>
+                  ) : (
+                    <p className="api-muted">{tr('Không phát hiện lệch kiểu DTO tĩnh trên endpoint này.')}</p>
+                  )}
+                </section>
+
+                <div className="api-matrix-grid">
+                  <section className="api-diag-card" aria-label={tr('Consumer trực tiếp')}>
+                    <h4 className="api-diag-title">
+                      <span>{tr('Consumer trực tiếp')}</span>
+                      <span className="api-chip">{direct.length}</span>
+                    </h4>
+                    {direct.length > 0 ? (
+                      <ul className="api-diag-list">
+                        {direct.map((c) => (
+                          <li key={`direct:${c.consumer_id}:${c.file ?? ''}:${c.line ?? 0}`} className="api-diag-item">
+                            <div className="api-diag-item-main">
+                              <span className="api-chip is-db">direct</span>
+                              <strong>{c.label}</strong>
+                              {c.method && <span className="api-chip">{c.method}</span>}
+                              {c.file && (
+                                <button
+                                  type="button"
+                                  className="api-link-btn"
+                                  onClick={() => onOpenCode(c.file as string, c.line ?? 1)}
+                                >
+                                  {breakablePath(c.file)}:{c.line ?? 1}
+                                </button>
+                              )}
+                            </div>
+                            <ConfidenceBadge confidence={c.confidence} />
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="api-muted">{tr('Chưa phát hiện consumer gọi trực tiếp.')}</p>
+                    )}
+                  </section>
+
+                  <section className="api-diag-card" aria-label={tr('Consumer gián tiếp (1-hop)')}>
+                    <h4 className="api-diag-title">
+                      <span>{tr('Consumer gián tiếp (1-hop)')}</span>
+                      <span className="api-chip">{oneHop.length}</span>
+                    </h4>
+                    {oneHop.length > 0 ? (
+                      <ul className="api-diag-list">
+                        {oneHop.map((c) => (
+                          <li key={`1hop:${c.consumer_id}:${c.via_symbol ?? ''}:${c.line ?? 0}`} className="api-diag-item">
+                            <div className="api-diag-item-main">
+                              <span className="api-chip is-global">1-hop</span>
+                              <strong>{c.label}</strong>
+                              {c.via_symbol && (
+                                <span className="api-muted">
+                                  {tr('qua')} {c.via_symbol}
+                                </span>
+                              )}
+                              {c.file && (
+                                <button
+                                  type="button"
+                                  className="api-link-btn"
+                                  onClick={() => onOpenCode(c.file as string, c.line ?? 1)}
+                                >
+                                  {breakablePath(c.file)}:{c.line ?? 1}
+                                </button>
+                              )}
+                            </div>
+                            <ConfidenceBadge confidence={c.confidence} />
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="api-muted">{tr('Không có consumer gián tiếp 1-hop.')}</p>
+                    )}
+                  </section>
+                </div>
+              </section>
+            )
+          })()}
+
           {subView === 'sequence' && (
             <section className="api-seq-panel" aria-label={tr('Sequence Diagram của Endpoint')}>
               <header className="api-seq-head">
@@ -973,7 +1432,7 @@ export function ApiView({
                     value={effectiveRouteKey ?? ''}
                     onChange={(e) => setSelectedRouteKey(e.target.value)}
                   >
-                    {catalog.routes.map((r) => {
+                    {(catalog?.routes ?? []).map((r) => {
                       const optKey = routeSelectionKey(r)
                       return (
                         <option key={optKey} value={optKey}>
@@ -1044,7 +1503,7 @@ export function ApiView({
                           <li key={rowKey} className="api-diag-item">
                             <div className="api-diag-item-main">
                               <span className={`api-method ${methodClass(r.method)}`}>{r.method}</span>
-                              <span className="api-path">{r.path}</span>
+                              <span className="api-path" title={r.path}>{r.path}</span>
                               {f && (
                                 <button
                                   type="button"
@@ -1074,11 +1533,11 @@ export function ApiView({
                 <section className="api-diag-card is-unmatched" aria-label={tr('Lời gọi không khớp route')}>
                   <h3 className="api-diag-title">
                     <span>{tr('Lời gọi không khớp route')}</span>
-                    <span className="api-chip">{catalog.unmatched_client_calls.length}</span>
+                    <span className="api-chip">{catalog?.unmatched_client_calls.length ?? 0}</span>
                   </h3>
-                  {catalog.unmatched_client_calls.length > 0 ? (
+                  {(catalog?.unmatched_client_calls.length ?? 0) > 0 ? (
                     <ul className="api-diag-list">
-                      {catalog.unmatched_client_calls.map((c) => {
+                      {(catalog?.unmatched_client_calls ?? []).map((c) => {
                         const callerText = c.caller_label ?? c.label ?? c.library ?? 'client'
                         return (
                           <li key={c.id} className="api-diag-item">
@@ -1123,48 +1582,92 @@ export function ApiView({
                         </tr>
                       </thead>
                       <tbody>
-                        {matchedRoutes.map((r) => (
-                          <tr key={routeSelectionKey(r)}>
-                            <td>
-                              <div className="api-diag-item-main">
-                                <span className={`api-method ${methodClass(r.method)}`}>{r.method}</span>
-                                <span className="api-path">{r.path}</span>
-                              </div>
-                            </td>
-                            <td>
-                              {r.handler?.file ? (
-                                <button
-                                  type="button"
-                                  className="api-link-btn"
-                                  onClick={() => onOpenCode(r.handler?.file as string, r.handler?.line ?? 1)}
-                                >
-                                  {breakablePath(r.handler.file)}:{r.handler.line ?? 1}
-                                </button>
-                              ) : (
-                                <span className="api-muted">{r.handler?.label ?? '—'}</span>
-                              )}
-                            </td>
-                            <td>
-                              <div className="api-chips">
-                                {r.clients.map((cl) => (
-                                  <span key={cl.id} className="api-chip">
-                                    {cl.file ? (
-                                      <button
-                                        type="button"
-                                        className="api-link-btn"
-                                        onClick={() => onOpenCode(cl.file as string, cl.line ?? 1)}
-                                      >
-                                        {cl.label} ({breakablePath(cl.file)}:{cl.line ?? 1})
-                                      </button>
-                                    ) : (
-                                      cl.label
-                                    )}
-                                  </span>
-                                ))}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                        {matchedRoutes.map((r) => {
+                          const { direct, oneHop } = getRouteConsumers(r)
+                          const hasExplicitHops = Boolean(
+                            r.contract?.direct_consumers ||
+                            r.contract?.indirect_consumers ||
+                            r.direct_consumers ||
+                            r.indirect_consumers
+                          )
+                          return (
+                            <tr key={routeSelectionKey(r)}>
+                              <td>
+                                <div className="api-diag-item-main">
+                                  <span className={`api-method ${methodClass(r.method)}`}>{r.method}</span>
+                                  <span className="api-path">{r.path}</span>
+                                </div>
+                              </td>
+                              <td>
+                                {r.handler?.file ? (
+                                  <button
+                                    type="button"
+                                    className="api-link-btn"
+                                    onClick={() => onOpenCode(r.handler?.file as string, r.handler?.line ?? 1)}
+                                  >
+                                    {breakablePath(r.handler.file)}:{r.handler.line ?? 1}
+                                  </button>
+                                ) : (
+                                  <span className="api-muted">{r.handler?.label ?? '—'}</span>
+                                )}
+                              </td>
+                              <td>
+                                {hasExplicitHops ? (
+                                  <div className="api-chips">
+                                    {direct.map((cl) => (
+                                      <span key={`m-direct:${cl.consumer_id}`} className="api-chip is-db">
+                                        {tr('Trực tiếp')}: {cl.label}
+                                        {cl.file && (
+                                          <button
+                                            type="button"
+                                            className="api-link-btn"
+                                            style={{ marginLeft: 4 }}
+                                            onClick={() => onOpenCode(cl.file as string, cl.line ?? 1)}
+                                          >
+                                            ({breakablePath(cl.file)}:{cl.line ?? 1})
+                                          </button>
+                                        )}
+                                      </span>
+                                    ))}
+                                    {oneHop.map((cl) => (
+                                      <span key={`m-1hop:${cl.consumer_id}`} className="api-chip is-global">
+                                        1-hop: {cl.label}{cl.via_symbol ? ` (${tr('qua')} ${cl.via_symbol})` : ''}
+                                        {cl.file && (
+                                          <button
+                                            type="button"
+                                            className="api-link-btn"
+                                            style={{ marginLeft: 4 }}
+                                            onClick={() => onOpenCode(cl.file as string, cl.line ?? 1)}
+                                          >
+                                            ({breakablePath(cl.file)}:{cl.line ?? 1})
+                                          </button>
+                                        )}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="api-chips">
+                                    {r.clients.map((cl) => (
+                                      <span key={cl.id} className="api-chip">
+                                        {cl.file ? (
+                                          <button
+                                            type="button"
+                                            className="api-link-btn"
+                                            onClick={() => onOpenCode(cl.file as string, cl.line ?? 1)}
+                                          >
+                                            {cl.label} ({breakablePath(cl.file)}:{cl.line ?? 1})
+                                          </button>
+                                        ) : (
+                                          cl.label
+                                        )}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1175,6 +1678,16 @@ export function ApiView({
                 )}
               </section>
             </div>
+          )}
+
+          {subView === 'channels' && (
+            <ChannelInspector
+              data={effectiveCrossService}
+              onOpenCode={onOpenCode}
+              loading={crossServiceLoading}
+              error={crossServiceError}
+              onRetry={() => void fetchCrossService()}
+            />
           )}
         </div>
       )}

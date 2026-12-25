@@ -1,14 +1,14 @@
+import type { ArchPattern, GraphFreshness, GraphNode } from '@nexgraph/contracts/graph-types'
 import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { ArchPattern, GraphFreshness, GraphNode } from '@nexgraph/contracts/graph-types'
 import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadge'
 import { FreshnessStatus } from '../../../features/changes/FreshnessStatus'
 import { CollabBar } from '../../../features/collab/CollabUi'
-import { QuickActionBar } from '../../layout/WorkbenchBar'
-import { Icon } from '../../../shared/ui/icons'
+import { tr, vi } from '../../../i18n/strings'
 import { shortPath } from '../../../shared/lib/formatPath'
 import type { Message } from '../../../shared/lib/messages'
-import { tr, vi } from '../../../i18n/strings'
+import { Icon } from '../../../shared/ui/icons'
+import { QuickActionBar } from '../../layout/WorkbenchBar'
 
 interface WorkspaceHeaderProps {
   projectPath: string
@@ -106,13 +106,19 @@ export function WorkspaceHeader({
     const center = document.querySelector<HTMLElement>('.workspace-shell .center')
     if (!bar || !center) return
     const align = () => {
+      if (titlebarSlot.clientWidth > 0 && titlebarSlot.clientWidth < 760) {
+        if (titlebarSlot.style.paddingLeft) titlebarSlot.style.paddingLeft = ''
+        return
+      }
       const backText = titlebarSlot.querySelector<HTMLElement>('.ws-back-text')
       const featureText = center.querySelector<HTMLElement>('.ws-feature-tabs .tab > span')
       const backRect = backText?.getBoundingClientRect()
       const featureRect = featureText?.getBoundingClientRect()
       if (!backRect || !featureRect || backRect.width === 0 || featureRect.width === 0) return
       const current = parseFloat(titlebarSlot.style.paddingLeft || '0') || 0
-      const next = Math.max(0, current + (featureRect.left - backRect.left))
+      const rawNext = Math.max(0, current + (featureRect.left - backRect.left))
+      const maxPad = titlebarSlot.clientWidth > 0 ? Math.max(0, titlebarSlot.clientWidth - 520) : rawNext
+      const next = Math.min(rawNext, maxPad)
       if (Math.abs(next - current) > 0.5) titlebarSlot.style.paddingLeft = `${next}px`
     }
     align()

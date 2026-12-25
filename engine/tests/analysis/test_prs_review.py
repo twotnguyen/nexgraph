@@ -273,3 +273,52 @@ def test_rule_findings_reachable_and_severity(rule_store, monkeypatch):
 def test_no_rules_dir_means_empty_rule_findings(store, monkeypatch):
     d, _ = detail(store, monkeypatch, HELPER_DIFF)
     assert d["rule_findings"] == []
+
+
+def test_pr_rules_report_exemptions_json_and_partial_errors(rule_store, tmp_path):
+    """G023 D05: PR review hỗ trợ luật JSON/inside, exemption có lý do, và một luật hỏng không xóa kết quả luật đúng."""
+    import json
+
+    from nexgraph_engine.analysis.prs.diff import DiffFile
+    from nexgraph_engine.analysis.prs.review import rule_findings_report
+
+    store, root = rule_store
+    rules_dir = root / ".nexgraph" / "rules"
+    # Luật JSON hợp lệ kèm exemption ở dòng 7 (orphan)
+    (rules_dir / "json-eval.json").write_text(
+        json.dumps({
+            "id": "no-exec-in-orphan-exempt",
+            "language": "python",
+            "severity": "error",
+            "rule": {
+                "pattern": "exec($CMD)",
+                "inside": {"kind": "function_definition", "stopBy": "end"},
+            },
+            "exemptions": [
+                {"file": "lib.py", "line": 7, "reason": "Hàm orphan đang chờ gỡ bỏ"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    # Luật hỏng YAML + luật cố nhúng JS + luật fixture thoát thư mục
+    (rules_dir / "broken.yml").write_text("rule:\n  id: [unclosed\n", encoding="utf-8")
+    (rules_dir / "evil-js.yaml").write_text(
+        "id: evil-js\npattern: exec($X)\nscript: 'require(\"fs\")'\n", encoding="utf-8",
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (rules_dir / "escape-fixture.yaml").write_text(
+        "id: escape-fixture\npattern: exec($X)\nfixtures_dir: '../../../outside'\n", encoding="utf-8",
+    )
+
+    report = rule_findings_report(store, root, [DiffFile("lib.py")])
+    assert report["files_scanned"] == 1
+    assert report["rules_failed"] >= 3
+    assert {e["rule_id"] for e in report["rule_errors"]} >= {"broken", "evil-js", "escape-fixture"}
+    # Luật hợp lệ vẫn trả findings tại dòng 2 (`helper`), còn dòng 7 cho `no-exec-in-orphan-exempt` bị miễn trừ có lý do.
+    assert any(f["rule_id"] == "no-exec-in-orphan-exempt" and f["line"] == 2 for f in report["findings"])
+    assert not any(f["rule_id"] == "no-exec-in-orphan-exempt" and f["line"] == 7 for f in report["findings"])
+    assert any(
+        ex["rule_id"] == "no-exec-in-orphan-exempt" and ex["line"] == 7 and "chờ gỡ bỏ" in ex["exemption_reason"]
+        for ex in report["exempted_findings"]
+    )

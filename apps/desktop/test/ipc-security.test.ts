@@ -81,6 +81,30 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
       h.affectedCalls.push(args)
       return { seeds: [], hits: [], total: 0, depth: (args[1] as { depth?: number })?.depth ?? 3, relations: ['CALLS'], exclude_hubs: false, truncated: false }
     }
+    queryDiagnostics(_pid: string, opts: Record<string, unknown>) {
+      return { scope: opts.scope ?? 'project', revision: null, items: [], counts_by_origin: {}, counts_by_severity: { error: 0, warning: 0, info: 0, hint: 0 }, adapter_limitations: [], truncated: false }
+    }
+    evaluateDiagnosticRules() {
+      return { mode: 'rules', rules_evaluated: 1, rules_failed: 0, files_scanned: 0, findings: [], exempted_findings: [], rule_errors: [], test_outcomes: [], truncated: false, elapsed_s: 0 }
+    }
+    astSearch(_pid: string, pattern: string, opts?: Record<string, unknown>) {
+      return { matches: [], truncated: false, lang: opts?.lang ?? null, elapsed_s: 0, mode: opts?.mode ?? 'ast', pattern }
+    }
+    traceFlow() { return { steps: [], edges: [] } }
+    archStory(pid: string) { return { project_id: pid, scenes: [], total_scenes: 0 } }
+    getFlowsCrossService() { return { channels: [], protocols: [], stats: { total_channels: 0, active_channels: 0, unmatched_endpoints: 0, deprecated_channels: 0 }, confidence: 'INFERRED', evidence: [] } }
+    getApiRoutes(_pid: string, opts?: Record<string, unknown>) { return { routes: [], unmatched_client_calls: [], stats: { total_routes: 0, matched_routes: 0, orphan_routes: 0, unmatched_calls: 0, methods_breakdown: {}, modules_breakdown: {} }, supported_frameworks: [], opts } }
+    getRouteSequence(_pid: string, routeId: string, opts?: unknown) { return { route: { id: routeId, method: 'GET', path: '/' }, detail: { lifelines: [], messages: [] }, mermaid: 'sequenceDiagram\n', opts } }
+    getScreensStoryboard(_pid: string, opts?: unknown) { return { screens: [], edges: [], frameworks: [], stats: { total_screens: 0, total_routes: 0, total_nav_edges: 0, apis_linked: 0 }, confidence: 'INFERRED', evidence: [], opts } }
+    getScreensComponents(_pid: string, opts?: unknown) { return { tree: [], flat: [], total_loc: 0, total_components: 0, stats: { total_components: 0, total_loc: 0, max_depth: 0 }, confidence: 'INFERRED', evidence: [], opts } }
+    getScreensBundle(_pid: string, opts?: unknown) { return { storyboard: { screens: [], edges: [], frameworks: [], stats: { total_screens: 0, total_routes: 0, total_nav_edges: 0, apis_linked: 0 }, confidence: 'INFERRED', evidence: [] }, components: { tree: [], flat: [] }, state: { stores: [], event_flows: [] }, journeys: { journeys: [] }, confidence: 'INFERRED', evidence: [], opts } }
+    semanticSearchHealth() { return { status: 'ok', verified: 0 } }
+    semanticSearchChunks() { return { chunks: [], items: [], total: 0, model: null, unfolded_name: null, dim: null, schema_version: null, unverified_count: 0, orphaned_count: 0, incompatible_count: 0 } }
+    semanticSearchExplore() { return { items: [], cursor: null, next_cursor: null, has_more: false } }
+    semanticSearchQuery() { return { items: [], cursor: null, next_cursor: null, has_more: false } }
+    diagramIr() { return { id: 'ir-1', kind: 'architecture', nodes: [], edges: [], node_budget: 20, edge_budget: 35, truncated: false } }
+    diagramPlan(_pid: string, req: Record<string, unknown>) { return { kind: req.kind ?? 'architecture', title: 'Plan', intent: req.intent ?? '', node_ids: [], coverage_pct: 100, warnings: [] } }
+    diagramDiff() { return { format: 'mermaid', revision: null, summary: { match: 0, reversed: 0, missing: 0, extra: 0, ambiguous: 0 }, items: [] } }
   }
   return { ...actual, EngineApi: FakeEngineApi }
 })
@@ -746,5 +770,144 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
       }
     })
     expect(JSON.stringify(m24Ctx)).not.toContain('secret/hidden.ts')
+  })
+
+  it('M3.1b: kiểm tra biên IPC và an toàn cho G022–G033', async () => {
+    // M3.1b: các kênh IPC mới (arch-metrics, lsp diagnostics/rules, semantic-search explore/chunks/slices,
+    // api-routes cross-service/drift/contract, screens props/events, graph-pages diagram/* & story, agent G033 + 4 @mentions)
+    expect(await invokeAs({}, 'graph:arch-metrics', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'graph:arch-metrics', '../escape', {}))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:arch-metrics', 'p1', { metric: 'invalid_metric' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:simulate-hide', 'p1', { hiddenNodeIds: 'not-array' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:coupling', 'p1', { scope: 'bad_scope' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:hyperedges', 'p1', { limit: 0 }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    expect(await invokeAs(appEvent, 'graph:evidence', 'p1', { view: 'diagram_diff', diagramSource: 'flowchart TD\nA-->B', diagramFormat: 'mermaid' }))
+      .toMatchObject({ ok: true, data: { ok: true } })
+    expect(await invokeAs(appEvent, 'graph:evidence', 'p1', { view: 'diagram_diff', diagramSource: 'A-->B', claim: 'conflict' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:ast-search', 'p1', '', { mode: 'cst', file: '../escape.ts' }))
+      .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'graph:ast-search', 'p1', '', { mode: 'cst', file: '.env' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'graph:ast-search', 'p1', '', { mode: 'cst', file: 'a.ts', line: 1, utf16Col: 0 }))
+      .toMatchObject({ ok: true, data: { mode: 'cst' } })
+
+    // LSP unified diagnostics & rules evaluation
+    expect(await invokeAs({}, 'lsp:unified-diagnostics', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'lsp:unified-diagnostics', 'nope', {}))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'lsp:unified-diagnostics', 'p1', { file: '../escape.ts' }))
+      .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'lsp:unified-diagnostics', 'p1', { file: '.env' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'lsp:unified-diagnostics', 'p1', { sources: ['lsp', 'ast_rule'] }))
+      .toMatchObject({ ok: true, data: { scope: 'project' } })
+    expect(await invokeAs(appEvent, 'lsp:evaluate-rules', 'p1', { rules: [] }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'lsp:evaluate-rules', 'p1', { rules: [{ id: 'r1' }], files: ['../secret.ts'] }))
+      .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'lsp:evaluate-rules', 'p1', { rules: [{ id: 'r1' }], files: ['a.ts'], runTests: true }))
+      .toMatchObject({ ok: true, data: { mode: 'rules', rules_evaluated: 1 } })
+
+    // Semantic search chunks / explore / slices / health / query
+    expect(await invokeAs({}, 'semantic-search:explore', 'p1', { query: 'auth' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'semantic-search:explore', 'nope', { query: 'auth' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'semantic-search:chunks', 'p1', { file: '.env' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'semantic-search:explore', 'p1', { query: 'auth', include_tests: false }))
+      .toMatchObject({ ok: true, data: { has_more: false } })
+    expect(await invokeAs(appEvent, 'semantic-search:health', 'p1'))
+      .toMatchObject({ ok: true, data: { status: 'ok' } })
+    expect(await invokeAs(appEvent, 'semantic-search:query', 'p1', { query: 'auth' }))
+      .toMatchObject({ ok: true, data: { has_more: false } })
+    const savedSlice = await invokeAs(appEvent, 'semantic-search:save-slice', 'p1', {
+      query: 'auth',
+      mode: 'hybrid',
+      scope: 'all',
+      index_fingerprint: 'fp-1'
+    }) as { ok: boolean; data: { id: string } }
+    expect(savedSlice.ok).toBe(true)
+    expect(await invokeAs(appEvent, 'semantic-search:slices', 'p1'))
+      .toMatchObject({ ok: true, data: [expect.objectContaining({ id: savedSlice.data.id })] })
+    expect(await invokeAs(appEvent, 'semantic-search:delete-slice', 'p1', savedSlice.data.id))
+      .toMatchObject({ ok: true })
+
+    // Screens & API routes M3 extensions
+    expect(await invokeAs({}, 'api-routes:cross-service', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'api-routes:list', 'p1', { drift: true }))
+      .toMatchObject({ ok: true, data: { opts: { drift: true } } })
+    expect(await invokeAs(appEvent, 'api-routes:sequence', 'p1', 'route-1', { full: true, includeContract: true }))
+      .toMatchObject({ ok: true, data: { opts: { full: true, includeContract: true } } })
+    expect(await invokeAs(appEvent, 'api-routes:cross-service', 'p1'))
+      .toMatchObject({ ok: true, data: { stats: { total_channels: 0 } } })
+    expect(await invokeAs(appEvent, 'screens:bundle', 'p1', { lang: 'vi', sections: 'props', includeEvents: true }))
+      .toMatchObject({ ok: true, data: { opts: { lang: 'vi', sections: 'props', includeEvents: true } } })
+    expect(await invokeAs(appEvent, 'screens:components', 'p1', { lang: 'vi', includeEvents: true }))
+      .toMatchObject({ ok: true, data: { opts: { lang: 'vi', includeEvents: true } } })
+
+    // Graph-pages diagram & story
+    expect(await invokeAs({}, 'graph-pages:diagram-plan', 'p1', { intent: 'flow' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'graph-pages:diagram-plan', 'nope', { intent: 'flow' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'graph-pages:diagram-plan', 'p1', { intent: 'trace login' }))
+      .toMatchObject({ ok: true, data: { kind: 'architecture' } })
+    expect(await invokeAs(appEvent, 'graph-pages:diagram-diff', 'p1', { diagramSource: 'flowchart TD\nA-->B', diagramFormat: 'mermaid' }))
+      .toMatchObject({ ok: true, data: { format: 'mermaid' } })
+    expect(await invokeAs(appEvent, 'graph-pages:diagram-draft-save', 'p1', 'diag-1', {
+      diagram_id: 'diag-1',
+      mode: 'movable',
+      node_positions: { A: { x: 10, y: 20 } },
+      updated_at: 1_700_000_000_000
+    })).toMatchObject({ ok: true, data: { saved: true } })
+    expect(await invokeAs(appEvent, 'graph-pages:diagram-draft-load', 'p1', 'diag-1'))
+      .toMatchObject({ ok: true, data: { diagram_id: 'diag-1', mode: 'movable' } })
+    expect(await invokeAs(appEvent, 'graph-pages:diagram-draft-clear', 'p1', 'diag-1'))
+      .toMatchObject({ ok: true, data: { cleared: true } })
+    expect(await invokeAs(appEvent, 'graph-pages:story', 'p1', { lang: 'vi' }))
+      .toMatchObject({ ok: true, data: { project_id: 'p1' } })
+
+    // Agent G033 & 4 new @mentions
+    expect(await invokeAs({}, 'agent:runtime-capabilities', 'p1'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:runtime-capabilities', 'nope'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:runtime-capabilities', 'p1'))
+      .toMatchObject({ ok: true, data: { runtime: 'nex', thread_model_isolation: true } })
+    expect(await invokeAs(appEvent, 'agent:usage-details', 'p1'))
+      .toMatchObject({ ok: true, data: { total: { costUsd: null } } })
+    expect(await invokeAs(appEvent, 'agent:preview-compaction', 'p1', { reserveTokens: 2048 }))
+      .toMatchObject({ ok: true, data: { copyBasedSafe: true } })
+    expect(await invokeAs(appEvent, 'agent:execute-compaction', 'p1', { reserveTokens: 2048 }))
+      .toMatchObject({ ok: true, data: { copyBasedSafe: true, compacted: true } })
+
+    const m31Ctx = await invokeAs(appEvent, 'agent:preview-context', 'p1', [
+      { kind: 'runtime_capabilities' },
+      { kind: 'session_usage' },
+      { kind: 'context_compaction' },
+      { kind: 'diagram_plan', intent: 'Vẽ luồng đăng nhập' }
+    ])
+    expect(m31Ctx).toMatchObject({
+      ok: true,
+      data: {
+        allowed: [
+          { kind: 'runtime_capabilities', reference: 'runtime.capabilities' },
+          { kind: 'session_usage', reference: 'session.usage' },
+          { kind: 'context_compaction', reference: 'context.compaction' },
+          { kind: 'diagram_plan', reference: 'diagram.plan' }
+        ]
+      }
+    })
   })
 })

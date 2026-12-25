@@ -1,16 +1,26 @@
 import { createHash } from 'node:crypto'
+import type { DiagramValidateResult as ContractDiagramValidateResult } from '@nexgraph/contracts/graph-pages'
+import type {
+  DiagramDiffItem,
+  DiagramDiffResult,
+  DiagramInputFormat
+} from '@nexgraph/contracts/m3-analysis'
 
 export const DIAGRAM_LIMITS = Object.freeze({
   maxEdges: 500,
   maxSourceLength: 50_000,
   maxNodes: 500,
-  maxCachedCoordinate: 100_000
+  maxCachedCoordinate: 100_000,
+  maxInputBytes: 512 * 1024
 })
 
 export const SAFE_NODE_ID_RE = /^[A-Za-z0-9_.:/-]{1,256}$/
 
 const FORBIDDEN_DIAGRAM_RE =
-  /(?:<\s*\/?\s*(?:script|iframe)\b|\bon[a-z0-9_-]+\s*=|(?:javascript|vbscript)\s*:|data\s*:\s*text\/html|https?:\/\/)/i
+  /(?:<\s*\/?\s*(?:script|iframe)\b|<\s*template\b[^>]*\bshadowroot(?:mode)?\b|\bon[a-z0-9_-]+\s*=|(?:javascript|vbscript)\s*:|data\s*:\s*text\/html|\burl\s*\(|@import\b|(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(|https?:\/\/)/i
+
+const STANDARD_XMLNS_RE =
+  /\bxmlns(?::[a-z0-9_-]+)?\s*=\s*(?:"https?:\/\/(?:www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|2001\/XMLSchema(?:-instance)?)|schemas\.xmlsoap\.org\/[^"]*)"|'https?:\/\/(?:www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|2001\/XMLSchema(?:-instance)?)|schemas\.xmlsoap\.org\/[^']*)')/gi
 
 const MERMAID_HEADER_RE =
   /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|quadrantChart|requirementDiagram|gitGraph|mindmap|timeline|sankey-beta|xychart-beta|block-beta|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|architecture-beta|packet-beta|kanban)\b/i
@@ -59,20 +69,63 @@ export interface MermaidErrorInfo {
   column: number | null
 }
 
+export interface DiagramValidateEdgeInput {
+  from: string
+  to: string
+  has_evidence?: boolean
+  source_file?: string | null
+  source_line?: number | null
+}
+
 export interface DiagramValidateInput {
   source: string
   allowedNodeIds?: readonly string[]
   allowedLocations?: Readonly<Record<string, string>>
+  edges?: readonly DiagramValidateEdgeInput[]
 }
 
-export interface DiagramValidateResult {
-  valid: boolean
-  shortMessage: string | null
-  line: number | null
-  column: number | null
-  allowedLocation: string | null
-  edgeCount: number
-  nodeIds: string[]
+export interface DiagramValidateResult extends ContractDiagramValidateResult {}
+
+export interface StaticDiagramNode {
+  id: string
+  label: string
+}
+
+export interface StaticDiagramEdge {
+  from: string
+  to: string
+  label?: string | null
+}
+
+export interface StaticDiagramParseResult {
+  nodes: StaticDiagramNode[]
+  edges: StaticDiagramEdge[]
+  securityViolations: string[]
+  duplicateAttributes: string[]
+  truncated: boolean
+}
+
+export interface GraphDiffNodeRef {
+  id: string
+  label: string
+  file?: string | null
+  line?: number | null
+}
+
+export interface GraphDiffEdgeRef {
+  from: string
+  to: string
+  file?: string | null
+  line?: number | null
+}
+
+export interface CompareDiagramInput {
+  format: DiagramInputFormat
+  content: string
+  revision?: string | null
+  graphNodes: readonly GraphDiffNodeRef[]
+  graphEdges: readonly GraphDiffEdgeRef[]
+  manualBindings?: Readonly<Record<string, string>>
 }
 
 export interface CachedDiagramNode {
@@ -204,13 +257,149 @@ function unclosedDelimiterColumn(line: string): number | null {
 }
 
 /**
+ * Quét vi phạm hợp đồng Light-DOM và HTML/SVG nguy hiểm:
+ * `<template shadowrootmode>`, CSS `url()`/`@import`/`image-set()`, `<script>`, `<iframe>`, `on*=`, `javascript:`, DTD/XXE, URL ngoài.
+ */
+export function scanLightDomSecurity(source: string, opts?: { allowStandardXmlns?: boolean }): string[] {
+  if (typeof source !== 'string' || !source) return []
+  const violations: string[] = []
+  const add = (code: string): void => {
+    if (!violations.includes(code)) violations.push(code)
+  }
+  const normalizedComments = source.replace(/\/\*[\s\S]*?\*\//g, '')
+  if (/<\s*template\b[^>]*\bshadowroot(?:mode)?\b/i.test(source) || /\bshadowrootmode\s*=/i.test(source)) {
+    add('template_shadowrootmode')
+  }
+  if (/\burl\s*\(/i.test(normalizedComments)) {
+    add('css_url')
+  }
+  if (/@import\b/i.test(normalizedComments)) {
+    add('css_import')
+  }
+  if (/(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(/i.test(normalizedComments)) {
+    add('css_image_set')
+  }
+  if (/<\s*\/?\s*script\b/i.test(source)) {
+    add('script_tag')
+  }
+  if (/<\s*\/?\s*iframe\b/i.test(source)) {
+    add('iframe_tag')
+  }
+  if (/\bon[a-z0-9_-]+\s*=/i.test(source)) {
+    add('inline_event_handler')
+  }
+  if (/(?:javascript|vbscript)\s*:/i.test(source)) {
+    add('javascript_uri')
+  }
+  if (/data\s*:\s*text\/html/i.test(source)) {
+    add('data_html_uri')
+  }
+  if (/<!ENTITY\b/i.test(source) || /<!DOCTYPE\b[^>]*(?:\[|\b(?:SYSTEM|PUBLIC)\b)/i.test(source)) {
+    add('xml_dtd_entity')
+  }
+  const urlCheckText = opts?.allowStandardXmlns ? source.replace(STANDARD_XMLNS_RE, '') : source
+  if (/https?:\/\//i.test(urlCheckText) || /\b(?:href|src|xlink:href)\s*=\s*["']\s*\/\//i.test(urlCheckText)) {
+    add('external_url')
+  }
+  return violations
+}
+
+/**
+ * Bắt thuộc tính trùng tên trên cùng phần tử HTML/SVG (chống HTML parser vs DOM mismatch, `verify-route-strip.py:87`).
+ */
+export function findDuplicateAttributes(source: string): string[] {
+  if (typeof source !== 'string' || !source.includes('<')) return []
+  const duplicates: string[] = []
+  const addDup = (entry: string): void => {
+    if (!duplicates.includes(entry)) duplicates.push(entry)
+  }
+  let i = 0
+  const len = source.length
+  while (i < len) {
+    const lt = source.indexOf('<', i)
+    if (lt < 0) break
+    if (source.startsWith('<!--', lt)) {
+      const closeComment = source.indexOf('-->', lt + 4)
+      i = closeComment >= 0 ? closeComment + 3 : len
+      continue
+    }
+    const nextChar = source[lt + 1] ?? ''
+    if (!/[A-Za-z]/.test(nextChar)) {
+      i = lt + 1
+      continue
+    }
+    let pos = lt + 1
+    while (pos < len && /[A-Za-z0-9:-]/.test(source[pos])) pos++
+    const tagName = source.slice(lt + 1, pos).toLowerCase()
+    const boundary = source[pos] ?? ''
+    if (boundary && !/[\s/>]/.test(boundary)) {
+      i = pos
+      continue
+    }
+    const seen = new Set<string>()
+    while (pos < len) {
+      while (pos < len && /[\s/]/.test(source[pos])) pos++
+      if (pos >= len) break
+      const ch = source[pos]
+      if (ch === '>') {
+        pos++
+        break
+      }
+      if (ch === '<') {
+        break
+      }
+      const attrStart = pos
+      while (pos < len && /[A-Za-z0-9_.:-]/.test(source[pos])) pos++
+      if (pos === attrStart) {
+        pos++
+        continue
+      }
+      const attrName = source.slice(attrStart, pos).toLowerCase()
+      if (seen.has(attrName)) {
+        addDup(`${tagName}:${attrName}`)
+      } else {
+        seen.add(attrName)
+      }
+      while (pos < len && /\s/.test(source[pos])) pos++
+      if (source[pos] === '=') {
+        pos++
+        while (pos < len && /\s/.test(source[pos])) pos++
+        const quote = source[pos]
+        if (quote === '"' || quote === "'") {
+          pos++
+          while (pos < len && source[pos] !== quote) pos++
+          if (pos < len && source[pos] === quote) pos++
+        } else {
+          while (pos < len && !/[\s><]/.test(source[pos])) pos++
+        }
+      }
+    }
+    i = pos
+  }
+  return duplicates
+}
+
+function findFirstViolationLocation(lines: string[], checkFn: (text: string) => boolean): { line: number; column: number } {
+  for (let i = 0; i < lines.length; i++) {
+    if (checkFn(lines[i])) {
+      const col = Math.max(1, lines[i].search(/\S/) + 1)
+      return { line: i + 1, column: col }
+    }
+  }
+  return { line: 1, column: 1 }
+}
+
+/**
  * Helper `@diagram.validate`: kiểm tra cú pháp, giới hạn (`maxEdges`, `maxSourceLength`),
- * chống XSS/URL ngoài và ánh xạ click theo allowlist `node_id`.
+ * chống Light-DOM / thuộc tính trùng tên / XSS / URL ngoài và ánh xạ click theo allowlist `node_id`.
  * Chỉ trả lỗi 1 dòng + vị trí cho phép, không bao giờ trả HTML thô.
  */
 export function validateDiagramForAgent(input: DiagramValidateInput): DiagramValidateResult {
   const source = typeof input?.source === 'string' ? input.source : ''
   const allowedSet = input?.allowedNodeIds ? new Set(input.allowedNodeIds) : null
+  const rejectedEdges = Array.isArray(input?.edges)
+    ? input.edges.filter((edge) => !edge.has_evidence && !edge.source_file).length
+    : 0
   const allowedLocationFor = (line: number, column: number, nodeId?: string): string => {
     const fromNode = nodeId && input?.allowedLocations?.[nodeId]
     return fromNode ? `${fromNode} (${line}:${column})` : `line ${line}:${column}`
@@ -225,7 +414,8 @@ export function validateDiagramForAgent(input: DiagramValidateInput): DiagramVal
       column: err.column,
       allowedLocation: allowedLocationFor(1, 1),
       edgeCount: 0,
-      nodeIds: []
+      nodeIds: [],
+      ...(rejectedEdges > 0 ? { rejectedEdges } : {})
     }
   }
 
@@ -242,14 +432,41 @@ export function validateDiagramForAgent(input: DiagramValidateInput): DiagramVal
       column: err.column,
       allowedLocation: allowedLocationFor(1, 1),
       edgeCount: 0,
-      nodeIds: []
+      nodeIds: [],
+      ...(rejectedEdges > 0 ? { rejectedEdges } : {})
     }
   }
 
   const lines = source.split(/\r?\n/)
+  const nodeIds = extractMermaidNodeIds(source)
+  const lightDomViolations = scanLightDomSecurity(source)
+  const duplicateAttributes = findDuplicateAttributes(source)
+  if (lightDomViolations.length > 0 || duplicateAttributes.length > 0) {
+    const loc = findFirstViolationLocation(
+      lines,
+      (lineText) => scanLightDomSecurity(lineText).length > 0 || findDuplicateAttributes(lineText).length > 0
+    )
+    const msg =
+      duplicateAttributes.length > 0
+        ? `Sơ đồ chứa thuộc tính trùng tên không an toàn (${duplicateAttributes[0]})`
+        : 'Sơ đồ vi phạm chính sách Light-DOM hoặc chứa thẻ/URL không được phép'
+    const err = formatMermaidErrorOneLine(msg, loc.line, loc.column)
+    return {
+      valid: false,
+      shortMessage: err.shortMessage,
+      line: err.line,
+      column: err.column,
+      allowedLocation: allowedLocationFor(loc.line, loc.column),
+      edgeCount: 0,
+      nodeIds,
+      ...(lightDomViolations.length > 0 ? { lightDomViolations } : {}),
+      ...(duplicateAttributes.length > 0 ? { duplicateAttributes } : {}),
+      ...(rejectedEdges > 0 ? { rejectedEdges } : {})
+    }
+  }
+
   let headerSeen = false
   let edgeCount = 0
-  const nodeIds = extractMermaidNodeIds(source)
 
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1
@@ -377,7 +594,8 @@ export function validateDiagramForAgent(input: DiagramValidateInput): DiagramVal
     column: null,
     allowedLocation: null,
     edgeCount,
-    nodeIds
+    nodeIds,
+    ...(rejectedEdges > 0 ? { rejectedEdges } : {})
   }
 }
 
@@ -560,6 +778,22 @@ export function validatePinnedDiagramFile(
       reason: 'Trang ghim chứa URL mạng ngoài không được phép ở chế độ offline'
     }
   }
+  const lightDomIssues = scanLightDomSecurity(html, { allowStandardXmlns: true }).filter(
+    (code) => code !== 'script_tag'
+  )
+  const dupAttrs = findDuplicateAttributes(html)
+  if (lightDomIssues.length > 0 || dupAttrs.length > 0) {
+    return {
+      compatible: false,
+      legacy: true,
+      scriptHash: null,
+      mermaidSource: null,
+      reason:
+        dupAttrs.length > 0
+          ? `Trang ghim chứa thuộc tính trùng tên không an toàn (${dupAttrs[0]})`
+          : `Trang ghim vi phạm chính sách Light-DOM (${lightDomIssues.join(', ')})`
+    }
+  }
 
   let inlineCount = 0
   let matchedCurrent = false
@@ -644,5 +878,593 @@ export function validatePinnedDiagramFile(
     scriptHash,
     mermaidSource,
     reason: null
+  }
+}
+
+function parseTagAttributes(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {}
+  let pos = 0
+  const len = rawAttrs.length
+  while (pos < len) {
+    while (pos < len && /[\s/]/.test(rawAttrs[pos])) pos++
+    if (pos >= len) break
+    const nameStart = pos
+    while (pos < len && /[A-Za-z0-9_.:-]/.test(rawAttrs[pos])) pos++
+    if (pos === nameStart) {
+      pos++
+      continue
+    }
+    const name = rawAttrs.slice(nameStart, pos).toLowerCase()
+    while (pos < len && /\s/.test(rawAttrs[pos])) pos++
+    let value = ''
+    if (rawAttrs[pos] === '=') {
+      pos++
+      while (pos < len && /\s/.test(rawAttrs[pos])) pos++
+      const q = rawAttrs[pos]
+      if (q === '"' || q === "'") {
+        pos++
+        const vStart = pos
+        while (pos < len && rawAttrs[pos] !== q) pos++
+        value = rawAttrs.slice(vStart, pos)
+        if (rawAttrs[pos] === q) pos++
+      } else {
+        const vStart = pos
+        while (pos < len && !/\s/.test(rawAttrs[pos])) pos++
+        value = rawAttrs.slice(vStart, pos)
+      }
+    }
+    if (!(name in attrs)) {
+      attrs[name] = value
+    }
+  }
+  return attrs
+}
+
+function unquoteLabel(raw: string): string {
+  const trimmed = raw.trim()
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim()
+  }
+  return trimmed
+}
+
+function parseMermaidEndpointToken(token: string): StaticDiagramNode | null {
+  let clean = token.trim()
+  if (!clean) return null
+  // Loại bỏ nhãn cạnh kiểu `|text|` ở đầu token nếu còn sót sau split.
+  clean = clean.replace(/^\|[^|]*\|\s*/, '').trim()
+  const match =
+    /^([A-Za-z0-9_.:-]+)\s*(?:\[\[([^\]]*)\]\]|\[\(([^)]*)\)\]|\(\(([^)]*)\)\)|\(\[([^\]]*)\]\)|\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\})?$/.exec(
+      clean
+    )
+  if (!match) return null
+  const id = match[1]
+  if (RESERVED_KEYWORDS.has(id) || !SAFE_NODE_ID_RE.test(id)) return null
+  const rawLabel =
+    match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6] ?? match[7] ?? match[8] ?? ''
+  const label = rawLabel ? unquoteLabel(rawLabel) : id
+  return { id, label: label || id }
+}
+
+function parseStaticMermaid(content: string): {
+  nodes: StaticDiagramNode[]
+  edges: StaticDiagramEdge[]
+  truncated: boolean
+} {
+  const nodesMap = new Map<string, StaticDiagramNode>()
+  const edges: StaticDiagramEdge[] = []
+  let truncated = false
+
+  const registerNode = (node: StaticDiagramNode | null): void => {
+    if (!node) return
+    if (nodesMap.size >= DIAGRAM_LIMITS.maxNodes && !nodesMap.has(node.id)) {
+      truncated = true
+      return
+    }
+    const existing = nodesMap.get(node.id)
+    if (!existing) {
+      nodesMap.set(node.id, node)
+    } else if (existing.label === existing.id && node.label !== node.id) {
+      nodesMap.set(node.id, { id: node.id, label: node.label })
+    }
+  }
+
+  let headerSeen = false
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed || trimmed.startsWith('%%')) continue
+    if (!headerSeen && MERMAID_HEADER_RE.test(trimmed)) {
+      headerSeen = true
+      continue
+    }
+    if (/^(?:subgraph|end|classDef|class|style|linkStyle|click|direction|accTitle|accDescr)\b/i.test(trimmed)) {
+      continue
+    }
+    const seqMatch = /^([A-Za-z0-9_.:-]+)\s*(?:->>|-->>|-->|-\.->)\s*([A-Za-z0-9_.:-]+)\s*:\s*(.*)$/.exec(trimmed)
+    if (seqMatch) {
+      const fromNode = { id: seqMatch[1], label: seqMatch[1] }
+      const toNode = { id: seqMatch[2], label: seqMatch[2] }
+      registerNode(fromNode)
+      registerNode(toNode)
+      if (edges.length < DIAGRAM_LIMITS.maxEdges) {
+        edges.push({ from: fromNode.id, to: toNode.id, label: seqMatch[3].trim() || null })
+      } else {
+        truncated = true
+      }
+      continue
+    }
+
+    const edgeSplitRe =
+      /\s+(?:--+\s*[^-\n>][^-\n>]*\s*--+>|<-->|<<-->>|-->\|[^|]*\||-->|-\.->\|[^|]*\||-\.->|==>\|[^|]*\||==>|---|--x|--o|\.\.>)\s+/g
+    const parts = trimmed.split(edgeSplitRe)
+    if (parts.length >= 2) {
+      const parsedParts = parts.map((p) => parseMermaidEndpointToken(p))
+      for (const n of parsedParts) registerNode(n)
+      for (let i = 0; i + 1 < parsedParts.length; i++) {
+        const left = parsedParts[i]
+        const right = parsedParts[i + 1]
+        if (!left || !right) continue
+        if (edges.length < DIAGRAM_LIMITS.maxEdges) {
+          edges.push({ from: left.id, to: right.id })
+        } else {
+          truncated = true
+        }
+      }
+      continue
+    }
+
+    const single = parseMermaidEndpointToken(trimmed)
+    registerNode(single)
+  }
+
+  return { nodes: [...nodesMap.values()], edges, truncated }
+}
+
+function parseStaticDrawio(content: string): {
+  nodes: StaticDiagramNode[]
+  edges: StaticDiagramEdge[]
+  truncated: boolean
+} {
+  const nodesMap = new Map<string, StaticDiagramNode>()
+  const edges: StaticDiagramEdge[] = []
+  let truncated = false
+
+  const tagRe = /<(\/?)(object|UserObject|mxCell)\b([^>]*)>/gi
+  let activeWrapper: Record<string, string> | null = null
+  for (const match of content.matchAll(tagRe)) {
+    const isClose = match[1] === '/'
+    const tag = match[2].toLowerCase()
+    const rawAttrs = match[3] ?? ''
+    if (tag === 'object' || tag === 'userobject') {
+      if (isClose) {
+        activeWrapper = null
+      } else {
+        activeWrapper = parseTagAttributes(rawAttrs)
+        if (rawAttrs.trim().endsWith('/')) activeWrapper = null
+      }
+      continue
+    }
+    if (isClose) continue
+    const cell = parseTagAttributes(rawAttrs)
+    const id = (cell['data-node-id'] || activeWrapper?.['data-node-id'] || cell.id || activeWrapper?.id || '').trim()
+    const rawLabel =
+      cell.value || activeWrapper?.label || activeWrapper?.value || cell.label || id
+    const label = decodeBasicEntities(rawLabel).replace(/<[^>]*>/g, '').trim() || id
+
+    if (cell.vertex === '1' && id) {
+      if (nodesMap.size >= DIAGRAM_LIMITS.maxNodes) {
+        truncated = true
+      } else if (!nodesMap.has(id)) {
+        nodesMap.set(id, { id, label })
+      }
+    } else if (cell.edge === '1' && cell.source && cell.target) {
+      if (edges.length >= DIAGRAM_LIMITS.maxEdges) {
+        truncated = true
+      } else {
+        edges.push({
+          from: cell.source.trim(),
+          to: cell.target.trim(),
+          ...(label && label !== id ? { label } : {})
+        })
+      }
+    }
+  }
+
+  return { nodes: [...nodesMap.values()], edges, truncated }
+}
+
+function measureJsonDepth(value: unknown, maxDepth: number, depth = 0): boolean {
+  if (depth > maxDepth) return false
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (!measureJsonDepth(item, maxDepth, depth + 1)) return false
+    }
+    return true
+  }
+  if (value && typeof value === 'object') {
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      if (!measureJsonDepth(v, maxDepth, depth + 1)) return false
+    }
+  }
+  return true
+}
+
+function parseStaticExcalidraw(content: string): {
+  nodes: StaticDiagramNode[]
+  edges: StaticDiagramEdge[]
+  securityViolations: string[]
+  truncated: boolean
+} {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(content)
+  } catch {
+    return { nodes: [], edges: [], securityViolations: [], truncated: false }
+  }
+  if (!measureJsonDepth(parsed, 64) || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { nodes: [], edges: [], securityViolations: ['invalid_excalidraw_json'], truncated: false }
+  }
+  const elements = (parsed as Record<string, unknown>).elements
+  if (!Array.isArray(elements)) {
+    return { nodes: [], edges: [], securityViolations: [], truncated: false }
+  }
+
+  const boundTextByContainer = new Map<string, string>()
+  const elementToNodeId = new Map<string, string>()
+  const nodesMap = new Map<string, StaticDiagramNode>()
+  const edges: StaticDiagramEdge[] = []
+  const securityViolations: string[] = []
+  let truncated = false
+
+  for (const rawEl of elements) {
+    if (!rawEl || typeof rawEl !== 'object' || Array.isArray(rawEl)) continue
+    const el = rawEl as Record<string, unknown>
+    if (el.isDeleted === true) continue
+    if (el.type === 'text' && typeof el.containerId === 'string' && typeof el.text === 'string') {
+      boundTextByContainer.set(el.containerId, el.text.trim())
+    }
+  }
+
+  for (const rawEl of elements) {
+    if (!rawEl || typeof rawEl !== 'object' || Array.isArray(rawEl)) continue
+    const el = rawEl as Record<string, unknown>
+    if (el.isDeleted === true) continue
+    const elId = typeof el.id === 'string' ? el.id.trim() : ''
+    const type = typeof el.type === 'string' ? el.type : ''
+    const customData =
+      el.customData && typeof el.customData === 'object' && !Array.isArray(el.customData)
+        ? (el.customData as Record<string, unknown>)
+        : null
+    const explicitNodeId = typeof customData?.node_id === 'string' ? customData.node_id.trim() : ''
+    const textVal = typeof el.text === 'string' ? el.text : typeof el.label === 'string' ? el.label : ''
+    if (textVal) {
+      for (const v of scanLightDomSecurity(textVal)) {
+        if (!securityViolations.includes(v)) securityViolations.push(v)
+      }
+    }
+
+    if (type !== 'arrow' && type !== 'line' && type !== 'freedraw') {
+      if (type === 'text' && typeof el.containerId === 'string' && el.containerId) continue
+      const nodeId = explicitNodeId || elId
+      if (!nodeId) continue
+      if (elId) elementToNodeId.set(elId, nodeId)
+      const label = (boundTextByContainer.get(elId) || textVal || nodeId).trim()
+      if (nodesMap.size >= DIAGRAM_LIMITS.maxNodes) {
+        truncated = true
+      } else if (!nodesMap.has(nodeId)) {
+        nodesMap.set(nodeId, { id: nodeId, label })
+      }
+    }
+  }
+
+  for (const rawEl of elements) {
+    if (!rawEl || typeof rawEl !== 'object' || Array.isArray(rawEl)) continue
+    const el = rawEl as Record<string, unknown>
+    if (el.isDeleted === true) continue
+    const type = typeof el.type === 'string' ? el.type : ''
+    if (type !== 'arrow' && type !== 'line') continue
+    const startBinding =
+      el.startBinding && typeof el.startBinding === 'object' && !Array.isArray(el.startBinding)
+        ? (el.startBinding as Record<string, unknown>)
+        : null
+    const endBinding =
+      el.endBinding && typeof el.endBinding === 'object' && !Array.isArray(el.endBinding)
+        ? (el.endBinding as Record<string, unknown>)
+        : null
+    const fromElId = typeof startBinding?.elementId === 'string' ? startBinding.elementId.trim() : ''
+    const toElId = typeof endBinding?.elementId === 'string' ? endBinding.elementId.trim() : ''
+    if (!fromElId || !toElId) continue
+    const from = elementToNodeId.get(fromElId) ?? fromElId
+    const to = elementToNodeId.get(toElId) ?? toElId
+    if (edges.length >= DIAGRAM_LIMITS.maxEdges) {
+      truncated = true
+    } else {
+      edges.push({ from, to })
+    }
+  }
+
+  return { nodes: [...nodesMap.values()], edges, securityViolations, truncated }
+}
+
+function parseStaticSvg(content: string): {
+  nodes: StaticDiagramNode[]
+  edges: StaticDiagramEdge[]
+  truncated: boolean
+} {
+  const nodesMap = new Map<string, StaticDiagramNode>()
+  const edges: StaticDiagramEdge[] = []
+  let truncated = false
+  let anonCounter = 0
+
+  const groupRe = /<g\b([^>]*)>([\s\S]*?)<\/g>/gi
+  for (const match of content.matchAll(groupRe)) {
+    const attrs = parseTagAttributes(match[1] ?? '')
+    const inner = match[2] ?? ''
+    const from = attrs['data-from'] || attrs['data-source'] || attrs['data-edge-from']
+    const to = attrs['data-to'] || attrs['data-target'] || attrs['data-edge-to']
+    if (from && to) {
+      if (edges.length < DIAGRAM_LIMITS.maxEdges) edges.push({ from: from.trim(), to: to.trim() })
+      else truncated = true
+      continue
+    }
+    const id = (attrs['data-node-id'] || attrs['data-id'] || attrs.id || '').trim()
+    const textMatch = /<text\b[^>]*>([\s\S]*?)<\/text>/i.exec(inner)
+    const textVal = textMatch ? decodeBasicEntities(textMatch[1].replace(/<[^>]*>/g, '')).trim() : ''
+    const label = textVal || attrs['data-label'] || attrs['aria-label'] || id
+    if (!id && !textVal) continue
+    const finalId = id || `__svg_node_${++anonCounter}`
+    if (nodesMap.size >= DIAGRAM_LIMITS.maxNodes) {
+      truncated = true
+    } else if (!nodesMap.has(finalId)) {
+      nodesMap.set(finalId, { id: finalId, label: label || finalId })
+    }
+  }
+
+  // Bắt các phần tử cạnh và nút độc lập ngoài `<g>`
+  const contentWithoutGroups = content.replace(groupRe, '')
+  for (const match of contentWithoutGroups.matchAll(/<(?:path|line|rect|circle|ellipse|polygon|text)\b([^>]*)(?:\/>|>([\s\S]*?)<\/(?:path|line|rect|circle|ellipse|polygon|text)>)/gi)) {
+    const attrs = parseTagAttributes(match[1] ?? '')
+    const innerText = match[2] ? decodeBasicEntities(match[2].replace(/<[^>]*>/g, '')).trim() : ''
+    const from = attrs['data-from'] || attrs['data-source'] || attrs['data-edge-from']
+    const to = attrs['data-to'] || attrs['data-target'] || attrs['data-edge-to']
+    if (from && to) {
+      if (edges.length < DIAGRAM_LIMITS.maxEdges) edges.push({ from: from.trim(), to: to.trim() })
+      else truncated = true
+      continue
+    }
+    const idAttr = (attrs['data-node-id'] || attrs['data-id'] || attrs.id || '').trim()
+    const edgeTitleMatch = /^([A-Za-z0-9_.:-]+)\s*->\s*([A-Za-z0-9_.:-]+)$/.exec(idAttr.replace(/^edge:/, ''))
+    if (edgeTitleMatch) {
+      if (edges.length < DIAGRAM_LIMITS.maxEdges) {
+        edges.push({ from: edgeTitleMatch[1], to: edgeTitleMatch[2] })
+      } else {
+        truncated = true
+      }
+      continue
+    }
+    const label = innerText || attrs['data-label'] || attrs['aria-label'] || idAttr
+    if (!idAttr && !innerText) continue
+    const finalId = idAttr || `__svg_node_${++anonCounter}`
+    if (nodesMap.size >= DIAGRAM_LIMITS.maxNodes) {
+      truncated = true
+    } else if (!nodesMap.has(finalId)) {
+      nodesMap.set(finalId, { id: finalId, label: label || finalId })
+    }
+  }
+
+  return { nodes: [...nodesMap.values()], edges, truncated }
+}
+
+/**
+ * Đọc tĩnh 4 định dạng (`mermaid`, `drawio`, `excalidraw`, `svg`) trong giới hạn kích thước và kiểm bảo mật
+ * Light-DOM + thuộc tính trùng tên trước khi đối sánh.
+ */
+export function parseStaticDiagram(format: DiagramInputFormat, content: string): StaticDiagramParseResult {
+  if (typeof content !== 'string' || !content.trim()) {
+    return { nodes: [], edges: [], securityViolations: [], duplicateAttributes: [], truncated: false }
+  }
+  if (
+    content.length > DIAGRAM_LIMITS.maxSourceLength ||
+    Buffer.byteLength(content, 'utf8') > DIAGRAM_LIMITS.maxInputBytes
+  ) {
+    return {
+      nodes: [],
+      edges: [],
+      securityViolations: ['size_limit_exceeded'],
+      duplicateAttributes: [],
+      truncated: true
+    }
+  }
+
+  const allowStandardXmlns = format === 'svg' || format === 'drawio'
+  const securityViolations = scanLightDomSecurity(content, { allowStandardXmlns })
+  const duplicateAttributes = format === 'excalidraw' ? [] : findDuplicateAttributes(content)
+  if (securityViolations.length > 0 || duplicateAttributes.length > 0) {
+    return { nodes: [], edges: [], securityViolations, duplicateAttributes, truncated: false }
+  }
+
+  if (format === 'mermaid') return { ...parseStaticMermaid(content), securityViolations: [], duplicateAttributes: [] }
+  if (format === 'drawio') return { ...parseStaticDrawio(content), securityViolations: [], duplicateAttributes: [] }
+  if (format === 'excalidraw') {
+    const res = parseStaticExcalidraw(content)
+    return { ...res, duplicateAttributes: [] }
+  }
+  return { ...parseStaticSvg(content), securityViolations: [], duplicateAttributes: [] }
+}
+
+/**
+ * Đối sánh hai chiều giữa sơ đồ nhập (`mermaid` | `drawio` | `excalidraw` | `svg`) và đồ thị nguồn:
+ * - Chặn Light-DOM / thuộc tính trùng tên / script / URL ngoài trước khi phân tích.
+ * - Ghép nút theo ID có chứng cứ hoặc `manualBindings`; nhãn trùng (>=2 ứng viên) giữ ở `ambiguous_node`, không tự nối theo text.
+ * - Gom cặp thiếu + dư ngược chiều thành MỘT mục `reversed` (không đếm hai lần) kèm bằng chứng hai phía.
+ * - Không bao giờ thêm cạnh vào đồ thị khi đọc hình.
+ */
+export function compareDiagramWithGraph(input: CompareDiagramInput): DiagramDiffResult {
+  const revision = input.revision ?? null
+  const parsed = parseStaticDiagram(input.format, input.content)
+  const combinedViolations = [
+    ...parsed.securityViolations,
+    ...parsed.duplicateAttributes.map((attr) => `duplicate_attribute:${attr}`)
+  ]
+  if (combinedViolations.length > 0) {
+    return {
+      format: input.format,
+      revision,
+      summary: { match: 0, reversed: 0, missing: 0, extra: 0, ambiguous: 0 },
+      items: [],
+      security_blocked: true,
+      security_violations: combinedViolations
+    }
+  }
+
+  const graphNodeById = new Map<string, GraphDiffNodeRef>()
+  const graphNodesByLabel = new Map<string, GraphDiffNodeRef[]>()
+  for (const node of input.graphNodes) {
+    graphNodeById.set(node.id, node)
+    const key = node.label.trim().toLowerCase()
+    const list = graphNodesByLabel.get(key)
+    if (list) list.push(node)
+    else graphNodesByLabel.set(key, [node])
+  }
+
+  const resolvedDiagramNodeIds = new Map<string, string | null>()
+  const items: DiagramDiffItem[] = []
+  let ambiguousCount = 0
+
+  for (const dNode of parsed.nodes) {
+    if (graphNodeById.has(dNode.id)) {
+      resolvedDiagramNodeIds.set(dNode.id, dNode.id)
+      continue
+    }
+    const manualId = input.manualBindings?.[dNode.id] ?? input.manualBindings?.[dNode.label]
+    if (manualId && graphNodeById.has(manualId)) {
+      resolvedDiagramNodeIds.set(dNode.id, manualId)
+      continue
+    }
+    const labelMatches = graphNodesByLabel.get(dNode.label.trim().toLowerCase()) ?? []
+    if (labelMatches.length >= 2) {
+      resolvedDiagramNodeIds.set(dNode.id, null)
+      ambiguousCount++
+      items.push({
+        status: 'ambiguous_node',
+        diagram_source: dNode.id,
+        label: dNode.label,
+        candidate_node_ids: labelMatches.map((m) => m.id),
+        note: `Nhãn "${dNode.label}" trùng với ${labelMatches.length} nút trong đồ thị; cần gắn neo thủ công.`
+      })
+    } else if (labelMatches.length === 1) {
+      resolvedDiagramNodeIds.set(dNode.id, labelMatches[0].id)
+    } else {
+      resolvedDiagramNodeIds.set(dNode.id, null)
+    }
+  }
+
+  const graphEdgeMap = new Map<string, GraphDiffEdgeRef>()
+  for (const edge of input.graphEdges) {
+    const key = `${edge.from}\0${edge.to}`
+    if (!graphEdgeMap.has(key)) graphEdgeMap.set(key, edge)
+  }
+
+  const diagramEdgeMap = new Map<string, { from: string; to: string; dFrom: string; dTo: string }>()
+  for (const dEdge of parsed.edges) {
+    const gFrom = resolvedDiagramNodeIds.get(dEdge.from) ?? (graphNodeById.has(dEdge.from) ? dEdge.from : null)
+    const gTo = resolvedDiagramNodeIds.get(dEdge.to) ?? (graphNodeById.has(dEdge.to) ? dEdge.to : null)
+    if (!gFrom || !gTo) {
+      items.push({
+        status: 'extra_in_diagram',
+        diagram_source: dEdge.from,
+        diagram_target: dEdge.to,
+        note: 'Cạnh trên sơ đồ có đầu cuối chưa gắn được nút đồ thị hợp lệ.'
+      })
+      continue
+    }
+    const key = `${gFrom}\0${gTo}`
+    if (!diagramEdgeMap.has(key)) {
+      diagramEdgeMap.set(key, { from: gFrom, to: gTo, dFrom: dEdge.from, dTo: dEdge.to })
+    }
+  }
+
+  const matchedKeys = new Set<string>()
+  const missingEdges: GraphDiffEdgeRef[] = []
+  let matchCount = 0
+
+  for (const [key, gEdge] of graphEdgeMap) {
+    if (diagramEdgeMap.has(key)) {
+      matchedKeys.add(key)
+      matchCount++
+      items.push({
+        status: 'matched',
+        diagram_source: diagramEdgeMap.get(key)?.dFrom ?? gEdge.from,
+        diagram_target: diagramEdgeMap.get(key)?.dTo ?? gEdge.to,
+        graph_source_id: gEdge.from,
+        graph_target_id: gEdge.to,
+        evidence_file: gEdge.file ?? null,
+        evidence_line: gEdge.line ?? null
+      })
+    } else {
+      missingEdges.push(gEdge)
+    }
+  }
+
+  const extraEdgeMap = new Map<string, { from: string; to: string; dFrom: string; dTo: string }>()
+  for (const [key, dEdge] of diagramEdgeMap) {
+    if (!matchedKeys.has(key)) extraEdgeMap.set(key, dEdge)
+  }
+
+  let reversedCount = 0
+  let missingCount = 0
+  for (const mEdge of missingEdges) {
+    const revKey = `${mEdge.to}\0${mEdge.from}`
+    const revDiagram = extraEdgeMap.get(revKey)
+    if (revDiagram) {
+      extraEdgeMap.delete(revKey)
+      reversedCount++
+      items.push({
+        status: 'reversed',
+        diagram_source: revDiagram.dFrom,
+        diagram_target: revDiagram.dTo,
+        graph_source_id: mEdge.from,
+        graph_target_id: mEdge.to,
+        evidence_file: mEdge.file ?? null,
+        evidence_line: mEdge.line ?? null,
+        note: `Cạnh đảo hướng: sơ đồ vẽ ${revDiagram.dFrom} → ${revDiagram.dTo}, mã nguồn là ${mEdge.from} → ${mEdge.to}.`
+      })
+    } else {
+      missingCount++
+      items.push({
+        status: 'missing_in_diagram',
+        graph_source_id: mEdge.from,
+        graph_target_id: mEdge.to,
+        evidence_file: mEdge.file ?? null,
+        evidence_line: mEdge.line ?? null
+      })
+    }
+  }
+
+  const extraCount = extraEdgeMap.size + items.filter((it) => it.status === 'extra_in_diagram').length
+  for (const extra of extraEdgeMap.values()) {
+    items.push({
+      status: 'extra_in_diagram',
+      diagram_source: extra.dFrom,
+      diagram_target: extra.dTo,
+      graph_source_id: extra.from,
+      graph_target_id: extra.to
+    })
+  }
+
+  return {
+    format: input.format,
+    revision,
+    summary: {
+      match: matchCount,
+      reversed: reversedCount,
+      missing: missingCount,
+      extra: extraCount,
+      ambiguous: ambiguousCount
+    },
+    items
   }
 }

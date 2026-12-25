@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+
+import type { LspDiagnosticsEvent, LspDocumentSymbol, LspRange } from '@nexgraph/contracts/api'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LspDiagnosticsEvent, LspDocumentSymbol, LspRange } from '@nexgraph/contracts/api'
+import { setLocale } from '../../shared/lib/locale'
 import type { ActiveEditor } from './activeEditor'
 import { startDiagnostics } from './diagnostics'
-import { setLocale } from '../../shared/lib/locale'
 import { DiagnosticsPanel, OutlinePanel } from './EditorPanels'
 
 const range = (startLine: number, endLine: number): LspRange => ({
@@ -277,5 +278,89 @@ describe('DiagnosticsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Làm mới chẩn đoán' }))
     await waitFor(() => expect(open).toHaveBeenCalledWith('p1', 'a.ts', 'nội dung từ đĩa'))
     expect(open).not.toHaveBeenCalledWith('p2', 'b.ts', expect.anything())
+  })
+
+  it('F08: nối lsp.unifiedDiagnostics, lọc theo nguồn không mất bằng chứng nguồn khác, báo lỗi rõ và giữ nút không gãy dòng', async () => {
+    const unifiedDiagnostics = vi.fn(async () => ({
+      scope: 'project',
+      revision: 'rev-1',
+      items: [
+        {
+          id: 'diag-shared',
+          file: 'src/app.ts',
+          range: { start_line: 10, start_col: 5, end_line: 10, end_col: 18 },
+          severity: 'error' as const,
+          rule_id: 'no-eval',
+          message: 'Cấm gọi eval()',
+          origins: ['parser' as const, 'lint' as const],
+          source_evidences: [
+            { origin: 'parser' as const, rule_id: 'no-eval', message: 'Parser: eval()', severity: 'error' as const },
+            { origin: 'lint' as const, rule_id: 'no-eval', message: 'Lint: eval()', severity: 'warning' as const }
+          ],
+          stale: false,
+          working_tree_status: 'current' as const
+        },
+        {
+          id: 'diag-sarif',
+          file: 'src/db.ts',
+          range: { start_line: 4, start_col: 1, end_line: 4, end_col: 12 },
+          severity: 'warning' as const,
+          rule_id: 'sql-inj',
+          message: 'Cảnh báo SARIF',
+          origins: ['sarif' as const],
+          source_evidences: [
+            { origin: 'sarif' as const, rule_id: 'sql-inj', message: 'Cảnh báo SARIF', severity: 'warning' as const }
+          ],
+          stale: false,
+          working_tree_status: 'current' as const
+        }
+      ],
+      counts_by_origin: { parser: 1, lint: 1, sarif: 1 },
+      counts_by_severity: { error: 1, warning: 1, info: 0, hint: 0 },
+      adapter_limitations: [],
+      truncated: false
+    }))
+
+    Object.assign(window, {
+      nexgraph: {
+        fs: { read: vi.fn(async () => ({ text: '' })) },
+        lsp: { onDiagnostics: () => () => {}, open: vi.fn(async () => {}), close: vi.fn(async () => {}), unifiedDiagnostics }
+      }
+    })
+
+    const onOpen = vi.fn()
+    render(<DiagnosticsPanel projectId="p1" onOpen={onOpen} />)
+
+    await waitFor(() => expect(unifiedDiagnostics).toHaveBeenCalledWith('p1'))
+    const sharedText = await screen.findByText(/Cấm gọi eval\(\)/)
+    const sharedLi = sharedText.closest('li')
+    expect(sharedLi?.getAttribute('data-origins')).toBe('parser,lint')
+    expect(screen.getByText(/Xác nhận bởi 2 nguồn/)).toBeInTheDocument()
+
+    // Kiểm tra kiểu nút thanh công cụ không bị bẻ chữ "Làm mới"
+    const refreshBtn = screen.getByRole('button', { name: 'Làm mới chẩn đoán' })
+    const warnBtn = screen.getByRole('button', { name: 'Bao gồm cảnh báo' })
+    const studioBtn = screen.getByRole('button', { name: 'Rule Studio AST' })
+    expect(refreshBtn.style.whiteSpace).toBe('nowrap')
+    expect(warnBtn.style.whiteSpace).toBe('nowrap')
+    expect(studioBtn.style.whiteSpace).toBe('nowrap')
+    expect(refreshBtn.style.border).toBeTruthy()
+    expect(refreshBtn.parentElement?.style.gap).toBe('6px')
+
+    // Bấm lọc theo Parser: giữ nguyên origins "parser,lint" và ẩn item chỉ có SARIF
+    fireEvent.click(screen.getByRole('button', { name: 'Parser (1)' }))
+    expect(screen.getByText(/Cấm gọi eval\(\)/).closest('li')?.getAttribute('data-origins')).toBe('parser,lint')
+    expect(screen.queryByText(/Cảnh báo SARIF/)).toBeNull()
+
+    // Bấm vào lỗi -> mở đúng dòng:cột 1-based
+    fireEvent.click(screen.getByText(/Cấm gọi eval\(\)/).closest('button') as HTMLButtonElement)
+    expect(onOpen).toHaveBeenCalledWith('src/app.ts', 10, 5)
+
+    // Báo lỗi rõ ràng nếu unifiedDiagnostics thất bại khi Làm mới
+    unifiedDiagnostics.mockRejectedValueOnce(new Error('unifiedDiagnostics boom'))
+    await act(async () => {
+      fireEvent.click(refreshBtn)
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('unifiedDiagnostics boom')
   })
 })

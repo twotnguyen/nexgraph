@@ -1,6 +1,7 @@
 """Nhóm tool MCP truy vấn, tìm kiếm, gói ngữ cảnh và mega-tool `nexgraph_explore`."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -14,6 +15,10 @@ from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explor
 from nexgraph_engine.analysis.query.section import section_json
 from nexgraph_engine.analysis.query.topo import TopoGoal, TopoOrder, TopoScope, topo_json
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL
+from nexgraph_engine.analysis.semantic_search.index import inspect_chunks, vectors_db_path
+from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, paginated_search
+from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
@@ -110,16 +115,56 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
         intent: Literal["study"] | None = None,
         hint_level: int = 1,
         revealed: bool = False,
+        cursor: str | None = None,
+        snapshot: str | None = None,
+        page_size: int | None = None,
+        scope: str | None = None,
+        kinds: list[str] | None = None,
+        hide_utilities: bool = False,
+        compact_tree: bool = False,
     ) -> str | dict:
         """Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).
 
         Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.
+        Hỗ trợ phân trang tái lập theo `cursor`, `snapshot`, `page_size`, `scope`, `kinds`, `hide_utilities`, `compact_tree`.
         Khi `intent="study"`, trả hướng dẫn gợi ý từng bước (`hint_level` 1–3) và ẩn đáp án khi `revealed=False`.
         Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,
         hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,
         lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format="json"` nếu cần JSON.
         """
         def body(s: GraphStore) -> str | dict:
+            use_paginated = (
+                cursor is not None
+                or snapshot is not None
+                or page_size is not None
+                or scope is not None
+                or kinds is not None
+                or hide_utilities
+                or compact_tree
+            )
+            if use_paginated:
+                try:
+                    out = paginated_search(
+                        s,
+                        rt.root,
+                        query,
+                        mode=mode,
+                        kinds=kinds,
+                        scope=scope,
+                        page_size=page_size,
+                        cursor=cursor,
+                        snapshot=snapshot,
+                        data_dir=rt.data_dir,
+                        project_id=s.project_id() or rt.project_id(),
+                        source=SourcePolicy(rt.root, s.last_exclude()),
+                        hide_utilities=hide_utilities,
+                        compact_tree=compact_tree,
+                        sanitize=True,
+                    )
+                except SemanticSearchUnavailable as exc:
+                    raise ToolError(str(exc)) from exc
+                touch_query_stamp(rt.data_dir, s.project_id())
+                return out
             try:
                 out = explore(
                     s,
@@ -205,17 +250,28 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
 
     @mcp.tool(annotations=READ_ONLY)
     async def ast_search(
-        pattern: str,
+        pattern: str = "",
         lang: str | None = None,
         limit: int = 100,
         captures: bool = False,
         context: int = 0,
         exclude_pattern: str | None = None,
+        mode: Literal["ast", "cst", "rules"] = "ast",
+        file: str | None = None,
+        line: int | None = None,
+        utf16_col: int | None = None,
+        byte_offset: int | None = None,
+        buffer_version: str | int | None = None,
+        rules: str | dict[str, Any] | list[Any] | None = None,
+        run_tests: bool = True,
+        category: str | None = None,
     ) -> dict:
-        """Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).
+        """Tìm theo cấu trúc AST/CST (`mode='ast'|'cst'`) hoặc đánh giá luật AST YAML/JSON (`mode='rules'`).
 
         `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,
-        `context` (số dòng xung quanh) và `exclude_pattern`. Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.
+        `context` (số dòng xung quanh) và `exclude_pattern`. `mode='cst'` hỗ trợ `file`, `line`, `utf16_col`,
+        `byte_offset`, `buffer_version`; `mode='rules'` hỗ trợ `rules`, `run_tests`, `category`.
+        Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.
         """
         def body(s: GraphStore) -> dict:
             try:
@@ -229,7 +285,18 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
                     captures=captures,
                     context=context,
                     exclude_pattern=exclude_pattern,
+                    mode=mode,
+                    file=file,
+                    line=line,
+                    utf16_col=utf16_col,
+                    byte_offset=byte_offset,
+                    buffer_version=buffer_version,
+                    rules=rules,
+                    run_tests=run_tests,
+                    category=category,
                 )
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
             except (ValueError, RuntimeError) as exc:
                 raise ToolError(str(exc)) from exc
 
@@ -247,18 +314,42 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         explain: bool = False,
         exclude: list[str] | str | None = None,
         token_budget: int | None = None,
+        view: Literal["chunks"] | None = None,
+        node_id: str | None = None,
+        file: str | None = None,
+        limit: int = 100,
     ) -> dict:
         """Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.
         Hỗ trợ `sections="excerpts"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc;
+        `view="chunks"` (kèm `node_id`/`file`/`limit`) để thanh tra provenance và biên chunk vector;
         và `explain=True`, `exclude`, `token_budget` để phân rã 8 lớp ngân sách ngữ cảnh và mô phỏng loại trừ nguồn."""
         def body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            pid = s.project_id() or rt.project_id()
+            vpath = vectors_db_path(rt.data_dir, pid) if (rt.data_dir is not None and pid) else Path("__no_vectors__.db")
+            want_chunks = view == "chunks" or (
+                isinstance(sections, str) and "chunks" in {p.strip().lower() for p in sections.split(",") if p.strip()}
+            )
+            if view == "chunks" or (want_chunks and not question.strip() and excerpts is None):
+                out = inspect_chunks(
+                    vpath,
+                    s,
+                    rt.root,
+                    DEFAULT_MODEL,
+                    source=policy,
+                    node_id=node_id,
+                    file=file,
+                    limit=max(1, min(int(limit), 500)),
+                )
+                touch_query_stamp(rt.data_dir, s.project_id())
+                return out
             try:
                 out = build_context(
                     s,
                     rt.root,
                     question,
                     max(500, min(budget, 20_000)),
-                    source=SourcePolicy(rt.root, s.last_exclude()),
+                    source=policy,
                     sources_dir=rt.src(s),
                     redact_documents=True,
                     mode=mode,
@@ -273,6 +364,17 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
+            if want_chunks:
+                out["chunks"] = inspect_chunks(
+                    vpath,
+                    s,
+                    rt.root,
+                    DEFAULT_MODEL,
+                    source=policy,
+                    node_id=node_id,
+                    file=file,
+                    limit=max(1, min(int(limit), 500)),
+                )
             touch_query_stamp(rt.data_dir, s.project_id())
             return out
 

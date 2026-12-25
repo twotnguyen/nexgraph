@@ -1,11 +1,32 @@
 import type { EngineStatus } from './engine-status'
 import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration-types'
 import type { DetectedAgent } from './runtime-agents'
-import type { SemanticSearchMode, SemanticSearchStatus } from './semantic-search-types'
+import type { SemanticChunkProvenance, SemanticExplorePageResult, SemanticSavedSlice, SemanticSearchCursor, SemanticSearchMode, SemanticSearchStatus, VectorProvenanceStatus } from './semantic-search-types'
 import type {
-  AgentActivityTimeline, AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AiConsentTarget, ApprovalRequest, AuthEventView, AuthPromptView, ContextBudgetBreakdown, CustomProvider, ModelInfo, ProviderInfo,
+  AstRuleDefinition,
+  AstRuleScanResult,
+  CouplingReport,
+  DiagramDiffResult,
+  DiagramDirectEditPatch,
+  DiagramInputFormat,
+  DiagramIr,
+  DiagramKind,
+  DiagramPlanSuggestion,
+  DiagnosticOrigin,
+  DiagnosticSeverity,
+  HyperedgeLayerData,
+  NodeHideSimulationResult,
+  RoleGraphDirection,
+  RoleMetricKind,
+  RoleMetricsReport,
+  RoleProjectionUnit,
+  StoryFilmstripData,
+  UnifiedDiagnosticsResult
+} from './m3-analysis'
+import type {
+  AgentActivityTimeline, AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AgentSessionUsageDetails, AiConsentTarget, ApprovalRequest, AuthEventView, AuthPromptView, CompactionPreviewResult, ContextBudgetBreakdown, CustomProvider, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
-  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView, SessionArtifactReadResult, ToolPolicyMetadataView, WorkspaceTrustStatus
+  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView, RuntimeCapabilitiesReport, SessionArtifactReadResult, ToolPolicyMetadataView, WorkspaceTrustStatus
 } from './agent-types'
 import type {
   AffectedOptions, AffectedResult, AiSettings,
@@ -65,6 +86,7 @@ import type {
 } from './m4-views'
 import type {
   ComponentTreeData,
+  CrossServiceTraceView,
   ScreensBundleData,
   ScreensStoryboardData,
   StateManagementData,
@@ -271,8 +293,16 @@ export interface NexGraphApi {
     code(projectId: string, file: string, start?: number, end?: number): Promise<CodeSlice>
     search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode; explain?: boolean }): Promise<SearchHit[]>
     callers?(projectId: string, opts: CallersOptions): Promise<CallersResult>
-    architecture(projectId: string, parent?: string | ArchViewOptions): Promise<ArchView>
-    community?(projectId: string, cid: string, opts?: { includeBoundary?: boolean }): Promise<CommunityViewResult>
+    architecture(
+      projectId: string,
+      parent?: string | (Omit<ArchViewOptions, 'view'> & {
+        view?: ArchViewOptions['view'] | 'story'
+        sections?: string[] | string
+        scope?: string
+        lang?: 'vi' | 'en'
+      })
+    ): Promise<ArchView>
+    community?(projectId: string, cid: string, opts?: { limit?: number; includeBoundary?: boolean; sections?: string[] | string }): Promise<CommunityViewResult>
     archEvidence(projectId: string, from: string, to: string, limit?: number): Promise<ArchEvidence[]>
     archPattern(projectId: string, lang?: 'vi' | 'en'): Promise<ArchPattern>
     /** `refresh: false` chỉ đọc, không cập nhật đồ thị trước; `includeHttp` mặc định `true` (W2.6). */
@@ -289,30 +319,118 @@ export interface NexGraphApi {
     /** Tính lại cộng đồng (khối kiến trúc) trên đồ thị đã có. */
     recluster(projectId: string): Promise<{ communities: number }>
     flows(projectId: string, opts?: FlowQuery): Promise<FlowList>
-    flow(projectId: string, flowId: number, opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean }): Promise<FlowDetail>
+    flow(projectId: string, flowId: number, opts?: { view?: 'bfs' | 'code_order' | 'cross_service'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean }): Promise<FlowDetail>
+    trace?(projectId: string, opts?: { flowId?: number; entry?: string; includeHttp?: boolean; view?: 'cross_service' | 'default' | string; includeBoundaries?: boolean; depth?: number; includeGuards?: boolean; includeEffects?: boolean }): Promise<unknown>
     semanticTwin?(projectId: string, opts: { nodeId?: string; file?: string }): Promise<SemanticTwinData>
     symbolProfile?(projectId: string, opts: { nodeId?: string; label?: string; file?: string; kind?: string; anchor?: string; readingLevel?: 'plain' | 'technical' }): Promise<SymbolProfileData>
     fileOutline?(projectId: string, path: string, opts?: { offset?: number; limit?: number }): Promise<FileOutlineResult>
     fileGrep?(projectId: string, opts: { pattern: string; path?: string; include?: string; literal?: boolean; caseSensitive?: boolean; limit?: number; enclosing?: boolean }): Promise<FileGrepResult>
     tour(projectId: string, lang?: 'vi' | 'en'): Promise<{ steps: TourStep[] }>
     locate(projectId: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }>
-    context(projectId: string, question: string, budget?: number, opts?: ContextRequestOptions): Promise<ContextPack>
-    map(projectId: string, opts?: { parent?: string; detail?: number }): Promise<ProjectMap>
+    context(projectId: string, question: string, budget?: number, opts?: ContextRequestOptions & { nodeId?: string; file?: string; limit?: number }): Promise<ContextPack>
+    map(projectId: string, opts?: { parent?: string; detail?: number; includeHyperedges?: boolean }): Promise<ProjectMap>
     cycles(projectId: string, opts?: number | CycleOptions): Promise<ImportCycles>
     /** Thứ tự đọc topo hai chiều (W3.1); `limit` mặc định 200, engine kẹp 1..2000. */
     topoOrder(projectId: string, order: TopoOrderDirection, limit?: number, opts?: TopoOrderOptions): Promise<TopoOrderResult>
     /** Chuỗi bằng chứng và phương pháp phân giải cho từng cạnh giữa hai nút (`C12`). */
     edgeEvidence(projectId: string, opts: { sourceId: string; targetId: string; line?: number }): Promise<EdgeEvidenceDetail>
-    /** G018: Lấy bằng chứng theo cặp khối `(fromBlock, toBlock)`, `edge` hoặc `claim` (XOR nghiêm ngặt). */
+    /** G018 / G031: Lấy bằng chứng theo cặp khối `(fromBlock, toBlock)`, `edge`, `claim`, hoặc `view: 'diagram_diff'`. */
     evidence?(projectId: string, opts: {
       fromBlock?: string
       toBlock?: string
       edge?: { sourceId: string; targetId: string; line?: number }
       claim?: Record<string, unknown> | string
+      view?: 'diagram_diff'
+      diagramSource?: string
+      diagramFormat?: DiagramInputFormat
+      scopeNodeIds?: string[]
       limit?: number
     }): Promise<unknown>
-    /** Tìm kiếm cấu trúc AST chỉ đọc (W4.1); kết quả đã lọc qua SourcePolicy phía engine. */
-    astSearch(projectId: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult>
+    /** Tìm kiếm cấu trúc AST/CST/Rules chỉ đọc (W4.1 / M3); kết quả đã lọc qua SourcePolicy phía engine. */
+    astSearch(
+      projectId: string,
+      pattern: string,
+      opts?: Omit<AstSearchOptions, 'mode'> & {
+        mode?: 'pattern' | 'ast' | 'cst' | 'rules'
+        file?: string
+        line?: number
+        utf16Col?: number
+        byteOffset?: number
+        bufferVersion?: number
+        rules?: AstRuleDefinition[] | string[]
+        runTests?: boolean
+        category?: string
+        textOverride?: string
+      }
+    ): Promise<AstSearchResult>
+    /** M3 / G022–G023: Chỉ số vai trò đồ thị (PageRank, HITS, betweenness, k-core, onion, disparity). */
+    roleMetrics?(
+      projectId: string,
+      opts?: {
+        metric?: RoleMetricKind
+        scope?: RoleProjectionUnit
+        direction?: RoleGraphDirection
+        parent?: string
+        excludeHubs?: boolean
+        excludeHubsPercentile?: number
+        duplicateEdgePolicy?: string
+        relations?: string[]
+        limit?: number
+        sampleCount?: number
+        snapshotLabel?: string
+      }
+    ): Promise<RoleMetricsReport>
+    archMetrics?(
+      projectId: string,
+      opts?: {
+        metric?: RoleMetricKind
+        scope?: RoleProjectionUnit
+        direction?: RoleGraphDirection
+        parent?: string
+        excludeHubs?: boolean
+        excludeHubsPercentile?: number
+        duplicateEdgePolicy?: string
+        relations?: string[]
+        limit?: number
+        sampleCount?: number
+        snapshotLabel?: string
+      }
+    ): Promise<RoleMetricsReport>
+    simulateHideNodes?(
+      projectId: string,
+      opts: {
+        hiddenNodeIds: string[]
+        scope?: RoleProjectionUnit
+        direction?: RoleGraphDirection
+        parent?: string
+        duplicateEdgePolicy?: string
+        relations?: string[]
+      }
+    ): Promise<NodeHideSimulationResult>
+    coupling?(
+      projectId: string,
+      opts?: {
+        scope?: RoleProjectionUnit | string
+        parent?: string
+        includeAbstractness?: boolean
+        relations?: string[]
+        maxSampleEdges?: number
+        snapshotLabel?: string
+      }
+    ): Promise<CouplingReport>
+    hyperedges?(
+      projectId: string,
+      opts?: {
+        projection?: RoleProjectionUnit | string
+        parent?: string
+        communityId?: string
+        includeInferred?: boolean
+        nguon?: string
+        limit?: number
+      }
+    ): Promise<HyperedgeLayerData>
+    archMetricsCancel?(projectId: string): Promise<{ cancelled: boolean }>
+    archStory?(projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }): Promise<StoryFilmstripData>
   }
   /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100), Dead Code 5 lượt (W2.4) và các mục ghim vào Báo cáo (M0, M4). */
   report: {
@@ -354,6 +472,18 @@ export interface NexGraphApi {
   arch: {
     delta(projectId: string, opts?: ArchDeltaOptions): Promise<ArchDelta>
     patternCompare(projectId: string, lang?: 'vi' | 'en'): Promise<PatternCompareData>
+    coupling?(
+      projectId: string,
+      opts?: {
+        scope?: RoleProjectionUnit | string
+        parent?: string
+        includeAbstractness?: boolean
+        relations?: string[]
+        maxSampleEdges?: number
+        snapshotLabel?: string
+      }
+    ): Promise<CouplingReport>
+    story?(projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }): Promise<StoryFilmstripData>
   }
   /** Sơ đồ kiến trúc C4 3 mức Context / Container / Component kèm Mermaid và PlantUML (M2). */
   c4: {
@@ -369,9 +499,9 @@ export interface NexGraphApi {
   }
   /** Màn hình & Giao diện: Storyboard, cây Component/Treemap, State Management và Luồng người dùng (M3). */
   screens: {
-    bundle(projectId: string, lang?: 'vi' | 'en'): Promise<ScreensBundleData>
-    storyboard(projectId: string, lang?: 'vi' | 'en'): Promise<ScreensStoryboardData>
-    components(projectId: string, lang?: 'vi' | 'en'): Promise<ComponentTreeData>
+    bundle(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<ScreensBundleData>
+    storyboard(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<ScreensStoryboardData>
+    components(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }): Promise<ComponentTreeData>
     state(projectId: string, lang?: 'vi' | 'en'): Promise<StateManagementData>
     journeys(projectId: string, lang?: 'vi' | 'en'): Promise<UserJourneysData>
   }
@@ -389,6 +519,51 @@ export interface NexGraphApi {
     validateDiagram?(projectId: string, input: DiagramValidateInput): Promise<DiagramValidateResult>
     /** G017 H03: sinh dữ liệu wiki cục bộ 4 trang theo cộng đồng (offline). */
     localWiki?(projectId: string, opts?: { changedFiles?: string[]; lang?: 'vi' | 'en' }): Promise<LocalWikiData>
+    /** G031: Dựng Diagram IR có giới hạn mật độ và chứng cứ. */
+    diagramIr?(
+      projectId: string,
+      req: {
+        intent?: string
+        kind?: DiagramKind
+        focusNodeIds?: string[]
+        parentBlock?: string
+        flowId?: number
+        candidateEdges?: unknown[]
+        preset?: string
+        nodeBudget?: number
+        edgeBudget?: number
+        maxInferredRatio?: number
+        allowHypothesis?: boolean
+      }
+    ): Promise<DiagramIr>
+    /** G031: Lập kế hoạch chọn loại sơ đồ (`@diagram.plan`). */
+    diagramPlan?(
+      projectId: string,
+      req: {
+        question?: string
+        intent?: string
+        kind?: DiagramKind
+        focusNodeIds?: string[]
+        parentBlock?: string
+        flowId?: number
+        candidateEdges?: unknown[]
+        nodeBudget?: number
+        edgeBudget?: number
+        allowHypothesis?: boolean
+        lang?: 'vi' | 'en'
+      }
+    ): Promise<DiagramPlanSuggestion>
+    /** G031: Đối chiếu sơ đồ Mermaid/DrawIO/Excalidraw/SVG với đồ thị sự thật. */
+    diagramDiff?(
+      projectId: string,
+      req: { diagramSource: string; diagramFormat?: DiagramInputFormat; scopeNodeIds?: string[] }
+    ): Promise<DiagramDiffResult>
+    /** G031: Lưu/đọc/xoá bản nháp kéo thả/đổi nhãn trên sơ đồ. */
+    saveDirectEditDraft?(projectId: string, diagramId: string, patch: DiagramDirectEditPatch): Promise<{ saved: true; updatedAt: number }>
+    loadDirectEditDraft?(projectId: string, diagramId: string): Promise<DiagramDirectEditPatch | null>
+    clearDirectEditDraft?(projectId: string, diagramId: string): Promise<{ cleared: boolean }>
+    /** G031: Kịch bản Story filmstrip kiến trúc. */
+    story?(projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }): Promise<StoryFilmstripData>
     /** Nút được chọn trong trang nhúng; trả về hàm huỷ đăng ký. */
     onNodeSelected(cb: (selection: GraphPageSelection) => void): () => void
   }
@@ -403,8 +578,9 @@ export interface NexGraphApi {
   }
   /** Danh mục HTTP API routes, sơ đồ tuần tự end-to-end và xuất OpenAPI/Markdown (M1). */
   apiRoutes: {
-    list(projectId: string, opts?: { method?: string; module?: string; q?: string; limit?: number }): Promise<ApiRoutesCatalog>
-    sequence(projectId: string, routeId: string, full?: boolean): Promise<ApiRouteSequence>
+    list(projectId: string, opts?: { method?: string; module?: string; q?: string; limit?: number; drift?: boolean }): Promise<ApiRoutesCatalog>
+    sequence(projectId: string, routeId: string, opts?: boolean | { full?: boolean; includeContract?: boolean }): Promise<ApiRouteSequence>
+    crossService?(projectId: string): Promise<CrossServiceTraceView>
     export(projectId: string, opts?: { format?: 'openapi' | 'markdown'; method?: string; module?: string; q?: string }): Promise<ApiRoutesExportResult>
   }
   /** Phân tích lược đồ cơ sở dữ liệu (ERD), truy vết DB ↔ Code, chẩn đoán và xuất offline (PR-3). */
@@ -488,6 +664,37 @@ export interface NexGraphApi {
     onDiagnostics(cb: (event: LspDiagnosticsEvent) => void): () => void
     close(projectId: string, file: string): Promise<void>
     open(projectId: string, file: string, text: string): Promise<void>
+    /** M3 / G024: Hợp nhất chẩn đoán đa nguồn (LSP, SCIP, Parser, AST Rule, SARIF, Lint). */
+    unifiedDiagnostics?(
+      projectId: string,
+      opts?: {
+        scope?: string
+        sources?: DiagnosticOrigin[]
+        severities?: DiagnosticSeverity[]
+        file?: string
+        sarifReports?: unknown[]
+        astRules?: AstRuleDefinition[]
+        includeAstRules?: boolean
+        includeParser?: boolean
+        includeScip?: boolean
+        includeStale?: boolean
+        workingTreeRevision?: string
+        limit?: number
+      }
+    ): Promise<UnifiedDiagnosticsResult>
+    /** M3 / G024: Đánh giá quy tắc AST tuỳ biến + test case trên dự án (chỉ đọc). */
+    evaluateRules?(
+      projectId: string,
+      opts: {
+        rules: AstRuleDefinition[] | unknown[]
+        files?: string[]
+        lang?: string
+        category?: string
+        limit?: number
+        runTests?: boolean
+        textOverrides?: Record<string, string>
+      }
+    ): Promise<AstRuleScanResult>
   }
   /** Terminal tích hợp (node-pty): shell của người dùng trong gốc dự án. */
   terminal?: {
@@ -718,6 +925,20 @@ export interface NexGraphApi {
       projectId: string,
       citation: Pick<Citation, 'file' | 'start' | 'end' | 'snippet_hash'>
     ): Promise<VerifyCitationClickResult>
+    /** G033: Báo cáo năng lực runtime thực tế (`@runtime.capabilities`). */
+    runtimeCapabilities?(projectId: string): Promise<RuntimeCapabilitiesReport>
+    /** G033: Chi tiết chi phí & token idempotent theo phiên (`@session.usage`). */
+    usageDetails?(projectId: string, sessionId?: string): Promise<AgentSessionUsageDetails>
+    /** G033: Xem trước nén ngữ cảnh sao chép an toàn (`@context.compaction`). */
+    previewCompaction?(
+      projectId: string,
+      opts?: { sessionId?: string; reserveTokens?: number; backgroundTokens?: number }
+    ): Promise<CompactionPreviewResult>
+    /** G033: Thực thi nén ngữ cảnh sao chép an toàn cho phiên hiện tại. */
+    executeCompaction?(
+      projectId: string,
+      opts?: { sessionId?: string; reserveTokens?: number; backgroundTokens?: number }
+    ): Promise<CompactionPreviewResult & { compacted: boolean }>
     /** Thông báo hệ thống; bấm vào thì đưa cửa sổ lên. Renderer tự quyết định có gửi hay không (cửa sổ không focus, đúng cài đặt). Vắng ở host không có thông báo. */
     notify?(title: string, body: string): Promise<void>
     onEvent(cb: (projectId: string, e: AgentEvent) => void): () => void
@@ -750,6 +971,63 @@ export interface NexGraphApi {
     cancelIndex(projectId: string): Promise<SemanticSearchStatus>
     startDownload(projectId: string): Promise<SemanticSearchStatus>
     cancelDownload(projectId: string): Promise<SemanticSearchStatus>
+    /** G025: Kiểm tra sức khoẻ kho vector & độ phủ provenance. */
+    health?(projectId: string): Promise<Record<string, unknown>>
+    /** G025: Danh sách chunk kèm trạng thái provenance (`verified`/`unverified`/`orphaned`/`incompatible_encoder`). */
+    chunks?(
+      projectId: string,
+      opts?: { limit?: number; offset?: number; status?: VectorProvenanceStatus; nodeId?: string; file?: string }
+    ): Promise<{
+      chunks: SemanticChunkProvenance[]
+      items?: SemanticChunkProvenance[]
+      total?: number
+      model?: string | null
+      unfolded_name?: string | null
+      encoder_version?: string | null
+      dim?: number | null
+      schema_version?: number | null
+      unverified_count?: number
+      orphaned_count?: number
+      incompatible_count?: number
+    }>
+    /** G025: Phân trang ổn định theo cursor + snapshot. */
+    explore?(
+      projectId: string,
+      params: {
+        query: string
+        mode?: SemanticSearchMode
+        kinds?: string[]
+        scope?: string
+        page_size?: number
+        cursor?: string | SemanticSearchCursor | null
+        snapshot?: { revision?: string | null; policy_digest?: string; index_fingerprint?: string } | null
+        hide_utilities?: boolean
+        compact_tree?: boolean
+        include_tests?: boolean
+      }
+    ): Promise<SemanticExplorePageResult>
+    /** G025: Truy vấn ngữ nghĩa trực tiếp qua Engine `/semantic-search/query`. */
+    query?(
+      projectId: string,
+      params: {
+        query: string
+        mode?: SemanticSearchMode
+        kinds?: string[]
+        scope?: string
+        page_size?: number
+        cursor?: string | SemanticSearchCursor | null
+        snapshot?: { revision?: string | null; policy_digest?: string; index_fingerprint?: string } | null
+        hide_utilities?: boolean
+        compact_tree?: boolean
+        include_tests?: boolean
+      }
+    ): Promise<SemanticExplorePageResult>
+    listSlices?(projectId: string): Promise<SemanticSavedSlice[]>
+    saveSlice?(
+      projectId: string,
+      input: Omit<SemanticSavedSlice, 'id' | 'created_at'> & { id?: string }
+    ): Promise<SemanticSavedSlice>
+    deleteSlice?(projectId: string, sliceId: string): Promise<void>
     /** Phát khi cấu hình/tải model thay đổi (để SearchPanel/IndexOptionsDialog cập nhật). */
     onChanged(cb: (projectId: string) => void): () => void
   }

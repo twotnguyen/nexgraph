@@ -1237,14 +1237,16 @@ def flow_json(
     flow_id: int,
     *,
     root: Path | None = None,
-    view: Literal["bfs", "code_order"] = "bfs",
+    view: Literal["bfs", "code_order", "cross_service"] = "bfs",
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
     include_guards: bool = False,
     include_effects: bool = False,
 ) -> dict[str, Any]:
-    """Chi tiết một luồng cùng danh sách các bước (hỗ trợ `view='code_order'`, `include_boundaries`, `depth`, `include_guards`, `include_effects`)."""
+    """Chi tiết một luồng cùng danh sách các bước (hỗ trợ `view='code_order'|'cross_service'`, `include_boundaries`, `depth`, `include_guards`, `include_effects`)."""
+    if view == "cross_service":
+        return cross_service_flow_json(store, root=root, source=source, flow_id=flow_id)
     _validate_flow_options(view, depth)
     row = store.conn.execute("SELECT * FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
     if not row:
@@ -1411,7 +1413,7 @@ def trace_from_json(
     *,
     include_http: bool = True,
     root: Path | None = None,
-    view: Literal["bfs", "code_order"] = "bfs",
+    view: Literal["bfs", "code_order", "cross_service"] = "bfs",
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
@@ -1419,6 +1421,8 @@ def trace_from_json(
     include_effects: bool = False,
 ) -> dict[str, Any]:
     """Lấy chi tiết luồng từ một điểm vào hoặc dựng luồng trực tiếp từ nút bất kỳ."""
+    if view == "cross_service":
+        return cross_service_flow_json(store, root=root, source=source, entry=node_id)
     _validate_flow_options(view, depth)
     try:
         node_pk = store.pk_of(node_id)
@@ -1576,6 +1580,31 @@ def trace_from_json(
     return out
 
 
+def cross_service_flow_json(
+    store: GraphStore,
+    *,
+    root: Path | None = None,
+    source: SourcePolicy | None = None,
+    flow_id: int | None = None,
+    entry: str | None = None,
+) -> dict[str, Any]:
+    """Truy vết 6 loại kênh xuyên tiến trình (`G025 E03`), tuân thủ `SourcePolicy`."""
+    from nexgraph_engine.indexing.cross_layer.channel_linker import extract_cross_service_channels
+
+    if flow_id is not None:
+        row = store.conn.execute("SELECT ma_luong FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "unknown_flow", f"Không có luồng {flow_id}")
+    if entry is not None:
+        try:
+            store.pk_of(entry)
+        except KeyError as exc:
+            raise ApiError(404, "unknown_node", f"Không có nút {entry}") from exc
+    if root is None:
+        raise ApiError(400, "bad_param", "Cần đường dẫn gốc dự án cho view='cross_service'")
+    return extract_cross_service_channels(store, root, keep_file=source.allows if source else None)
+
+
 def trace_flow_data(
     store: GraphStore,
     *,
@@ -1583,14 +1612,18 @@ def trace_flow_data(
     entry: str | None = None,
     include_http: bool = True,
     root: Path | None = None,
-    view: Literal["bfs", "code_order"] = "bfs",
+    view: Literal["bfs", "code_order", "cross_service"] = "bfs",
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
     include_guards: bool = False,
     include_effects: bool = False,
 ) -> dict[str, Any]:
-    """Điểm vào thống nhất cho `M2.1-int` (`trace_flow` MCP/HTTP) hỗ trợ `include_guards` & `include_effects`."""
+    """Điểm vào thống nhất cho `M2.1-int` & `M3.1-int` (`trace_flow` MCP/HTTP) hỗ trợ `include_guards`, `include_effects` và `view='cross_service'`."""
+    if view == "cross_service":
+        if flow_id is not None and entry is not None:
+            raise ApiError(400, "bad_param", "Chỉ truyền tối đa một trong hai: flow_id hoặc entry")
+        return cross_service_flow_json(store, root=root, source=source, flow_id=flow_id, entry=entry)
     if flow_id is not None:
         return flow_json(
             store,

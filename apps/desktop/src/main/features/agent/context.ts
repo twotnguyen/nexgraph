@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs'
 import { join, posix as posixPath } from 'node:path'
-import ignore from 'ignore'
 import type {
   AgentContextItem,
   AgentContextPreviewAllowedItem,
@@ -12,11 +11,15 @@ import type {
   ContextLayerKey,
   ContextLayerSource
 } from '@nexgraph/contracts/agent-types'
+import type { DiagramKind } from '@nexgraph/contracts/m3-analysis'
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
+import ignore from 'ignore'
 import type { EngineApi } from '../../platform/engine/api'
 import { FsError, isProtectedRel, readProjectFile } from '../../platform/project-fs'
 import { validateDiagramForAgent } from '../graph-pages/diagram-validate'
+import { planDiagramSuggestion } from '../graph-pages/direct-edit'
 import { AgentFileScope } from './file-scope'
+import { buildRuntimeCapabilitiesReport, formatRuntimeCapabilitiesForNex } from './runtime-capabilities'
 
 const MAX_ITEMS = 12
 const MAX_CHARACTERS = 32_000
@@ -52,6 +55,10 @@ type ContextDeps = {
   items?: AgentContextItem[]
   getToolPolicyText?: () => Promise<string> | string
   getApprovalPreviewText?: (requestId?: string, feedback?: string) => string | null
+  getRuntimeCapabilitiesText?: () => Promise<string> | string
+  getSessionUsageText?: (sessionId?: string) => Promise<string> | string
+  getContextCompactionText?: (sessionId?: string) => Promise<string> | string
+  getDiagramPlanData?: (item: Extract<AgentContextItem, { kind: 'diagram_plan' }>) => Promise<Record<string, unknown>>
 }
 
 type ResolvedEntitySummary = {
@@ -172,7 +179,18 @@ function sanitizeFlowForModel<T extends { flow?: { name?: string }; steps?: Arra
 }
 
 async function evaluateAgentContext(
-  { root, api, projectId, items = [], getToolPolicyText, getApprovalPreviewText }: ContextDeps,
+  {
+    root,
+    api,
+    projectId,
+    items = [],
+    getToolPolicyText,
+    getApprovalPreviewText,
+    getRuntimeCapabilitiesText,
+    getSessionUsageText,
+    getContextCompactionText,
+    getDiagramPlanData
+  }: ContextDeps,
   previewOnly: boolean
 ): Promise<{
   prompt: string
@@ -643,6 +661,108 @@ async function evaluateAgentContext(
       const title = typeof item.title === 'string' && item.title.trim() ? escapeDisplayIdentifier(item.title).slice(0, 200) : undefined
       normalizedItem = { kind: 'diagram_validate', source: item.source, ...(title ? { title } : {}) }
       allowedEntry = { kind: 'diagram_validate', reference, label: title ?? '@diagram.validate' }
+    } else if (item.kind === 'runtime_capabilities') {
+      reference = 'runtime.capabilities'
+      const text = getRuntimeCapabilitiesText
+        ? await getRuntimeCapabilitiesText()
+        : formatRuntimeCapabilitiesForNex(buildRuntimeCapabilitiesReport({ mode: 'ask' }))
+      data = { mention: '@runtime.capabilities', readOnly: true, text }
+      const label = typeof item.label === 'string' && item.label.trim()
+        ? escapeDisplayIdentifier(item.label).slice(0, 200)
+        : '@runtime.capabilities'
+      normalizedItem = { kind: 'runtime_capabilities', label }
+      allowedEntry = { kind: 'runtime_capabilities', reference, label }
+    } else if (item.kind === 'session_usage') {
+      const sessionId = typeof item.sessionId === 'string' && item.sessionId.trim() ? item.sessionId.trim().slice(0, 128) : undefined
+      reference = sessionId ? `session.usage:${sessionId}` : 'session.usage'
+      const text = getSessionUsageText
+        ? await getSessionUsageText(sessionId)
+        : '## @session.usage\n- Đọc chi tiết token/chi phí qua Main IPC `agent:usage-details`.'
+      data = { mention: '@session.usage', readOnly: true, ...(sessionId ? { sessionId } : {}), text }
+      const label = typeof item.label === 'string' && item.label.trim()
+        ? escapeDisplayIdentifier(item.label).slice(0, 200)
+        : '@session.usage'
+      normalizedItem = { kind: 'session_usage', ...(sessionId ? { sessionId } : {}), label }
+      allowedEntry = { kind: 'session_usage', reference, label }
+    } else if (item.kind === 'context_compaction') {
+      const sessionId = typeof item.sessionId === 'string' && item.sessionId.trim() ? item.sessionId.trim().slice(0, 128) : undefined
+      reference = sessionId ? `context.compaction:${sessionId}` : 'context.compaction'
+      const text = getContextCompactionText
+        ? await getContextCompactionText(sessionId)
+        : '## @context.compaction\n- Xem trước nén sao chép an toàn qua Main IPC `agent:preview-compaction`.'
+      data = { mention: '@context.compaction', readOnly: true, ...(sessionId ? { sessionId } : {}), text }
+      const label = typeof item.label === 'string' && item.label.trim()
+        ? escapeDisplayIdentifier(item.label).slice(0, 200)
+        : '@context.compaction'
+      normalizedItem = { kind: 'context_compaction', ...(sessionId ? { sessionId } : {}), label }
+      allowedEntry = { kind: 'context_compaction', reference, label }
+    } else if (item.kind === 'diagram_plan') {
+      const intent = typeof item.intent === 'string' && item.intent.trim()
+        ? item.intent.trim().slice(0, 1000)
+        : typeof item.question === 'string' && item.question.trim()
+          ? item.question.trim().slice(0, 1000)
+          : 'Lập kế hoạch sơ đồ từ ngữ cảnh hiện tại'
+      const question = typeof item.question === 'string' && item.question.trim() ? item.question.trim().slice(0, 1000) : undefined
+      const diagramKind = typeof item.diagramKind === 'string' && item.diagramKind.trim()
+        ? (item.diagramKind.trim().slice(0, 64) as DiagramKind)
+        : undefined
+      const focusNodeIds = Array.isArray(item.focusNodeIds)
+        ? item.focusNodeIds.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(0, 100)
+        : undefined
+      const parentBlock = typeof item.parentBlock === 'string' && item.parentBlock.trim() ? item.parentBlock.trim().slice(0, 512) : undefined
+      const title = typeof item.title === 'string' && item.title.trim() ? escapeDisplayIdentifier(item.title).slice(0, 200) : undefined
+      reference = diagramKind ? `diagram.plan:${diagramKind}` : 'diagram.plan'
+      let planData: Record<string, unknown>
+      if (getDiagramPlanData) {
+        try {
+          planData = await getDiagramPlanData({
+            kind: 'diagram_plan',
+            intent,
+            ...(question ? { question } : {}),
+            ...(diagramKind ? { diagramKind } : {}),
+            ...(focusNodeIds ? { focusNodeIds } : {}),
+            ...(parentBlock ? { parentBlock } : {}),
+            ...(title ? { title } : {})
+          })
+        } catch (err) {
+          if (previewOnly && isExclusionError(err)) {
+            excluded.push({ reference, reason: err instanceof Error ? err.message : 'Nguồn lập kế hoạch sơ đồ bị loại khỏi phạm vi AI' })
+            continue
+          }
+          throw err
+        }
+      } else if (typeof graph.diagramPlan === 'function') {
+        try {
+          const planned = await graph.diagramPlan(projectId, {
+            intent,
+            ...(question ? { question } : {}),
+            ...(diagramKind ? { kind: diagramKind } : {}),
+            ...(focusNodeIds ? { focusNodeIds } : {}),
+            ...(parentBlock ? { parentBlock } : {})
+          })
+          planData = { mention: '@diagram.plan', readOnly: true, suggestion: planned }
+        } catch (err) {
+          if (previewOnly && isExclusionError(err)) {
+            excluded.push({ reference, reason: err instanceof Error ? err.message : 'Nguồn lập kế hoạch sơ đồ bị loại khỏi phạm vi AI' })
+            continue
+          }
+          throw err
+        }
+      } else {
+        const fallback = planDiagramSuggestion({ intent, ...(diagramKind ? { kind: diagramKind } : {}), nodes: [], edges: [] })
+        planData = { mention: '@diagram.plan', readOnly: true, suggestion: fallback }
+      }
+      data = planData
+      normalizedItem = {
+        kind: 'diagram_plan',
+        intent,
+        ...(question ? { question } : {}),
+        ...(diagramKind ? { diagramKind } : {}),
+        ...(focusNodeIds ? { focusNodeIds } : {}),
+        ...(parentBlock ? { parentBlock } : {}),
+        ...(title ? { title } : {})
+      }
+      allowedEntry = { kind: 'diagram_plan', reference, label: title ?? '@diagram.plan' }
     } else if (item.kind === 'investigation') {
       const requestedId = typeof item.investigationId === 'string' && item.investigationId.trim()
         ? item.investigationId.trim().slice(0, 128)
@@ -992,6 +1112,26 @@ export async function simulateContextBudget(
       scopeKey = 'diagram_validate'
       ref = '@diagram.validate'
       est = 80
+    } else if (item.kind === 'runtime_capabilities') {
+      layerKey = 'selection'
+      scopeKey = 'runtime_capabilities'
+      ref = '@runtime.capabilities'
+      est = 220
+    } else if (item.kind === 'session_usage') {
+      layerKey = 'history'
+      scopeKey = `session_usage:${item.sessionId ?? 'current'}`
+      ref = '@session.usage'
+      est = 180
+    } else if (item.kind === 'context_compaction') {
+      layerKey = 'history'
+      scopeKey = `context_compaction:${item.sessionId ?? 'current'}`
+      ref = '@context.compaction'
+      est = 200
+    } else if (item.kind === 'diagram_plan') {
+      layerKey = 'selection'
+      scopeKey = `diagram_plan:${item.diagramKind ?? 'auto'}`
+      ref = '@diagram.plan'
+      est = 240
     } else if (item.kind === 'investigation') {
       layerKey = 'neighbors'
       scopeKey = `investigation:${item.investigationId ?? 'all'}`

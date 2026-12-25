@@ -11,9 +11,13 @@ import {
   PINNED_NEX_PAGE_CSP,
   PINNED_NEX_SCRIPT_HASH,
   buildPinnedDiagramCsp,
+  compareDiagramWithGraph,
   countMermaidEdges,
   extractMermaidNodeIds,
+  findDuplicateAttributes,
   formatMermaidErrorOneLine,
+  parseStaticDiagram,
+  scanLightDomSecurity,
   scriptSha256Token,
   validateCachedDiagramLayout,
   validateDiagramForAgent,
@@ -28,7 +32,11 @@ export {
   PINNED_NEX_PAGE_RE,
   PINNED_NEX_SCRIPT_HASH,
   buildPinnedDiagramCsp,
+  compareDiagramWithGraph,
+  findDuplicateAttributes,
   formatMermaidErrorOneLine,
+  parseStaticDiagram,
+  scanLightDomSecurity,
   scriptSha256Token,
   validateCachedDiagramLayout,
   validateDiagramForAgent,
@@ -106,7 +114,8 @@ export function nexDiagramFilename(title: string, content = ''): string {
 
 /**
  * Làm sạch nguồn Mermaid trước khi HTML-escape vào `<pre class="mermaid">`:
- * loại bỏ `<script>`, `<iframe>`, thuộc tính `on*=`, `javascript:`, `http://`, `https://`.
+ * loại bỏ `<script>`, `<iframe>`, `<template shadowrootmode>`, CSS `url()`/`@import`/`image-set()`,
+ * thẻ HTML có thuộc tính trùng tên, thuộc tính `on*=`, `javascript:`, `http://`, `https://`.
  */
 export function sanitizeMermaidSource(rawMermaid: string): string {
   if (typeof rawMermaid !== 'string') {
@@ -121,20 +130,34 @@ export function sanitizeMermaidSource(rawMermaid: string): string {
 
   let cleaned = rawMermaid
   let prev = ''
-  // Lặp tới điểm bất động để chặn thẻ lồng nhau kiểu `<scr<script>ipt>`.
+  // Lặp tới điểm bất động để chặn thẻ lồng nhau kiểu `<scr<script>ipt>` và Light-DOM/CSS ẩn.
   while (cleaned !== prev) {
     prev = cleaned
     cleaned = cleaned
       .replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, '')
       .replace(/<iframe\b[\s\S]*?(?:<\/iframe\s*>|$)/gi, '')
+      .replace(/<template\b[^>]*\bshadowroot(?:mode)?\b[^>]*>[\s\S]*?(?:<\/template\s*>|$)/gi, '')
       .replace(/<\/?(?:script|iframe)\b[^>]*>?/gi, '')
+      .replace(/<template\b[^>]*\bshadowroot(?:mode)?\b[^>]*>?/gi, '')
       .replace(/<(?:script|iframe)\b/gi, '')
+      .replace(/\bshadowrootmode\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
       .replace(/\bon[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
       .replace(/\bon[a-z0-9_-]*\s*=/gi, '')
       .replace(/(?:javascript|vbscript)\s*:/gi, '')
       .replace(/data\s*:\s*text\/html/gi, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/@import\b[^;\n]*;?/gi, '')
+      .replace(/\burl\s*\([^)]*\)/gi, '')
+      .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, '')
       .replace(/https?:\/\/[^\s"'<>`)]*/gi, '')
       .replace(/https?:\/\//gi, '')
+      .replace(/<[A-Za-z][A-Za-z0-9:-]*\b(?:"[^"]*"|'[^']*'|[^>"'])*>/g, (tag) =>
+        findDuplicateAttributes(tag).length > 0 ? '' : tag
+      )
+  }
+
+  if (findDuplicateAttributes(cleaned).length > 0 || scanLightDomSecurity(cleaned).length > 0) {
+    throw new UserError('bad_param', 'Nội dung sơ đồ Mermaid vi phạm chính sách Light-DOM hoặc thuộc tính trùng tên.')
   }
 
   const trimmed = cleaned.trim()

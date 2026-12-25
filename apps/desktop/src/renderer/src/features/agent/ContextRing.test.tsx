@@ -1,10 +1,27 @@
 // @vitest-environment jsdom
+
+import type {
+  AgentSessionUsageDetails,
+  CompactionPreviewResult,
+  ContextBudgetBreakdown,
+  RuntimeCapabilitiesReport
+} from '@nexgraph/contracts/agent-types'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { must } from '../../test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import type { ContextBudgetBreakdown } from '@nexgraph/contracts/agent-types'
-import { ContextRing, contextFraction, contextLevel, contextTooltip, simulateLocalExclusion } from './ContextRing'
+import { must } from '../../test-utils'
+import { RuntimeDiagnosticsPanel } from '../settings/RuntimeDiagnosticsPanel'
+import { extractDirectiveMentions } from './agentPanelModel'
+import { CompactionCard } from './CompactionCard'
+import {
+  ContextRing,
+  contextFraction,
+  contextLevel,
+  contextTooltip,
+  formatCostUsd,
+  normalizeContextTotal,
+  simulateLocalExclusion
+} from './ContextRing'
 
 describe('tỉ lệ ngữ cảnh', () => {
   it('bằng token / cửa sổ, có thể vượt 100% nếu backend báo quá', () => {
@@ -115,5 +132,188 @@ describe('G020 J04: bảng phân rã ngân sách và mô phỏng loại trừ ng
 
     const sim = simulateLocalExclusion(sampleBreakdown, new Set(['file:src/a.ts:1-10']))
     expect(sim).toEqual({ measuredTokens: 300, estimatedTokens: 150, totalTokens: 450, deltaTokens: 250 })
+  })
+})
+
+describe('G033 (J07, K10, K03): chi phí phiên, CompactionCard & RuntimeDiagnosticsPanel', () => {
+  it('chuẩn hoá tổng ngữ cảnh và hiển thị chi phí "Chưa rõ bảng giá" khi costUsd = null', async () => {
+    expect(formatCostUsd(null)).toBe('Chưa rõ bảng giá')
+    expect(formatCostUsd(undefined)).toBe('Chưa rõ bảng giá')
+    expect(formatCostUsd(0.0025)).toBe('$0.0025')
+    expect(normalizeContextTotal({
+      tokens: 50,
+      window: 4000,
+      breakdown: {
+        budget: 4000,
+        totalTokens: 700,
+        measuredTokens: 300,
+        estimatedTokens: 400,
+        dedupedTokens: 0,
+        truncated: false,
+        excludedFiles: [],
+        layers: []
+      }
+    })?.tokens).toBe(700)
+
+    const usageDetails: AgentSessionUsageDetails = {
+      sessionId: 'ses_1',
+      total: { inputTokens: 140, outputTokens: 30, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: null },
+      turns: [{ turnId: 'U1', inputTokens: 100, outputTokens: 20, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: null }],
+      seenEventIds: ['evt_u1'],
+      mostExpensiveTurnId: 'U1',
+      loopWarnings: [{ toolName: 'grep', normalizedInput: '{"q":"x"}', count: 3, noProgress: true }],
+      reductionSuggestions: ['Thu hẹp phạm vi tìm kiếm.']
+    }
+    const onAskUsageReview = vi.fn()
+    render(
+      <ContextRing
+        context={{ tokens: 170, window: 4000 }}
+        usageDetails={usageDetails}
+        onAskUsageReview={onAskUsageReview}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Phân rã ngân sách ngữ cảnh' }))
+    expect(screen.getByText('Chi phí: Chưa rõ bảng giá')).toBeInTheDocument()
+    expect(screen.getByText('Lượt tốn nhất: U1')).toBeInTheDocument()
+    expect(screen.getByText('Cảnh báo lặp thao tác')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /@session\.usage/ }))
+    expect(onAskUsageReview).toHaveBeenCalledTimes(1)
+  })
+
+  it('CompactionCard hiển thị nguồn bị thu hồi đã loại và giữ lịch sử gốc khi lỗi', async () => {
+    const preview: CompactionPreviewResult = {
+      sessionId: 'ses_c',
+      status: 'completed',
+      goalSummary: 'Kiểm tra luồng auth',
+      remainingTasks: ['Thêm unit test'],
+      retainedMessageCount: 2,
+      droppedMessageCount: 4,
+      sharedAnchors: ['src/auth.ts:1-10'],
+      revokedSourcesExcluded: ['secret.env'],
+      recheckAnchors: ['src/auth.ts:1-10'],
+      copyBasedSafe: true
+    }
+    const onConfirmCompact = vi.fn()
+    const { rerender } = render(
+      <CompactionCard
+        preview={preview}
+        thresholds={{ reserveTokens: 4000, backgroundTokens: 8000 }}
+        onConfirmCompact={onConfirmCompact}
+      />
+    )
+    expect(screen.getByText('Đã nén trên bản sao')).toBeInTheDocument()
+    expect(screen.getByText('secret.env')).toBeInTheDocument()
+    expect(screen.getByText('Tin giữ lại: 2')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Áp dụng bản nén' }))
+    expect(onConfirmCompact).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <CompactionCard
+        preview={{ ...preview, status: 'failed', error: 'Tóm tắt lỗi' }}
+        onConfirmCompact={onConfirmCompact}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Tóm tắt lỗi')
+    expect(screen.getByText(/giữ nguyên lịch sử gốc/)).toBeInTheDocument()
+  })
+
+  it('RuntimeDiagnosticsPanel hiển thị phiên bản, trạng thái năng lực và thay đổi giữa 2 lần kiểm', async () => {
+    const report: RuntimeCapabilitiesReport = {
+      runtime: 'nex',
+      runtime_version: '2.6.7',
+      db_backup_path: '/tmp/backups/pre-2.6.7-opencode.db',
+      thread_model_isolation: true,
+      provider: 'openai',
+      model: 'gpt-5',
+      capabilities: [
+        { feature: 'usage', status: 'supported', source: 'observed', detail: 'OK' },
+        { feature: 'pricing', status: 'unmeasured', source: 'manifest', detail: 'Thiếu bảng giá' },
+        { feature: 'subagent', status: 'unsupported', source: 'manifest', detail: 'Tắt' }
+      ],
+      tool_access: { read_only: true, allowed_tools: ['nexgraph_*'], network_allowed: false },
+      checked_at: 1_700_000_000_000,
+      changes_since_last: ['pricing: supported -> unmeasured']
+    }
+    const onRefresh = vi.fn()
+    render(<RuntimeDiagnosticsPanel report={report} onRefresh={onRefresh} />)
+    expect(screen.getByText(/OpenCode 2\.6\.7/)).toBeInTheDocument()
+    expect(screen.getByText('Chưa đo')).toBeInTheDocument()
+    expect(screen.getByText('Không hỗ trợ')).toBeInTheDocument()
+    expect(screen.getByText('pricing: supported -> unmeasured')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Kiểm tra lại' }))
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    const toolChip = screen.getByText('nexgraph_*')
+    expect(toolChip).toHaveStyle({ whiteSpace: 'nowrap' })
+  })
+
+  it('gọi onRequestUsageDetails khi mở ContextRing dù đã có breakdown, hiện tab Chi phí & báo lỗi nếu tải lỗi', async () => {
+    const onRequestUsageDetails = vi.fn()
+    const breakdown: ContextBudgetBreakdown = {
+      budget: 4000,
+      totalTokens: 300,
+      measuredTokens: 300,
+      estimatedTokens: 0,
+      dedupedTokens: 0,
+      truncated: false,
+      excludedFiles: [],
+      layers: [
+        { layer: 'instructions', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'history', tokens: 300, measuredTokens: 300, estimatedTokens: 0, measurement: 'measured', itemCount: 1, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'selection', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'symbols', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'neighbors', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'docs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'changes', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'tool_outputs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] }
+      ]
+    }
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 40,
+      bottom: 60,
+      left: 50,
+      right: 120,
+      width: 70,
+      height: 20,
+      x: 50,
+      y: 40,
+      toJSON: () => ({})
+    })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      render(
+        <ContextRing
+          context={{ tokens: 300, window: 4000, breakdown }}
+          onRequestUsageDetails={onRequestUsageDetails}
+          usageError="Không tải được chi phí phiên"
+        />
+      )
+      await userEvent.click(screen.getByRole('button', { name: 'Phân rã ngân sách ngữ cảnh' }))
+      expect(onRequestUsageDetails).toHaveBeenCalledTimes(1)
+      const popover = screen.getByRole('region', { name: 'Ngân sách ngữ cảnh' })
+      expect(popover).toHaveAttribute('data-placement', 'bottom')
+      const costTab = screen.getByRole('tab', { name: 'Chi phí' })
+      await userEvent.click(costTab)
+      expect(screen.getByRole('alert')).toHaveTextContent('Không tải được chi phí phiên')
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+      rectSpy.mockRestore()
+    }
+  })
+
+  it('extractDirectiveMentions tách đúng 7 directive gõ trực tiếp mà không đụng khối code hay email', () => {
+    const res = extractDirectiveMentions(
+      '@runtime.capabilities @session.usage @context.compaction @diagram.plan @tools.policy @study.trail @diagram.validate xem user@runtime.capabilities và `@tools.policy`'
+    )
+    expect(res.cleanedText).toBe('xem user@runtime.capabilities và `@tools.policy`')
+    expect(res.addedItems.map((i) => i.kind)).toEqual([
+      'runtime_capabilities',
+      'session_usage',
+      'context_compaction',
+      'diagram_plan',
+      'tools_policy',
+      'study_trail',
+      'diagram_validate'
+    ])
   })
 })

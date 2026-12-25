@@ -15,6 +15,31 @@ export type NexSessionInfo = {
   tokens?: Record<string, unknown>
 }
 
+/** Thông báo huỷ yêu cầu MCP theo chuẩn JSON-RPC 2.0 (`notifications/cancelled`, K11 / `zed@344bcda06a`). */
+export type McpCancelledNotification = {
+  jsonrpc: '2.0'
+  method: 'notifications/cancelled'
+  params: {
+    requestId: string
+    reason: string
+  }
+}
+
+export function buildMcpCancelledNotification(requestId: string, reason = 'cancelled'): McpCancelledNotification {
+  return {
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId, reason }
+  }
+}
+
+export type NexSubscribeOptions = {
+  /** Gọi khi luồng SSE bị ngắt; luôn khẳng định không tự phát lại lệnh ghi (`replayWritesAllowed: false`). */
+  onDisconnect?: (info: { reason: string; replayWritesAllowed: false }) => void
+  /** Gọi khi SSE nối lại thành công sau khi từng bị ngắt để caller lấy lại trạng thái server. */
+  onReconnect?: () => void
+}
+
 /** Sự kiện SSE của Nex; `type` là tên sự kiện, `data` là payload (đã bóc envelope). */
 export type NexEvent = { type: string; data?: Record<string, unknown> }
 
@@ -425,20 +450,29 @@ export class NexClient {
   /**
    * Đọc SSE tới khi hàm huỷ được gọi. OpenCode phát frame `data: {...}` và `: heartbeat`
    * (không có dòng `event:`), nhưng vẫn chấp nhận dòng `event:` nếu có.
+   * Khi mất kết nối SSE, chỉ nối lại luồng đọc `/api/event` — KHÔNG tự phát lại lệnh ghi hay tái dùng duyệt cũ.
    */
-  subscribe(listener: (event: NexEvent) => void): () => void {
+  subscribe(listener: (event: NexEvent) => void, options?: NexSubscribeOptions): () => void {
     const controller = new AbortController()
-    void this.pump(listener, controller.signal)
+    void this.pump(listener, controller.signal, options)
     return () => controller.abort()
   }
 
-  private async pump(listener: (event: NexEvent) => void, signal: AbortSignal): Promise<void> {
+  private async pump(listener: (event: NexEvent) => void, signal: AbortSignal, options?: NexSubscribeOptions): Promise<void> {
+    let hadConnected = false
+    let needsReconnectNotify = false
     while (!signal.aborted) {
+      let disconnectReason = 'stream_closed'
       try {
         const response = await this.fetchImpl(`${this.baseUrl}/api/event`, {
           headers: { Authorization: basic(this.password), Accept: 'text/event-stream' }, signal
         })
         if (!response.ok || !response.body) throw new NexHttpError(response.status, 'Không mở được luồng sự kiện Nex')
+        hadConnected = true
+        if (needsReconnectNotify) {
+          needsReconnectNotify = false
+          try { options?.onReconnect?.() } catch { /* callback lỗi không làm rơi luồng */ }
+        }
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
@@ -465,11 +499,21 @@ export class NexClient {
             }
           }
         }
+        // Xoá sạch frame dở dang khi luồng đóng giữa chừng để không ghép lẫn sau reconnect.
+        buffer = ''
+        data = []
         reader.cancel().catch(() => {})
-      } catch {
+      } catch (err) {
         if (signal.aborted) return
+        disconnectReason = err instanceof Error ? err.message : 'stream_error'
       }
       if (signal.aborted) return
+      if (hadConnected) {
+        needsReconnectNotify = true
+        try {
+          options?.onDisconnect?.({ reason: disconnectReason, replayWritesAllowed: false })
+        } catch { /* callback lỗi không làm rơi luồng */ }
+      }
       await new Promise((resolve) => setTimeout(resolve, this.reconnectDelayMs))
     }
   }

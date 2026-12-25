@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -18,13 +19,29 @@ from nexgraph_engine.analysis.arch.builder import (
     _focus_to_canonical,
     build_architecture_projection,
 )
+from nexgraph_engine.analysis.arch.coupling_m3 import CouplingScope, compute_coupling_report
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project
 from nexgraph_engine.analysis.arch.cycles import analyze_cycles
 from nexgraph_engine.analysis.arch.evidence import edge_evidence, evidence_for
-from nexgraph_engine.analysis.arch.map import build_community_guide, build_community_view, paginate_neighbors_result
+from nexgraph_engine.analysis.arch.map import (
+    build_community_guide,
+    build_community_view,
+    build_hyperedge_layer,
+    paginate_neighbors_result,
+)
+from nexgraph_engine.analysis.arch.metrics_m3 import (
+    DuplicateEdgePolicy,
+    RoleGraphDirection,
+    RoleMetricKind,
+    RoleProjectionUnit,
+    compute_role_metrics,
+    simulate_hide_node,
+)
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
-from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
+from nexgraph_engine.analysis.diagnostics.unify import unify_diagnostics
+from nexgraph_engine.analysis.export.diagram_ir import build_architecture_story
+from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_flow_data, trace_from_json
 from nexgraph_engine.analysis.flows.twin import build_semantic_twin
 from nexgraph_engine.analysis.history.hotspots import build_git_history
 from nexgraph_engine.analysis.impact.analyze import (
@@ -57,6 +74,8 @@ from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.build import audit_json, report_json, report_markdown
 from nexgraph_engine.analysis.report.health import compute_health
+from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, models_root
+from nexgraph_engine.analysis.semantic_search.index import retrieval_health, vectors_db_path
 from nexgraph_engine.indexing.cross_layer.implementation_resolver import implementation_neighbors_payload
 from nexgraph_engine.indexing.preflight import run_preflight
 from nexgraph_engine.indexing.scip import inspect_scip_node, inspect_scip_stats
@@ -432,7 +451,7 @@ def _vendor_partial_extraction(
 
 
 _STATS_SECTIONS = frozenset({
-    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip",
+    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip", "retrieval_health",
 })
 
 
@@ -443,7 +462,7 @@ def _parse_stats_sections(sections: list[str] | str) -> list[str]:
         raw_items = [str(part).strip() for part in sections if str(part).strip()]
     if not raw_items:
         raise ToolError(
-            "sections không được rỗng; chọn trong: coverage, freshness, health, stats, preflight, index_runs, scip"
+            "sections không được rỗng; chọn trong: coverage, freshness, health, stats, preflight, index_runs, scip, retrieval_health"
         )
     invalid = [item for item in raw_items if item not in _STATS_SECTIONS]
     if invalid:
@@ -550,6 +569,21 @@ def _select_stats_sections(
             }
         elif sec == "scip":
             out["scip"] = inspect_scip_stats(store, rt.root, source=policy)
+        elif sec == "retrieval_health":
+            pid = store.project_id() or rt.project_id()
+            vdb = (
+                vectors_db_path(rt.data_dir, pid)
+                if rt.data_dir is not None and pid
+                else Path(rt.graph_db).with_name("__no_vectors__.db")
+            )
+            mroot = models_root(rt.data_dir) if rt.data_dir is not None else Path(rt.graph_db).with_name("__no_models__")
+            out["retrieval_health"] = retrieval_health(
+                vdb,
+                Path(rt.graph_db),
+                DEFAULT_MODEL,
+                mroot,
+                source=policy,
+            )
     return ModelGraph(store, rt.root, source=policy).filter(out)
 
 
@@ -981,6 +1015,102 @@ def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("verify_changes", body)
 
 
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_diagnostics(
+        scope: Literal["file", "changed", "project"] = "project",
+        sources: list[str] | str | None = None,
+        severities: list[str] | str | None = None,
+        file: str | None = None,
+        include_ast_rules: bool = True,
+        include_parser: bool = True,
+        include_scip: bool = True,
+        include_stale: bool = True,
+        limit: int = 200,
+    ) -> dict:
+        """Hợp nhất chẩn đoán từ nhiều nguồn (SCIP, Parser, AST rules) kèm độ mới và lọc `SourcePolicy`."""
+        def body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            req_sources = _parse_csv_list(sources)
+            req_severities = _parse_csv_list(severities)
+            try:
+                res = unify_diagnostics(
+                    s,
+                    rt.root,
+                    scope=scope,
+                    sources=req_sources,
+                    severities=req_severities,
+                    file=file,
+                    include_ast_rules=include_ast_rules,
+                    include_parser=include_parser,
+                    include_scip=include_scip,
+                    include_stale=include_stale,
+                    limit=max(1, min(limit, 500)),
+                    source_policy=policy,
+                )
+            except PermissionError as exc:
+                raise protected_source() from exc
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            return ModelGraph(s, rt.root, source=policy).filter(res)
+
+        return await rt.run("get_diagnostics", body)
+
+
+_ARCH_SECTIONS = frozenset({"coupling", "hyperedges"})
+
+
+def _parse_csv_list(raw: list[str] | str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+        return items or None
+    items = [str(part).strip() for part in raw if str(part).strip()]
+    return items or None
+
+
+def _parse_arch_sections(sections: list[str] | str | None) -> list[str]:
+    items = _parse_csv_list(sections)
+    if not items:
+        return []
+    normalized = [item.lower() for item in items]
+    invalid = [item for item in normalized if item not in _ARCH_SECTIONS]
+    if invalid:
+        raise ToolError(f"Mục kiến trúc không hợp lệ: {', '.join(invalid)}")
+    return list(dict.fromkeys(normalized))
+
+
+def _attach_arch_sections(
+    payload: dict[str, Any],
+    *,
+    sections: list[str],
+    store: GraphStore,
+    root: Any,
+    parent: str | None,
+    scope: CouplingScope,
+    policy: SourcePolicy,
+) -> dict[str, Any]:
+    if not sections:
+        return payload
+    out = dict(payload)
+    if "coupling" in sections:
+        out["coupling"] = compute_coupling_report(
+            store.conn,
+            scope=scope,
+            parent=parent or None,
+            root=root,
+            source=policy,
+        )
+    if "hyperedges" in sections:
+        out["hyperedges"] = build_hyperedge_layer(
+            store.conn,
+            projection="file",
+            source=policy,
+            keep_file=policy.allows,
+        )
+    return ModelGraph(store, root, source=policy).filter(out)
+
+
 def _architecture_features_body(rt: McpRuntime, s: GraphStore, parent: str | None) -> dict:
     policy = SourcePolicy(rt.root, s.last_exclude())
     ov = build_overview(s, rt.root, keep_file=policy.allows)
@@ -1023,19 +1153,24 @@ async def _run_get_evidence(
     limit: int,
     edge: dict[str, Any] | None,
     claim: dict[str, Any] | str | None = None,
+    view: Literal["diagram_diff"] | None = None,
+    diagram_source: str | None = None,
+    diagram_format: Literal["mermaid", "drawio", "excalidraw", "svg"] = "mermaid",
+    scope_node_ids: list[str] | None = None,
 ) -> list[dict] | dict:
     has_from = bool(from_block and str(from_block).strip())
     has_to = bool(to_block and str(to_block).strip())
     has_blocks = has_from or has_to
     has_edge = edge is not None
     has_claim = claim is not None
-    selected_count = int(has_blocks) + int(has_edge) + int(has_claim)
+    has_diff = view is not None or diagram_source is not None
+    selected_count = int(has_blocks) + int(has_edge) + int(has_claim) + int(has_diff)
     if selected_count > 1:
         raise ToolError(
             json.dumps(
                 {
                     "error": "evidence_selector_conflict",
-                    "message": "Chỉ cung cấp đúng một trong ba: (from_block, to_block), edge hoặc claim",
+                    "message": "Chỉ cung cấp đúng một trong bốn: (from_block, to_block), edge, claim hoặc view='diagram_diff'",
                 },
                 ensure_ascii=False,
             )
@@ -1045,11 +1180,38 @@ async def _run_get_evidence(
             json.dumps(
                 {
                     "error": "evidence_selector_missing",
-                    "message": "Phải cung cấp đúng một trong ba: (from_block và to_block), edge hoặc claim",
+                    "message": "Phải cung cấp đúng một trong bốn: (from_block và to_block), edge, claim hoặc view='diagram_diff'",
                 },
                 ensure_ascii=False,
             )
         )
+    if has_diff:
+        if view is not None and view != "diagram_diff":
+            raise ToolError(f"Chế độ evidence không hợp lệ: {view}")
+        if not diagram_source or not str(diagram_source).strip():
+            raise ToolError("Cần diagram_source khi view='diagram_diff'")
+
+        def diff_body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            model = ModelGraph(s, rt.root, source=policy)
+            if scope_node_ids:
+                for nid in scope_node_ids:
+                    if not model.allows_node(nid):
+                        raise protected_source()
+            try:
+                res = evidence_for(
+                    s,
+                    view="diagram_diff",
+                    diagram_source=diagram_source,
+                    diagram_format=diagram_format,
+                    scope_node_ids=scope_node_ids,
+                    source=policy,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            return model.filter(res)
+
+        return await rt.run("get_evidence", diff_body)
     if has_blocks:
         if not (has_from and has_to):
             raise ToolError(
@@ -1334,42 +1496,129 @@ def _run_shortest_path_sync(
     return rt.run_sync("shortest_path", body, (source, target))
 
 
+async def _run_get_architecture(
+    rt: McpRuntime,
+    parent: str | None,
+    view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "story"],
+    focus: str | None,
+    sections: list[str] | str | None,
+    scope: CouplingScope,
+    lang: Literal["vi", "en"],
+) -> dict:
+    if view != "features" and view != "story" and view not in ARCH_VIEWS:
+        raise ToolError(f"Chế độ xem kiến trúc không hợp lệ: {view}")
+    req_sections = _parse_arch_sections(sections)
+    if view == "story":
+        def story_body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            model = ModelGraph(s, rt.root, source=policy)
+            if focus is not None and (not model.allows_node(focus) or not model._allows_ref(_focus_to_canonical(focus))):
+                raise protected_source()
+            try:
+                story = build_architecture_story(
+                    s,
+                    project_id=s.project_id() or rt.project_id(),
+                    parent_block=parent or None,
+                    focus_node_ids=[focus] if focus else None,
+                    lang=lang,
+                    source=policy,
+                    root=rt.root,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            except UnknownBlock as exc:
+                raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+            payload = _attach_arch_sections(
+                story,
+                sections=req_sections,
+                store=s,
+                root=rt.root,
+                parent=parent,
+                scope=scope,
+                policy=policy,
+            )
+            return model.filter(payload)
+
+        return await rt.run("get_architecture", story_body)
+    if view == "features":
+        def feat_body(s: GraphStore) -> dict:
+            base = _architecture_features_body(rt, s, parent)
+            if not req_sections:
+                return base
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            return _attach_arch_sections(
+                base,
+                sections=req_sections,
+                store=s,
+                root=rt.root,
+                parent=parent,
+                scope=scope,
+                policy=policy,
+            )
+
+        return await rt.run("get_architecture", feat_body)
+    if view == "blocks" and focus is None:
+        def blocks_body(s: GraphStore) -> dict:
+            base = architecture_json(s.conn, parent)
+            if not req_sections:
+                return base
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            return _attach_arch_sections(
+                base,
+                sections=req_sections,
+                store=s,
+                root=rt.root,
+                parent=parent,
+                scope=scope,
+                policy=policy,
+            )
+
+        return await rt.run("get_architecture", blocks_body)
+
+    def proj_body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
+        if focus is not None:
+            model = ModelGraph(s, rt.root, source=policy)
+            if not model._allows_ref(_focus_to_canonical(focus)):
+                raise protected_source()
+        try:
+            base = build_architecture_projection(
+                s.conn,
+                view=view,
+                parent=parent or None,
+                focus=focus,
+                root=rt.root,
+                keep_file=policy.allows,
+            )
+        except UnknownBlock as exc:
+            raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+        return _attach_arch_sections(
+            base,
+            sections=req_sections,
+            store=s,
+            root=rt.root,
+            parent=parent,
+            scope=scope,
+            policy=policy,
+        )
+
+    return await rt.run("get_architecture", proj_body)
+
+
 def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture(
         parent: str | None = None,
-        view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4"] = "blocks",
+        view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4", "story"] = "blocks",
         focus: str | None = None,
+        sections: list[str] | str | None = None,
+        scope: CouplingScope = "module",
+        lang: Literal["vi", "en"] = "vi",
     ) -> dict:
         """Bản đồ kiến trúc: mặc định `view="blocks"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).
-        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus` (giữ `canonical_id` và `ungrouped_overview`)
-        hoặc `view="features"` (danh sách `feature_groups` + `evidence`) đã lọc qua `SourcePolicy`."""
-        if view != "features" and view not in ARCH_VIEWS:
-            raise ToolError(f"Chế độ xem kiến trúc không hợp lệ: {view}")
-        if view == "features":
-            return await rt.run("get_architecture", lambda s: _architecture_features_body(rt, s, parent))
-        if view == "blocks" and focus is None:
-            return await rt.run("get_architecture", lambda s: architecture_json(s.conn, parent))
-
-        def proj_body(s: GraphStore) -> dict:
-            policy = SourcePolicy(rt.root, s.last_exclude())
-            if focus is not None:
-                model = ModelGraph(s, rt.root, source=policy)
-                if not model._allows_ref(_focus_to_canonical(focus)):
-                    raise protected_source()
-            try:
-                return build_architecture_projection(
-                    s.conn,
-                    view=view,
-                    parent=parent or None,
-                    focus=focus,
-                    root=rt.root,
-                    keep_file=policy.allows,
-                )
-            except UnknownBlock as exc:
-                raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
-
-        return await rt.run("get_architecture", proj_body)
+        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus`, `view="features"` (danh sách `feature_groups`),
+        `view="story"` (kể chuyện kiến trúc kèm bước đi bộ), và `sections` (`"coupling"`, `"hyperedges"`) đã lọc qua `SourcePolicy`."""
+        return await _run_get_architecture(rt, parent, view, focus, sections, scope, lang)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_evidence(
@@ -1378,11 +1627,27 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         limit: int = 50,
         edge: dict[str, Any] | None = None,
         claim: dict[str, Any] | str | None = None,
+        view: Literal["diagram_diff"] | None = None,
+        diagram_source: str | None = None,
+        diagram_format: Literal["mermaid", "drawio", "excalidraw", "svg"] = "mermaid",
+        scope_node_ids: list[str] | None = None,
     ) -> list[dict] | dict:
         """Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`), chuỗi phân giải của một cạnh
-        (`edge={"source_id": ..., "target_id": ..., "line": ...}`), hoặc đối chiếu bằng chứng cho một nhận định (`claim`).
-        Bắt buộc truyền đúng một trong ba dạng (XOR)."""
-        return await _run_get_evidence(rt, from_block, to_block, limit, edge, claim)
+        (`edge={"source_id": ..., "target_id": ..., "line": ...}`), đối chiếu nhận định (`claim`),
+        hoặc đối chiếu sơ đồ kiến trúc với đồ thị hiện tại (`view="diagram_diff"`, `diagram_source`).
+        Bắt buộc truyền đúng một trong bốn dạng (XOR)."""
+        return await _run_get_evidence(
+            rt,
+            from_block,
+            to_block,
+            limit,
+            edge,
+            claim,
+            view=view,
+            diagram_source=diagram_source,
+            diagram_format=diagram_format,
+            scope_node_ids=scope_node_ids,
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_arch_pattern(
@@ -1496,12 +1761,13 @@ def _run_get_community_sync(
             for part in str(item).split(",")
             if part.strip()
         }
-        unknown = requested_sections - {"community", "boundary", "guide"}
+        unknown = requested_sections - {"community", "boundary", "guide", "hyperedges"}
         if unknown:
             raise ToolError(f"section không hợp lệ: {sorted(unknown)!r}")
     want_guide = bool(requested_sections and "guide" in requested_sections)
     want_boundary = include_boundary or bool(requested_sections and "boundary" in requested_sections)
-    if not want_boundary and not want_guide:
+    want_hyperedges = bool(requested_sections and "hyperedges" in requested_sections)
+    if not want_boundary and not want_guide and not want_hyperedges:
         text = rt.vendor_text("get_community", {
             "community_id": cid, "token_budget": token_budget,
         }, project_path)
@@ -1536,37 +1802,132 @@ def _run_get_community_sync(
                 if want_guide
                 else None
             )
+            hyper = (
+                build_hyperedge_layer(
+                    s.conn,
+                    projection="community",
+                    community_id=cid_arg,
+                    source=policy,
+                    keep_file=policy.allows,
+                )
+                if want_hyperedges
+                else None
+            )
         except UnknownBlock as exc:
             raise ToolError(f"Không có cộng đồng {community_id}") from exc
         trimmed = _trim_community_to_budget(model.filter(cv), int(token_budget))
         if guide is not None:
             trimmed = {**trimmed, "guide": model.filter(guide)}
+        if hyper is not None:
+            trimmed = {**trimmed, "hyperedges": model.filter(hyper)}
         return trimmed
 
     return rt.run_sync("get_community", boundary_body)
 
 
+def _run_god_nodes_sync(
+    rt: McpRuntime,
+    top_n: int,
+    exclude_hubs_percentile: float | None,
+    top: int | None,
+    project_path: str | None,
+    metric: RoleMetricKind | None,
+    scope: RoleProjectionUnit,
+    graph_direction: RoleGraphDirection | None,
+    duplicate_edge_policy: DuplicateEdgePolicy,
+    relations: list[str] | str | None,
+    simulate_hide: list[str] | str | None,
+) -> str | list[dict] | dict:
+    if metric is not None and simulate_hide is not None:
+        raise ToolError("Chỉ chọn một trong hai: metric hoặc simulate_hide")
+    if metric is None and simulate_hide is None:
+        text = rt.vendor_text("god_nodes", {
+            "top_n": top if top is not None else top_n,
+            "exclude_hubs_percentile": exclude_hubs_percentile,
+        }, project_path)
+        if text is not None:
+            return text
+        n = max(1, min(top if top is not None else top_n, 100))
+        return rt.run_sync("god_nodes", lambda s: _sqlite_god_nodes(s, rt.root, n, exclude_hubs_percentile))
+    rt.check_project_path(project_path)
+    rels = _parse_csv_list(relations)
+
+    def m3_body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
+        model = ModelGraph(s, rt.root, source=policy)
+        if simulate_hide is not None:
+            if graph_direction == "directed":
+                raise ToolError("Mô phỏng ẩn nút chỉ xác định trên đồ thị vô hướng")
+            hidden_ids = _parse_csv_list(simulate_hide) or []
+            try:
+                res = simulate_hide_node(
+                    s.conn,
+                    hidden_ids,
+                    scope=scope,
+                    duplicate_edge_policy=duplicate_edge_policy,
+                    relations=rels,
+                    source=policy,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            return model.filter(res)
+        assert metric is not None
+        limit_val = max(1, min(top if top is not None else top_n, 2000))
+        try:
+            res = compute_role_metrics(
+                s.conn,
+                metric=metric,
+                scope=scope,
+                graph_direction=graph_direction,
+                duplicate_edge_policy=duplicate_edge_policy,
+                relations=rels,
+                source=policy,
+                exclude_hubs_percentile=exclude_hubs_percentile,
+                limit=limit_val,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        return model.filter(res)
+
+    return rt.run_sync("god_nodes", m3_body)
+
+
 def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
-    async def god_nodes(top_n: int = 10, exclude_hubs_percentile: float | None = None,
-                        top: int | None = None, project_path: str | None = None) -> str | list[dict]:
+    async def god_nodes(
+        top_n: int = 10,
+        exclude_hubs_percentile: float | None = None,
+        top: int | None = None,
+        project_path: str | None = None,
+        metric: RoleMetricKind | None = None,
+        scope: RoleProjectionUnit = "file",
+        graph_direction: RoleGraphDirection | None = None,
+        duplicate_edge_policy: DuplicateEdgePolicy = "sum_weight",
+        relations: list[str] | str | None = None,
+        simulate_hide: list[str] | str | None = None,
+    ) -> str | list[dict] | dict:
         """Return the most connected nodes - the core abstractions of the knowledge graph.
 
         `top_n`: số nút (mặc định 10, tối đa 100). `exclude_hubs_percentile` (0–100): bỏ nút có bậc vượt
-        phân vị này. `top` là tên cũ của `top_n`, vẫn nhận. Chưa có `.nexgraph/graph.json` →
-        JSON của NexGraph (bỏ tệp và test).
+        phân vị này. `top` là tên cũ của `top_n`, vẫn nhận. Hỗ trợ `metric` (pagerank/hits/betweenness/...)
+        và `simulate_hide` (mô phỏng ẩn nút đo đứt gãy) đã lọc `SourcePolicy`.
         """
-        def work() -> str | list[dict]:
-            text = rt.vendor_text("god_nodes", {
-                "top_n": top if top is not None else top_n,
-                "exclude_hubs_percentile": exclude_hubs_percentile,
-            }, project_path)
-            if text is not None:
-                return text
-            n = max(1, min(top if top is not None else top_n, 100))
-            return rt.run_sync("god_nodes", lambda s: _sqlite_god_nodes(s, rt.root, n, exclude_hubs_percentile))
-
-        return await offload("god_nodes", work)
+        return await offload(
+            "god_nodes",
+            lambda: _run_god_nodes_sync(
+                rt,
+                top_n,
+                exclude_hubs_percentile,
+                top,
+                project_path,
+                metric,
+                scope,
+                graph_direction,
+                duplicate_edge_policy,
+                relations,
+                simulate_hide,
+            ),
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def graph_stats(
@@ -1577,8 +1938,8 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
         Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);
         khi truyền `sections` (`"coverage"`, `"freshness"`, `"health"`, `"stats"`, `"preflight"`,
-        `"index_runs"`, `"scip"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua
-        `SourcePolicy`/`ModelGraph` (độ phủ, lỗi phân tích, độ mới, sức khỏe kiến trúc, SCIP, preflight).
+        `"index_runs"`, `"scip"`, `"retrieval_health"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua
+        `SourcePolicy`/`ModelGraph`.
         """
         def work() -> str | dict:
             if sections is not None:
@@ -1643,15 +2004,41 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         flow_id: int | None = None,
         entry: str | None = None,
         include_http: bool = True,
-        view: Literal["bfs", "code_order"] = "bfs",
+        view: Literal["bfs", "code_order", "cross_service"] = "bfs",
         include_boundaries: bool = False,
         include_guards: bool = False,
         include_effects: bool = False,
     ) -> dict:
         """Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.
         `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.
-        `view="code_order"` trả thêm danh sách `call_sites` theo thứ tự mã; `include_boundaries=True` gắn lý do dừng biên;
-        `include_guards=True` gắn chuỗi điều kiện nhánh/thoát sớm và nhóm song song; `include_effects=True` gắn tác dụng phụ I/O/HTTP."""
+        `view="code_order"` trả thêm danh sách `call_sites` theo thứ tự mã; `view="cross_service"` liên kết kênh giữa nhiều dịch vụ/tầng;
+        `include_boundaries=True` gắn lý do dừng biên; `include_guards=True` gắn chuỗi điều kiện nhánh/thoát sớm và nhóm song song; `include_effects=True` gắn tác dụng phụ I/O/HTTP."""
+        if view == "cross_service":
+            if flow_id is not None and entry is not None:
+                raise ToolError("Chỉ truyền tối đa một trong hai tham số: flow_id hoặc entry")
+
+            def cross_body(s: GraphStore) -> dict:
+                policy = SourcePolicy(rt.root, s.last_exclude())
+                model = ModelGraph(s, rt.root, source=policy)
+                if entry is not None and not model.allows_node(entry):
+                    raise protected_source()
+                res = trace_flow_data(
+                    s,
+                    flow_id=flow_id,
+                    entry=entry,
+                    include_http=include_http,
+                    root=rt.root,
+                    view="cross_service",
+                    include_boundaries=include_boundaries,
+                    source=policy,
+                    include_guards=include_guards,
+                    include_effects=include_effects,
+                )
+                return model.filter(res)
+
+            check_ids = (entry,) if entry is not None else ()
+            return await rt.run("trace_flow", cross_body, check_ids)
+
         if (flow_id is None and entry is None) or (flow_id is not None and entry is not None):
             raise ToolError("Phải cung cấp đúng một trong hai tham số: flow_id hoặc entry")
         if flow_id is not None:
@@ -1701,8 +2088,9 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         module: str | None = None,
         query: str | None = None,
         limit: int = 100,
+        drift: bool = False,
     ) -> dict:
-        """Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới và client gọi tới."""
+        """Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới, client gọi tới và kiểm tra `drift`."""
         def work() -> dict:
             try:
                 conn = open_graph_db(rt.graph_db, read_only=True)
@@ -1721,6 +2109,7 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     module=module,
                     q=query,
                     limit=max(1, min(limit, 2000)),
+                    drift=drift,
                 )
                 rt.guard_state["consulted"] = True
                 return result
@@ -1732,8 +2121,8 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("list_routes", work)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def route_sequence(route_id: str, full: bool = False) -> dict:
-        """Sơ đồ tuần tự end-to-end của một HTTP endpoint (`Client -> Route -> Handler -> Service -> Repo -> DB`), hỗ trợ cả route chạm 0 bảng DB."""
+    async def route_sequence(route_id: str, full: bool = False, include_contract: bool = False) -> dict:
+        """Sơ đồ tuần tự end-to-end của một HTTP endpoint (`Client -> Route -> Handler -> Service -> Repo -> DB`), hỗ trợ cả route chạm 0 bảng DB và kèm `include_contract=True`."""
         def work() -> dict:
             try:
                 conn = open_graph_db(rt.graph_db, read_only=True)
@@ -1753,6 +2142,7 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     route_id,
                     full=full,
                     keep_file=policy.allows,
+                    include_contract=include_contract,
                 )
                 if detail is None:
                     raise ToolError(f"Không có route {route_id}")
@@ -1798,8 +2188,12 @@ def _register_stack_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
 def _register_screen_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
-    async def list_screens(lang: Literal["vi", "en"] = "vi") -> dict:
-        """Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng và cạnh điều hướng giữa các màn hình."""
+    async def list_screens(
+        lang: Literal["vi", "en"] = "vi",
+        sections: list[str] | str | None = None,
+        include_events: bool = False,
+    ) -> dict:
+        """Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng, props (`sections="props"`) và luồng sự kiện (`include_events=True`)."""
         def work() -> dict:
             try:
                 conn = open_graph_db(rt.graph_db, read_only=True)
@@ -1810,14 +2204,19 @@ def _register_screen_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                 if not store.has_published_graph():
                     raise ToolError("Dự án chưa được lập chỉ mục xong")
                 policy = SourcePolicy(rt.root, store.last_exclude())
+                req_sections = _parse_csv_list(sections)
                 result = list_screens_view(
                     store,
                     rt.root,
                     keep_file=policy.allows,
                     lang=lang,
+                    sections=req_sections,
+                    include_events=include_events,
                 )
                 rt.guard_state["consulted"] = True
                 return result
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
             except ApiError as exc:
                 raise ToolError(exc.message) from exc
             finally:

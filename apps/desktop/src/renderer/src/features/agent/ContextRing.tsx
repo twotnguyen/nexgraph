@@ -1,14 +1,49 @@
-import { useMemo, useState } from 'react'
-import type { AgentContextUsage, ContextBudgetBreakdown, ContextLayerKey } from '@nexgraph/contracts/agent-types'
-import { formatNumber } from '../../shared/lib/locale'
-import { msgText, type Message } from '../../shared/lib/messages'
+import type {
+  AgentContextUsage,
+  AgentSessionUsageDetails,
+  ContextBudgetBreakdown,
+  ContextLayerKey
+} from '@nexgraph/contracts/agent-types'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { formatNumber } from '../../shared/lib/locale'
+import { type Message, msgText } from '../../shared/lib/messages'
 import './ContextRing.css'
 
 // Ngưỡng cảnh báo như vòng context của Wu: từ 75% vàng, từ 90% đỏ.
 const WARNING = 0.75
 const DANGER = 0.9
 export type ContextLevel = 'normal' | 'warning' | 'danger'
+
+/** Chuẩn hoá tổng ngữ cảnh từ `breakdown` hoặc số đo raw; trả null nếu thiếu cửa sổ dương hợp lệ. */
+export function normalizeContextTotal(context: AgentContextUsage | null | undefined): AgentContextUsage | null {
+  if (!context || !Number.isFinite(context.window) || context.window <= 0) return null
+  const window = Math.round(context.window)
+  const bd = context.breakdown
+  if (bd && Number.isFinite(bd.measuredTokens) && Number.isFinite(bd.estimatedTokens)) {
+    const sum = Math.max(0, Math.round(bd.measuredTokens + bd.estimatedTokens))
+    const raw = Number.isFinite(context.tokens) && context.tokens >= 0 ? Math.round(context.tokens) : sum
+    const tokens = sum > 0 ? sum : raw
+    return {
+      ...context,
+      tokens,
+      window,
+      measuredTokens: Math.max(0, Math.round(bd.measuredTokens)),
+      estimatedTokens: Math.max(0, Math.round(bd.estimatedTokens))
+    }
+  }
+  if (!Number.isFinite(context.tokens) || context.tokens < 0) return null
+  return { ...context, tokens: Math.round(context.tokens), window }
+}
+
+/** Định dạng chi phí; trả "Chưa rõ bảng giá" khi `costUsd === null` (tuyệt đối không bịa `$0`). */
+export function formatCostUsd(costUsd: number | null | undefined): string {
+  if (costUsd === null || costUsd === undefined || !Number.isFinite(costUsd) || costUsd < 0) {
+    return tr('Chưa rõ bảng giá')
+  }
+  if (costUsd === 0) return '$0.00'
+  return costUsd < 0.01 ? `$${costUsd.toFixed(4)}` : `$${costUsd.toFixed(2)}`
+}
 
 /** Tỉ lệ ngữ cảnh đã dùng; null khi thiếu số hoặc cửa sổ không dương (không đoán). Có thể vượt 1 nếu backend báo quá cửa sổ. */
 export function contextFraction(context: AgentContextUsage | null | undefined): number | null {
@@ -79,33 +114,80 @@ export function simulateLocalExclusion(
 const RADIUS = 6
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 
-/** Vòng nhỏ % ngữ cảnh đã dùng của phiên; hỗ trợ mở bảng phân rã 8 lớp & mô phỏng loại trừ nguồn (J04). */
+/** Vòng nhỏ % ngữ cảnh đã dùng của phiên; hỗ trợ mở bảng phân rã 8 lớp, mô phỏng loại trừ nguồn (J04) và chi tiết chi phí (J07). */
 export function ContextRing({
   context,
+  usageDetails = null,
   onSimulateExclude,
   onRequestBreakdown,
+  onRequestUsageDetails,
+  onAskUsageReview,
   breakdownLoading = false,
-  breakdownError = null
+  breakdownError = null,
+  usageLoading = false,
+  usageError = null
 }: {
   context: AgentContextUsage | null | undefined
+  usageDetails?: AgentSessionUsageDetails | null
   onSimulateExclude?: (excludedIds: string[]) => void
   onRequestBreakdown?: () => void
+  onRequestUsageDetails?: () => void
+  onAskUsageReview?: () => void
   breakdownLoading?: boolean
   breakdownError?: Message | null
+  usageLoading?: boolean
+  usageError?: Message | null
 }) {
   const [open, setOpen] = useState(false)
+  const [tab, setTab] = useState<'budget' | 'usage'>('budget')
   const [excludedIds, setExcludedIds] = useState<string[]>([])
+  const wrapRef = useRef<HTMLSpanElement>(null)
+  const [popoverPos, setPopoverPos] = useState<{
+    placement: 'top' | 'bottom'
+    align: 'right' | 'left'
+    maxHeight: number
+  }>({ placement: 'top', align: 'right', maxHeight: 360 })
 
+  const updatePopoverPosition = useCallback(() => {
+    const el = wrapRef.current
+    if (!el || typeof window === 'undefined') return
+    const rect = el.getBoundingClientRect()
+    const hasLayout = rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.bottom > 0
+    if (!hasLayout) {
+      setPopoverPos({ placement: 'top', align: 'right', maxHeight: 360 })
+      return
+    }
+    const vh = window.innerHeight || 768
+    const margin = 12
+    const spaceAbove = rect.top - margin
+    const spaceBelow = vh - rect.bottom - margin
+    const placement: 'top' | 'bottom' = spaceAbove < 240 && spaceBelow > spaceAbove ? 'bottom' : 'top'
+    const available = placement === 'bottom' ? spaceBelow : spaceAbove
+    const maxHeight = Math.max(140, Math.min(360, Math.floor(available)))
+    const align: 'right' | 'left' = rect.right < 340 ? 'left' : 'right'
+    setPopoverPos({ placement, align, maxHeight })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updatePopoverPosition()
+    window.addEventListener('resize', updatePopoverPosition)
+    return () => window.removeEventListener('resize', updatePopoverPosition)
+  }, [open, updatePopoverPosition])
+
+  const normalizedContext = useMemo(() => normalizeContextTotal(context), [context])
   const excludedSet = useMemo(() => new Set(excludedIds), [excludedIds])
-  const breakdown = context?.breakdown
+  const breakdown = normalizedContext?.breakdown ?? context?.breakdown
   const simulated = useMemo(
     () => (breakdown ? simulateLocalExclusion(breakdown, excludedSet) : null),
     [breakdown, excludedSet]
   )
 
-  const fraction = contextFraction(context)
-  if (!context || fraction === null) return null
-  const tip = contextTooltip(context)
+  const fraction = contextFraction(normalizedContext)
+  if (!normalizedContext || fraction === null) return null
+  const tip = contextTooltip(normalizedContext)
+  const hasUsageSupport = Boolean(usageDetails || onRequestUsageDetails || usageLoading || usageError)
+  const activeTab = !breakdown && !onRequestBreakdown && hasUsageSupport ? 'usage' : tab
 
   const ring = (
     <span className="agent-context" data-level={contextLevel(fraction)} role="img" aria-label={tr('Ngữ cảnh đã dùng: {tip}', { tip })} title={tip}>
@@ -117,7 +199,7 @@ export function ContextRing({
     </span>
   )
 
-  if (!breakdown && !onRequestBreakdown) return ring
+  if (!breakdown && !onRequestBreakdown && !hasUsageSupport) return ring
 
   const toggleSource = (id: string) => {
     const next = excludedSet.has(id) ? excludedIds.filter((item) => item !== id) : [...excludedIds, id]
@@ -125,8 +207,13 @@ export function ContextRing({
     onSimulateExclude?.(next)
   }
 
+  const cacheHitDenom = usageDetails ? usageDetails.total.inputTokens + usageDetails.total.cacheReadTokens : 0
+  const cacheHitPct = cacheHitDenom > 0 && usageDetails
+    ? Math.round((usageDetails.total.cacheReadTokens / cacheHitDenom) * 100)
+    : 0
+
   return (
-    <span className="agent-context-wrap">
+    <span ref={wrapRef} className="agent-context-wrap">
       {ring}
       <button
         type="button"
@@ -134,20 +221,51 @@ export function ContextRing({
         aria-expanded={open}
         aria-label={tr('Phân rã ngân sách ngữ cảnh')}
         onClick={() => {
-          setOpen((cur) => {
-            const next = !cur
-            if (next && !breakdown) onRequestBreakdown?.()
-            return next
-          })
+          const next = !open
+          setOpen(next)
+          if (next) {
+            if (!breakdown) onRequestBreakdown?.()
+            onRequestUsageDetails?.()
+          }
         }}
       >
         {open ? tr('Ẩn nguồn') : tr('Nguồn')}
       </button>
       {open && (
-        <section className="agent-context-popover" role="region" aria-label={tr('Ngân sách ngữ cảnh')}>
+        <section
+          className="agent-context-popover"
+          data-placement={popoverPos.placement}
+          data-align={popoverPos.align}
+          style={{ maxHeight: `${popoverPos.maxHeight}px` }}
+          role="region"
+          aria-label={tr('Ngân sách ngữ cảnh')}
+        >
           <header className="agent-context-popover-head">
-            <strong>{tr('Phân rã ngân sách ngữ cảnh')}</strong>
-            {excludedIds.length > 0 && (
+            <strong>{activeTab === 'usage' ? tr('Chi phí phiên') : tr('Phân rã ngân sách ngữ cảnh')}</strong>
+            {(breakdown || onRequestBreakdown) && hasUsageSupport && (
+              <div className="agent-context-tabs" role="tablist" aria-label={tr('Chế độ xem ngữ cảnh')}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'budget'}
+                  onClick={() => setTab('budget')}
+                >
+                  {tr('Nguồn')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'usage'}
+                  onClick={() => {
+                    setTab('usage')
+                    onRequestUsageDetails?.()
+                  }}
+                >
+                  {tr('Chi phí')}
+                </button>
+              </div>
+            )}
+            {activeTab === 'budget' && excludedIds.length > 0 && (
               <button
                 type="button"
                 className="link"
@@ -160,63 +278,135 @@ export function ContextRing({
               </button>
             )}
           </header>
-          {breakdownError && <p role="alert" className="error">{msgText(breakdownError)}</p>}
-          {breakdownLoading && !breakdown && <p role="status" className="muted">{tr('Đang tính phân rã ngữ cảnh…')}</p>}
-          {breakdown && (
-            <>
-              <div className="agent-context-metrics">
-                <span>{tr('Thực đo: {n}', { n: formatNumber(simulated?.measuredTokens ?? breakdown.measuredTokens) })}</span>
-                <span>{tr('Ước tính: {n}', { n: formatNumber(simulated?.estimatedTokens ?? breakdown.estimatedTokens) })}</span>
-                <span>{tr('Khử trùng lặp: {n}', { n: formatNumber(breakdown.dedupedTokens) })}</span>
-              </div>
-              {simulated && simulated.deltaTokens > 0 && (
-                <p className="muted" role="status">
-                  {tr('Mô phỏng giảm {delta} token (còn {total}) — chưa thay đổi phiên.', {
-                    delta: formatNumber(simulated.deltaTokens),
-                    total: formatNumber(simulated.totalTokens)
-                  })}
-                </p>
-              )}
-              <ul className="agent-context-layer-list">
-                {breakdown.layers.map((layer) => (
-                  <li key={layer.layer} className="agent-context-layer-row">
-                    <div className="agent-context-layer-head">
-                      <strong>{layerLabel(layer.layer)}</strong>
-                      <span>
-                        {layer.layer === 'instructions' && layer.hiddenInstructionRedacted
-                          ? tr('Chỉ dẫn ẩn (không hiển thị)')
-                          : layer.measuredTokens > 0 && layer.estimatedTokens === 0
-                            ? tr('{n} thực đo', { n: formatNumber(layer.measuredTokens) })
-                            : tr('{n} ước tính', { n: formatNumber(layer.estimatedTokens) })}
-                      </span>
-                    </div>
-                    {layer.sources.length > 0 && layer.layer !== 'instructions' && (
-                      <ul className="agent-context-sources">
-                        {layer.sources.map((src) => {
-                          const checked = !src.excluded && !excludedSet.has(src.id)
-                          return (
-                            <li key={src.id} className="agent-context-source-item">
-                              <label>
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={src.deduped}
-                                  aria-label={tr('Giữ nguồn {label}', { label: src.label })}
-                                  onChange={() => toggleSource(src.id)}
-                                />
-                                <span className="mono" title={src.label}>{src.label}</span>
-                              </label>
-                              <span className="muted">
-                                {src.deduped ? tr('Trùng phạm vi') : `${formatNumber(src.tokens)} (${src.measurement === 'measured' ? tr('thực đo') : tr('ước tính')})`}
-                              </span>
-                            </li>
-                          )
-                        })}
+          {activeTab === 'usage' ? (
+            <div className="agent-context-usage-panel" role="region" aria-label={tr('Chi tiết chi phí phiên')}>
+              {usageError && <p role="alert" className="error">{msgText(usageError)}</p>}
+              {usageLoading && !usageDetails && <p role="status" className="muted">{tr('Đang tải chi tiết chi phí…')}</p>}
+              {usageDetails && (
+                <>
+                  <div className="agent-context-metrics">
+                    <span>{tr('Đầu vào: {n}', { n: formatNumber(usageDetails.total.inputTokens) })}</span>
+                    <span>{tr('Đầu ra: {n}', { n: formatNumber(usageDetails.total.outputTokens) })}</span>
+                    <span>{tr('Chi phí: {cost}', { cost: formatCostUsd(usageDetails.total.costUsd) })}</span>
+                  </div>
+                  <div className="agent-context-metrics">
+                    <span>{tr('Cache đọc: {n}', { n: formatNumber(usageDetails.total.cacheReadTokens) })}</span>
+                    <span>{tr('Cache ghi: {n}', { n: formatNumber(usageDetails.total.cacheWriteTokens) })}</span>
+                    <span>{tr('Tỉ lệ cache: {pct}%', { pct: cacheHitPct })}</span>
+                  </div>
+                  {usageDetails.mostExpensiveTurnId && (
+                    <p className="muted">
+                      {tr('Lượt tốn nhất: {turnId}', { turnId: usageDetails.mostExpensiveTurnId })}
+                    </p>
+                  )}
+                  {usageDetails.turns.length > 0 && (
+                    <ul className="agent-context-layer-list">
+                      {usageDetails.turns.map((turn) => (
+                        <li key={turn.turnId} className="agent-context-layer-row">
+                          <div className="agent-context-layer-head">
+                            <strong className="mono">{turn.turnId}</strong>
+                            <span>{formatCostUsd(turn.costUsd)}</span>
+                          </div>
+                          <div className="muted">
+                            {tr('{inTok} in · {outTok} out', {
+                              inTok: formatNumber(turn.inputTokens),
+                              outTok: formatNumber(turn.outputTokens)
+                            })}
+                            {turn.estimated ? ` · ${tr('ước lượng')}` : ''}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {usageDetails.loopWarnings && usageDetails.loopWarnings.length > 0 && (
+                    <div className="agent-context-warnings" role="status">
+                      <strong>{tr('Cảnh báo lặp thao tác')}</strong>
+                      <ul>
+                        {usageDetails.loopWarnings.map((w) => (
+                          <li key={`${w.toolName}:${w.normalizedInput}`}>
+                            <code>{w.toolName}</code> ×{w.count}
+                            {w.noProgress ? ` (${tr('không tiến triển')})` : ''}
+                          </li>
+                        ))}
                       </ul>
-                    )}
-                  </li>
-                ))}
-              </ul>
+                    </div>
+                  )}
+                  {usageDetails.reductionSuggestions && usageDetails.reductionSuggestions.length > 0 && (
+                    <ul className="agent-context-suggestions">
+                      {usageDetails.reductionSuggestions.map((item) => (
+                        <li key={item} className="muted">{item}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {onAskUsageReview && (
+                    <button type="button" className="link" onClick={onAskUsageReview}>
+                      {tr('Hỏi Nex bước nào tốn nhất (@session.usage)')}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          ) : (
+            <>
+              {breakdownError && <p role="alert" className="error">{msgText(breakdownError)}</p>}
+              {breakdownLoading && !breakdown && <p role="status" className="muted">{tr('Đang tính phân rã ngữ cảnh…')}</p>}
+              {breakdown && (
+                <>
+                  <div className="agent-context-metrics">
+                    <span>{tr('Thực đo: {n}', { n: formatNumber(simulated?.measuredTokens ?? breakdown.measuredTokens) })}</span>
+                    <span>{tr('Ước tính: {n}', { n: formatNumber(simulated?.estimatedTokens ?? breakdown.estimatedTokens) })}</span>
+                    <span>{tr('Khử trùng lặp: {n}', { n: formatNumber(breakdown.dedupedTokens) })}</span>
+                  </div>
+                  {simulated && simulated.deltaTokens > 0 && (
+                    <p className="muted" role="status">
+                      {tr('Mô phỏng giảm {delta} token (còn {total}) — chưa thay đổi phiên.', {
+                        delta: formatNumber(simulated.deltaTokens),
+                        total: formatNumber(simulated.totalTokens)
+                      })}
+                    </p>
+                  )}
+                  <ul className="agent-context-layer-list">
+                    {breakdown.layers.map((layer) => (
+                      <li key={layer.layer} className="agent-context-layer-row">
+                        <div className="agent-context-layer-head">
+                          <strong>{layerLabel(layer.layer)}</strong>
+                          <span>
+                            {layer.layer === 'instructions' && layer.hiddenInstructionRedacted
+                              ? tr('Chỉ dẫn ẩn (không hiển thị)')
+                              : layer.measuredTokens > 0 && layer.estimatedTokens === 0
+                                ? tr('{n} thực đo', { n: formatNumber(layer.measuredTokens) })
+                                : tr('{n} ước tính', { n: formatNumber(layer.estimatedTokens) })}
+                          </span>
+                        </div>
+                        {layer.sources.length > 0 && layer.layer !== 'instructions' && (
+                          <ul className="agent-context-sources">
+                            {layer.sources.map((src) => {
+                              const checked = !src.excluded && !excludedSet.has(src.id)
+                              return (
+                                <li key={src.id} className="agent-context-source-item">
+                                  <label>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={src.deduped}
+                                      aria-label={tr('Giữ nguồn {label}', { label: src.label })}
+                                      onChange={() => toggleSource(src.id)}
+                                    />
+                                    <span className="mono" title={src.label}>{src.label}</span>
+                                  </label>
+                                  <span className="muted">
+                                    {src.deduped ? tr('Trùng phạm vi') : `${formatNumber(src.tokens)} (${src.measurement === 'measured' ? tr('thực đo') : tr('ước tính')})`}
+                                  </span>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
             </>
           )}
         </section>

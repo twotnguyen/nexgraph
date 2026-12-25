@@ -121,8 +121,20 @@ def _node_dicts(
 node_dicts = _node_dicts
 
 
-def hyperedge_json(he: Hyperedge) -> dict:
-    """Hình dạng JSON v1 cho một siêu cạnh (`sieu_canh`, schema v10)."""
+def hyperedge_json(
+    he: Hyperedge,
+    *,
+    nguon: str | None = None,
+    member_roles: dict[str, str | None] | None = None,
+    members: list[dict[str, Any]] | None = None,
+) -> dict:
+    """Hình dạng JSON v1 cho một siêu cạnh (`sieu_canh`, schema v10/v13) giữ nguyên cấu trúc nhiều thành viên."""
+    effective_nguon = nguon if nguon is not None else he.origin.value
+    roles = member_roles or {}
+    if members is not None:
+        member_items = [dict(m) for m in members]
+    else:
+        member_items = [{"node_id": nid, "vai_tro": roles.get(nid)} for nid in he.nodes]
     return {
         "id": he.id,
         "label": he.label,
@@ -131,6 +143,9 @@ def hyperedge_json(he: Hyperedge) -> dict:
         "confidence": he.confidence.value,
         "confidence_score": he.confidence_score,
         "origin": he.origin.value,
+        "nguon": effective_nguon,
+        "members": member_items,
+        "inferred": he.origin.value == "llm" or he.confidence.value != "EXTRACTED",
         "rationale": he.rationale,
         "file": he.file,
     }

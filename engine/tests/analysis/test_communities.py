@@ -138,3 +138,70 @@ def test_communities_projection_keeps_ungrouped_files_and_boundary(tmp_path, ind
     detail = build_community_view(store.conn, services_cid, include_boundary=True)
     assert detail["boundary"]["incoming_count"] >= 1
     assert any(e["source_file"] == "lib/ui/a.dart" for e in detail["boundary"]["incoming"])
+
+
+def test_b11_hyperedge_layer_hull_vs_table_and_metrics_invariant(tmp_path, index_project):
+    """[G022 B11] Lớp siêu cạnh phân biệt hull (>=3 nút) vs table (<3 nút), giữ nguyên điểm B07."""
+    from nexgraph_engine.analysis.arch.communities import write_hyperedges_with_roles
+    from nexgraph_engine.analysis.arch.map import build_community_view, build_hyperedge_layer, build_map
+    from nexgraph_engine.analysis.arch.metrics_m3 import compute_role_metrics
+
+    root = tmp_path / "proj"
+    clique(root, "lib/services")
+    clique(root, "lib/ui")
+    write(root, "lib/ui/a.dart", "import '../services/a.dart';\n" + (root / "lib/ui/a.dart").read_text(encoding="utf-8"))
+    store, _, _ = index_project(root)
+
+    n_sa = "lib/services/a.dart#file"
+    n_sb = "lib/services/b.dart#file"
+    n_sc = "lib/services/c.dart#file"
+    n_ua = "lib/ui/a.dart#file"
+    write_hyperedges_with_roles(store.conn, [
+        {
+            "id": "he:services_trio",
+            "label": "Services Trio",
+            "relation": "co_orchestrates",
+            "origin": "ast",
+            "confidence": "EXTRACTED",
+            "file": "lib/services/a.dart",
+            "members": [
+                {"node_id": n_sa, "vai_tro": "entry"},
+                {"node_id": n_sb, "vai_tro": "worker"},
+                {"node_id": n_sc, "vai_tro": "store"},
+            ],
+        },
+        {
+            "id": "he:bridge_pair",
+            "label": "UI Service Pair",
+            "relation": "coordinates",
+            "origin": "llm",
+            "confidence": "INFERRED",
+            "file": "lib/ui/a.dart",
+            "members": [
+                {"node_id": n_ua, "vai_tro": "caller"},
+                {"node_id": n_sa, "vai_tro": "callee"},
+            ],
+        },
+    ])
+    store.commit()
+
+    before_metrics = compute_role_metrics(store.conn, metric="pagerank", scope="file")
+    map_plain = build_map(store.conn)
+    assert "hyperedges" not in map_plain
+
+    map_with_he = build_map(store.conn, include_hyperedges=True)
+    assert map_with_he["nodes"] == map_plain["nodes"]
+    assert map_with_he["edges"] == map_plain["edges"]
+    assert map_with_he["totals"] == map_plain["totals"]
+
+    layer = build_hyperedge_layer(store.conn, projection="file")
+    assert layer["total_after_filter"] == 2
+    hulls = {h["hyperedge_id"]: h["render_mode"] for h in layer["hulls"]}
+    assert hulls["he:services_trio"] == "hull"
+    assert hulls["he:bridge_pair"] == "table"
+
+    services_cid = store.file_community("lib/services/a.dart")
+    assert services_cid is not None
+    cv = build_community_view(store.conn, services_cid, include_hyperedges=True)
+    assert cv["hyperedges"]["total_after_filter"] == 2
+    assert compute_role_metrics(store.conn, metric="pagerank", scope="file")["nodes"] == before_metrics["nodes"]

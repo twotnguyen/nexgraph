@@ -18,6 +18,7 @@ from typing import Any
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.core.schema.enums import NodeKind
+from nexgraph_engine.core.text.sanitize import escape_display_identifier
 from nexgraph_engine.indexing.db.code_links import classify_write_ops_for_table
 from nexgraph_engine.indexing.index.source_state import _git_head
 from nexgraph_engine.indexing.routes.server_http import parse_route_middleware_signature
@@ -540,7 +541,7 @@ def _load_route_relations(
 
     for cr in conn.execute(
         f"SELECT c.ma_nut_dich AS route_pk, c.loai_con, c.muc_tin_cay, c.dong_bang_chung AS ev_line,"
-        f"       ns.id_nut AS client_id, ns.nhan AS client_label, ns.dong_bat_dau AS client_line,"
+        f"       ns.ma_nut AS client_pk, ns.id_nut AS client_id, ns.nhan AS client_label, ns.dong_bat_dau AS client_line,"
         f"       ts.duong_dan_tuong_doi AS client_file"
         f" FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
         f" LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep"
@@ -583,6 +584,481 @@ def _matches_route_filters(
     return True
 
 
+_DTO_BLOCK_RE_TMPL = r"(?:class|interface|type)\s+{name}\s*(?:=\s*)?\{{([\s\S]{{0,3000}}?)\}}"
+_TS_FIELD_LINE_RE = re.compile(
+    r"""(?:^|[;,\n])\s*(?:readonly\s+|public\s+|private\s+|protected\s+)?([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*([^;\n={}]+)""",
+    re.MULTILINE,
+)
+_PY_FIELD_LINE_RE = re.compile(
+    r"""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^\s=#\n]+(?:\[[^\]]+\])?)""",
+    re.MULTILINE,
+)
+_HTTP_CODE_DEC_RE = re.compile(r"@HttpCode\s*\(\s*(\d{3})\s*\)|status_code\s*=\s*(\d{3})|\.status\s*\(\s*(\d{3})\s*\)")
+_CLIENT_CALL_GENERIC_RE = re.compile(
+    r"""\b(?:fetch|axios\.(?:get|post|put|patch|delete|request)|httpClient\.(?:get|post|put|patch|delete))\s*<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>"""
+)
+_CLIENT_TYPED_RES_RE = re.compile(
+    r"""(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*([A-Z][A-Za-z0-9_]*)\s*=|as\s+([A-Z][A-Za-z0-9_]*)"""
+)
+_UNINFERABLE_TYPES = frozenset({"any", "unknown", "object", "dict", "mixed", "dynamic"})
+
+
+def _normalize_dto_type(raw_type: str | None) -> tuple[str | None, bool]:
+    if not raw_type:
+        return None, False
+    cleaned = raw_type.strip().rstrip(";,")
+    nullable = False
+    if "|" in cleaned:
+        parts = [p.strip() for p in cleaned.split("|")]
+        non_null = [p for p in parts if p not in ("null", "undefined", "None")]
+        if len(non_null) < len(parts):
+            nullable = True
+        cleaned = " | ".join(non_null) if non_null else "null"
+    low = cleaned.lower()
+    if low in _UNINFERABLE_TYPES:
+        return None, nullable
+    alias_map = {
+        "int": "number",
+        "float": "number",
+        "double": "number",
+        "decimal": "number",
+        "str": "string",
+        "bool": "boolean",
+    }
+    return alias_map.get(low, cleaned), nullable
+
+
+def _extract_dto_fields(
+    conn: sqlite3.Connection,
+    reader: _FileLineReader,
+    dto_names: list[str],
+    keep_file: Callable[[str], bool] | None,
+    *,
+    preferred_file: str | None = None,
+) -> list[dict[str, Any]]:
+    """Trích danh sách trường + kiểu của các DTO/interface được phép qua `keep_file`."""
+    fields: list[dict[str, Any]] = []
+    seen_fields: set[str] = set()
+    for dname in dto_names:
+        rows = conn.execute(
+            "SELECT n.dong_bat_dau, n.dong_ket_thuc, t.duong_dan_tuong_doi AS file"
+            " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.nhan = ? AND n.loai_nut IN ('class', 'type', 'interface')"
+            " ORDER BY CASE WHEN t.duong_dan_tuong_doi = ? THEN 0 ELSE 1 END, t.duong_dan_tuong_doi",
+            (dname, preferred_file or ""),
+        ).fetchall()
+        cand_files: list[tuple[str, int | None]] = []
+        for r in rows:
+            rel = str(r["file"])
+            if rel != EXTERNAL_FILE and (keep_file is None or keep_file(rel)):
+                cand_files.append((rel, r["dong_bat_dau"]))
+        if not cand_files and preferred_file and (keep_file is None or keep_file(preferred_file)):
+            cand_files.append((preferred_file, None))
+
+        for rel, line_hint in cand_files:
+            lines = reader.lines(rel)
+            if not lines:
+                continue
+            full_text = "\n".join(lines)
+            m_blk = re.search(_DTO_BLOCK_RE_TMPL.format(name=re.escape(dname)), full_text)
+            if m_blk:
+                blk_body = m_blk.group(1)
+                blk_line = full_text.count("\n", 0, m_blk.start()) + 1
+                for fm in _TS_FIELD_LINE_RE.finditer(blk_body):
+                    fname = fm.group(1)
+                    if fname in seen_fields:
+                        continue
+                    seen_fields.add(fname)
+                    ntype, nullable = _normalize_dto_type(fm.group(3))
+                    fline = blk_line + blk_body.count("\n", 0, fm.start())
+                    fields.append({
+                        "name": escape_display_identifier(fname),
+                        "type": escape_display_identifier(ntype) if ntype else None,
+                        "nullable": nullable or bool(fm.group(2)),
+                        "file": rel,
+                        "line": fline,
+                    })
+                break
+            if rel.endswith(".py") and line_hint:
+                snippet = "\n".join(lines[max(0, line_hint - 1) : min(len(lines), line_hint + 30)])
+                for fm in _PY_FIELD_LINE_RE.finditer(snippet):
+                    fname = fm.group(1)
+                    if fname in seen_fields or fname in ("def", "class", "return"):
+                        continue
+                    seen_fields.add(fname)
+                    ntype, nullable = _normalize_dto_type(fm.group(2))
+                    fline = line_hint + snippet.count("\n", 0, fm.start())
+                    fields.append({
+                        "name": escape_display_identifier(fname),
+                        "type": escape_display_identifier(ntype) if ntype else None,
+                        "nullable": nullable,
+                        "file": rel,
+                        "line": fline,
+                    })
+                break
+    return fields
+
+
+def _infer_inline_literal_fields(
+    lines: list[str] | None,
+    rel: str | None,
+    start_line: int | None,
+    end_line: int | None = None,
+) -> list[dict[str, Any]]:
+    """Suy ra trường từ object literal trả về hoặc gửi đi (`{ total: 42 }`, `{ total: '42' }`)."""
+    if not lines or not rel or not start_line:
+        return []
+    ls = max(1, start_line)
+    le = min(len(lines), end_line or (ls + 20))
+    snippet = "\n".join(lines[ls - 1 : le])
+    m_ret = re.search(r"return\s*\{([^}]{1,400})\}", snippet)
+    if not m_ret:
+        return []
+    out: list[dict[str, Any]] = []
+    for part in m_ret.group(1).split(","):
+        if ":" not in part:
+            continue
+        k, v = part.split(":", 1)
+        fname = k.strip()
+        val = v.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", fname):
+            continue
+        inferred_t: str | None = None
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", val):
+            inferred_t = "number"
+        elif (val.startswith(("'", '"', "`")) and val.endswith(("'", '"', "`"))) or val.startswith("String("):
+            inferred_t = "string"
+        elif val in ("true", "false"):
+            inferred_t = "boolean"
+        out.append({
+            "name": escape_display_identifier(fname),
+            "type": inferred_t,
+            "nullable": False,
+            "file": rel,
+            "line": ls + snippet[: m_ret.start()].count("\n"),
+        })
+    return out
+
+
+def _collect_route_consumers(
+    conn: sqlite3.Connection,
+    clients_rows: list[sqlite3.Row],
+    r_method: str,
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Tách rõ consumer gọi trực tiếp (`HTTP_CALLS`) vs consumer gián tiếp 1-hop (`CALLS -> client`)."""
+    direct: list[dict[str, Any]] = []
+    indirect: list[dict[str, Any]] = []
+    seen_direct: set[str] = set()
+    seen_indirect: set[tuple[str, str]] = set()
+
+    for cr in clients_rows:
+        cid = str(cr["client_id"])
+        if cid in seen_direct:
+            continue
+        seen_direct.add(cid)
+        clabel = escape_display_identifier(str(cr["client_label"]))
+        cfile = cr["client_file"]
+        cline = cr["ev_line"] or cr["client_line"]
+        client_pk = int(cr["client_pk"])
+        direct.append({
+            "consumer_id": cid,
+            "label": clabel,
+            "file": cfile,
+            "line": cline,
+            "hop_kind": "direct",
+            "via_symbol": None,
+            "method": r_method,
+            "confidence": str(cr["muc_tin_cay"]),
+        })
+        caller_rows = conn.execute(
+            "SELECT ns.id_nut, ns.nhan, ns.dong_bat_dau, c.dong_bang_chung,"
+            "       ts.duong_dan_tuong_doi AS file"
+            " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+            " LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+            " WHERE c.ma_nut_dich = ? AND c.loai_canh = 'CALLS' AND ns.la_kiem_thu = 0"
+            " ORDER BY ts.duong_dan_tuong_doi, ns.dong_bat_dau, ns.id_nut",
+            (client_pk,),
+        ).fetchall()
+        for up in caller_rows:
+            ufile = up["file"]
+            if ufile == EXTERNAL_FILE or (keep_file is not None and ufile is not None and not keep_file(str(ufile))):
+                continue
+            uid = str(up["id_nut"])
+            if uid == cid or (uid, cid) in seen_indirect:
+                continue
+            seen_indirect.add((uid, cid))
+            indirect.append({
+                "consumer_id": uid,
+                "label": escape_display_identifier(str(up["nhan"])),
+                "file": ufile,
+                "line": up["dong_bang_chung"] or up["dong_bat_dau"],
+                "hop_kind": "one_hop",
+                "via_symbol": clabel,
+                "method": r_method,
+                "confidence": "INFERRED",
+            })
+    return direct, indirect
+
+
+def _collect_client_expected_dtos(
+    conn: sqlite3.Connection,
+    reader: _FileLineReader,
+    consumers: list[dict[str, Any]],
+    keep_file: Callable[[str], bool] | None,
+) -> list[tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], bool]]:
+    """Thu DTO request/response kỳ vọng từ phạm vi hàm client caller; tách rạch ròi `type_uninferable`."""
+    cids = [str(c["consumer_id"]) for c in consumers if c.get("consumer_id")]
+    spans: dict[str, tuple[int, int]] = {}
+    if cids:
+        marks = ",".join("?" * len(cids))
+        for r in conn.execute(
+            f"SELECT id_nut, dong_bat_dau, dong_ket_thuc FROM nut WHERE id_nut IN ({marks})",
+            cids,
+        ):
+            if r["dong_bat_dau"] is not None and r["dong_ket_thuc"] is not None:
+                spans[str(r["id_nut"])] = (int(r["dong_bat_dau"]), int(r["dong_ket_thuc"]))
+
+    out: list[tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], bool]] = []
+    for cons in consumers:
+        cfile = cons.get("file")
+        cline = cons.get("line") or 1
+        if not cfile or (keep_file is not None and not keep_file(cfile)):
+            continue
+        lines = reader.lines(cfile)
+        if not lines:
+            continue
+        cid = str(cons.get("consumer_id") or "")
+        if cid in spans:
+            ls, le = spans[cid]
+            win = "\n".join(lines[max(0, ls - 1) : min(len(lines), le)])
+        else:
+            win = "\n".join(lines[max(0, cline - 2) : min(len(lines), cline + 8)])
+        res_names: list[str] = []
+        for pat in (_CLIENT_CALL_GENERIC_RE, _CLIENT_TYPED_RES_RE):
+            for m in pat.finditer(win):
+                cand = next((g for g in m.groups() if g), None)
+                if cand and cand not in res_names and cand not in _IGNORED_TYPES:
+                    res_names.append(cand)
+        req_names: list[str] = []
+        for m_p in _TS_PARAM_TYPE_RE.finditer(win):
+            tname = m_p.group(1).split("<", 1)[0].strip()
+            if tname not in _IGNORED_TYPES and tname not in req_names and not _is_excluded_dep_type(tname):
+                req_names.append(tname)
+
+        exp_out = _extract_dto_fields(conn, reader, res_names, keep_file, preferred_file=cfile) if res_names else []
+        exp_in = _extract_dto_fields(conn, reader, req_names, keep_file, preferred_file=cfile) if req_names else []
+        untyped_res = bool(
+            re.search(r":\s*(?:any|unknown)\b|\.\s*json\s*\(\s*\)", win) and not exp_out
+        )
+        out.append((cons, exp_in, exp_out, untyped_res))
+    return out
+
+
+def _compare_field_lists(
+    location: str,
+    expected_fields: list[dict[str, Any]],
+    actual_fields: list[dict[str, Any]],
+    *,
+    client_file: str | None,
+    client_line: int | None,
+    handler_file: str | None,
+    handler_line: int | None,
+    untyped_client: bool = False,
+) -> list[dict[str, Any]]:
+    drifts: list[dict[str, Any]] = []
+    exp_by_name = {f["name"]: f for f in expected_fields}
+    act_by_name = {f["name"]: f for f in actual_fields}
+
+    if untyped_client and actual_fields and not expected_fields:
+        for act_item in actual_fields:
+            drifts.append({
+                "field": act_item["name"],
+                "location": location,
+                "expected_type": None,
+                "actual_type": act_item["type"],
+                "drift_kind": "type_uninferable",
+                "handler_file": act_item.get("file") or handler_file,
+                "handler_line": act_item.get("line") or handler_line,
+                "client_file": client_file,
+                "client_line": client_line,
+            })
+        return drifts
+
+    for fname in sorted(set(exp_by_name) | set(act_by_name)):
+        ef = exp_by_name.get(fname)
+        af = act_by_name.get(fname)
+        if ef is not None and af is not None:
+            et, at = ef["type"], af["type"]
+            if et is None or at is None:
+                if et != at:
+                    drifts.append({
+                        "field": fname,
+                        "location": location,
+                        "expected_type": et,
+                        "actual_type": at,
+                        "drift_kind": "type_uninferable",
+                        "handler_file": af.get("file") or handler_file,
+                        "handler_line": af.get("line") or handler_line,
+                        "client_file": ef.get("file") or client_file,
+                        "client_line": ef.get("line") or client_line,
+                    })
+            elif et != at:
+                drifts.append({
+                    "field": fname,
+                    "location": location,
+                    "expected_type": et,
+                    "actual_type": at,
+                    "drift_kind": "type_changed",
+                    "handler_file": af.get("file") or handler_file,
+                    "handler_line": af.get("line") or handler_line,
+                    "client_file": ef.get("file") or client_file,
+                    "client_line": ef.get("line") or client_line,
+                })
+            elif bool(ef.get("nullable")) != bool(af.get("nullable")):
+                drifts.append({
+                    "field": fname,
+                    "location": location,
+                    "expected_type": et,
+                    "actual_type": at,
+                    "drift_kind": "nullable_changed",
+                    "handler_file": af.get("file") or handler_file,
+                    "handler_line": af.get("line") or handler_line,
+                    "client_file": ef.get("file") or client_file,
+                    "client_line": ef.get("line") or client_line,
+                })
+        elif ef is not None and actual_fields:
+            drifts.append({
+                "field": fname,
+                "location": location,
+                "expected_type": ef["type"],
+                "actual_type": None,
+                "drift_kind": "removed",
+                "handler_file": handler_file,
+                "handler_line": handler_line,
+                "client_file": ef.get("file") or client_file,
+                "client_line": ef.get("line") or client_line,
+            })
+        elif af is not None and expected_fields:
+            drifts.append({
+                "field": fname,
+                "location": location,
+                "expected_type": None,
+                "actual_type": af["type"],
+                "drift_kind": "added",
+                "handler_file": af.get("file") or handler_file,
+                "handler_line": af.get("line") or handler_line,
+                "client_file": client_file,
+                "client_line": client_line,
+            })
+    return drifts
+
+
+def _build_route_contract(
+    conn: sqlite3.Connection,
+    reader: _FileLineReader,
+    *,
+    route_id: str,
+    r_method: str,
+    r_path: str,
+    framework: str,
+    fw_raw: str,
+    ctrl_or_mod: str,
+    middlewares: list[str],
+    input_dto: list[str],
+    output_dto: list[str],
+    handler_obj: dict[str, Any] | None,
+    clients_rows: list[sqlite3.Row],
+    keep_file: Callable[[str], bool] | None,
+) -> dict[str, Any]:
+    hfile = handler_obj.get("file") if handler_obj else None
+    hline = handler_obj.get("line") if handler_obj else None
+    h_lines = reader.lines(hfile) if (hfile and (keep_file is None or keep_file(hfile))) else None
+
+    in_fields = _extract_dto_fields(conn, reader, input_dto, keep_file, preferred_file=hfile)
+    out_fields = _extract_dto_fields(conn, reader, output_dto, keep_file, preferred_file=hfile)
+    if not out_fields:
+        out_fields = _infer_inline_literal_fields(h_lines, hfile, hline)
+
+    status_codes: list[int] = []
+    if h_lines and hline:
+        win = "\n".join(h_lines[max(0, hline - 5) : min(len(h_lines), hline + 20)])
+        for cm in _HTTP_CODE_DEC_RE.finditer(win):
+            code = int(next(g for g in cm.groups() if g))
+            if code not in status_codes:
+                status_codes.append(code)
+    if not status_codes:
+        status_codes = [201 if r_method == "POST" else 200]
+
+    direct_consumers, indirect_consumers = _collect_route_consumers(conn, clients_rows, r_method, keep_file)
+    all_consumers = [*direct_consumers, *indirect_consumers]
+    drifts: list[dict[str, Any]] = []
+    seen_drift: set[tuple[str, str, str, str | None]] = set()
+    for cons, exp_in, exp_out, untyped_res in _collect_client_expected_dtos(conn, reader, all_consumers, keep_file):
+        for d in _compare_field_lists(
+            "request",
+            exp_in,
+            in_fields,
+            client_file=cons.get("file"),
+            client_line=cons.get("line"),
+            handler_file=hfile,
+            handler_line=hline,
+        ) + _compare_field_lists(
+            "response",
+            exp_out,
+            out_fields,
+            client_file=cons.get("file"),
+            client_line=cons.get("line"),
+            handler_file=hfile,
+            handler_line=hline,
+            untyped_client=untyped_res,
+        ):
+            dk = (d["location"], d["field"], d["drift_kind"], d["client_file"])
+            if dk not in seen_drift:
+                seen_drift.add(dk)
+                drifts.append(d)
+
+    # Cũng phát hiện trường kiểu không suy ra được ngay trên handler DTO
+    for loc, flist in (("request", in_fields), ("response", out_fields)):
+        for f in flist:
+            if f["type"] is None:
+                dk = (loc, f["name"], "type_uninferable", None)
+                if dk not in seen_drift:
+                    seen_drift.add(dk)
+                    drifts.append({
+                        "field": f["name"],
+                        "location": loc,
+                        "expected_type": None,
+                        "actual_type": None,
+                        "drift_kind": "type_uninferable",
+                        "handler_file": f.get("file") or hfile,
+                        "handler_line": f.get("line") or hline,
+                        "client_file": None,
+                        "client_line": None,
+                    })
+
+    mw_supported = (not fw_raw) or (fw_raw in _FRAMEWORK_LABELS)
+    return {
+        "route_id": route_id,
+        "method": r_method,
+        "pattern": r_path,
+        "framework": framework,
+        "service_id": escape_display_identifier(ctrl_or_mod),
+        "middlewares": [
+            {"name": escape_display_identifier(m), "file": hfile, "line": hline}
+            for m in middlewares
+        ],
+        "middleware_parser_supported": mw_supported,
+        "input_dto_fields": [{"name": f["name"], "type": f["type"]} for f in in_fields],
+        "output_dto_fields": [{"name": f["name"], "type": f["type"]} for f in out_fields],
+        "status_codes": status_codes,
+        "drifts": drifts,
+        "direct_consumers": direct_consumers,
+        "indirect_consumers": indirect_consumers,
+        "confidence": "EXTRACTED" if (handler_obj and (in_fields or out_fields)) else "INFERRED",
+    }
+
+
 def list_routes(
     store: GraphStore,
     root: Path,
@@ -592,6 +1068,7 @@ def list_routes(
     module: str | None = None,
     q: str | None = None,
     limit: int = 500,
+    drift: bool = False,
 ) -> dict[str, Any]:
     """Liệt kê toàn bộ server HTTP routes + unmatched client calls kèm DTO, middleware, DB tables và thống kê."""
     conn = store.conn
@@ -723,7 +1200,7 @@ def list_routes(
                 for guard in nest_global_guards:
                     _add_unique_type(middlewares, f"{guard} (global)")
 
-            server_items.append({
+            route_entry: dict[str, Any] = {
                 "id": str(r["id_nut"]),
                 "handler_id": handler_id,
                 "method": r_method,
@@ -741,7 +1218,29 @@ def list_routes(
                 "file": item_file,
                 "line": item_line,
                 "revision": revision,
-            })
+            }
+            if drift:
+                contract = _build_route_contract(
+                    conn,
+                    reader,
+                    route_id=str(r["id_nut"]),
+                    r_method=r_method,
+                    r_path=r_path,
+                    framework=framework,
+                    fw_raw=fw_raw,
+                    ctrl_or_mod=ctrl_or_mod,
+                    middlewares=middlewares,
+                    input_dto=input_dto,
+                    output_dto=output_dto,
+                    handler_obj=handler_obj,
+                    clients_rows=clients_rows,
+                    keep_file=keep_file,
+                )
+                route_entry["contract"] = contract
+                route_entry["drifts"] = contract["drifts"]
+                route_entry["direct_consumers"] = contract["direct_consumers"]
+                route_entry["indirect_consumers"] = contract["indirect_consumers"]
+            server_items.append(route_entry)
 
     m_filter = method.strip().upper() if method and method.strip() else None
     mod_filter = module.strip().lower() if module and module.strip() else None
@@ -759,7 +1258,7 @@ def list_routes(
     matched_count = sum(1 for it in filtered_routes if it["clients"])
     safe_limit = max(1, min(int(limit), 2000))
 
-    return {
+    result: dict[str, Any] = {
         "routes": filtered_routes[:safe_limit],
         "unmatched_client_calls": filtered_unmatched,
         "truncated": len(filtered_routes) > safe_limit,
@@ -774,6 +1273,25 @@ def list_routes(
         },
         "supported_frameworks": list(SUPPORTED_FRAMEWORKS),
     }
+    if drift:
+        drift_items = [
+            {
+                "route_id": it["id"],
+                "method": it["method"],
+                "path": it["path"],
+                "drifts": it.get("drifts") or [],
+            }
+            for it in filtered_routes
+            if it.get("drifts")
+        ]
+        all_drifts = [d for item in drift_items for d in item["drifts"]]
+        result["drift"] = {
+            "routes_with_drift": len(drift_items),
+            "total_drifts": len(all_drifts),
+            "uninferable_types": sum(1 for d in all_drifts if d["drift_kind"] == "type_uninferable"),
+            "items": drift_items,
+        }
+    return result
 
 
 # ── Route Sequence (Client -> Route -> Handler -> Controller -> Service -> Repo -> DB) ──────────────────────────
@@ -1346,6 +1864,7 @@ def route_sequence(
     *,
     full: bool = False,
     keep_file: Callable[[str], bool] | None = None,
+    include_contract: bool = False,
 ) -> dict[str, Any] | None:
     """Dựng sơ đồ tuần tự cho một HTTP route (hỗ trợ cả route chạm 0 bảng DB)."""
     conn = store.conn
@@ -1429,7 +1948,7 @@ def route_sequence(
         primary_handler, handler_pk, nodes, raw_events, kept_code_keys,
     )
 
-    return _render_sequence_payload(
+    payload = _render_sequence_payload(
         route_id=route_id,
         r_method=r_method,
         r_path=r_path,
@@ -1448,3 +1967,45 @@ def route_sequence(
         full=full,
         merged_db=merged_db,
     )
+    if include_contract:
+        handles_by_route, calls_by_route, _ = _load_route_relations(conn, [route_pk], keep_file)
+        h_rows = handles_by_route.get(route_pk, [])
+        h_primary = h_rows[0] if h_rows else None
+        if h_primary is not None:
+            owner_info = _owner_pks_by_pk(conn, [int(h_primary["handler_pk"])]).get(int(h_primary["handler_pk"]))
+            mws, in_dto, out_dto = _collect_middlewares_and_dtos(
+                conn,
+                reader,
+                int(h_primary["handler_pk"]),
+                h_primary["handler_file"],
+                h_primary["handler_line"],
+                h_primary["handler_sig"],
+                owner_info,
+                keep_file,
+            )
+            fw_raw = str(h_primary["loai_con"] or "").removeprefix("http.")
+            h_obj = {
+                "id": str(h_primary["handler_id"]),
+                "label": str(h_primary["handler_label"]),
+                "file": h_primary["handler_file"],
+                "line": h_primary["handler_line"],
+            }
+        else:
+            mws, in_dto, out_dto, fw_raw, h_obj = [], [], [], "", None
+        payload["contract"] = _build_route_contract(
+            conn,
+            reader,
+            route_id=route_id,
+            r_method=r_method,
+            r_path=r_path,
+            framework=_FRAMEWORK_LABELS.get(fw_raw, fw_raw or "http"),
+            fw_raw=fw_raw,
+            ctrl_or_mod=ctrl_or_mod,
+            middlewares=mws,
+            input_dto=in_dto,
+            output_dto=out_dto,
+            handler_obj=h_obj,
+            clients_rows=calls_by_route.get(route_pk, []),
+            keep_file=keep_file,
+        )
+    return payload

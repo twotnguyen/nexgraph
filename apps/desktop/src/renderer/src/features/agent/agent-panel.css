@@ -382,6 +382,7 @@
 /* Quyền & giới hạn, trạng thái tác vụ */
 .agent-subpanel { display: grid; gap: 10px; padding: 8px 12px 12px; background: transparent; }
 .agent-subpanel label { display: flex; align-items: center; justify-content: space-between; gap: 7px; font-size: 12px; }
+.agent-subpanel label:has(> input[type=checkbox]) { justify-content: flex-start; gap: 8px; cursor: pointer; }
 .agent-subpanel select { max-width: 65%; padding: 4px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); }
 .agent-subpanel input[type=checkbox] { width: auto; margin: 0; }
 .agent-subpanel form { display: grid; gap: 7px; }

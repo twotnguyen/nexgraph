@@ -214,7 +214,7 @@
   overflow: visible;
   min-height: var(--ws-header);
   flex: 0 0 var(--ws-header);
-  gap: 10px;
+  gap: 8px;
   padding: 0 12px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
@@ -292,6 +292,7 @@
 
 .workspace-shell .ws-tabs {
   flex: 1 1 auto;
+  flex-wrap: nowrap;
   min-width: 0;
   align-items: center;
   gap: 3px;
@@ -300,10 +301,10 @@
   border-bottom: 0;
   background: var(--color-surface);
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
   overscroll-behavior-inline: contain;
 }
-.workspace-shell .ws-tabs::-webkit-scrollbar { display: none; }
+.workspace-shell .ws-tabs::-webkit-scrollbar { height: 4px; }
 
 .workspace-shell .ws-tab-row[data-overflow-left='true'] .ws-tabs {
   mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
@@ -843,6 +844,12 @@
   width: var(--ws-chat);
   min-width: 0;
 }
+.workspace-shell .ws-dock-slot > .ws-chat-portal-inner > .chat:not([hidden]),
+.workspace-shell .ws-dock-slot > .chat:not([hidden]) {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
 .ws-column-splitter {
   flex: 0 0 var(--ws-splitter);
   cursor: col-resize;
@@ -878,7 +885,31 @@
   .workspace-shell .flows-view > :nth-child(3) { grid-column: 1; grid-row: 3; }
 }
 
+@media (max-width: 1120px) and (min-width: 980px) {
+  .workspace-shell .ws-dock-slot {
+    flex: 0 0 min(var(--ws-chat), 300px);
+    width: min(var(--ws-chat), 300px);
+  }
+}
+
+@media (max-width: 1100px) {
+  .workspace-shell .ws-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0 4px;
+  }
+  .workspace-shell .ws-tabs .tab {
+    flex: 0 0 auto;
+    padding: 0 9px;
+    white-space: nowrap;
+  }
+}
+
 @media (max-width: 979px) {
+  .workspace-shell .ws-dock-slot {
+    flex: 0 0 auto;
+    width: 0;
+  }
   .workspace-shell .chat:not([hidden]) {
     position: absolute;
     z-index: 9;
@@ -896,11 +927,14 @@
 
 /* Hàng header chật (cửa sổ ~1024 khi cả hai panel mở): bỏ nhãn chữ và cụm ít thiết yếu để
    nút Xuất/AI luôn nằm trong hàng thay vì tràn khỏi mép phải. */
+@container workspace-header (max-width: 820px) {
+  .ws-head .arch-pattern-badge-wrap { max-width: 136px; }
+}
 @container workspace-header (max-width: 760px) {
   .ws-head .ws-back-text,
   .ws-head .ws-actions button > span,
   .ws-head .ws-path { display: none; }
-  .ws-head .arch-pattern-chip { max-width: 140px; }
+  .ws-head .arch-pattern-chip { max-width: 124px; }
 }
 
 @media (max-width: 780px) {

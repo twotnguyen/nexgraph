@@ -88,3 +88,41 @@ def test_env_override_and_clear_cache_release(tmp_path: Path, monkeypatch: pytes
     finally:
         enc_mod.clear_encoder_cache()
     assert enc._session is None and enc._tokenizer is None
+
+
+def test_encoder_version_and_clear_cache_preserve_db_provenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Giải phóng encoder khi rảnh không làm mất metadata model unfolded / encoder_version trong kho vector."""
+    from contextlib import closing
+    from nexgraph_engine.analysis.semantic_search.index import (
+        get_config,
+        open_vectors_db,
+        resolve_encoder_version,
+        set_config,
+        unfolded_model_name,
+        vectors_db_path,
+        vectors_overview,
+    )
+
+    monkeypatch.setattr(enc_mod, 'OnnxEncoder', DummyEncoder)
+    enc_mod.clear_encoder_cache()
+    enc = enc_mod.get_encoder(DEFAULT_MODEL, tmp_path, idle_seconds=0.05)
+    enc.encode(['hello'])
+    assert enc._session is not None
+
+    vpath = vectors_db_path(tmp_path / 'data', '11111111-1111-1111-1111-111111111111')
+    with closing(open_vectors_db(vpath, create=True)) as conn:
+        set_config(conn, 'bat', '1')
+        set_config(conn, 'mo_hinh', DEFAULT_MODEL.id)
+        set_config(conn, 'mo_hinh_unfolded', unfolded_model_name(DEFAULT_MODEL))
+        set_config(conn, 'chieu', str(DEFAULT_MODEL.dim))
+        set_config(conn, 'encoder_version', resolve_encoder_version(DEFAULT_MODEL, enc))
+        conn.commit()
+
+    enc_mod.clear_encoder_cache()
+    assert enc._session is None
+    overview = vectors_overview(vpath, DEFAULT_MODEL, tmp_path / 'models')
+    assert overview['model']['unfolded_name'] == 'Xenova/multilingual-e5-small'
+    assert overview['index']['dim'] == DEFAULT_MODEL.dim
+    assert overview['index']['encoder_version'] == resolve_encoder_version(DEFAULT_MODEL)
+    with closing(open_vectors_db(vpath)) as conn:
+        assert get_config(conn)['chieu'] == str(DEFAULT_MODEL.dim)

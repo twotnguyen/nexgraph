@@ -104,6 +104,7 @@ export interface DbSchemaGraph {
   tables: DbTable[]
   relations: DbRelation[]
   enums?: DbEnum[]
+  ddl_warnings?: DbDdlParseWarning[]
   /** Phiên bản bộ phân tích đã dựng lược đồ; `outdated` thì giao diện mời lập chỉ mục lại. */
   analyzer?: {
     built: number | null
@@ -360,11 +361,37 @@ export type DbCrudGroup = 'file' | 'block' | 'function'
 /** C tạo, R đọc, U sửa, D xoá, W ghi nhưng không phân loại được (engine không đoán). */
 export type DbCrudOp = 'C' | 'R' | 'U' | 'D' | 'W'
 
+/** Nguồn suy diễn thao tác dữ liệu (G026 E04). */
+export type DbOperationSource = 'sql' | 'orm' | 'prisma' | 'raw_dynamic' | 'unknown'
+
+/** Biên giao dịch (transaction) gắn với thao tác DB (G026 E04). */
+export interface DbTransactionBoundary {
+  id: string
+  kind: 'transaction' | 'unit_of_work' | 'session' | string
+  file: string
+  line_start: number
+  line_end: number | null
+}
+
+/** Cảnh báo DDL hỏng cục bộ nhưng vẫn giữ được các bảng hợp lệ xung quanh (G026 E04). */
+export interface DbDdlParseWarning {
+  file: string
+  line: number | null
+  message: string
+  partial_recovered: boolean
+}
+
 export interface DbCrudRef {
   file: string | null
   line: number | null
   /** Chữ cái thao tác của riêng dòng này (có thể ghép như `CU` khi một dòng làm nhiều việc). */
   op: string
+  source?: DbOperationSource
+  column?: string | null
+  schema_ambiguous?: boolean
+  schema_candidates?: string[]
+  dynamic_sql?: boolean
+  transaction?: DbTransactionBoundary | null
 }
 
 export interface DbCrudCell {
@@ -412,6 +439,8 @@ export interface DbCrudMatrix {
   rows: DbCrudRow[]
   /** Hàng bị cắt ở giới hạn của engine (3000). */
   truncated: boolean
+  ddl_warnings?: DbDdlParseWarning[]
+  unresolved_dynamic_count?: number
   stats: {
     tables: number
     tables_covered: number
@@ -461,6 +490,7 @@ export interface DbAccessFlowSummary {
   criticality: number
   /** Luồng gọi hàm gốc bị cắt ở giới hạn độ sâu/số bước. */
   truncated: boolean
+  transactions?: DbTransactionBoundary[]
 }
 
 export interface DbAccessFlowList {
@@ -510,6 +540,8 @@ export interface DbSequenceMessage {
   confidence: string | null
   /** Liên kết chỉ khớp theo tên (chắc chắn thấp). */
   weak: boolean
+  source?: DbOperationSource
+  dynamic_sql?: boolean
 }
 
 export interface DbAccessFlowDetail {

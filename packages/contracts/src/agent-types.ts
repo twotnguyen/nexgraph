@@ -1,4 +1,5 @@
 import type { Citation } from './graph-types'
+import type { DiagramKind, DiagramReviewResult, OfflineExportManifest } from './m3-analysis'
 
 export type AgentMode = 'ask' | 'plan' | 'edit'
 export type AgentExecutionPolicy = 'review' | 'auto'
@@ -313,6 +314,18 @@ export type AgentContextItem =
   | { kind: 'tools_policy' }
   | { kind: 'approval_preview'; requestId?: string; feedback?: string }
   | { kind: 'diagram_validate'; source: string; title?: string }
+  | { kind: 'runtime_capabilities'; label?: string }
+  | { kind: 'session_usage'; sessionId?: string; label?: string }
+  | { kind: 'context_compaction'; sessionId?: string; label?: string }
+  | {
+      kind: 'diagram_plan'
+      question?: string
+      intent?: string
+      diagramKind?: DiagramKind
+      focusNodeIds?: string[]
+      parentBlock?: string
+      title?: string
+    }
   | {
       kind: 'view'
       viewId: string
@@ -871,3 +884,161 @@ export type AgentEvent =
   | { type: 'compaction'; active: boolean }
   | { type: 'session'; sessionId: string }
   | { type: 'command_output'; id: string; stream: 'stdout' | 'stderr'; delta: string }
+
+// =================================================================================================
+// G033 & G034 · Năng lực Runtime, Chi phí Idempotent, Compaction, Fork/Branch & Delivery Queue
+// =================================================================================================
+
+export type RuntimeCapabilitySupport = 'supported' | 'unsupported' | 'unmeasured' | 'mocked'
+
+export interface RuntimeCapabilityRow {
+  feature: 'usage' | 'pricing' | 'cache' | 'compaction' | 'reconnect' | 'steer' | 'fork_replay' | string
+  status: RuntimeCapabilitySupport
+  source?: 'manifest' | 'observed' | 'provider_config' | 'simulated'
+  detail?: string | null
+}
+
+export interface RuntimeCapabilitiesReport {
+  runtime: 'nex'
+  runtime_version: string
+  db_backup_path?: string | null
+  thread_model_isolation?: boolean
+  provider?: string | null
+  model?: string | null
+  capabilities: RuntimeCapabilityRow[]
+  tool_access: {
+    read_only: boolean
+    allowed_tools: string[]
+    network_allowed: boolean
+  }
+  checked_at: number
+  changes_since_last?: string[]
+}
+
+export interface AgentTurnUsageRecord {
+  turnId: string
+  eventId?: string
+  model?: string
+  provider?: string
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  /** `null` khi provider không báo bảng giá (tuyệt đối không tự suy thành 0). */
+  costUsd: number | null
+  isDelta?: boolean
+  estimated?: boolean
+  timestamp?: number
+}
+
+export interface AgentSessionUsageDetails {
+  sessionId: string
+  total: AgentUsage
+  turns: AgentTurnUsageRecord[]
+  seenEventIds: string[]
+  loopWarnings?: Array<{
+    toolName: string
+    normalizedInput: string
+    count: number
+    noProgress: boolean
+  }>
+  mostExpensiveTurnId?: string | null
+  reductionSuggestions?: string[]
+}
+
+export interface CompactionThresholds {
+  reserveTokens: number
+  backgroundTokens: number
+  modelOverrides?: Record<string, { reserveTokens?: number; backgroundTokens?: number }>
+}
+
+export interface CompactionPreviewResult {
+  sessionId: string
+  status: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled'
+  goalSummary: string
+  remainingTasks: string[]
+  retainedMessageCount: number
+  droppedMessageCount: number
+  sharedAnchors: string[]
+  revokedSourcesExcluded: string[]
+  recheckAnchors: string[]
+  copyBasedSafe: true
+  error?: string | null
+}
+
+export type ForkPolicyMode = 'initial' | 'asOf'
+
+export interface ForkSessionRequest {
+  sessionId: string
+  beforeMessageId?: string
+  forkPolicy?: ForkPolicyMode
+  title?: string
+}
+
+export interface BranchPreviewResult {
+  sessionId: string
+  beforeMessageId: string | null
+  forkPolicy: ForkPolicyMode
+  lastKeptMessageId: string | null
+  lastKeptPreview: string | null
+  firstDroppedMessageId: string | null
+  firstDroppedPreview: string | null
+  keptCount: number
+  droppedCount: number
+  missingHistoryReplay: boolean
+  workspaceFilesUntouched: true
+}
+
+export interface SessionRewindResult {
+  sessionId: string
+  targetMessageId: string
+  /** Tách cứng khỏi tệp workspace: rewind hội thoại không bao giờ tự sửa/hoàn tác tệp trên đĩa. */
+  workspaceFilesModified: false
+  note?: string | null
+}
+
+export type DeliveryQueueKind = 'send_now' | 'steer' | 'queue_next' | 'side_question'
+export type DeliveryQueueStatus =
+  | 'composing'
+  | 'queued'
+  | 'sending'
+  | 'acknowledged'
+  | 'cancelled'
+  | 'unknown_ack'
+
+export interface DeliveryQueueItem {
+  id: string
+  sessionId: string
+  turnId?: string | null
+  kind: DeliveryQueueKind
+  status: DeliveryQueueStatus
+  text: string
+  createdAt: number
+  updatedAt: number
+  steerSupported?: boolean
+  /** Khi mất ACK, tuyệt đối không retry mù quáng gửi trùng lặp. */
+  autoRetryAllowed: false
+}
+
+export interface SessionDeliveryState {
+  sessionId: string
+  steerSupported: boolean
+  items: DeliveryQueueItem[]
+}
+
+/** Sự kiện `@diagram.review` và `@export.preview` dùng cho context/preview Main ↔ Renderer (G032). */
+export type AgentContextItemM3Extension =
+  | { kind: 'diagram_review'; diagramId?: string; review?: DiagramReviewResult; label?: string; title?: string }
+  | { kind: 'export_preview'; manifest?: OfflineExportManifest; format?: string; label?: string; title?: string }
+
+export interface DiagramReviewMentionPayload {
+  mention: '@diagram.review'
+  readOnly: true
+  review: DiagramReviewResult
+}
+
+export interface ExportPreviewMentionPayload {
+  mention: '@export.preview'
+  readOnly: true
+  manifest: OfflineExportManifest
+}

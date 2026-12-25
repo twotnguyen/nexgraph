@@ -10,8 +10,9 @@
 
 .graph-pages-modes {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
@@ -21,19 +22,20 @@
   margin-left: auto;
   padding-right: 4px;
   font-size: 11px;
+  flex: 0 1 auto;
+  max-width: 100%;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .graph-pages-mode {
-  padding: 4px 12px;
+  padding: 4px 10px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: none;
   color: var(--color-muted);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 

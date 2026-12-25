@@ -100,6 +100,7 @@ const api: NexGraphApi = {
     recluster: (pid) => call('graph:recluster', pid),
     flows: (pid, opts) => call('graph:flows', pid, opts),
     flow: (pid, flowId, opts) => call('graph:flow', pid, flowId, opts),
+    trace: (pid, opts) => call('graph:trace', pid, opts),
     semanticTwin: (pid, opts) => call('graph:semantic-twin', pid, opts),
     symbolProfile: (pid, opts) => call('graph:symbol-profile', pid, opts),
     fileOutline: (pid, path, opts) => call('graph:file-outline', pid, path, opts),
@@ -112,7 +113,14 @@ const api: NexGraphApi = {
     topoOrder: (pid, order, limit, opts) => call('graph:topo-order', pid, order, limit, opts),
     edgeEvidence: (pid, opts) => call('graph:edge-evidence', pid, opts),
     evidence: (pid, opts) => call('graph:evidence', pid, opts),
-    astSearch: (pid, pattern, opts) => call('graph:ast-search', pid, pattern, opts)
+    astSearch: (pid, pattern, opts) => call('graph:ast-search', pid, pattern, opts),
+    roleMetrics: (pid, opts) => call('graph:arch-metrics', pid, opts),
+    archMetrics: (pid, opts) => call('graph:arch-metrics', pid, opts),
+    simulateHideNodes: (pid, opts) => call('graph:simulate-hide', pid, opts),
+    coupling: (pid, opts) => call('graph:coupling', pid, opts),
+    hyperedges: (pid, opts) => call('graph:hyperedges', pid, opts),
+    archMetricsCancel: (pid) => call('graph:arch-metrics-cancel', pid),
+    archStory: (pid, opts) => call('graph:arch-story', pid, opts)
   },
   report: {
     health: (pid) => call('report:health', pid),
@@ -140,7 +148,9 @@ const api: NexGraphApi = {
   },
   arch: {
     delta: (pid, opts) => call('arch:delta', pid, opts),
-    patternCompare: (pid, lang) => call('arch:pattern-compare', pid, lang)
+    patternCompare: (pid, lang) => call('arch:pattern-compare', pid, lang),
+    coupling: (pid, opts) => call('graph:coupling', pid, opts),
+    story: (pid, opts) => call('graph:arch-story', pid, opts)
   },
   c4: {
     get: (pid, level, lang) => call('c4:get', pid, level, lang)
@@ -166,6 +176,13 @@ const api: NexGraphApi = {
     pinDiagram: (pid, req) => call('graph-pages:pin-diagram', pid, req),
     validateDiagram: (pid, input) => call('graph-pages:validate-diagram', pid, input),
     localWiki: (pid, opts) => call('graph-pages:local-wiki', pid, opts),
+    diagramIr: (pid, req) => call('graph-pages:diagram-ir', pid, req),
+    diagramPlan: (pid, req) => call('graph-pages:diagram-plan', pid, req),
+    diagramDiff: (pid, req) => call('graph-pages:diagram-diff', pid, req),
+    saveDirectEditDraft: (pid, diagramId, patch) => call('graph-pages:diagram-draft-save', pid, diagramId, patch),
+    loadDirectEditDraft: (pid, diagramId) => call('graph-pages:diagram-draft-load', pid, diagramId),
+    clearDirectEditDraft: (pid, diagramId) => call('graph-pages:diagram-draft-clear', pid, diagramId),
+    story: (pid, opts) => call('graph-pages:story', pid, opts),
     onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb)
   },
   workspace: {
@@ -177,7 +194,8 @@ const api: NexGraphApi = {
   },
   apiRoutes: {
     list: (pid, opts) => call('api-routes:list', pid, opts),
-    sequence: (pid, routeId, full) => call('api-routes:sequence', pid, routeId, full),
+    sequence: (pid, routeId, opts) => call('api-routes:sequence', pid, routeId, opts),
+    crossService: (pid) => call('api-routes:cross-service', pid),
     export: (pid, opts) => call('api-routes:export', pid, opts)
   },
   database: {
@@ -235,7 +253,9 @@ const api: NexGraphApi = {
     codeActions: (pid, file, text, range) => call('lsp:code-actions', pid, file, text, range),
     onDiagnostics: (cb) => subscribe('lsp:diagnostics', cb),
     close: (pid, file) => call('lsp:close', pid, file),
-    open: (pid, file, text) => call('lsp:open', pid, file, text)
+    open: (pid, file, text) => call('lsp:open', pid, file, text),
+    unifiedDiagnostics: (pid, opts) => call('lsp:unified-diagnostics', pid, opts),
+    evaluateRules: (pid, opts) => call('lsp:evaluate-rules', pid, opts)
   },
   terminal: {
     create: (pid, cols, rows, task) => call('terminal:create', pid, cols, rows, task),
@@ -395,6 +415,10 @@ const api: NexGraphApi = {
     sessionActivity: (pid, sessionId, opts) => call('agent:session-activity', pid, sessionId, opts),
     simulateContextBudget: (pid, opts) => call('agent:simulate-context-budget', pid, opts),
     verifyCitationClick: (pid, citation) => call('agent:verify-citation-click', pid, citation),
+    runtimeCapabilities: (pid) => call('agent:runtime-capabilities', pid),
+    usageDetails: (pid, sessionId) => call('agent:usage-details', pid, sessionId),
+    previewCompaction: (pid, opts) => call('agent:preview-compaction', pid, opts),
+    executeCompaction: (pid, opts) => call('agent:execute-compaction', pid, opts),
     notify: (title, body) => call('agent:notify', title, body),
     onEvent: (cb) => subscribe<{ projectId: string; event: AgentEvent }>('agent:event', (v) => cb(v.projectId, v.event))
   },
@@ -419,6 +443,13 @@ const api: NexGraphApi = {
     cancelIndex: (pid) => call('semantic-search:cancel-index', pid),
     startDownload: (pid) => call('semantic-search:start-download', pid),
     cancelDownload: (pid) => call('semantic-search:cancel-download', pid),
+    health: (pid) => call('semantic-search:health', pid),
+    chunks: (pid, opts) => call('semantic-search:chunks', pid, opts),
+    explore: (pid, params) => call('semantic-search:explore', pid, params),
+    query: (pid, params) => call('semantic-search:query', pid, params),
+    listSlices: (pid) => call('semantic-search:slices', pid),
+    saveSlice: (pid, input) => call('semantic-search:save-slice', pid, input),
+    deleteSlice: (pid, sliceId) => call('semantic-search:delete-slice', pid, sliceId),
     onChanged: (cb) => subscribe<string>('semantic-search:changed', cb)
   },
   watch: {

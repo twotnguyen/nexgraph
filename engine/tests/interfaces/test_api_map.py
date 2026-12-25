@@ -23,3 +23,44 @@ def test_map_routes(api, pid_flow):
     assert api.get(f"/v1/projects/{pid}/map", params={"detail": 1501}).status_code == 400
     assert api.get(f"/v1/projects/{pid}/map", params={"parent": "dir:nope"}).json()["error"]["code"] == "unknown_block"
     assert api.get(f"/v1/projects/{pid}/cycles").json() == {"cycles": [], "total": 0}
+
+
+def test_map_role_metrics_and_hide_respect_parent(api, tmp_path):
+    proj_dir = tmp_path / "proj_parent"
+    (proj_dir / "pkg_a").mkdir(parents=True)
+    (proj_dir / "pkg_b").mkdir(parents=True)
+    (proj_dir / "pkg_a" / "a1.py").write_text("from pkg_a import a2\n", encoding="utf-8")
+    (proj_dir / "pkg_a" / "a2.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (proj_dir / "pkg_b" / "b1.py").write_text("from pkg_b import b2\n", encoding="utf-8")
+    (proj_dir / "pkg_b" / "b2.py").write_text("def g():\n    return 2\n", encoding="utf-8")
+
+    pid = api.open(proj_dir)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    all_metrics = api.get(f"/v1/projects/{pid}/map/metrics", params={"metric": "pagerank", "scope": "file"})
+    assert all_metrics.status_code == 200
+    assert all_metrics.json()["total_nodes"] == 4
+
+    scoped = api.get(
+        f"/v1/projects/{pid}/map/metrics",
+        params={"metric": "pagerank", "scope": "file", "parent": "dir:pkg_a"},
+    )
+    assert scoped.status_code == 200
+    scoped_body = scoped.json()
+    assert scoped_body["total_nodes"] == 2
+    assert {n["node_id"] for n in scoped_body["nodes"]} == {"pkg_a/a1.py", "pkg_a/a2.py"}
+
+    bad_parent = api.get(
+        f"/v1/projects/{pid}/map/metrics",
+        params={"metric": "pagerank", "scope": "file", "parent": "dir:nope"},
+    )
+    assert bad_parent.status_code == 404
+    assert bad_parent.json()["error"]["code"] == "unknown_block"
+
+    hide_scoped = api.post(
+        f"/v1/projects/{pid}/map/simulate-hide",
+        json={"hidden_node_ids": ["pkg_a/a1.py"], "scope": "file", "parent": "dir:pkg_a"},
+    )
+    assert hide_scoped.status_code == 200
+    assert hide_scoped.json()["components_before"] == 1
+    assert hide_scoped.json()["broken_edges"] == 1

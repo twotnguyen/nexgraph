@@ -1,5 +1,3 @@
-import { Background, Controls, ReactFlow, useReactFlow, useStore, type Edge, type Node, type Viewport } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import type {
   ArchBlock,
   ArchDelta,
@@ -16,25 +14,29 @@ import type {
   TopoOrderScope
 } from '@nexgraph/contracts/graph-types'
 import type { PatternCompareData } from '@nexgraph/contracts/m2-views'
+import type { CouplingReport, HyperedgeDetail, HyperedgeLayerData } from '@nexgraph/contracts/m3-analysis'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
-import { layoutDiagram } from './layout/elkLayoutService'
+import { Background, Controls, type Edge, type Node, ReactFlow, useReactFlow, useStore, type Viewport } from '@xyflow/react'
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
-import { useLocale } from '../../shared/lib/locale'
 import { buildFileDiffMap, DIFF_BADGE_COLORS, diffKindForBlockId, summarizeFileDiffMap } from '../../shared/lib/diffOverlay'
+import { errorMsg } from '../../shared/lib/errorText'
+import { useLocale } from '../../shared/lib/locale'
+import { type Message, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
+import { BOX_H, BOX_W, type DotData, dotEdge, dotEdgeTypes, dotNodeTypes } from '../../shared/ui/dotGraph'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import type { ViewAskContext } from '../../shared/ui/ViewShell'
-import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes, type DotData } from '../../shared/ui/dotGraph'
-import { blockColor } from './blockStyle'
-import { CapabilityLens, buildCapabilityProjection, canonicalBlockId } from './CapabilityLens'
-import { EvidencePopover } from './EvidencePopover'
-import { PatternCompareView } from './PatternCompareView'
 import { isBlockInLayer, layerColor, useArchPattern } from './archPatternModel'
+import { blockColor } from './blockStyle'
+import { buildCapabilityProjection, CapabilityLens, canonicalBlockId } from './CapabilityLens'
+import { CouplingDsmMatrix } from './CouplingDsmMatrix'
+import { EvidencePopover } from './EvidencePopover'
+import { layoutDiagram } from './layout/elkLayoutService'
+import { PatternCompareView } from './PatternCompareView'
 import { useDismiss } from './useDismiss'
-import { errorMsg } from '../../shared/lib/errorText'
-import { msgText, type Message } from '../../shared/lib/messages'
 import './archPattern.css'
 
 export type ArchLensMode = 'folder' | 'logic' | 'capability' | 'swimlane' | 'c4'
@@ -285,6 +287,14 @@ interface Props {
   topoOrder?: TopoOrderResult | null
   topoScope?: TopoOrderScope
   topoExcludeEdges?: Array<string | [string, string]>
+  /** Báo cáo DSM/độ ổn định B08 truyền sẵn (tùy chọn). */
+  couplingReport?: CouplingReport | null
+  /** Dữ liệu siêu cạnh B11 truyền sẵn (tùy chọn). */
+  hyperedgeData?: HyperedgeLayerData | null
+}
+
+interface OptionalHyperedgesApi {
+  hyperedges?: (pid: string, opts?: { projection?: string }) => Promise<HyperedgeLayerData>
 }
 interface Pt { x: number; y: number }
 interface Laid { view: ArchView; pos: Record<string, Pt>; routes: Record<string, Pt[]> }
@@ -371,12 +381,14 @@ export function ArchitectureCanvas({
   onReindex,
   topoOrder,
   topoScope: initialTopoScope,
-  topoExcludeEdges
+  topoExcludeEdges,
+  couplingReport,
+  hyperedgeData
 }: Props) {
   const theme = useTheme()
   // Nhãn tiếng Việt/Anh đọc lúc render: không chốt nhãn đã dịch trong state hay deps của effect tải dữ liệu.
   const locale = useLocale()
-  const [archMode, setArchMode] = useState<'blocks' | 'compare'>('blocks')
+  const [archMode, setArchMode] = useState<'blocks' | 'compare' | 'coupling'>('blocks')
   const [archLens, setArchLens] = useState<ArchLensMode>('folder')
   const fetchedPattern = useArchPattern(projectId, revision, pattern === undefined)
   const resolvedPattern = pattern === undefined ? fetchedPattern.pattern : pattern
@@ -432,6 +444,47 @@ export function ArchitectureCanvas({
   const [fetchedTopo, setFetchedTopo] = useState<TopoOrderResult | null>(null)
   const [topoLoading, setTopoLoading] = useState(false)
   const [topoError, setTopoError] = useState<Message | null>(null)
+  const [hyperedgesOn, setHyperedgesOn] = useState(false)
+  const [fetchedHyperedges, setFetchedHyperedges] = useState<(HyperedgeLayerData & { cancelled?: boolean }) | null>(null)
+  const [hyperedgeLoading, setHyperedgeLoading] = useState(false)
+  const [hyperedgeError, setHyperedgeError] = useState<Message | null>(null)
+
+  useEffect(() => {
+    if (!hyperedgesOn || hyperedgeData !== undefined) {
+      setHyperedgeLoading(false)
+      setHyperedgeError(null)
+      return
+    }
+    const graphApi = (window as { nexgraph?: { graph?: OptionalHyperedgesApi } }).nexgraph?.graph
+    if (typeof graphApi?.hyperedges !== 'function') {
+      setHyperedgeLoading(false)
+      setHyperedgeError(null)
+      return
+    }
+    let alive = true
+    setHyperedgeLoading(true)
+    setHyperedgeError(null)
+    graphApi.hyperedges(projectId, { projection: 'module' })
+      .then((res) => {
+        if (!alive) return
+        setFetchedHyperedges(res as HyperedgeLayerData & { cancelled?: boolean })
+        setHyperedgeError(null)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setFetchedHyperedges(null)
+        setHyperedgeError(errorMsg(err))
+      })
+      .finally(() => {
+        if (alive) setHyperedgeLoading(false)
+      })
+    return () => { alive = false }
+  }, [hyperedgesOn, hyperedgeData, projectId])
+
+  const resolvedHyperedges = useMemo<HyperedgeDetail[]>(
+    () => (hyperedgeData ?? fetchedHyperedges)?.hyperedges ?? [],
+    [hyperedgeData, fetchedHyperedges]
+  )
 
   useEffect(() => {
     if (initialLayerId !== undefined) setActiveLayerId(initialLayerId)
@@ -1124,6 +1177,14 @@ export function ArchitectureCanvas({
             >
               {tr('So sánh mô hình')}
             </button>
+            <button
+              type="button"
+              className="arch-mode-btn"
+              aria-pressed={archMode === 'coupling'}
+              onClick={() => setArchMode('coupling')}
+            >
+              {tr('Ma trận DSM')}
+            </button>
           </div>
           {archMode === 'blocks' && (
             <nav className="breadcrumb" aria-label={vi.arch.breadcrumb}>
@@ -1196,6 +1257,14 @@ export function ArchitectureCanvas({
                 onClick={() => setTopoMode((v) => !v)}
               >
                 {tr('Thứ tự đọc')}
+              </button>
+              <button
+                type="button"
+                className="arch-tool-btn"
+                aria-pressed={hyperedgesOn}
+                onClick={() => setHyperedgesOn((v) => !v)}
+              >
+                {resolvedHyperedges.length > 0 ? tr('Siêu cạnh ({n})', { n: resolvedHyperedges.length }) : tr('Siêu cạnh')}
               </button>
               <button type="button" className="arch-tool-btn" aria-label={tr('Phóng to sơ đồ')} aria-pressed={maximized}
                 title={maximized ? tr('Thu nhỏ sơ đồ') : tr('Phóng to sơ đồ')} onClick={() => setMaximized(!maximized)}>
@@ -1363,6 +1432,44 @@ export function ArchitectureCanvas({
             onReindex={onReindex}
           />
         </div>
+      ) : archMode === 'coupling' ? (
+        <div className="arch-stage">
+          <CouplingDsmMatrix
+            projectId={projectId}
+            blocks={laid?.view.blocks ?? []}
+            links={laid?.view.links ?? []}
+            parent={current ?? undefined}
+            report={couplingReport}
+            onSelectCell={(cell) =>
+              openEvidence({
+                from: cell.from,
+                to: cell.to,
+                count: cell.edge_count,
+                types: cell.types
+              })
+            }
+            onSelectModule={(moduleId) => {
+              const cid = canonicalBlockId(moduleId)
+              if (cid !== selectedBlockIdRef.current) {
+                pendingSelectionSyncRef.current = cid
+              } else {
+                pendingSelectionSyncRef.current = undefined
+              }
+              setSelectedBlockId(cid)
+            }}
+          />
+          {evidence && (
+            <EvidencePopover
+              title={`${labelOf(evidence.link.from)} → ${labelOf(evidence.link.to)}`}
+              items={evidence.items}
+              loading={evidence.loading}
+              error={evidence.error}
+              onOpenNode={onOpenNode}
+              onOpenCode={onOpenCode}
+              onClose={() => setEvidence(null)}
+            />
+          )}
+        </div>
       ) : (
       <div className="arch-stage">
         <div className="arch-drawing">
@@ -1452,6 +1559,82 @@ export function ArchitectureCanvas({
                 </li>
               ))}
             </ul>
+          </aside>
+        )}
+        {hyperedgesOn && !evidence && (
+          <aside
+            className="arch-relations"
+            role="region"
+            aria-label={tr('Lớp siêu cạnh')}
+            style={{ padding: '10px 12px', gap: 8, overflow: 'auto' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <strong>{tr('Vùng bao siêu cạnh ({n})', { n: resolvedHyperedges.length })}</strong>
+              <button type="button" className="arch-tool-btn" aria-label={tr('Đóng lớp siêu cạnh')} onClick={() => setHyperedgesOn(false)}>
+                ×
+              </button>
+            </div>
+            {hyperedgeLoading && <p className="muted small" style={{ margin: 0 }}>{tr('Đang tải siêu cạnh…')}</p>}
+            {hyperedgeError && <p role="alert" className="error small" style={{ margin: 0 }}>{msgText(hyperedgeError)}</p>}
+            {!hyperedgeLoading && !hyperedgeError && fetchedHyperedges?.cancelled && (
+              <p role="status" className="muted small" style={{ margin: 0 }}>
+                {tr('Yêu cầu tải siêu cạnh đã bị huỷ.')}
+              </p>
+            )}
+            {!hyperedgeLoading && !hyperedgeError && !fetchedHyperedges?.cancelled && resolvedHyperedges.length === 0 ? (
+              <p className="muted small" style={{ margin: 0 }}>
+                {tr('Chưa có siêu cạnh nào trong phạm vi kiến trúc hiện tại.')}
+              </p>
+            ) : resolvedHyperedges.length > 0 ? (
+              <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 8 }}>
+                {resolvedHyperedges.map((he) => {
+                  const members = he.members && he.members.length > 0
+                    ? he.members
+                    : he.nodes.map((nid) => ({ node_id: nid, vai_tro: null, label: nid }))
+                  const nguon = he.nguon || he.origin || 'extracted'
+                  return (
+                    <li
+                      key={he.id}
+                      data-hyperedge-id={he.id}
+                      style={{
+                        padding: '8px 10px',
+                        border: `1px ${he.inferred ? 'dashed' : 'solid'} var(--color-border)`,
+                        borderRadius: 8,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                        <strong>{he.label}</strong>
+                        <span className="small muted">{he.inferred ? tr('Suy luận') : tr('Trích xuất')} · {nguon}</span>
+                      </div>
+                      <div className="small muted">
+                        {tr('Quan hệ: {rel} · {mode}', {
+                          rel: he.relation,
+                          mode: members.length < 3 ? tr('Bảng nhóm nhỏ (<3 nút)') : tr('Vùng bao đa giác')
+                        })}
+                      </div>
+                      {he.shared_with_hyperedges && he.shared_with_hyperedges.length > 0 && (
+                        <div className="small muted">{tr('Giao với: {list}', { list: he.shared_with_hyperedges.join(', ') })}</div>
+                      )}
+                      <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 3 }}>
+                        {members.map((m) => (
+                          <li key={`${he.id}:${m.node_id}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                            <button type="button" className="link small" onClick={() => onOpenNode(m.node_id)}>
+                              {m.label ?? m.node_id}
+                            </button>
+                            <span className="small muted">
+                              {m.vai_tro ? `${tr('Vai trò')}: ${m.vai_tro}` : tr('Chưa gán vai trò')} · {nguon}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : null}
           </aside>
         )}
         {evidence && (

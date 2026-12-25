@@ -1,19 +1,19 @@
 import {
-  consentTargetForSettings,
   type AgentContextItem,
   type AgentMode,
   type AiConsentTarget,
   type ApprovalRequest,
   type ContextPreviewKind,
+  consentTargetForSettings,
   type FileApprovalRequest,
   type VerifiedClaim
 } from '@nexgraph/contracts/agent-types'
+import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
 import type { AiSettings, Citation, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
-import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
 import { tr, viSource } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msg, type Message } from '../../shared/lib/messages'
+import { type Message, msg } from '../../shared/lib/messages'
 import type { FlowHighlightPage } from './highlightFlow'
 import type { AgentInspection } from './useAgentWorkbench'
 
@@ -113,8 +113,26 @@ export function slashCommands() {
 }
 
 export interface MentionCommandItem {
-  name: 'study.trail' | 'investigation' | 'playbook.preview' | 'tools.policy' | 'diagram.validate'
-  kind: 'study_trail' | 'investigation' | 'playbook_preview' | 'tools_policy' | 'diagram_validate'
+  name:
+    | 'study.trail'
+    | 'investigation'
+    | 'playbook.preview'
+    | 'tools.policy'
+    | 'diagram.validate'
+    | 'runtime.capabilities'
+    | 'session.usage'
+    | 'context.compaction'
+    | 'diagram.plan'
+  kind:
+    | 'study_trail'
+    | 'investigation'
+    | 'playbook_preview'
+    | 'tools_policy'
+    | 'diagram_validate'
+    | 'runtime_capabilities'
+    | 'session_usage'
+    | 'context_compaction'
+    | 'diagram_plan'
   detail: string
 }
 
@@ -124,7 +142,11 @@ export function specialMentions(): MentionCommandItem[] {
     { name: 'investigation', kind: 'investigation', detail: tr('Sổ điều tra đã chia sẻ của dự án') },
     { name: 'playbook.preview', kind: 'playbook_preview', detail: tr('Xem trước playbook chỉ đọc & phân giải symbol') },
     { name: 'tools.policy', kind: 'tools_policy', detail: tr('Chính sách công cụ & phạm vi truy cập hiện tại') },
-    { name: 'diagram.validate', kind: 'diagram_validate', detail: tr('Kiểm tra cú pháp sơ đồ Mermaid') }
+    { name: 'diagram.validate', kind: 'diagram_validate', detail: tr('Kiểm tra cú pháp sơ đồ Mermaid') },
+    { name: 'runtime.capabilities', kind: 'runtime_capabilities', detail: tr('Bảng năng lực runtime OpenCode & quyền công cụ') },
+    { name: 'session.usage', kind: 'session_usage', detail: tr('Chi tiết token & chi phí của phiên hiện tại') },
+    { name: 'context.compaction', kind: 'context_compaction', detail: tr('Xem trước nén ngữ cảnh sao chép an toàn') },
+    { name: 'diagram.plan', kind: 'diagram_plan', detail: tr('Lập kế hoạch chọn loại sơ đồ kiến trúc/luồng') }
   ]
 }
 
@@ -132,6 +154,104 @@ export function filterSpecialMentions(mentions: readonly MentionCommandItem[], q
   const needle = query.trim().toLowerCase()
   if (!needle) return [...mentions]
   return mentions.filter((item) => item.name.toLowerCase().startsWith(needle))
+}
+
+const DIRECTIVE_MENTION_RE = /(^|[\s(])@(runtime\.capabilities|session\.usage|context\.compaction|diagram\.plan|tools\.policy|study\.trail|diagram\.validate|investigation|playbook\.preview)(?=$|[\s.,;:!?)\]])/g
+
+/**
+ * Tách các directive `@<tên>` người dùng gõ trực tiếp trong ô chat (ngoài block code)
+ * thành `AgentContextItem` chuẩn khi bấm Gửi mà không cần chọn qua menu autocomplete.
+ */
+export function extractDirectiveMentions(
+  rawText: string,
+  existingAttachments: readonly AgentContextItem[] = []
+): { cleanedText: string; addedItems: AgentContextItem[] } {
+  if (!rawText || !rawText.includes('@')) {
+    return { cleanedText: rawText, addedItems: [] }
+  }
+
+  // Không đụng vào đoạn nằm trong ```...``` (ví dụ khối Mermaid cho @diagram.validate).
+  const codeSpans: Array<{ start: number; end: number }> = []
+  const fenceRe = /```[\s\S]*?```|`[^`\n]+`/g
+  let spanMatch: RegExpExecArray | null
+  while ((spanMatch = fenceRe.exec(rawText)) !== null) {
+    codeSpans.push({ start: spanMatch.index, end: spanMatch.index + spanMatch[0].length })
+  }
+  const inCodeSpan = (idx: number) => codeSpans.some((s) => idx >= s.start && idx < s.end)
+
+  const foundNames: MentionCommandItem['name'][] = []
+  const removeRanges: Array<{ start: number; end: number }> = []
+  DIRECTIVE_MENTION_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = DIRECTIVE_MENTION_RE.exec(rawText)) !== null) {
+    const tokenStart = match.index + match[1].length
+    const tokenEnd = tokenStart + 1 + match[2].length
+    if (inCodeSpan(tokenStart)) continue
+    foundNames.push(match[2] as MentionCommandItem['name'])
+    removeRanges.push({ start: tokenStart, end: tokenEnd })
+  }
+
+  if (foundNames.length === 0) {
+    return { cleanedText: rawText, addedItems: [] }
+  }
+
+  let cleaned = ''
+  let cursor = 0
+  for (const range of removeRanges) {
+    cleaned += rawText.slice(cursor, range.start)
+    cursor = range.end
+  }
+  cleaned += rawText.slice(cursor)
+  cleaned = cleaned
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^ +| +$/gm, '')
+    .trim()
+
+  const firstDiagram = extractMermaidDiagrams(cleaned)[0]
+  const addedItems: AgentContextItem[] = []
+  const hasSameAttachment = (candidate: AgentContextItem) =>
+    existingAttachments.some((item) => item.kind === candidate.kind && contextLabel(item) === contextLabel(candidate))
+    || addedItems.some((item) => item.kind === candidate.kind && contextLabel(item) === contextLabel(candidate))
+
+  for (const name of foundNames) {
+    let item: AgentContextItem
+    switch (name) {
+      case 'runtime.capabilities':
+        item = { kind: 'runtime_capabilities', label: '@runtime.capabilities' }
+        break
+      case 'session.usage':
+        item = { kind: 'session_usage', label: '@session.usage' }
+        break
+      case 'context.compaction':
+        item = { kind: 'context_compaction', label: '@context.compaction' }
+        break
+      case 'diagram.plan':
+        item = { kind: 'diagram_plan', intent: cleaned || 'Lập kế hoạch sơ đồ kiến trúc và luồng chính', title: '@diagram.plan' }
+        break
+      case 'tools.policy':
+        item = { kind: 'tools_policy' }
+        break
+      case 'study.trail':
+        item = { kind: 'study_trail', label: '@study.trail' }
+        break
+      case 'diagram.validate':
+        item = {
+          kind: 'diagram_validate',
+          source: firstDiagram ? firstDiagram.mermaid : '',
+          title: firstDiagram ? firstDiagram.title : '@diagram.validate'
+        }
+        break
+      case 'investigation':
+        item = { kind: 'investigation', label: '@investigation' }
+        break
+      case 'playbook.preview':
+        item = { kind: 'playbook_preview', playbookKind: 'architecture', label: '@playbook.preview:architecture' }
+        break
+    }
+    if (!hasSameAttachment(item)) addedItems.push(item)
+  }
+
+  return { cleanedText: cleaned, addedItems }
 }
 
 /** Câu hỏi của lượt mà câu trả lời thứ `i` thuộc về. */
@@ -220,6 +340,10 @@ export const contextLabel = (item: AgentContextItem): string => {
   if (item.kind === 'tools_policy') return '@tools.policy'
   if (item.kind === 'approval_preview') return '@approval.preview'
   if (item.kind === 'diagram_validate') return escapeDisplayIdentifier(item.title ?? '@diagram.validate')
+  if (item.kind === 'runtime_capabilities') return escapeDisplayIdentifier(item.label ?? '@runtime.capabilities')
+  if (item.kind === 'session_usage') return escapeDisplayIdentifier(item.label ?? '@session.usage')
+  if (item.kind === 'context_compaction') return escapeDisplayIdentifier(item.label ?? '@context.compaction')
+  if (item.kind === 'diagram_plan') return escapeDisplayIdentifier(item.title ?? '@diagram.plan')
   if (item.kind === 'study_trail') return escapeDisplayIdentifier(item.label ?? (item.trailId ? `@study.trail:${item.trailId}` : '@study.trail'))
   if (item.kind === 'investigation') return escapeDisplayIdentifier(item.label ?? (item.investigationId ? `@investigation:${item.investigationId}` : '@investigation'))
   if (item.kind === 'playbook_preview') return escapeDisplayIdentifier(item.label ?? (item.playbookKind ? `@playbook.preview:${item.playbookKind}` : '@playbook.preview'))

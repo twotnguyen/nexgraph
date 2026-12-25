@@ -1,23 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import Graph from 'graphology'
-import type Sigma from 'sigma'
 import type { MapEdge, MapNode } from '@nexgraph/contracts/graph-types'
+import type { HyperedgeDetail, HyperedgeLayerData, RoleMetricsReport } from '@nexgraph/contracts/m3-analysis'
+import Graph from 'graphology'
+import type { CSSProperties, KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type Sigma from 'sigma'
 import { tr } from '../../i18n/strings'
-import { errorMsg } from '../../shared/lib/errorText'
-import { msgText, type Message } from '../../shared/lib/messages'
-import { useLocale } from '../../shared/lib/locale'
 import { DIFF_BADGE_HEX, type DiffBadgeKind } from '../../shared/lib/diffOverlay'
+import { errorMsg } from '../../shared/lib/errorText'
+import { useLocale } from '../../shared/lib/locale'
+import { type Message, msgText } from '../../shared/lib/messages'
 import { useThemeId } from '../../shared/lib/useTheme'
 import {
   computeSigmaEdgeHash,
   computeSigmaLayout,
-  fa2IterationsFor,
   FA2_ITERATIONS,
+  fa2IterationsFor,
   type SigmaLayoutKind,
   type SigmaLayoutRequest,
   type SigmaLayoutResponse
 } from './fa2Worker'
 import { communityColor, edgeSize, nodeSize, PALETTE } from './mapStyle'
+import { RoleMetricsPanel } from './RoleMetricsPanel'
 
 export { FA2_ITERATIONS, fa2IterationsFor, computeSigmaEdgeHash }
 export type { SigmaLayoutKind, SigmaLayoutRequest, SigmaLayoutResponse }
@@ -130,7 +133,12 @@ function colorsFor(el: HTMLElement) {
   }
 }
 
+interface OptionalHyperedgesApi {
+  hyperedges?: (pid: string, opts?: { projection?: string }) => Promise<HyperedgeLayerData>
+}
+
 interface Props {
+  projectId?: string
   nodes: MapNode[]
   edges: MapEdge[]
   visibleEdges?: MapEdge[]
@@ -142,6 +150,12 @@ interface Props {
   focusNodeId?: string | null
   /** Công tắc vẽ bao lồi cộng đồng Leiden (nếu bỏ trống, tự quản lý công tắc nội bộ). */
   showCommunityHulls?: boolean
+  /** Báo cáo chỉ số vai trò B07 truyền sẵn (tùy chọn). */
+  roleMetricsReport?: RoleMetricsReport | null
+  /** Dữ liệu lớp siêu cạnh B11 truyền sẵn (tùy chọn). */
+  hyperedgeData?: HyperedgeLayerData | null
+  hyperedges?: HyperedgeDetail[]
+  showHyperedges?: boolean
   /** Thuật toán bố cục ban đầu trong ES-module Worker (`force` | `tree` | `circles` | `noverlap`). */
   initialLayout?: SigmaLayoutKind
   /** Bộ chạy layout tuỳ chọn (mặc định dùng Vite ES-module Worker, cho phép test tiêm mock bất đồng bộ). */
@@ -158,7 +172,10 @@ interface SigmaKeyboardTableProps {
   edges: readonly MapEdge[]
   selectedId: string | null
   anchoredIds: ReadonlySet<string>
+  hiddenNodeIds?: ReadonlySet<string>
+  hyperedgeMemberships?: ReadonlyMap<string, Array<{ label: string; vai_tro: string | null; nguon: string }>>
   onToggleAnchor: (id: string) => void
+  onToggleHideNode?: (id: string) => void
   onSelectNode: (id: string) => void
   onSelectEdge: (source: string, target: string) => void
 }
@@ -169,7 +186,10 @@ export function SigmaKeyboardTable({
   edges,
   selectedId,
   anchoredIds,
+  hiddenNodeIds,
+  hyperedgeMemberships,
   onToggleAnchor,
+  onToggleHideNode,
   onSelectNode,
   onSelectEdge
 }: SigmaKeyboardTableProps) {
@@ -203,7 +223,7 @@ export function SigmaKeyboardTable({
         inset: 0,
         overflow: 'auto',
         background: 'var(--color-surface)',
-        padding: '12px 16px 56px',
+        padding: '54px 16px 96px',
         zIndex: 4
       }}
     >
@@ -221,28 +241,48 @@ export function SigmaKeyboardTable({
           {nodes.map((n, idx) => {
             const selected = selectedId === n.id
             const anchored = anchoredIds.has(n.id)
+            const hiddenSim = hiddenNodeIds?.has(n.id) ?? false
+            const heBadges = hyperedgeMemberships?.get(n.id) ?? []
             return (
               <tr
                 key={n.id}
                 ref={(el) => { rowRefs.current[idx] = el }}
                 tabIndex={idx === activeRow ? 0 : -1}
                 aria-selected={selected}
+                data-hidden-sim={hiddenSim ? '1' : '0'}
                 onKeyDown={(e) => onRowKeyDown(idx, n.id, e)}
                 onClick={() => { setActiveRow(idx); onSelectNode(n.id) }}
                 style={{
                   cursor: 'pointer',
+                  opacity: hiddenSim ? 0.6 : 1,
                   background: selected ? 'color-mix(in srgb, var(--blue) 12%, transparent)' : undefined
                 }}
               >
                 <td style={{ padding: '6px 8px', borderBottom: '1px solid var(--color-border)' }}>
-                  <strong>{n.label}</strong>
+                  <strong style={{ textDecoration: hiddenSim ? 'line-through' : undefined }}>{n.label}</strong>
+                  {hiddenSim && <span className="small muted" style={{ marginLeft: 6 }}>{tr('[Đang ẩn mô phỏng]')}</span>}
+                  {heBadges.length > 0 && (
+                    <div className="small muted">
+                      {heBadges.map((b) => `${b.label} (${b.vai_tro ?? tr('Chưa gán vai trò')} · ${b.nguon})`).join('; ')}
+                    </div>
+                  )}
                 </td>
                 <td style={{ padding: '6px 8px', borderBottom: '1px solid var(--color-border)' }}>{n.kind}</td>
                 <td style={{ padding: '6px 8px', textAlign: 'right', borderBottom: '1px solid var(--color-border)' }}>{n.files}</td>
                 <td style={{ padding: '6px 8px', borderBottom: '1px solid var(--color-border)' }}>
                   {n.community_label ?? (n.community != null ? tr('Cụm {n}', { n: n.community }) : '—')}
                 </td>
-                <td style={{ padding: '6px 8px', textAlign: 'right', borderBottom: '1px solid var(--color-border)' }}>
+                <td style={{ padding: '6px 8px', textAlign: 'right', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                  {onToggleHideNode && (
+                    <button
+                      type="button"
+                      className="arch-tool-btn"
+                      aria-pressed={hiddenSim}
+                      onClick={(e) => { e.stopPropagation(); onToggleHideNode(n.id) }}
+                    >
+                      {hiddenSim ? tr('Hiện lại') : tr('Ẩn mô phỏng')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="arch-tool-btn"
@@ -281,6 +321,7 @@ export function SigmaKeyboardTable({
 
 /** Toàn bộ mã sigma/graphology của thẻ Bản đồ và Graph chung nằm ở đây (jsdom không có WebGL nên các test khác mock component này). */
 export function SigmaView({
+  projectId,
   nodes,
   edges,
   visibleEdges = edges,
@@ -288,6 +329,10 @@ export function SigmaView({
   diffHighlights,
   focusNodeId = null,
   showCommunityHulls,
+  roleMetricsReport,
+  hyperedgeData,
+  hyperedges: externalHyperedges,
+  showHyperedges,
   initialLayout = 'force',
   layoutRunner,
   onNodeClick,
@@ -306,6 +351,15 @@ export function SigmaView({
   const [anchoredLabels, setAnchoredLabels] = useState<Set<string>>(() => new Set())
   const [collapsedCommunities, setCollapsedCommunities] = useState<Set<number>>(() => new Set())
   const [tableMode, setTableMode] = useState(false)
+  const [showRolePanel, setShowRolePanel] = useState(false)
+  const [simulatedHiddenIds, setSimulatedHiddenIds] = useState<Set<string>>(() => new Set())
+  const [localHyperedgesOpen, setLocalHyperedgesOpen] = useState(false)
+  const [fetchedHyperedges, setFetchedHyperedges] = useState<(HyperedgeLayerData & { cancelled?: boolean }) | null>(null)
+  const [hyperedgeLoading, setHyperedgeLoading] = useState(false)
+  const [hyperedgeError, setHyperedgeError] = useState<Message | null>(null)
+  const hyperedgesEnabled = showHyperedges ?? localHyperedgesOpen
+  const hyperedgesEnabledRef = useRef(hyperedgesEnabled)
+  hyperedgesEnabledRef.current = hyperedgesEnabled
 
   useEffect(() => {
     if (focusNodeId !== null) setSelectedNodeId(focusNodeId)
@@ -340,6 +394,71 @@ export function SigmaView({
   focusRef.current = focusNodeId ?? selectedNodeId
   const anchoredRef = useRef(anchoredLabels)
   anchoredRef.current = anchoredLabels
+  const simulatedHiddenRef = useRef(simulatedHiddenIds)
+  simulatedHiddenRef.current = simulatedHiddenIds
+
+  useEffect(() => {
+    if (!hyperedgesEnabled || hyperedgeData !== undefined || externalHyperedges !== undefined || !projectId) {
+      setHyperedgeLoading(false)
+      setHyperedgeError(null)
+      return
+    }
+    const graphApi = (window as { nexgraph?: { graph?: OptionalHyperedgesApi } }).nexgraph?.graph
+    if (typeof graphApi?.hyperedges !== 'function') {
+      setHyperedgeLoading(false)
+      setHyperedgeError(null)
+      return
+    }
+    let alive = true
+    setHyperedgeLoading(true)
+    setHyperedgeError(null)
+    graphApi.hyperedges(projectId, { projection: 'file' })
+      .then((res) => {
+        if (!alive) return
+        setFetchedHyperedges(res as HyperedgeLayerData & { cancelled?: boolean })
+        setHyperedgeError(null)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setFetchedHyperedges(null)
+        setHyperedgeError(errorMsg(err))
+      })
+      .finally(() => {
+        if (alive) setHyperedgeLoading(false)
+      })
+    return () => { alive = false }
+  }, [hyperedgesEnabled, hyperedgeData, externalHyperedges, projectId])
+
+  const resolvedHyperedges = useMemo<HyperedgeDetail[]>(() => {
+    if (hyperedgeData) return hyperedgeData.hyperedges
+    if (externalHyperedges) return externalHyperedges
+    if (fetchedHyperedges) return fetchedHyperedges.hyperedges
+    return []
+  }, [hyperedgeData, externalHyperedges, fetchedHyperedges])
+  const resolvedHyperedgesRef = useRef(resolvedHyperedges)
+  resolvedHyperedgesRef.current = resolvedHyperedges
+
+  const hyperedgeMemberships = useMemo(() => {
+    const map = new Map<string, Array<{ label: string; vai_tro: string | null; nguon: string }>>()
+    if (!hyperedgesEnabled) return map
+    for (const he of resolvedHyperedges) {
+      const nguon = he.nguon || he.origin || 'extracted'
+      if (he.members && he.members.length > 0) {
+        for (const m of he.members) {
+          const list = map.get(m.node_id) ?? []
+          list.push({ label: he.label, vai_tro: m.vai_tro ?? null, nguon })
+          map.set(m.node_id, list)
+        }
+      } else {
+        for (const nid of he.nodes) {
+          const list = map.get(nid) ?? []
+          list.push({ label: he.label, vai_tro: null, nguon })
+          map.set(nid, list)
+        }
+      }
+    }
+    return map
+  }, [hyperedgesEnabled, resolvedHyperedges])
   const isDraggingRef = useRef(false)
   const generationRef = useRef(0)
   const sigmaRef = useRef<Sigma | null>(null)
@@ -433,7 +552,7 @@ export function SigmaView({
 
     const w = container.clientWidth || 0
     const h = container.clientHeight || 0
-    if (w === 0 || h === 0 || !hullsEnabledRef.current || !sigma || !graph || typeof sigma.graphToViewport !== 'function') {
+    if (w === 0 || h === 0 || (!hullsEnabledRef.current && !hyperedgesEnabledRef.current) || !sigma || !graph || typeof sigma.graphToViewport !== 'function') {
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       return
     }
@@ -447,58 +566,106 @@ export function SigmaView({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, w, h)
 
-    const groups = new Map<number, Point2D[]>()
-    graph.forEachNode((nodeId, attrs) => {
-      if (dimmedRef.current?.has(nodeId)) return
-      const cid = attrs.community as number | null | undefined
-      if (cid == null) return
-      const vp = sigma.graphToViewport({ x: Number(attrs.x ?? 0), y: Number(attrs.y ?? 0) })
-      if (!Number.isFinite(vp.x) || !Number.isFinite(vp.y)) return
-      const bucket = groups.get(cid) ?? []
-      bucket.push({ x: vp.x, y: vp.y })
-      groups.set(cid, bucket)
-    })
-
     const palette = colorsRef.current?.palette ?? PALETTE
     const fallback = colorsRef.current?.edge ?? '#8693a4'
-    for (const [cid, pts] of groups.entries()) {
-      if (pts.length === 0) continue
-      const color = communityColor(cid, palette, fallback)
-      ctx.save()
-      ctx.fillStyle = color
-      ctx.strokeStyle = color
-      if (pts.length === 1) {
-        ctx.beginPath()
-        ctx.arc(pts[0].x, pts[0].y, 24, 0, Math.PI * 2)
-        ctx.globalAlpha = 0.14
-        ctx.fill()
-        ctx.globalAlpha = 0.42
-        ctx.lineWidth = 1.25
-        ctx.stroke()
-      } else if (pts.length === 2) {
-        ctx.beginPath()
-        ctx.moveTo(pts[0].x, pts[0].y)
-        ctx.lineTo(pts[1].x, pts[1].y)
-        ctx.lineCap = 'round'
-        ctx.lineWidth = 34
-        ctx.globalAlpha = 0.16
-        ctx.stroke()
-      } else {
-        const hull = padConvexHull(computeConvexHull(pts), 22)
-        if (hull.length >= 3) {
+
+    if (hullsEnabledRef.current) {
+      const groups = new Map<number, Point2D[]>()
+      graph.forEachNode((nodeId, attrs) => {
+        if (dimmedRef.current?.has(nodeId) || simulatedHiddenRef.current.has(nodeId)) return
+        const cid = attrs.community as number | null | undefined
+        if (cid == null) return
+        const vp = sigma.graphToViewport({ x: Number(attrs.x ?? 0), y: Number(attrs.y ?? 0) })
+        if (!Number.isFinite(vp.x) || !Number.isFinite(vp.y)) return
+        const bucket = groups.get(cid) ?? []
+        bucket.push({ x: vp.x, y: vp.y })
+        groups.set(cid, bucket)
+      })
+
+      for (const [cid, pts] of groups.entries()) {
+        if (pts.length === 0) continue
+        const color = communityColor(cid, palette, fallback)
+        ctx.save()
+        ctx.fillStyle = color
+        ctx.strokeStyle = color
+        if (pts.length === 1) {
           ctx.beginPath()
-          ctx.moveTo(hull[0].x, hull[0].y)
-          for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i].x, hull[i].y)
-          ctx.closePath()
-          ctx.lineJoin = 'round'
+          ctx.arc(pts[0].x, pts[0].y, 24, 0, Math.PI * 2)
           ctx.globalAlpha = 0.14
           ctx.fill()
-          ctx.globalAlpha = 0.48
-          ctx.lineWidth = 1.5
+          ctx.globalAlpha = 0.42
+          ctx.lineWidth = 1.25
           ctx.stroke()
+        } else if (pts.length === 2) {
+          ctx.beginPath()
+          ctx.moveTo(pts[0].x, pts[0].y)
+          ctx.lineTo(pts[1].x, pts[1].y)
+          ctx.lineCap = 'round'
+          ctx.lineWidth = 34
+          ctx.globalAlpha = 0.16
+          ctx.stroke()
+        } else {
+          const hull = padConvexHull(computeConvexHull(pts), 22)
+          if (hull.length >= 3) {
+            ctx.beginPath()
+            ctx.moveTo(hull[0].x, hull[0].y)
+            for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i].x, hull[i].y)
+            ctx.closePath()
+            ctx.lineJoin = 'round'
+            ctx.globalAlpha = 0.14
+            ctx.fill()
+            ctx.globalAlpha = 0.48
+            ctx.lineWidth = 1.5
+            ctx.stroke()
+          }
         }
+        ctx.restore()
       }
-      ctx.restore()
+    }
+
+    if (hyperedgesEnabledRef.current) {
+      resolvedHyperedgesRef.current.forEach((he, idx) => {
+        const memberIds = he.members && he.members.length > 0 ? he.members.map((m) => m.node_id) : he.nodes
+        const pts: Point2D[] = []
+        for (const nid of memberIds) {
+          if (simulatedHiddenRef.current.has(nid) || !graph.hasNode(nid)) continue
+          const vp = sigma.graphToViewport({
+            x: Number(graph.getNodeAttribute(nid, 'x') ?? 0),
+            y: Number(graph.getNodeAttribute(nid, 'y') ?? 0)
+          })
+          if (Number.isFinite(vp.x) && Number.isFinite(vp.y)) pts.push({ x: vp.x, y: vp.y })
+        }
+        if (pts.length < 2) return
+        const color = palette[idx % palette.length] ?? fallback
+        ctx.save()
+        ctx.strokeStyle = color
+        ctx.fillStyle = color
+        ctx.setLineDash(he.inferred ? [4, 4] : [8, 4])
+        if (pts.length === 2) {
+          ctx.beginPath()
+          ctx.moveTo(pts[0].x, pts[0].y)
+          ctx.lineTo(pts[1].x, pts[1].y)
+          ctx.lineCap = 'round'
+          ctx.lineWidth = 28
+          ctx.globalAlpha = 0.12
+          ctx.stroke()
+        } else {
+          const hull = padConvexHull(computeConvexHull(pts), 28)
+          if (hull.length >= 3) {
+            ctx.beginPath()
+            ctx.moveTo(hull[0].x, hull[0].y)
+            for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i].x, hull[i].y)
+            ctx.closePath()
+            ctx.lineJoin = 'round'
+            ctx.globalAlpha = 0.1
+            ctx.fill()
+            ctx.globalAlpha = 0.72
+            ctx.lineWidth = 1.75
+            ctx.stroke()
+          }
+        }
+        ctx.restore()
+      })
     }
   }, [])
 
@@ -628,6 +795,7 @@ export function SigmaView({
               drawDiscNodeLabel(ctx, data, settings)
             },
             nodeReducer: (node, data) => {
+              if (simulatedHiddenRef.current.has(node)) return { ...data, hidden: true }
               const focused = focusRef.current === node
               const anchored = anchoredRef.current.has(node)
               const diff = diffRef.current?.[node]
@@ -647,7 +815,8 @@ export function SigmaView({
               const [s, t] = edgeKey.get(edge) ?? ['', '']
               const meta = visible.current.get(edgeId(s, t))
               const dragHide = isDraggingRef.current && hovered == null && meta != null && meta.weight <= 1 && s !== focusRef.current && t !== focusRef.current
-              const off = meta === undefined || dragHide || (dimmedRef.current?.has(s) ?? false) || (dimmedRef.current?.has(t) ?? false) ||
+              const simHidden = simulatedHiddenRef.current.has(s) || simulatedHiddenRef.current.has(t)
+              const off = meta === undefined || dragHide || simHidden || (dimmedRef.current?.has(s) ?? false) || (dimmedRef.current?.has(t) ?? false) ||
                 (hovered != null && s !== hovered && t !== hovered)
               const palette = colorsRef.current ?? colors
               return off ? { ...data, hidden: true } : {
@@ -779,6 +948,9 @@ export function SigmaView({
     void edgeMeta
     void focusNodeId
     void hullsEnabled
+    void hyperedgesEnabled
+    void resolvedHyperedges
+    void simulatedHiddenIds
     void anchoredLabels
     const sigma = sigmaRef.current
     if (!sigma) {
@@ -791,7 +963,7 @@ export function SigmaView({
       const display = typeof sigma.getNodeDisplayData === 'function' ? sigma.getNodeDisplayData(focusNodeId) : null
       if (display) void sigma.getCamera().animate({ x: display.x, y: display.y, ratio: 0.35 }, { duration: 220 })
     }
-  }, [dimmed, diffHighlights, edgeMeta, focusNodeId, hullsEnabled, anchoredLabels, drawHulls])
+  }, [dimmed, diffHighlights, edgeMeta, focusNodeId, hullsEnabled, hyperedgesEnabled, resolvedHyperedges, simulatedHiddenIds, anchoredLabels, drawHulls])
 
   useEffect(() => {
     void theme
@@ -821,9 +993,27 @@ export function SigmaView({
     setCollapsedCommunities(allCollapsed ? new Set() : new Set(allCommunityIds))
   }
 
+  const toggleSimulateHideNode = useCallback((nodeId: string) => {
+    setSimulatedHiddenIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(nodeId)) next.delete(nodeId)
+      else next.add(nodeId)
+      return next
+    })
+  }, [])
+  const resetSimulatedHide = useCallback(() => setSimulatedHiddenIds(new Set()), [])
+  const controlBtnStyle: CSSProperties = { whiteSpace: 'nowrap', flexShrink: 0 }
+
   return (
     <div className="map-stage" data-layout={layout} data-edge-hash={rawEdgeHash}>
-      <canvas ref={hullCanvasRef} className="map-hull-canvas" data-testid="community-hulls-canvas" data-active={hullsEnabled ? '1' : '0'} aria-hidden="true" />
+      <canvas
+        ref={hullCanvasRef}
+        className="map-hull-canvas"
+        data-testid="community-hulls-canvas"
+        data-active={hullsEnabled || hyperedgesEnabled ? '1' : '0'}
+        data-hyperedges-active={hyperedgesEnabled ? '1' : '0'}
+        aria-hidden="true"
+      />
       <div ref={box} className="map-canvas" data-testid="sigma" />
       {tableMode && (
         <SigmaKeyboardTable
@@ -831,10 +1021,179 @@ export function SigmaView({
           edges={displayData.visibleEdges}
           selectedId={activeSelectionId}
           anchoredIds={anchoredLabels}
+          hiddenNodeIds={simulatedHiddenIds}
+          hyperedgeMemberships={hyperedgeMemberships}
           onToggleAnchor={(id) => toggleAnchorTarget(id)}
+          onToggleHideNode={toggleSimulateHideNode}
           onSelectNode={(id) => { setSelectedNodeId(id); onNodeClick(id) }}
           onSelectEdge={onEdgeClick}
         />
+      )}
+      {(showRolePanel || hyperedgesEnabled) && (
+        <div
+          className="map-panels-dock"
+          style={{
+            position: 'absolute',
+            top: 52,
+            left: 12,
+            right: 12,
+            bottom: 96,
+            zIndex: 6,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'flex-start',
+            justifyContent: 'space-between',
+            gap: 10,
+            pointerEvents: 'none',
+            overflow: 'auto'
+          }}
+        >
+          {showRolePanel && (
+            <div
+              style={{
+                pointerEvents: 'auto',
+                flex: '1 1 360px',
+                maxWidth: hyperedgesEnabled ? 460 : 520,
+                maxHeight: '100%',
+                minWidth: 0,
+                display: 'flex',
+                flexDirection: 'column'
+              }}
+            >
+              <RoleMetricsPanel
+                projectId={projectId}
+                nodes={displayData.nodes}
+                edges={displayData.visibleEdges}
+                report={roleMetricsReport}
+                hiddenNodeIds={simulatedHiddenIds}
+                onToggleHideNode={toggleSimulateHideNode}
+                onResetHiddenNodes={resetSimulatedHide}
+                onSelectNode={(id) => { setSelectedNodeId(id); onNodeClick(id) }}
+                onSelectEdge={onEdgeClick}
+                onClose={() => setShowRolePanel(false)}
+              />
+            </div>
+          )}
+          {hyperedgesEnabled && (
+            <section
+              role="region"
+              aria-label={tr('Lớp siêu cạnh')}
+              style={{
+                pointerEvents: 'auto',
+                flex: '1 1 280px',
+                maxWidth: 380,
+                maxHeight: '100%',
+                marginLeft: showRolePanel ? undefined : 'auto',
+                overflow: 'auto',
+                padding: '10px 12px',
+                background: 'var(--panel-raised, var(--color-surface))',
+                border: '1px solid var(--color-border)',
+                borderRadius: 10,
+                fontSize: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                minWidth: 0
+              }}
+            >
+              <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div>
+                  <strong>{tr('Vùng bao siêu cạnh ({n})', { n: resolvedHyperedges.length })}</strong>
+                  {hyperedgeData && (
+                    <div className="small muted">
+                      {tr('Hiển thị {after}/{before} siêu cạnh', {
+                        after: hyperedgeData.total_after_filter,
+                        before: hyperedgeData.total_before_filter
+                      })}
+                    </div>
+                  )}
+                </div>
+                {showHyperedges === undefined && (
+                  <button
+                    type="button"
+                    className="arch-tool-btn"
+                    aria-label={tr('Đóng lớp siêu cạnh')}
+                    onClick={() => setLocalHyperedgesOpen(false)}
+                  >
+                    ×
+                  </button>
+                )}
+              </header>
+              {hyperedgeLoading && <p className="muted small" style={{ margin: 0 }}>{tr('Đang tải siêu cạnh…')}</p>}
+              {hyperedgeError && <p role="alert" className="error small" style={{ margin: 0 }}>{msgText(hyperedgeError)}</p>}
+              {!hyperedgeLoading && !hyperedgeError && fetchedHyperedges?.cancelled && (
+                <p role="status" className="muted small" style={{ margin: 0 }}>
+                  {tr('Yêu cầu tải siêu cạnh đã bị huỷ.')}
+                </p>
+              )}
+              {!hyperedgeLoading && !hyperedgeError && !fetchedHyperedges?.cancelled && resolvedHyperedges.length === 0 ? (
+                <p className="muted small" style={{ margin: 0 }}>
+                  {tr('Chưa có siêu cạnh nào trong phạm vi bản đồ hiện tại.')}
+                </p>
+              ) : null}
+              {resolvedHyperedges.length > 0 && (
+                <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 8 }}>
+                  {resolvedHyperedges.map((he) => {
+                    const members = he.members && he.members.length > 0
+                      ? he.members
+                      : he.nodes.map((nid) => ({ node_id: nid, vai_tro: null, label: nid }))
+                    const nguon = he.nguon || he.origin || 'extracted'
+                    const smallGroup = members.length < 3
+                    return (
+                      <li
+                        key={he.id}
+                        data-hyperedge-id={he.id}
+                        style={{
+                          padding: '8px 10px',
+                          border: `1px ${he.inferred ? 'dashed' : 'solid'} var(--color-border)`,
+                          borderRadius: 8,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'center' }}>
+                          <strong>{he.label}</strong>
+                          <span className="small muted">
+                            {he.inferred ? tr('Suy luận') : tr('Trích xuất')} · {nguon}
+                          </span>
+                        </div>
+                        <div className="small muted">
+                          {tr('Quan hệ: {rel} · {mode}', {
+                            rel: he.relation,
+                            mode: smallGroup ? tr('Bảng nhóm nhỏ (<3 nút)') : tr('Vùng bao đa giác')
+                          })}
+                        </div>
+                        {he.shared_with_hyperedges && he.shared_with_hyperedges.length > 0 && (
+                          <div className="small muted">
+                            {tr('Giao với: {list}', { list: he.shared_with_hyperedges.join(', ') })}
+                          </div>
+                        )}
+                        <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 3 }}>
+                          {members.map((m) => (
+                            <li key={`${he.id}:${m.node_id}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="link small"
+                                style={{ textAlign: 'left', overflowWrap: 'anywhere' }}
+                                onClick={() => { setSelectedNodeId(m.node_id); onNodeClick(m.node_id) }}
+                              >
+                                {m.label ?? m.node_id}
+                              </button>
+                              <span className="small muted" style={{ whiteSpace: 'nowrap' }}>
+                                {m.vai_tro ? `${tr('Vai trò')}: ${m.vai_tro}` : tr('Chưa gán vai trò')} · {nguon}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+        </div>
       )}
       {layoutError && (
         <p role="alert" className="map-layout-error error">
@@ -848,10 +1207,27 @@ export function SigmaView({
         </div>
       )}
       {!initializing && (
-        <div className="map-controls" role="group" aria-label={tr('Điều khiển thu phóng bản đồ')}>
+        <div
+          className="map-controls"
+          role="group"
+          aria-label={tr('Điều khiển thu phóng bản đồ')}
+          style={{
+            left: 12,
+            right: 12,
+            bottom: 46,
+            width: 'fit-content',
+            maxWidth: 'calc(100% - 24px)',
+            marginLeft: 'auto',
+            flexWrap: 'wrap',
+            justifyContent: 'flex-end',
+            gap: 4,
+            padding: '4px 6px'
+          }}
+        >
           <select
             aria-label={tr('Thuật toán bố cục')}
             value={layout}
+            style={{ minWidth: 88, height: 26, padding: '0 6px', fontSize: 12, flexShrink: 0 }}
             onChange={(e) => { setLayoutError(null); setLayout(e.target.value as SigmaLayoutKind) }}
           >
             <option value="force">Force</option>
@@ -861,6 +1237,7 @@ export function SigmaView({
           </select>
           <button
             type="button"
+            style={controlBtnStyle}
             aria-pressed={activeSelectionId ? anchoredLabels.has(activeSelectionId) : anchoredLabels.size > 0}
             disabled={!activeSelectionId && anchoredLabels.size === 0}
             title={tr('Neo nhãn nút đang chọn')}
@@ -874,6 +1251,7 @@ export function SigmaView({
           {hasCommunities && (
             <button
               type="button"
+              style={controlBtnStyle}
               aria-pressed={allCollapsed}
               title={tr('Gộp hoặc mở các cụm cộng đồng')}
               onClick={toggleCollapseClusters}
@@ -883,6 +1261,7 @@ export function SigmaView({
           )}
           <button
             type="button"
+            style={controlBtnStyle}
             aria-pressed={tableMode}
             title={tr('Chuyển sang bảng bàn phím không cần WebGL')}
             onClick={() => setTableMode((v) => !v)}
@@ -892,6 +1271,7 @@ export function SigmaView({
           {hasCommunities && showCommunityHulls === undefined && (
             <button
               type="button"
+              style={controlBtnStyle}
               className={`map-control-hulls${hullsEnabled ? ' active' : ''}`}
               aria-pressed={hullsEnabled}
               title={tr('Bật hoặc tắt bao lồi bán trong suốt quanh từng cộng đồng Leiden')}
@@ -900,9 +1280,29 @@ export function SigmaView({
               {tr('Vùng cộng đồng')}
             </button>
           )}
-          <button type="button" aria-label={tr('Phóng to')} title={tr('Phóng to')} onClick={zoomIn}>+</button>
-          <button type="button" aria-label={tr('Thu nhỏ')} title={tr('Thu nhỏ')} onClick={zoomOut}>−</button>
-          <button type="button" className="map-control-fit" aria-label={tr('Vừa màn hình')} title={tr('Vừa màn hình')} onClick={fitView}>
+          <button
+            type="button"
+            style={controlBtnStyle}
+            aria-pressed={showRolePanel}
+            title={tr('Mở bảng chỉ số vai trò & điểm nối (B07)')}
+            onClick={() => setShowRolePanel((v) => !v)}
+          >
+            {tr('Vai trò')}
+          </button>
+          {showHyperedges === undefined && (
+            <button
+              type="button"
+              style={controlBtnStyle}
+              aria-pressed={hyperedgesEnabled}
+              title={tr('Bật hoặc tắt lớp vùng bao siêu cạnh (B11)')}
+              onClick={() => setLocalHyperedgesOpen((v) => !v)}
+            >
+              {resolvedHyperedges.length > 0 ? tr('Siêu cạnh ({n})', { n: resolvedHyperedges.length }) : tr('Siêu cạnh')}
+            </button>
+          )}
+          <button type="button" style={controlBtnStyle} aria-label={tr('Phóng to')} title={tr('Phóng to')} onClick={zoomIn}>+</button>
+          <button type="button" style={controlBtnStyle} aria-label={tr('Thu nhỏ')} title={tr('Thu nhỏ')} onClick={zoomOut}>−</button>
+          <button type="button" style={controlBtnStyle} className="map-control-fit" aria-label={tr('Vừa màn hình')} title={tr('Vừa màn hình')} onClick={fitView}>
             {tr('Vừa màn hình')}
           </button>
         </div>

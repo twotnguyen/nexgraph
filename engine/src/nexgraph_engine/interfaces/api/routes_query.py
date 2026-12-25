@@ -20,6 +20,9 @@ from nexgraph_engine.analysis.query.section import section_json
 from nexgraph_engine.analysis.query.topo import TopoGoal, TopoOrder, TopoScope, topo_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL
+from nexgraph_engine.analysis.semantic_search.index import inspect_chunks, vectors_db_path
+from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, paginated_search
 from nexgraph_engine.indexing.sources import sources_root
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
@@ -58,6 +61,10 @@ class ContextBody(BaseModel):
     intent: Literal["study"] | None = None
     hint_level: int = Field(1, ge=1, le=3)
     revealed: bool = False
+    view: Literal["chunks"] | None = None
+    node_id: str | None = None
+    file: str | None = None
+    limit: int = Field(100, ge=1, le=500)
 
 
 class ExploreBody(BaseModel):
@@ -72,6 +79,14 @@ class ExploreBody(BaseModel):
     intent: Literal["study"] | None = None
     hint_level: int = Field(1, ge=1, le=3)
     revealed: bool = False
+    cursor: str | dict[str, Any] | None = None
+    snapshot: str | dict[str, Any] | None = None
+    page_size: int | None = Field(None, ge=1, le=200)
+    scope: str | None = None
+    kinds: list[str] | None = None
+    hide_utilities: bool = False
+    compact_tree: bool = False
+    include_tests: bool = False
 
 
 class AffectedBody(BaseModel):
@@ -91,13 +106,23 @@ class AskBody(BaseModel):
 
 
 class AstSearchBody(BaseModel):
-    pattern: str = Field(min_length=1, max_length=2000)
+    pattern: str = Field("", max_length=2000)
     lang: str | None = None
     limit: int = Field(200, ge=1, le=1000)
     timeout_s: float = Field(5.0, ge=0.0, le=30.0)
     captures: bool = False
     context: int = Field(0, ge=0, le=20)
     exclude_pattern: str | None = Field(None, max_length=2000)
+    mode: Literal["ast", "cst", "rules"] = "ast"
+    file: str | None = None
+    line: int | None = Field(None, ge=1)
+    utf16_col: int | None = Field(None, ge=0)
+    byte_offset: int | None = Field(None, ge=0)
+    buffer_version: str | int | None = None
+    rules: str | dict[str, Any] | list[Any] | None = None
+    run_tests: bool = True
+    category: str | None = None
+    text_override: str | None = None
 
 
 class ImpactBody(BaseModel):
@@ -244,10 +269,46 @@ def ask(project_id: str, request: Request, body: AskBody) -> dict:
             raise ApiError(400, "bad_param", str(exc)) from exc
 
 
+def _wants_chunks_section(sections: list[str] | str | None) -> bool:
+    if isinstance(sections, str):
+        return "chunks" in {s.strip().lower() for s in sections.split(",") if s.strip()}
+    if isinstance(sections, list):
+        return "chunks" in {str(s).strip().lower() for s in sections if str(s).strip()}
+    return False
+
+
+def _normalize_explore_cursor(raw: str | dict[str, Any] | None) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        return cleaned or None
+    if isinstance(raw, dict):
+        tok = raw.get("token")
+        if not isinstance(tok, str) or not tok.strip():
+            raise ApiError(400, "bad_param", "cursor.token không hợp lệ")
+        return tok.strip()
+    raise ApiError(400, "bad_param", "cursor không hợp lệ")
+
+
 @router.post("/context")
 def context(project_id: str, request: Request, body: ContextBody) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        data_dir = request.app.state.services.data_dir
+        want_chunks = body.view == "chunks" or _wants_chunks_section(body.sections)
+        if body.view == "chunks" or (want_chunks and not body.question.strip() and body.excerpts is None):
+            payload = inspect_chunks(
+                vectors_db_path(data_dir, project_id),
+                store,
+                info.path,
+                DEFAULT_MODEL,
+                source=source,
+                node_id=body.node_id,
+                file=body.file,
+                limit=body.limit,
+            )
+            return model_payload(request, store, info, payload)
         try:
             use_build_context = (
                 body.excerpts is not None
@@ -267,10 +328,10 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                     body.question,
                     budget=body.budget,
                     source=source,
-                    sources_dir=sources_root(request.app.state.services.data_dir, project_id),
+                    sources_dir=sources_root(data_dir, project_id),
                     redact_documents=for_model(request),
                     mode=body.mode,
-                    data_dir=request.app.state.services.data_dir,
+                    data_dir=data_dir,
                     sections=body.sections,
                     excerpts=body.excerpts,
                     offset=body.offset,
@@ -283,6 +344,17 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                     history_tokens=body.history_tokens,
                     tool_output_tokens=body.tool_output_tokens,
                 )
+                if want_chunks:
+                    result["chunks"] = inspect_chunks(
+                        vectors_db_path(data_dir, project_id),
+                        store,
+                        info.path,
+                        DEFAULT_MODEL,
+                        source=source,
+                        node_id=body.node_id,
+                        file=body.file,
+                        limit=body.limit,
+                    )
                 return model_payload(request, store, info, result)
             result = explore(
                 store,
@@ -293,10 +365,10 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                 include_blast_radius=body.include_blast_radius,
                 use_rwr=body.use_rwr,
                 source=source,
-                sources_dir=sources_root(request.app.state.services.data_dir, project_id),
+                sources_dir=sources_root(data_dir, project_id),
                 redact_documents=for_model(request),
                 mode=body.mode,
-                data_dir=request.app.state.services.data_dir,
+                data_dir=data_dir,
                 ui_anchors=body.ui_anchors,
                 group_by=body.group_by,
                 intent=body.intent,
@@ -321,6 +393,39 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
 def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        cursor_str = _normalize_explore_cursor(body.cursor)
+        use_paginated = (
+            cursor_str is not None
+            or body.snapshot is not None
+            or body.page_size is not None
+            or body.scope is not None
+            or body.kinds is not None
+            or body.hide_utilities
+            or body.compact_tree
+        )
+        if use_paginated:
+            try:
+                payload = paginated_search(
+                    store,
+                    info.path,
+                    body.query,
+                    mode=body.mode,
+                    kinds=body.kinds,
+                    scope=body.scope,
+                    page_size=body.page_size,
+                    cursor=cursor_str,
+                    snapshot=body.snapshot,
+                    data_dir=request.app.state.services.data_dir,
+                    project_id=project_id,
+                    source=source,
+                    hide_utilities=body.hide_utilities,
+                    compact_tree=body.compact_tree,
+                    include_tests=body.include_tests,
+                    sanitize=for_model(request),
+                )
+            except SemanticSearchUnavailable as exc:
+                raise ApiError(400, "semantic_disabled", str(exc)) from exc
+            return model_payload(request, store, info, payload)
         try:
             result = explore(
                 store,
@@ -446,6 +551,16 @@ def search_ast(project_id: str, request: Request, body: AstSearchBody) -> dict:
                 captures=body.captures,
                 context=body.context,
                 exclude_pattern=body.exclude_pattern,
+                mode=body.mode,
+                file=body.file,
+                line=body.line,
+                utf16_col=body.utf16_col,
+                byte_offset=body.byte_offset,
+                buffer_version=body.buffer_version,
+                rules=body.rules,
+                run_tests=body.run_tests,
+                category=body.category,
+                text_override=body.text_override,
             )
             return model_payload(request, store, info, payload)
         except ValueError as exc:

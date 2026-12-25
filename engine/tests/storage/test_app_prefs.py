@@ -204,7 +204,7 @@ def test_store_works_without_row_factory_and_handles_readonly_v5(tmp_path):
 
     # Mở đọc-ghi để nâng cấp v5 → v7 rồi kiểm tra với kết nối thuần không đặt row_factory.
     upgraded = open_app_db(v5_db)
-    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 7
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 8
     upgraded.close()
 
     raw = sqlite3.connect(v5_db)
@@ -331,7 +331,7 @@ def test_app_v6_migrates_to_v7_matches_fresh_and_is_idempotent(tmp_path):
     upgraded = open_app_db(v6_path)
     fresh = open_app_db(tmp_path / "fresh_v7.db")
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 7
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 8
         assert upgraded.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert upgraded.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -359,7 +359,7 @@ def test_app_v6_migrates_to_v7_matches_fresh_and_is_idempotent(tmp_path):
     # Mở lại lần 2 không lỗi (luỹ đẳng)
     reopened = open_app_db(v6_path)
     try:
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 8
     finally:
         reopened.close()
 

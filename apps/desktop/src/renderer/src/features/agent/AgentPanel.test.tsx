@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+
 import type { AgentEvent, ApprovalRequest } from '@nexgraph/contracts/agent-types'
 import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { SaveStudyInvestigationInput } from '@nexgraph/contracts/m4-views'
-import { installNexgraph } from '../../test-utils'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setLocale } from '../../shared/lib/locale'
+import { installNexgraph } from '../../test-utils'
 
 // jsdom không chạy Monaco: diff editor thay bằng <textarea> chỉ đọc.
 vi.mock('../editor/monaco', () => ({
@@ -980,5 +981,65 @@ describe('AgentPanel', () => {
     await userEvent.click(screen.getByRole('tab', { name: /Playbook chỉ đọc/ }))
     await userEvent.click(screen.getAllByRole('button', { name: 'Xem trước' })[0])
     expect(await screen.findByText('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')).toBeInTheDocument()
+  }, 15_000)
+
+  it('G033: gõ thẳng @runtime.capabilities và @session.usage trong ô chat tự đính kèm khi gửi, và mở tab Chi phí dù đã có breakdown', async () => {
+    const prompt = vi.fn(async () => {})
+    const usageDetails = vi.fn(async () => ({
+      sessionId: 'ses_ui',
+      total: { inputTokens: 140, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null },
+      turns: [{ turnId: 'U1', inputTokens: 140, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }],
+      seenEventIds: ['e1'],
+      mostExpensiveTurnId: 'U1'
+    }))
+    const simulateContextBudget = vi.fn(async () => ({
+      budget: 4000,
+      totalTokens: 170,
+      measuredTokens: 170,
+      estimatedTokens: 0,
+      dedupedTokens: 0,
+      truncated: false,
+      excludedFiles: [],
+      layers: [
+        { layer: 'instructions' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'history' as const, tokens: 170, measuredTokens: 170, estimatedTokens: 0, measurement: 'measured' as const, itemCount: 1, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'selection' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'symbols' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'neighbors' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'docs' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'changes' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'tool_outputs' as const, tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured' as const, itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] }
+      ]
+    }))
+
+    const { emitAgent } = installNexgraph({
+      ...consented(),
+      agent: { prompt, usageDetails, simulateContextBudget }
+    })
+
+    render(<AgentPanel {...props()} />)
+    const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })
+    await waitFor(() => expect(input).toBeEnabled())
+
+    await userEvent.click(input)
+    await userEvent.paste('@runtime.capabilities kiểm tra runtime giúp')
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(prompt).toHaveBeenCalledWith(
+      'p1',
+      'kiểm tra runtime giúp',
+      target,
+      { context: [{ kind: 'runtime_capabilities', label: '@runtime.capabilities' }] }
+    ))
+
+    act(() => {
+      emitAgent('p1', { type: 'context', context: { tokens: 170, window: 4000 } })
+    })
+    const btn = await screen.findByRole('button', { name: 'Phân rã ngân sách ngữ cảnh' })
+    await waitFor(() => expect(simulateContextBudget).toHaveBeenCalled())
+    await userEvent.click(btn)
+    await waitFor(() => expect(usageDetails).toHaveBeenCalledWith('p1'))
+    const costTab = await screen.findByRole('tab', { name: 'Chi phí' })
+    await userEvent.click(costTab)
+    expect(await screen.findByText('Chi phí: Chưa rõ bảng giá')).toBeInTheDocument()
   })
 })

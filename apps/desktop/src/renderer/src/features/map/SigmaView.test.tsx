@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+
+import type { MapEdge, MapNode } from '@nexgraph/contracts/graph-types'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { MapEdge, MapNode } from '@nexgraph/contracts/graph-types'
+import { installNexgraph } from '../../test-utils'
 import { computeSigmaEdgeHash, computeSigmaLayout, type SigmaLayoutRequest, type SigmaLayoutResponse } from './fa2Worker'
 
 const camera = {
@@ -420,5 +422,47 @@ describe('SigmaView (GUI-02)', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
     await user.selectOptions(select, 'tree')
     await waitFor(() => expect(graphInstance.getNodeAttribute('file:f1.py', 'x')).toBe(444))
+  })
+
+  it('G022 UI/lỗi: hyperedges lỗi thật hiện role="alert", dock xếp 2 panel không đè nhau và nút đáy giữ white-space: nowrap', async () => {
+    const user = userEvent.setup()
+    installNexgraph({
+      graph: {
+        hyperedges: vi.fn(async () => {
+          throw new Error('hyperedges rpc failed')
+        })
+      }
+    })
+    const nodes = [node(1), node(2), node(3)]
+    const edges = [{ source: 'file:f1.py', target: 'file:f2.py', weight: 1, types: { CALLS: 1 } }]
+    render(
+      <SigmaView
+        projectId="p1"
+        nodes={nodes}
+        edges={edges}
+        onNodeClick={vi.fn()}
+        onEdgeClick={vi.fn()}
+        onStageClick={vi.fn()}
+        onUnsupported={vi.fn()}
+      />
+    )
+    await waitFor(() => expect(ctorSpy).toHaveBeenCalledTimes(1))
+
+    const controls = screen.getByRole('group', { name: 'Điều khiển thu phóng bản đồ' })
+    expect(controls.style.flexWrap).toBe('wrap')
+    expect(controls.style.bottom).toBe('46px')
+    expect(within(controls).getByRole('combobox', { name: 'Thuật toán bố cục' }).style.minWidth).toBe('88px')
+    expect(within(controls).getByRole('button', { name: 'Vùng cộng đồng' }).style.whiteSpace).toBe('nowrap')
+
+    await user.click(within(controls).getByRole('button', { name: 'Vai trò' }))
+    await user.click(within(controls).getByRole('button', { name: 'Siêu cạnh' }))
+
+    const dock = document.querySelector('.map-panels-dock') as HTMLElement
+    expect(dock).not.toBeNull()
+    expect(dock).toContainElement(screen.getByRole('region', { name: 'Phân tích vai trò & điểm nối (B07)' }))
+    const heRegion = screen.getByRole('region', { name: 'Lớp siêu cạnh' })
+    expect(dock).toContainElement(heRegion)
+    expect(await within(heRegion).findByRole('alert')).toHaveTextContent('hyperedges rpc failed')
+    expect(within(heRegion).queryByText(/Chưa có siêu cạnh nào/)).toBeNull()
   })
 })

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { StrictMode } from 'react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ArchEvidence, ArchView } from '@nexgraph/contracts/graph-types'
-import { installNexgraph } from '../../test-utils'
+import type { CouplingReport, HyperedgeLayerData } from '@nexgraph/contracts/m3-analysis'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { StrictMode } from 'react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { setLocale } from '../../shared/lib/locale'
+import { installNexgraph } from '../../test-utils'
 
 afterEach(() => setLocale('vi'))
 
@@ -24,6 +26,7 @@ vi.mock('./layout/elkLayoutService', async () => ({
 
 import { ArchitectureCanvas, computeArchEdgeSetHash } from './ArchitectureCanvas'
 import { buildCapabilityProjection, canonicalBlockId } from './CapabilityLens'
+import { computeLocalCouplingReport, layoutScatterLabels } from './CouplingDsmMatrix'
 
 beforeAll(() => {
   class RO { observe() {} unobserve() {} disconnect() {} }
@@ -621,5 +624,215 @@ describe('ArchitectureCanvas', () => {
     expect(within(bar).queryByLabelText('Danh sách thứ tự đọc')).toBeNull()
     expect(within(bar).queryByText(/Bước 1\//)).toBeNull()
     expect(within(bar).queryByText('Chưa có bước để đọc.')).toBeNull()
+  })
+
+  it('G022 B08: Ma trận DSM đúng hướng hàng → cột, Z cô lập hiện Không xác định (không 0), đánh dấu vi phạm SDP và mở bằng chứng', async () => {
+    const user = userEvent.setup()
+    const dsmView: ArchView = {
+      parent: null,
+      blocks: [
+        block('dir:P', 'P', 'directory', 1),
+        block('dir:Q', 'Q', 'directory', 1),
+        block('dir:R', 'R', 'directory', 1),
+        block('dir:T', 'T', 'directory', 1),
+        block('dir:Z', 'Z', 'directory', 1)
+      ],
+      links: [
+        { from: 'dir:P', to: 'dir:Q', count: 1, types: { CALLS: 1 } },
+        { from: 'dir:Q', to: 'dir:R', count: 2, types: { IMPORTS: 2 } },
+        { from: 'dir:Q', to: 'dir:T', count: 1, types: { CALLS: 1 } }
+      ]
+    }
+    const local = computeLocalCouplingReport(dsmView.blocks, dsmView.links, 'module')
+    const qMetric = local.modules.find((m) => m.id === 'dir:Q')
+    const zMetric = local.modules.find((m) => m.id === 'dir:Z')
+    expect(qMetric?.ca).toBe(1)
+    expect(qMetric?.ce).toBe(2)
+    expect(qMetric?.instability).toBeCloseTo(2 / 3, 6)
+    expect(zMetric?.instability).toBeNull()
+
+    // Bổ sung báo cáo có 1 cặp vi phạm SDP rõ ràng (R ổn định hơn Q hoặc P→Q khi I(P)=1, I(Q)=2/3)
+    // Ở đồ thị P→Q (I(P)=1, I(Q)=2/3) hợp lệ; thêm trường hợp kiểm vi phạm SDP qua couplingReport
+    const reportWithViolation: CouplingReport = {
+      scope: 'module',
+      delta_convention: 'from_minus_to',
+      modules: [
+        { id: 'dir:P', label: 'P', ca: 0, ce: 1, instability: 1 },
+        { id: 'dir:Q', label: 'Q', ca: 1, ce: 2, instability: 2 / 3 },
+        { id: 'dir:R', label: 'R', ca: 2, ce: 0, instability: 0 },
+        { id: 'dir:T', label: 'T', ca: 1, ce: 1, instability: 0.5 },
+        { id: 'dir:Z', label: 'Z', ca: 0, ce: 0, instability: null }
+      ],
+      cells: [
+        { from: 'dir:P', to: 'dir:Q', edge_count: 1, types: { CALLS: 1 }, instability_delta: 1 / 3, sdp_violation: false },
+        { from: 'dir:Q', to: 'dir:R', edge_count: 2, types: { IMPORTS: 2 }, instability_delta: 2 / 3, sdp_violation: false },
+        { from: 'dir:Q', to: 'dir:T', edge_count: 1, types: { CALLS: 1 }, instability_delta: 1 / 6, sdp_violation: false },
+        { from: 'dir:R', to: 'dir:T', edge_count: 1, types: { CALLS: 1 }, instability_delta: -0.5, sdp_violation: true }
+      ],
+      sdp_violations: [
+        { from: 'dir:R', to: 'dir:T', edge_count: 1, types: { CALLS: 1 }, instability_delta: -0.5, sdp_violation: true }
+      ]
+    }
+
+    const archEvidence = vi.fn(async () => [ev(12)])
+    installNexgraph({
+      graph: { architecture: vi.fn(async () => dsmView), archEvidence }
+    })
+
+    render(
+      <div style={{ width: 1000, height: 640 }}>
+        <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} couplingReport={reportWithViolation} />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(5))
+
+    await user.click(screen.getByRole('button', { name: 'Ma trận DSM' }))
+    const dsmRegion = await screen.findByRole('region', { name: 'Ma trận phụ thuộc DSM & độ ổn định (B08)' })
+
+    // Kiểm Z cô lập hiển thị Chưa rõ (aria-label Không xác định), tuyệt đối không hiển thị 0
+    const zInstCell = within(dsmRegion).getByTestId('instability-dir:Z')
+    expect(zInstCell).toHaveTextContent('Chưa rõ')
+    expect(zInstCell).toHaveAttribute('aria-label', 'Không xác định')
+    expect(within(dsmRegion).getByTestId('ca-dir:Q')).toHaveTextContent('1')
+    expect(within(dsmRegion).getByTestId('ce-dir:Q')).toHaveTextContent('2')
+
+    // Ô Q → R có cạnh, còn ô ngược R → Q giữ trống ('—')
+    const qrCell = within(dsmRegion).getByRole('button', { name: 'Q → R (2)' })
+    expect(qrCell).toHaveAttribute('data-sdp-violation', 'false')
+    expect(within(dsmRegion).getByLabelText('R → Q: 0')).toHaveTextContent('—')
+
+    // Ô R → T đánh dấu vi phạm SDP không chỉ dựa vào màu
+    const rtCell = within(dsmRegion).getByRole('button', { name: /R → T \(1\) · Vi phạm SDP/ })
+    expect(rtCell).toHaveAttribute('data-sdp-violation', 'true')
+    expect(rtCell).toHaveTextContent('⚠SDP')
+
+    // Bấm ô Q → R mở đúng EvidencePopover với archEvidence('p1', 'dir:Q', 'dir:R', 50)
+    await user.click(qrCell)
+    expect(archEvidence).toHaveBeenCalledWith('p1', 'dir:Q', 'dir:R', 50)
+    expect(await screen.findByRole('dialog', { name: 'Bằng chứng' })).toBeInTheDocument()
+
+    // Đóng popover và kiểm chế độ Biểu đồ phân tán tách riêng Z (I = Không xác định)
+    await user.keyboard('{Escape}')
+    await user.click(within(dsmRegion).getByRole('button', { name: 'Biểu đồ phân tán' }))
+    const undefAside = within(dsmRegion).getByRole('complementary', { name: 'Module chưa xác định độ bất ổn' })
+    expect(undefAside).toHaveTextContent('Z · Không xác định (Ca=0, Ce=0)')
+  })
+
+  it('G022 B11: lớp vùng bao siêu cạnh giữ nguyên vai_tro, nguon, nhóm chung và không tự nhân thành cạnh gọi đôi', async () => {
+    const user = userEvent.setup()
+    const baseView: ArchView = {
+      parent: null,
+      blocks: [
+        block('dir:P', 'P', 'directory', 1),
+        block('dir:Q', 'Q', 'directory', 1),
+        block('dir:R', 'R', 'directory', 1),
+        block('dir:T', 'T', 'directory', 1)
+      ],
+      links: [{ from: 'dir:P', to: 'dir:Q', count: 1, types: { CALLS: 1 } }]
+    }
+    const hashBefore = computeArchEdgeSetHash(baseView.links)
+    const hyperedgeData: HyperedgeLayerData = {
+      projection: 'module',
+      total_before_filter: 2,
+      total_after_filter: 2,
+      hyperedges: [
+        {
+          id: 'he:1',
+          label: 'Chuỗi xử lý đơn',
+          relation: 'PARTICIPATES_IN',
+          nodes: ['dir:P', 'dir:Q', 'dir:R'],
+          confidence: 'EXTRACTED',
+          confidence_score: 0.95,
+          origin: 'extracted',
+          nguon: 'extracted',
+          inferred: false,
+          shared_with_hyperedges: ['he:2'],
+          members: [
+            { node_id: 'dir:P', label: 'P', vai_tro: 'nhận đầu vào' },
+            { node_id: 'dir:Q', label: 'Q', vai_tro: 'điều phối' },
+            { node_id: 'dir:R', label: 'R', vai_tro: 'lưu trữ' }
+          ]
+        },
+        {
+          id: 'he:2',
+          label: 'Nhánh cảnh báo',
+          relation: 'NOTIFY_GROUP',
+          nodes: ['dir:Q', 'dir:T'],
+          confidence: 'INFERRED',
+          confidence_score: 0.72,
+          origin: 'inferred',
+          nguon: 'inferred',
+          inferred: true,
+          shared_with_hyperedges: ['he:1'],
+          members: [
+            { node_id: 'dir:Q', label: 'Q', vai_tro: 'phát sự kiện' },
+            { node_id: 'dir:T', label: 'T', vai_tro: null }
+          ]
+        }
+      ],
+      hulls: [
+        { hyperedge_id: 'he:1', label: 'Chuỗi xử lý đơn', node_ids: ['dir:P', 'dir:Q', 'dir:R'], render_mode: 'hull' },
+        { hyperedge_id: 'he:2', label: 'Nhánh cảnh báo', node_ids: ['dir:Q', 'dir:T'], render_mode: 'table' }
+      ]
+    }
+
+    installNexgraph({
+      graph: { architecture: vi.fn(async () => baseView), archEvidence: vi.fn(async () => []) }
+    })
+
+    render(
+      <div style={{ width: 960, height: 600 }}>
+        <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} hyperedgeData={hyperedgeData} />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+    const relList = screen.getByRole('list', { name: 'Quan hệ giữa các khối' })
+    expect(within(relList).getAllByRole('button')).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Siêu cạnh (2)' }))
+    const heRegion = await screen.findByRole('region', { name: 'Lớp siêu cạnh' })
+    expect(heRegion).toHaveTextContent('Chuỗi xử lý đơn')
+    expect(heRegion).toHaveTextContent('Vai trò: điều phối · extracted')
+    expect(heRegion).toHaveTextContent('Nhánh cảnh báo')
+    expect(heRegion).toHaveTextContent('Chưa gán vai trò · inferred')
+    expect(heRegion).toHaveTextContent('Bảng nhóm nhỏ (<3 nút)')
+
+    // Bật lớp siêu cạnh KHÔNG được biến siêu cạnh 3 nút thành cạnh gọi đôi trong danh sách quan hệ
+    expect(within(screen.getByRole('list', { name: 'Quan hệ giữa các khối' })).getAllByRole('button')).toHaveLength(1)
+    expect(computeArchEdgeSetHash(baseView.links)).toBe(hashBefore)
+  })
+
+  it('G022 B11/B08: hyperedges lỗi thật hiện role="alert" và layoutScatterLabels tránh chồng nhãn ở Ca+Ce thấp', async () => {
+    const user = userEvent.setup()
+    const clustered = [
+      { id: 'm1', label: 'auth', ca: 1, ce: 1, instability: 0.5 },
+      { id: 'm2', label: 'access', ca: 1, ce: 1, instability: 0.5 },
+      { id: 'm3', label: 'apps', ca: 1, ce: 1, instability: 0.5 }
+    ]
+    const placed = layoutScatterLabels(clustered, 2)
+    const visibleLabels = placed.filter((p) => p.showLabel)
+    expect(visibleLabels.length).toBe(3)
+    const yValues = new Set(visibleLabels.map((p) => p.ly))
+    expect(yValues.size).toBeGreaterThan(1)
+
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async () => ROOT),
+        archEvidence: vi.fn(async () => []),
+        hyperedges: vi.fn(async () => {
+          throw new Error('hyperedges architecture error')
+        })
+      }
+    })
+    render(
+      <div style={{ width: 960, height: 600 }}>
+        <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} />
+      </div>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+    await user.click(screen.getByRole('button', { name: 'Siêu cạnh' }))
+    const heRegion = await screen.findByRole('region', { name: 'Lớp siêu cạnh' })
+    expect(await within(heRegion).findByRole('alert')).toHaveTextContent('hyperedges architecture error')
+    expect(within(heRegion).queryByText(/Chưa có siêu cạnh nào/)).toBeNull()
   })
 })

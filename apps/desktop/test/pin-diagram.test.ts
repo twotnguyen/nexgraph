@@ -18,18 +18,40 @@ import {
   PINNED_NEX_INLINE_SCRIPT,
   PINNED_NEX_PAGE_CSP,
   PINNED_NEX_SCRIPT_HASH,
+  compareDiagramWithGraph,
   fallbackPagesDir,
+  findDuplicateAttributes,
   formatMermaidErrorOneLine,
   nexDiagramFilename,
   pinNexDiagram,
   sanitizeMermaidSource,
+  scanLightDomSecurity,
   scriptSha256Token,
   validateCachedDiagramLayout,
-  validateDiagramForAgent
+  validateDiagramForAgent,
+  validatePinnedDiagramFile
 } from '../src/main/features/graph-pages/pin-diagram'
 import { LEGACY_PINNED_INLINE_SCRIPT } from '../src/main/features/graph-pages/diagram-validate'
+import {
+  DIAGRAM_BALANCED_BUDGET,
+  SEQUENTIAL_DIAGRAM_KINDS,
+  STRUCTURAL_DIAGRAM_KINDS,
+  applyDirectEditDraftPreview,
+  clearDirectEditDraft,
+  directEditModeForKind,
+  loadDirectEditDraft,
+  planDiagramSuggestion,
+  saveDirectEditDraft
+} from '../src/main/features/graph-pages/direct-edit'
 import { installGraphPagesProtocol } from '../src/main/features/graph-pages/protocol'
-import { registerGraphPagesIpc } from '../src/main/features/graph-pages/ipc'
+import {
+  clearDirectEditDraftFromIpc,
+  diffDiagramFromIpc,
+  loadDirectEditDraftFromIpc,
+  planDiagramFromIpc,
+  registerGraphPagesIpc,
+  saveDirectEditDraftFromIpc
+} from '../src/main/features/graph-pages/ipc'
 import { registerWorkspaceIpc, type WorkspaceEnginePort } from '../src/main/features/workspace/ipc'
 import type { IpcContext } from '../src/main/platform/ipc-context'
 import { isWithin, resolveInside } from '../src/main/platform/project-fs'
@@ -645,5 +667,303 @@ describe('G019 · Hardening CSP, tương thích trang cũ, layout bounds & @diag
     beforeCb!({ url: 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js' }, (r) => { decision = r })
     expect(decision).toEqual({ cancel: true })
     expect(blockedUrls).toHaveLength(1)
+  })
+})
+
+describe('G031 I03 · Light-DOM, Parser Mismatch & Đối sánh 4 định dạng', () => {
+  it('chặn <template shadowrootmode>, CSS url()/@import/image-set(), thuộc tính trùng tên, script/iframe/on*/javascript:', () => {
+    const lightDomSamples = [
+      'flowchart TD\n  A["<template shadowrootmode=open>evil</template>"] --> B',
+      'flowchart TD\n  A --> B\n  style A fill:url(#leak)',
+      'flowchart TD\n  A["@import \'evil.css\';"] --> B',
+      'flowchart TD\n  A["background: image-set(url(a.png) 1x)"] --> B',
+      'flowchart TD\n  A["<g id=\'safe\' id=\'evil\'>X</g>"] --> B',
+      'flowchart TD\n  A["<a href=\'ok\' href=\'javascript:alert(1)\'>X</a>"] --> B',
+      'flowchart TD\n  A["<script>alert(1)</script>"] --> B',
+      'flowchart TD\n  A["<iframe src=x></iframe>"] --> B',
+      'flowchart TD\n  A["<div onclick=alert(1)>x</div>"] --> B'
+    ]
+    for (const sample of lightDomSamples) {
+      const res = validateDiagramForAgent({ source: sample })
+      expect(res.valid, sample).toBe(false)
+      expect((res.lightDomViolations?.length ?? 0) + (res.duplicateAttributes?.length ?? 0)).toBeGreaterThan(0)
+    }
+
+    expect(findDuplicateAttributes('<g data-id="a" data-id="b"></g>')).toEqual(['g:data-id'])
+    expect(scanLightDomSecurity('<template shadowrootmode="open"></template>')).toContain('template_shadowrootmode')
+    expect(scanLightDomSecurity('style="background: u/*x*/rl(a.png)"')).toContain('css_url')
+    expect(scanLightDomSecurity('@import "a.css";')).toContain('css_import')
+    expect(scanLightDomSecurity('background: -webkit-image-set(a 1x)')).toContain('css_image_set')
+
+    const sanitized = sanitizeMermaidSource(
+      'flowchart TD\n  A["<template shadowrootmode=open>bad</template><g id=\'1\' id=\'2\'>ok</g> url(x) @import y; image-set(z)"] --> B'
+    )
+    expect(sanitized.toLowerCase()).not.toContain('shadowrootmode')
+    expect(sanitized.toLowerCase()).not.toContain('url(')
+    expect(sanitized.toLowerCase()).not.toContain('@import')
+    expect(sanitized.toLowerCase()).not.toContain('image-set(')
+    expect(findDuplicateAttributes(sanitized)).toEqual([])
+    expect(() => sanitizeMermaidSource('<template shadowrootmode="open">only</template>')).toThrow()
+
+    const pinnedHtmlBad = [
+      '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">',
+      `<meta http-equiv="Content-Security-Policy" content="${PINNED_NEX_PAGE_CSP}">`,
+      '<title>Bad</title><script src="/_libs/mermaid-11.min.js"></script>',
+      '<style>body{background:url(a.png)}</style></head>',
+      '<body><pre class="mermaid">flowchart TD\n  A --> B</pre>',
+      `<script>${PINNED_NEX_INLINE_SCRIPT}</script></body></html>`
+    ].join('')
+    expect(validatePinnedDiagramFile(pinnedHtmlBad, { currentInlineScript: PINNED_NEX_INLINE_SCRIPT }).compatible).toBe(false)
+
+    const pinnedHtmlDupAttr = [
+      '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">',
+      `<meta http-equiv="Content-Security-Policy" content="${PINNED_NEX_PAGE_CSP}">`,
+      '<title>Dup</title><script src="/_libs/mermaid-11.min.js"></script></head>',
+      '<body><main class="nx-diagram-card" class="evil"><pre class="mermaid">flowchart TD\n  A --> B</pre></main>',
+      `<script>${PINNED_NEX_INLINE_SCRIPT}</script></body></html>`
+    ].join('')
+    expect(validatePinnedDiagramFile(pinnedHtmlDupAttr, { currentInlineScript: PINNED_NEX_INLINE_SCRIPT }).compatible).toBe(false)
+  })
+
+  it('test_diagram_diff_matches_direction: đối sánh 4 định dạng (Mermaid, draw.io, Excalidraw, SVG) đạt {match:1,reversed:1,ambiguous:1}', () => {
+    const graphNodes = [
+      { id: 'A', label: 'A', file: 'src/a.ts', line: 10 },
+      { id: 'B', label: 'B', file: 'src/b.ts', line: 20 },
+      { id: 'C', label: 'C', file: 'src/c.ts', line: 30 },
+      { id: 'D', label: 'B', file: 'src/d.ts', line: 40 }
+    ]
+    const graphEdges = [
+      { from: 'A', to: 'B', file: 'src/a.ts', line: 12 },
+      { from: 'B', to: 'C', file: 'src/b.ts', line: 24 }
+    ]
+
+    const mermaidInput = [
+      'flowchart LR',
+      '  A --> B',
+      '  C --> B',
+      '  orphan["B"]'
+    ].join('\n')
+
+    const drawioInput = [
+      '<mxGraphModel><root>',
+      '  <mxCell id="0"/>',
+      '  <mxCell id="1" parent="0"/>',
+      '  <mxCell id="A" value="A" vertex="1" parent="1"/>',
+      '  <mxCell id="B" value="B" vertex="1" parent="1"/>',
+      '  <mxCell id="C" value="C" vertex="1" parent="1"/>',
+      '  <mxCell id="orphan" value="B" vertex="1" parent="1"/>',
+      '  <mxCell id="e1" edge="1" source="A" target="B" parent="1"/>',
+      '  <mxCell id="e2" edge="1" source="C" target="B" parent="1"/>',
+      '</root></mxGraphModel>'
+    ].join('\n')
+
+    const excalidrawInput = JSON.stringify({
+      type: 'excalidraw',
+      elements: [
+        { id: 'A', type: 'rectangle', label: 'A' },
+        { id: 'B', type: 'rectangle', label: 'B' },
+        { id: 'C', type: 'rectangle', label: 'C' },
+        { id: 'orphan', type: 'rectangle', label: 'B' },
+        { id: 'e1', type: 'arrow', startBinding: { elementId: 'A' }, endBinding: { elementId: 'B' } },
+        { id: 'e2', type: 'arrow', startBinding: { elementId: 'C' }, endBinding: { elementId: 'B' } }
+      ]
+    })
+
+    const svgInput = [
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120">',
+      '  <g id="A"><text>A</text></g>',
+      '  <g id="B"><text>B</text></g>',
+      '  <g id="C"><text>C</text></g>',
+      '  <g id="orphan"><text>B</text></g>',
+      '  <path data-from="A" data-to="B" />',
+      '  <path data-from="C" data-to="B" />',
+      '</svg>'
+    ].join('\n')
+
+    const samples = [
+      { format: 'mermaid' as const, content: mermaidInput },
+      { format: 'drawio' as const, content: drawioInput },
+      { format: 'excalidraw' as const, content: excalidrawInput },
+      { format: 'svg' as const, content: svgInput }
+    ]
+
+    for (const s of samples) {
+      const diff = compareDiagramWithGraph({
+        format: s.format,
+        content: s.content,
+        revision: 'rev-1',
+        graphNodes,
+        graphEdges
+      })
+      expect(diff.security_blocked, s.format).toBeUndefined()
+      expect(diff.summary, s.format).toEqual({
+        match: 1,
+        reversed: 1,
+        missing: 0,
+        extra: 0,
+        ambiguous: 1
+      })
+      // Cặp đảo hướng B->C vs C->B chỉ hiện 1 phát hiện kèm bằng chứng.
+      const reversedItems = diff.items.filter((it) => it.status === 'reversed')
+      expect(reversedItems).toHaveLength(1)
+      expect(reversedItems[0]).toMatchObject({
+        diagram_source: 'C',
+        diagram_target: 'B',
+        graph_source_id: 'B',
+        graph_target_id: 'C',
+        evidence_file: 'src/b.ts',
+        evidence_line: 24
+      })
+      // Nút mơ hồ giữ 2 ứng viên, không tự nối theo text.
+      const ambiguousItems = diff.items.filter((it) => it.status === 'ambiguous_node')
+      expect(ambiguousItems).toHaveLength(1)
+      expect(ambiguousItems[0].candidate_node_ids).toEqual(['B', 'D'])
+    }
+
+    // Đổi nhãn không nối nhầm vào nút mơ hồ; chỉ khi gắn manualBindings mới phân giải.
+    const renamed = compareDiagramWithGraph({
+      format: 'mermaid',
+      content: 'flowchart LR\n  A --> B\n  C --> B\n  orphan["B_renamed"]',
+      graphNodes,
+      graphEdges
+    })
+    expect(renamed.summary.ambiguous).toBe(0)
+    expect(renamed.items.some((it) => it.graph_source_id === 'D')).toBe(false)
+
+    // Chặn Light-DOM trên SVG/draw.io.
+    const blockedSvg = compareDiagramWithGraph({
+      format: 'svg',
+      content: '<svg xmlns="http://www.w3.org/2000/svg"><template shadowrootmode="open"></template></svg>',
+      graphNodes,
+      graphEdges
+    })
+    expect(blockedSvg.security_blocked).toBe(true)
+    expect(blockedSvg.security_violations).toContain('template_shadowrootmode')
+  })
+})
+
+describe('G031 I02 · @diagram.plan (<=9 nút / <=12 cạnh) & Direct Edit .patch.json', () => {
+  it('tạo IR tất định trong ngân sách 9 nút / 12 cạnh, loại cạnh thiếu nguồn chứng cứ', () => {
+    const nodes = Array.from({ length: 12 }, (_, idx) => ({
+      id: `N${String(idx + 1).padStart(2, '0')}`,
+      label: `Node ${idx + 1}`,
+      file: `src/n${idx + 1}.ts`,
+      line: idx + 1
+    }))
+    const edges = [
+      ...Array.from({ length: 14 }, (_, idx) => ({
+        from: `N${String((idx % 8) + 1).padStart(2, '0')}`,
+        to: `N${String(((idx + 1) % 8) + 1).padStart(2, '0')}`,
+        has_evidence: true,
+        source_file: `src/e${idx + 1}.ts`,
+        source_line: idx + 10
+      })),
+      { from: 'N01', to: 'N03', has_evidence: false, source_file: null }
+    ]
+
+    const first = planDiagramSuggestion({ intent: 'Kiến trúc tổng thể', nodes, edges })
+    const second = planDiagramSuggestion({ intent: 'Kiến trúc tổng thể', nodes, edges })
+    expect(first.ir?.id).toBe(second.ir?.id)
+    expect(first.node_ids).toHaveLength(DIAGRAM_BALANCED_BUDGET.maxNodes)
+    expect(first.ir?.nodes.length).toBeLessThanOrEqual(9)
+    expect(first.ir?.edges.length).toBeLessThanOrEqual(12)
+    expect(first.ir?.truncated).toBe(true)
+    expect(first.ir?.rejected_edges?.length).toBe(1)
+
+    const seqPlan = planDiagramSuggestion({ intent: 'Trình tự thanh toán', hasOrder: true, nodes: nodes.slice(0, 3), edges: [] })
+    expect(seqPlan.kind).toBe('sequence')
+    const bfsPlan = planDiagramSuggestion({ intent: 'Quan hệ BFS', isBfsSet: true, nodes: nodes.slice(0, 3), edges: [] })
+    expect(bfsPlan.kind).toBe('flowchart')
+  })
+
+  it('áp dụng đúng chế độ movable (7 loại) vs labels (3 loại) và lưu nháp .patch.json tách phiên không ghi đè nguồn', async () => {
+    expect(STRUCTURAL_DIAGRAM_KINDS.size).toBe(7)
+    expect(SEQUENTIAL_DIAGRAM_KINDS.size).toBe(3)
+    for (const k of STRUCTURAL_DIAGRAM_KINDS) expect(directEditModeForKind(k)).toBe('movable')
+    for (const k of SEQUENTIAL_DIAGRAM_KINDS) expect(directEditModeForKind(k)).toBe('labels')
+
+    const dataDir = mkTmp('ng-patch-data-')
+    const root = mkTmp('ng-patch-root-')
+    const sourceFile = join(root, 'arch.ts')
+    writeFileSync(sourceFile, 'export const original = true\n', 'utf8')
+
+    // Sơ đồ cấu trúc -> movable giữ toạ độ + nhãn, ghi vào .patch.json theo phiên.
+    const savedMovable = await saveDirectEditDraft({
+      dataDir,
+      projectId: 'pid-1',
+      sessionId: 'sess-A',
+      kind: 'architecture',
+      patch: {
+        diagram_id: 'diag-1',
+        mode: 'movable',
+        node_positions: { A: { x: 120, y: 80 } },
+        label_overrides: { A: 'Gateway API' },
+        updated_at: 1000
+      }
+    })
+    expect(savedMovable.overwrittenSource).toBe(false)
+    expect(savedMovable.patchPath.endsWith('.patch.json')).toBe(true)
+    expect(readFileSync(sourceFile, 'utf8')).toBe('export const original = true\n')
+
+    // Đọc nháp trả autoApplied: false và cách ly theo session.
+    const loadedA = await loadDirectEditDraft({ dataDir, projectId: 'pid-1', sessionId: 'sess-A', diagramId: 'diag-1' })
+    expect(loadedA?.autoApplied).toBe(false)
+    expect(loadedA?.patch.label_overrides).toEqual({ A: 'Gateway API' })
+    expect(loadedA?.patch.node_positions).toEqual({ A: { x: 120, y: 80 } })
+    const loadedB = await loadDirectEditDraft({ dataDir, projectId: 'pid-1', sessionId: 'sess-B', diagramId: 'diag-1' })
+    expect(loadedB).toBeNull()
+
+    // Sơ đồ sequence -> labels-only tự loại bỏ node_positions.
+    const savedSeq = await saveDirectEditDraft({
+      dataDir,
+      projectId: 'pid-1',
+      sessionId: 'sess-A',
+      kind: 'sequence',
+      patch: {
+        diagram_id: 'diag-seq',
+        mode: 'movable',
+        node_positions: { A: { x: 99, y: 99 } },
+        label_overrides: { A: 'Client Request' },
+        updated_at: 1001
+      }
+    })
+    expect(savedSeq.patch.mode).toBe('labels')
+    expect(savedSeq.patch.node_positions).toBeUndefined()
+    const preview = applyDirectEditDraftPreview(
+      {
+        id: 'diag-seq',
+        kind: 'sequence',
+        nodes: [{ id: 'A', label: 'A' }],
+        edges: [],
+        node_budget: 9,
+        edge_budget: 12,
+        truncated: false
+      },
+      { diagram_id: 'diag-seq', mode: 'movable', node_positions: { A: { x: 50, y: 50 } }, label_overrides: { A: 'Client Request' }, updated_at: 1001 }
+    )
+    expect(preview.mode).toBe('labels')
+    expect(preview.positions).toEqual({})
+    expect(preview.ir.nodes[0].label).toBe('Client Request')
+
+    // Kiểm tra các helper IPC cho M3.1-int.
+    const ctx = { dataDir, rootOf: async () => root }
+    const plannedIpc = await planDiagramFromIpc(ctx, 'pid-1', { intent: 'Kiến trúc', nodes: [{ id: 'A', label: 'A' }], edges: [] })
+    expect(plannedIpc.ir?.nodes).toHaveLength(1)
+    const diffIpc = await diffDiagramFromIpc(ctx, 'pid-1', {
+      format: 'mermaid',
+      content: 'flowchart TD\n  A --> B',
+      graphNodes: [{ id: 'A', label: 'A' }, { id: 'B', label: 'B' }],
+      graphEdges: [{ from: 'A', to: 'B' }]
+    })
+    expect(diffIpc.summary.match).toBe(1)
+    const savedIpc = await saveDirectEditDraftFromIpc(ctx, 'pid-1', {
+      sessionId: 'sess-ipc',
+      kind: 'erd',
+      patch: { diagram_id: 'diag-erd', mode: 'movable', label_overrides: { A: 'Users' }, updated_at: 2000 }
+    })
+    expect(savedIpc.overwrittenSource).toBe(false)
+    expect((await loadDirectEditDraftFromIpc(ctx, 'pid-1', { sessionId: 'sess-ipc', diagramId: 'diag-erd' }))?.autoApplied).toBe(false)
+    expect(await clearDirectEditDraftFromIpc(ctx, 'pid-1', { sessionId: 'sess-ipc', diagramId: 'diag-erd' })).toBe(true)
+    expect(await clearDirectEditDraft({ dataDir, projectId: 'pid-1', sessionId: 'sess-A', diagramId: 'diag-1' })).toBe(true)
   })
 })

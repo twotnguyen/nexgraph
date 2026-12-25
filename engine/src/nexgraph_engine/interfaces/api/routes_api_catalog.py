@@ -53,6 +53,7 @@ def api_routes_catalog(
     module: str | None = Query(None),
     q: str | None = Query(None),
     limit: int = Query(500, ge=1, le=2000),
+    drift: bool = Query(False),
 ) -> dict[str, Any]:
     """Danh mục HTTP routes, client calls, DTOs, middlewares và bảng DB chạm tới."""
     with open_store(request, project_id) as (store, info):
@@ -65,6 +66,7 @@ def api_routes_catalog(
             module=module,
             q=q,
             limit=limit,
+            drift=drift,
         )
         return payload
 
@@ -75,6 +77,7 @@ def api_route_sequence(
     request: Request,
     route_id: str = Query(..., min_length=1, max_length=1024),
     full: bool = Query(False),
+    include_contract: bool = Query(False),
 ) -> dict[str, Any]:
     """Sơ đồ tuần tự Client -> Route -> Handler -> Service -> Repo -> DB cho một `route_id`."""
     with open_store(request, project_id) as (store, info):
@@ -89,6 +92,7 @@ def api_route_sequence(
             route_id,
             full=full,
             keep_file=source.allows if source else None,
+            include_contract=include_contract,
         )
         if detail is None:
             raise ApiError(404, "not_found", f"Không có route {route_id}")

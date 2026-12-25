@@ -1,3 +1,12 @@
+import type {
+  DiagramDiffResult,
+  DiagramDirectEditPatch,
+  DiagramIr,
+  DiagramPlanSuggestion,
+  DiagramReviewResult,
+  OfflineExportManifest
+} from './m3-analysis'
+
 /** Kiểu dữ liệu của chế độ xem các trang HTML trong `<root>/.nexgraph/` (ADR 0024). */
 
 export interface GraphPagesStatus {
@@ -54,6 +63,21 @@ export interface DiagramValidateResult {
   allowedLocation: string | null
   edgeCount: number
   nodeIds: string[]
+  /** Vi phạm hợp đồng Light-DOM (`<template shadowrootmode>`, CSS `url()`/`@import`, G031 I03). */
+  lightDomViolations?: string[]
+  /** Thuộc tính trùng tên giữa parser tĩnh và trình duyệt (`G031 I03`). */
+  duplicateAttributes?: string[]
+  /** Số cạnh suy luận/giả thuyết bị loại vì thiếu nguồn hoặc vượt ngân sách (`G031 I02`). */
+  rejectedEdges?: number
+}
+
+export type {
+  DiagramDiffResult,
+  DiagramDirectEditPatch,
+  DiagramIr,
+  DiagramPlanSuggestion,
+  DiagramReviewResult,
+  OfflineExportManifest
 }
 
 /** Nút được chọn trong trang, đã làm giàu `source_location` từ engine. */

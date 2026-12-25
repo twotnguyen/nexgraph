@@ -6,8 +6,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-GRAPH_SCHEMA_VERSION = 12
-APP_SCHEMA_VERSION = 7
+GRAPH_SCHEMA_VERSION = 13
+APP_SCHEMA_VERSION = 8
 GLOBAL_SCHEMA_VERSION = 2  # <data_dir>/global.db (W8 + W2.6 HTTP_CALLS)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
 
@@ -111,6 +111,8 @@ def _run_migration_step(conn: sqlite3.Connection, sql_name: Literal["graph", "ap
         return
     if sql_name == "graph" and v == 11:
         _add_v12_schema(conn)
+    if sql_name == "graph" and v == 12:
+        _add_v13_columns(conn)
     if sql_name == "graph" and v == 9:
         _add_v10_columns(conn)
         if not all(_has_table(conn, tbl) for tbl in ("nut", "canh", "tham_chieu_chua_phan_giai")):
@@ -299,6 +301,19 @@ def _add_v12_schema(conn: sqlite3.Connection) -> None:
             " CHECK (resolution_inputs_digest IS NULL OR (length(resolution_inputs_digest) = 64"
             " AND resolution_inputs_digest NOT GLOB '*[^0-9a-f]*'))"
         )
+
+
+def _add_v13_columns(conn: sqlite3.Connection) -> None:
+    """v12 → v13 (luỹ đẳng): thêm `sieu_canh_thanh_vien.vai_tro` (G022 B11) và `ky_uc.valid_at` (G030 H07)."""
+    sctv_cols = {r[1] for r in conn.execute("PRAGMA table_info(sieu_canh_thanh_vien)")}
+    if sctv_cols and "vai_tro" not in sctv_cols:
+        conn.execute(
+            "ALTER TABLE sieu_canh_thanh_vien ADD COLUMN vai_tro TEXT"
+            " CHECK (vai_tro IS NULL OR length(vai_tro) <= 64)"
+        )
+    ky_uc_cols = {r[1] for r in conn.execute("PRAGMA table_info(ky_uc)")}
+    if ky_uc_cols and "valid_at" not in ky_uc_cols:
+        conn.execute("ALTER TABLE ky_uc ADD COLUMN valid_at INTEGER")
 
 
 def _migrate_app_5_to_6(conn: sqlite3.Connection) -> None:

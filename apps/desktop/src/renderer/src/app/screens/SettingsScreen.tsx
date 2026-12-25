@@ -1,22 +1,23 @@
-import { useCallback, useEffect, useRef, useState, type UIEvent } from 'react'
+import type { AuthEventView, AuthPromptView, ModelInfo, ProviderInfo, RuntimeCapabilitiesReport } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
-import type { AuthEventView, AuthPromptView, ModelInfo, ProviderInfo } from '@nexgraph/contracts/agent-types'
-import { tr, vi } from '../../i18n/strings'
-import { formatNumber, setLocale, useLocale } from '../../shared/lib/locale'
-import { Icon, type IconName } from '../../shared/ui/icons'
-import { THEMES, setTheme, useThemeId, useThemesVersion } from '../../shared/lib/useTheme'
-import { setBlame, setEditorPrefs, setVimMode, useBlame, useEditorPrefs, useVimMode } from '../../shared/lib/editorPrefs'
-import { CHAT_WIDTH, TERMINAL_HEIGHT, setChatDock, setChatWidth, setExplorerOpen, setStatusBar, setStatusItemHidden, setTerminalHeight, useChatDock, useChatWidth, useExplorerOpen, useHiddenStatusItems, useStatusBar, useTerminalHeight } from '../../shared/lib/layoutPrefs'
-import { STATUS_BAR_ITEMS } from '../../shared/lib/statusBarRegistry'
-import { Toast } from '../../shared/ui/Toast'
-import { errorMsg } from '../../shared/lib/errorText'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
-import { ConnectionDialog } from '../../features/agent/ConnectionDialog'
+import { type UIEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { AuthLinks } from '../../features/agent/AuthLinks'
+import { setNotifyPrefs, useNotifyPrefs } from '../../features/agent/agentNotify'
+import { ConnectionDialog } from '../../features/agent/ConnectionDialog'
+import { ExtensionList } from '../../features/settings/ExtensionList'
 import { KeymapEditor } from '../../features/settings/KeymapEditor'
 import { ProfileEditor } from '../../features/settings/ProfileEditor'
-import { ExtensionList } from '../../features/settings/ExtensionList'
-import { setNotifyPrefs, useNotifyPrefs } from '../../features/agent/agentNotify'
+import { RuntimeDiagnosticsPanel } from '../../features/settings/RuntimeDiagnosticsPanel'
+import { tr, vi } from '../../i18n/strings'
+import { setBlame, setEditorPrefs, setVimMode, useBlame, useEditorPrefs, useVimMode } from '../../shared/lib/editorPrefs'
+import { errorMsg } from '../../shared/lib/errorText'
+import { CHAT_WIDTH, setChatDock, setChatWidth, setExplorerOpen, setStatusBar, setStatusItemHidden, setTerminalHeight, TERMINAL_HEIGHT, useChatDock, useChatWidth, useExplorerOpen, useHiddenStatusItems, useStatusBar, useTerminalHeight } from '../../shared/lib/layoutPrefs'
+import { formatNumber, setLocale, useLocale } from '../../shared/lib/locale'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { STATUS_BAR_ITEMS } from '../../shared/lib/statusBarRegistry'
+import { setTheme, THEMES, useThemeId, useThemesVersion } from '../../shared/lib/useTheme'
+import { Icon, type IconName } from '../../shared/ui/icons'
+import { Toast } from '../../shared/ui/Toast'
 import './settings.css'
 
 type TestResult = { message: Message; detail?: string; contextWarning?: number }
@@ -47,7 +48,7 @@ const SECTION_WORDS = {
   apikey: () => tr('API key nhà cung cấp OpenAI Anthropic Claude khoá'),
   custom: () => tr('Nhà cung cấp tuỳ chỉnh custom base URL OpenRouter'),
   oauth: () => tr('Đăng nhập gói đăng ký ChatGPT OAuth'),
-  model: () => tr('Mô hình model runtime Nex kiểm tra kết nối'),
+  model: () => tr('Mô hình model runtime Nex kiểm tra kết nối chẩn đoán năng lực OpenCode'),
   privacy: () => tr('Quyền riêng tư dữ liệu bảo mật'),
   about: () => tr('Giới thiệu về phiên bản giấy phép mã nguồn mở open source license'),
   language: () => tr('Ngôn ngữ giao diện language locale Tiếng Việt English')
@@ -126,10 +127,35 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const hiddenStatusItems = useHiddenStatusItems()
   const locale = useLocale()
   const [appVersion, setAppVersion] = useState('')
+  const [runtimeOpen, setRuntimeOpen] = useState(false)
+  const [runtimeReport, setRuntimeReport] = useState<RuntimeCapabilitiesReport | null>(null)
+  const [runtimeLoading, setRuntimeLoading] = useState(false)
+  const [runtimeError, setRuntimeError] = useState<Message | null>(null)
   useEffect(() => {
     let alive = true
     void window.nexgraph.app?.version().then((version) => { if (alive) setAppVersion(version) }).catch(() => {})
     return () => { alive = false }
+  }, [])
+
+  const loadRuntimeCapabilities = useCallback(async (userTriggered = false) => {
+    const inspectFn = window.nexgraph.agent?.runtimeCapabilities
+    if (typeof inspectFn !== 'function') return
+    setRuntimeLoading(true)
+    setRuntimeError(null)
+    try {
+      const list = await window.nexgraph.project.list()
+      const pid = list[0]?.project_id
+      if (!pid) {
+        setRuntimeReport(null)
+        return
+      }
+      const report = await inspectFn(pid)
+      setRuntimeReport(report)
+    } catch (e) {
+      if (userTriggered) setRuntimeError(errorMsg(e))
+    } finally {
+      setRuntimeLoading(false)
+    }
   }, [])
 
   const load = useCallback(async () => {
@@ -653,7 +679,26 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
         <div className="row">
           <button type="button" disabled={busy} onClick={() => void test()}>{testing ? tr('Đang kiểm tra…') : vi.accounts.test}</button>
           {testResult && <span role="status">{msgText(testResult.message)}{testResult.contextWarning ? ` — ${tr('Mô hình chỉ có {n} token ngữ cảnh, không đủ cho system prompt + công cụ — chọn mô hình lớn hơn.', { n: formatNumber(testResult.contextWarning) })}` : ''}{testResult.detail ? ` — ${testResult.detail}` : ''}</span>}
+          <button
+            type="button"
+            aria-expanded={runtimeOpen}
+            onClick={() => {
+              const next = !runtimeOpen
+              setRuntimeOpen(next)
+              if (next && !runtimeReport && !runtimeLoading) void loadRuntimeCapabilities(true)
+            }}
+          >
+            {tr('Chẩn đoán runtime Nex')}
+          </button>
         </div>
+        {runtimeOpen && (
+          <RuntimeDiagnosticsPanel
+            report={runtimeReport}
+            loading={runtimeLoading}
+            error={runtimeError}
+            onRefresh={() => { void loadRuntimeCapabilities(true) }}
+          />
+        )}
       </section>}
 
       {pages.some((p) => p.id === 'privacy') && <h1 id="settings-privacy" data-settings-page="privacy" className="settings-page-title">{vi.settings.privacyTitle}</h1>}

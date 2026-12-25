@@ -1,5 +1,5 @@
 import json
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
@@ -10,11 +10,19 @@ from nexgraph_engine.analysis.arch.builder import (
     _focus_to_canonical,
     build_architecture_projection,
     build_view,
+    files_of_block,
 )
+from nexgraph_engine.analysis.arch.coupling_m3 import CouplingScope, compute_coupling_report
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project, resolve_git_commit
+from nexgraph_engine.analysis.arch.diagram_diff import diff_diagram_with_graph
 from nexgraph_engine.analysis.arch.evidence import edge_evidence, evidence_for
-from nexgraph_engine.analysis.arch.map import build_community_guide, build_community_view
+from nexgraph_engine.analysis.arch.map import build_community_guide, build_community_view, build_hyperedge_layer
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
+from nexgraph_engine.analysis.export.diagram_ir import (
+    build_architecture_story,
+    build_diagram_ir,
+    suggest_diagram_plan,
+)
 from nexgraph_engine.analysis.query.contracts import evidence_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
@@ -22,6 +30,50 @@ from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
+
+_ARCH_SECTIONS = frozenset({"coupling", "hyperedges"})
+_COMM_SECTIONS = frozenset({"community", "boundary", "guide", "hyperedges"})
+
+
+def _parse_arch_sections(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    parts = [p.strip().lower() for p in raw.split(",") if p.strip()]
+    invalid = [p for p in parts if p not in _ARCH_SECTIONS]
+    if invalid:
+        raise ApiError(400, "bad_param", f"Mục kiến trúc không hợp lệ: {', '.join(invalid)}")
+    return list(dict.fromkeys(parts))
+
+
+def _attach_arch_sections(
+    payload: dict[str, Any],
+    *,
+    sections: list[str],
+    store: Any,
+    root: Any,
+    parent: str | None,
+    scope: CouplingScope,
+    source: SourcePolicy | None,
+) -> dict[str, Any]:
+    if not sections:
+        return payload
+    out = dict(payload)
+    if "coupling" in sections:
+        out["coupling"] = compute_coupling_report(
+            store.conn,
+            scope=scope,
+            parent=parent or None,
+            root=root,
+            source=source,
+        )
+    if "hyperedges" in sections:
+        out["hyperedges"] = build_hyperedge_layer(
+            store.conn,
+            projection="file",
+            source=source,
+            keep_file=source.allows if source else None,
+        )
+    return out
 
 
 @router.get("/architecture")
@@ -31,9 +83,13 @@ def architecture(
     parent: str | None = None,
     view: str | None = None,
     focus: str | None = None,
+    sections: str | None = Query(None),
+    scope: Annotated[CouplingScope, Query()] = "module",
+    lang: Literal["vi", "en"] = Query("vi"),
 ) -> dict:
-    if view is not None and view not in ARCH_VIEWS:
+    if view is not None and view not in ARCH_VIEWS and view != "story":
         raise ApiError(400, "bad_param", f"Góc nhìn kiến trúc không hợp lệ: {view}")
+    req_sections = _parse_arch_sections(sections)
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         keep_file = source.allows if source else None
@@ -45,6 +101,30 @@ def architecture(
             {"id": s.id, "commit_sha": s.commit_sha, "created_at": s.created_at}
             for s in store.list_arch_snapshots(limit=20)
         ]
+        if view == "story":
+            if source is not None and focus is not None:
+                model = ModelGraph(store, info.path, source=source)
+                if not model.allows_node(focus) or not model._allows_ref(_focus_to_canonical(focus)):
+                    raise protected_source()
+            try:
+                story = build_architecture_story(
+                    store,
+                    project_id=project_id,
+                    parent_block=parent or None,
+                    focus_node_ids=[focus] if focus else None,
+                    lang=lang,
+                    source=source,
+                    root=info.path,
+                )
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+            story["snapshots"] = snaps
+            story = _attach_arch_sections(
+                story, sections=req_sections, store=store, root=info.path,
+                parent=parent, scope=scope, source=source,
+            )
+            return model_payload(request, store, info, story)
+
         if view is None and focus is None:
             try:
                 arch_view = build_view(
@@ -56,7 +136,7 @@ def architecture(
                 )
             except UnknownBlock as exc:
                 raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
-            payload = {
+            payload: dict[str, Any] = {
                 "parent": {"id": arch_view.parent[0], "label": arch_view.parent[1]} if arch_view.parent else None,
                 "blocks": [
                     {
@@ -73,6 +153,10 @@ def architecture(
                 "commit_sha": arch_view.commit_sha,
                 "snapshots": snaps,
             }
+            payload = _attach_arch_sections(
+                payload, sections=req_sections, store=store, root=info.path,
+                parent=parent, scope=scope, source=source,
+            )
             return model_payload(request, store, info, payload)
 
         if source is not None and focus is not None:
@@ -94,7 +178,119 @@ def architecture(
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         proj["snapshots"] = snaps
+        proj = _attach_arch_sections(
+            proj, sections=req_sections, store=store, root=info.path,
+            parent=parent, scope=scope, source=source,
+        )
         return model_payload(request, store, info, proj)
+
+
+@router.get("/architecture/coupling")
+def architecture_coupling(
+    project_id: str,
+    request: Request,
+    scope: Annotated[CouplingScope, Query()] = "module",
+    parent: str | None = Query(None),
+    include_abstractness: bool = Query(True),
+    relations: str | None = Query(None),
+    max_sample_edges: int = Query(20, ge=1, le=200),
+    snapshot_label: str | None = Query(None, max_length=128),
+) -> dict[str, Any]:
+    """Tính `Ca`, `Ce`, độ bất ổn `I` (`null` khi `Ca+Ce=0`), vi phạm SDP và ma trận DSM (`G022 B08`)."""
+    del include_abstractness
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        try:
+            payload = compute_coupling_report(
+                store.conn,
+                scope=scope,
+                parent=parent or None,
+                root=info.path,
+                relations=relations,
+                source=source,
+                max_sample_edges=max_sample_edges,
+                snapshot_label=snapshot_label,
+            )
+        except UnknownBlock as exc:
+            raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, payload)
+
+
+@router.get("/architecture/story")
+def architecture_story(
+    project_id: str,
+    request: Request,
+    parent: str | None = Query(None),
+    focus: str | None = Query(None),
+    lang: Literal["vi", "en"] = Query("vi"),
+) -> dict[str, Any]:
+    """Kể chuyện kiến trúc 3 cảnh tất định 0-LLM (`G031 H05`)."""
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if source is not None and focus is not None:
+            model = ModelGraph(store, info.path, source=source)
+            if not model.allows_node(focus) or not model._allows_ref(_focus_to_canonical(focus)):
+                raise protected_source()
+        try:
+            payload = build_architecture_story(
+                store,
+                project_id=project_id,
+                parent_block=parent or None,
+                focus_node_ids=[focus] if focus else None,
+                lang=lang,
+                source=source,
+                root=info.path,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, payload)
+
+
+@router.get("/hyperedges")
+def project_hyperedges(
+    project_id: str,
+    request: Request,
+    projection: Literal["file", "module", "symbol", "community"] = Query("file"),
+    parent: str | None = Query(None),
+    community_id: str | None = Query(None),
+    include_inferred: bool = Query(True),
+    nguon: str | None = Query(None, max_length=128),
+    limit: int = Query(500, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Đọc lớp phủ siêu cạnh `HyperedgeLayerData` kèm `vai_tro` và `nguon` (`G022 B11`)."""
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        eff_cid = community_id or (parent if parent and parent.startswith("com:") else None)
+        payload = build_hyperedge_layer(
+            store.conn,
+            projection=projection,
+            community_id=eff_cid,
+            source=source,
+            keep_file=source.allows if source else None,
+        )
+        items = list(payload["hyperedges"])
+        if parent and not parent.startswith("com:"):
+            try:
+                allowed_files = set(files_of_block(store.conn, parent))
+            except UnknownBlock as exc:
+                raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+            items = [
+                he for he in items
+                if (he.get("file") in allowed_files)
+                or any(m.get("file") in allowed_files for m in he.get("members") or [])
+            ]
+        if not include_inferred:
+            items = [he for he in items if not he.get("inferred")]
+        if nguon:
+            items = [he for he in items if he.get("nguon") == nguon]
+        items = items[:limit]
+        kept_ids = {he["id"] for he in items}
+        payload["hyperedges"] = items
+        payload["hulls"] = [h for h in payload["hulls"] if h["hyperedge_id"] in kept_ids]
+        payload["total_after_filter"] = len(items)
+        return model_payload(request, store, info, payload)
 
 
 @router.get("/communities/{cid}")
@@ -109,13 +305,18 @@ def community_detail(
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         keep_file = source.allows if source else None
-        want_guide = bool(sections and "guide" in {s.strip().lower() for s in sections.split(",") if s.strip()})
+        sec_set = {s.strip().lower() for s in sections.split(",") if s.strip()} if sections else set()
+        if sec_set - _COMM_SECTIONS:
+            raise ApiError(400, "bad_param", f"Mục cộng đồng không hợp lệ: {sections}")
+        want_guide = "guide" in sec_set
+        want_hyperedges = "hyperedges" in sec_set
+        want_boundary = include_boundary or ("boundary" in sec_set)
         try:
             payload = build_community_view(
                 store.conn,
                 cid,
                 limit=limit,
-                include_boundary=include_boundary,
+                include_boundary=want_boundary,
                 keep_file=keep_file,
             )
             if want_guide:
@@ -126,6 +327,17 @@ def community_detail(
                         cid,
                         root=info.path,
                         limit=limit,
+                        keep_file=keep_file,
+                    ),
+                }
+            if want_hyperedges:
+                payload = {
+                    **payload,
+                    "hyperedges": build_hyperedge_layer(
+                        store.conn,
+                        projection="community",
+                        community_id=cid,
+                        source=source,
                         keep_file=keep_file,
                     ),
                 }
@@ -192,53 +404,160 @@ def architecture_pattern(project_id: str, request: Request, lang: str = Query("v
         return model_payload(request, store, info, payload)
 
 
+class DiagramIrBody(BaseModel):
+    intent: str = Field(default="", max_length=2000)
+    kind: str | None = Field(default=None, max_length=64)
+    focus_node_ids: list[str] | None = Field(default=None, max_length=200)
+    parent_block: str | None = Field(default=None, max_length=512)
+    flow_id: int | None = Field(default=None, ge=1)
+    candidate_edges: list[dict[str, Any]] | None = Field(default=None, max_length=500)
+    preset: str = Field(default="balanced", max_length=32)
+    node_budget: int | None = Field(default=None, ge=1, le=50)
+    edge_budget: int | None = Field(default=None, ge=1, le=100)
+    max_inferred_ratio: float = Field(default=0.25, ge=0.0, le=1.0)
+    allow_hypothesis: bool = False
+
+
+class DiagramPlanBody(BaseModel):
+    question: str = Field(default="", max_length=2000)
+    intent: str = Field(default="", max_length=2000)
+    kind: str | None = Field(default=None, max_length=64)
+    focus_node_ids: list[str] | None = Field(default=None, max_length=200)
+    parent_block: str | None = Field(default=None, max_length=512)
+    flow_id: int | None = Field(default=None, ge=1)
+    candidate_edges: list[dict[str, Any]] | None = Field(default=None, max_length=500)
+    node_budget: int = Field(default=9, ge=1, le=50)
+    edge_budget: int = Field(default=12, ge=1, le=100)
+    allow_hypothesis: bool = False
+    lang: Literal["vi", "en"] = "vi"
+
+
+class DiagramDiffBody(BaseModel):
+    diagram_source: str | None = Field(default=None, max_length=2_100_000)
+    source_text: str | None = Field(default=None, max_length=2_100_000)
+    diagram_format: str = Field(default="mermaid", max_length=32)
+    scope_node_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+def _assert_focus_nodes_allowed(
+    store: Any,
+    root: Any,
+    source: SourcePolicy | None,
+    node_ids: list[str] | None,
+) -> None:
+    if source is None or not node_ids:
+        return
+    model = ModelGraph(store, root, source=source)
+    for nid in node_ids:
+        if not model.allows_node(nid):
+            raise protected_source()
+
+
+@router.post("/diagram/ir")
+def post_diagram_ir(
+    project_id: str,
+    request: Request,
+    body: DiagramIrBody | None = None,
+) -> dict[str, Any]:
+    """Sinh `DiagramIr` tất định có neo nguồn & ngân sách 9 nút / 12 cạnh (`G031 I02`)."""
+    req = body or DiagramIrBody()
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        _assert_focus_nodes_allowed(store, info.path, source, req.focus_node_ids)
+        try:
+            payload = build_diagram_ir(
+                store,
+                intent=req.intent,
+                kind=req.kind,
+                focus_node_ids=req.focus_node_ids,
+                parent_block=req.parent_block,
+                flow_id=req.flow_id,
+                candidate_edges=req.candidate_edges,
+                preset=req.preset,
+                node_budget=req.node_budget,
+                edge_budget=req.edge_budget,
+                max_inferred_ratio=req.max_inferred_ratio,
+                allow_hypothesis=req.allow_hypothesis,
+                source=source,
+                root=info.path,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, payload)
+
+
+@router.post("/diagram/plan")
+def post_diagram_plan(
+    project_id: str,
+    request: Request,
+    body: DiagramPlanBody | None = None,
+) -> dict[str, Any]:
+    """Đề xuất kế hoạch sơ đồ `@diagram.plan` tất định (`G031 I02`)."""
+    req = body or DiagramPlanBody()
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        _assert_focus_nodes_allowed(store, info.path, source, req.focus_node_ids)
+        try:
+            payload = suggest_diagram_plan(
+                store,
+                question=req.question,
+                intent=req.intent,
+                kind=req.kind,
+                focus_node_ids=req.focus_node_ids,
+                parent_block=req.parent_block,
+                flow_id=req.flow_id,
+                candidate_edges=req.candidate_edges,
+                node_budget=req.node_budget,
+                edge_budget=req.edge_budget,
+                allow_hypothesis=req.allow_hypothesis,
+                source=source,
+                root=info.path,
+                lang=req.lang,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, payload)
+
+
+@router.post("/diagram/diff")
+def post_diagram_diff(
+    project_id: str,
+    request: Request,
+    body: DiagramDiffBody,
+) -> dict[str, Any]:
+    """Đối sánh sơ đồ tĩnh 4 định dạng (`mermaid`, `drawio`, `excalidraw`, `svg`) với đồ thị mã (`G031 I03`)."""
+    raw_src = body.diagram_source if body.diagram_source is not None else body.source_text
+    if raw_src is None:
+        raise ApiError(400, "bad_param", "Cần diagram_source để đối sánh sơ đồ")
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        _assert_focus_nodes_allowed(store, info.path, source, body.scope_node_ids)
+        try:
+            payload = diff_diagram_with_graph(
+                store,
+                source_text=raw_src,
+                diagram_format=body.diagram_format,
+                source=source,
+                scope_node_ids=body.scope_node_ids,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, payload)
+
+
 class EvidenceBody(BaseModel):
     from_block: str | None = Field(default=None, max_length=512)
     to_block: str | None = Field(default=None, max_length=512)
     limit: int = Field(default=50, ge=1, le=200)
     edge: dict[str, Any] | None = None
     claim: dict[str, Any] | str | None = None
+    view: Literal["diagram_diff"] | None = None
+    diagram_source: str | None = Field(default=None, max_length=2_100_000)
+    diagram_format: str = Field(default="mermaid", max_length=32)
+    scope_node_ids: list[str] | None = Field(default=None, max_length=500)
 
 
-def _resolve_evidence_http(
-    request: Request,
-    project_id: str,
-    *,
-    from_block: str | None,
-    to_block: str | None,
-    limit: int,
-    edge: dict[str, Any] | None,
-    claim: dict[str, Any] | str | None,
-) -> list[dict] | dict:
-    has_from = bool(from_block and str(from_block).strip())
-    has_to = bool(to_block and str(to_block).strip())
-    has_blocks = has_from or has_to
-    has_edge = edge is not None
-    has_claim = claim is not None
-    selected = int(has_blocks) + int(has_edge) + int(has_claim)
-    if selected > 1:
-        raise ApiError(400, "bad_param", "Chỉ cung cấp đúng một trong ba: (from_block, to_block), edge hoặc claim")
-    if selected == 0:
-        raise ApiError(400, "bad_param", "Phải cung cấp đúng một trong ba: (from_block và to_block), edge hoặc claim")
-    if has_blocks:
-        if not (has_from and has_to):
-            raise ApiError(400, "bad_param", "Cần cả from_block và to_block")
-        assert from_block is not None and to_block is not None
-        with open_store(request, project_id) as (store, info):
-            return model_payload(request, store, info, evidence_json(store.conn, from_block, to_block, limit))
-    if has_claim:
-        if not isinstance(claim, (dict, str)):
-            raise ApiError(400, "bad_param", "claim phải là object hoặc chuỗi")
-        if isinstance(claim, str) and not claim.strip():
-            raise ApiError(400, "bad_param", "claim không được rỗng")
-        with open_store(request, project_id) as (store, info):
-            source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
-            try:
-                payload = evidence_for(store, claim=claim, limit=limit, root=info.path, source=source)
-            except ValueError as exc:
-                raise ApiError(400, "bad_param", str(exc)) from exc
-            return model_payload(request, store, info, payload)
-    assert isinstance(edge, dict)
+def _resolve_evidence_edge(request: Request, project_id: str, edge: dict[str, Any]) -> dict:
     source_id = edge.get("source_id")
     target_id = edge.get("target_id")
     if not isinstance(source_id, str) or not source_id.strip() or not isinstance(target_id, str) or not target_id.strip():
@@ -258,6 +577,81 @@ def _resolve_evidence_http(
         return model_payload(request, store, info, payload)
 
 
+def _resolve_evidence_http(
+    request: Request,
+    project_id: str,
+    *,
+    from_block: str | None,
+    to_block: str | None,
+    limit: int,
+    edge: dict[str, Any] | None,
+    claim: dict[str, Any] | str | None,
+    view: str | None = None,
+    diagram_source: str | None = None,
+    diagram_format: str = "mermaid",
+    scope_node_ids: list[str] | None = None,
+) -> list[dict] | dict:
+    has_from = bool(from_block and str(from_block).strip())
+    has_to = bool(to_block and str(to_block).strip())
+    has_blocks = has_from or has_to
+    has_edge = edge is not None
+    has_claim = claim is not None
+    has_diff = view == "diagram_diff" or diagram_source is not None
+    selected = int(has_blocks) + int(has_edge) + int(has_claim) + int(has_diff)
+    if selected > 1:
+        raise ApiError(
+            400,
+            "bad_param",
+            "Chỉ cung cấp đúng một trong bốn: (from_block, to_block), edge, claim hoặc view='diagram_diff'",
+        )
+    if selected == 0:
+        raise ApiError(
+            400,
+            "bad_param",
+            "Phải cung cấp đúng một trong bốn: (from_block và to_block), edge, claim hoặc view='diagram_diff'",
+        )
+    if has_diff:
+        if view is not None and view != "diagram_diff":
+            raise ApiError(400, "bad_param", f"Chế độ evidence không hợp lệ: {view}")
+        if not diagram_source:
+            raise ApiError(400, "bad_param", "Cần diagram_source khi view='diagram_diff'")
+        with open_store(request, project_id) as (store, info):
+            source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+            _assert_focus_nodes_allowed(store, info.path, source, scope_node_ids)
+            try:
+                payload = evidence_for(
+                    store,
+                    view="diagram_diff",
+                    diagram_source=diagram_source,
+                    diagram_format=diagram_format,
+                    scope_node_ids=scope_node_ids,
+                    source=source,
+                )
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+            return model_payload(request, store, info, payload)
+    if has_blocks:
+        if not (has_from and has_to):
+            raise ApiError(400, "bad_param", "Cần cả from_block và to_block")
+        assert from_block is not None and to_block is not None
+        with open_store(request, project_id) as (store, info):
+            return model_payload(request, store, info, evidence_json(store.conn, from_block, to_block, limit))
+    if has_claim:
+        if not isinstance(claim, (dict, str)):
+            raise ApiError(400, "bad_param", "claim phải là object hoặc chuỗi")
+        if isinstance(claim, str) and not claim.strip():
+            raise ApiError(400, "bad_param", "claim không được rỗng")
+        with open_store(request, project_id) as (store, info):
+            source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+            try:
+                payload = evidence_for(store, claim=claim, limit=limit, root=info.path, source=source)
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+            return model_payload(request, store, info, payload)
+    assert isinstance(edge, dict)
+    return _resolve_evidence_edge(request, project_id, edge)
+
+
 @router.get("/evidence")
 def get_evidence_http(
     project_id: str,
@@ -270,6 +664,9 @@ def get_evidence_http(
     target_id: str | None = Query(None),
     line: int | None = Query(None, ge=1),
     claim: str | None = Query(None),
+    view: Literal["diagram_diff"] | None = Query(None),
+    diagram_source: str | None = Query(None),
+    diagram_format: str = Query("mermaid"),
     limit: int = Query(50, ge=1, le=200),
 ) -> list[dict] | dict:
     eff_from = from_block if from_block is not None else from_
@@ -293,6 +690,9 @@ def get_evidence_http(
         limit=limit,
         edge=edge,
         claim=parsed_claim,
+        view=view,
+        diagram_source=diagram_source,
+        diagram_format=diagram_format,
     )
 
 
@@ -311,4 +711,8 @@ def post_evidence_http(
         limit=req.limit,
         edge=req.edge,
         claim=req.claim,
+        view=req.view,
+        diagram_source=req.diagram_source,
+        diagram_format=req.diagram_format,
+        scope_node_ids=req.scope_node_ids,
     )

@@ -404,3 +404,112 @@ def test_list_routes_attaches_nestjs_global_guards(tmp_path: Path, index_project
     res = list_routes(store, root)
     route = next(r for r in res["routes"] if r["path"] == "/health")
     assert route["middlewares"] == ["ThrottlerGuard (global)", "AuthGuard (global)", "RolesGuard (global)"]
+
+
+def test_g025_e02_direct_vs_one_hop_consumers_and_dto_type_drift_vs_uninferable(tmp_path: Path, index_project) -> None:
+    """E02: Tách consumer trực tiếp vs 1-hop, bắt lệch kiểu DTO (`total: number -> string`) và phân biệt `type_uninferable`."""
+    root = tmp_path / "g025_e02_drift"
+    _write(
+        root,
+        "server/dto/order.dto.ts",
+        (
+            "export class CreateOrderDto { total: number; }\n"
+            "export class OrderResponseDto { id: string; total: string; }\n"
+        ),
+    )
+    _write(
+        root,
+        "server/orders.controller.ts",
+        (
+            "import { CreateOrderDto, OrderResponseDto } from './dto/order.dto';\n"
+            "@Controller('orders')\n"
+            "export class OrdersController {\n"
+            "  @Post(':id')\n"
+            "  updateOrder(@Body() body: CreateOrderDto): Promise<OrderResponseDto> {\n"
+            "    return { id: '42', total: String(body.total) } as any;\n"
+            "  }\n"
+            "  @Get(':id')\n"
+            "  getOrder(@Param('id') id: string): Promise<OrderResponseDto> {\n"
+            "    return { id, total: '10' } as any;\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+    _write(
+        root,
+        "client/ordersApi.ts",
+        (
+            "export interface OrderClientResponse { id: string; total: number; }\n"
+            "export async function submitOrder(payload: any): Promise<OrderClientResponse> {\n"
+            "  const res = await fetch('/orders/42', {\n"
+            "    headers: { 'Content-Type': 'application/json' },\n"
+            "    method: 'POST',\n"
+            "    body: JSON.stringify(payload),\n"
+            "  });\n"
+            "  const data: OrderClientResponse = await res.json();\n"
+            "  return data;\n"
+            "}\n"
+            "export async function fetchOrderUntyped() {\n"
+            "  const res = await fetch('/orders/42');\n"
+            "  const raw: any = await res.json();\n"
+            "  return raw;\n"
+            "}\n"
+        ),
+    )
+    _write(
+        root,
+        "client/CheckoutScreen.tsx",
+        (
+            "import { submitOrder } from './ordersApi';\n"
+            "export function CheckoutScreen() {\n"
+            "  function onPay() {\n"
+            "    return submitOrder({ total: 100 });\n"
+            "  }\n"
+            "  return <button onClick={onPay}>Pay</button>;\n"
+            "}\n"
+        ),
+    )
+
+    store, _, _ = index_project(root)
+
+    # Mặc định drift=False không đổi key cũ của list_routes / route_sequence
+    plain = list_routes(store, root)
+    assert "drift" not in plain
+
+    with_drift = list_routes(store, root, drift=True)
+    post_route = next(r for r in with_drift["routes"] if r["method"] == "POST" and r["path"] == "/orders/{}")
+    get_route = next(r for r in with_drift["routes"] if r["method"] == "GET" and r["path"] == "/orders/{}")
+
+    # Direct vs 1-hop consumers trên POST /orders/{}
+    assert {c["label"].removesuffix("()") for c in post_route["direct_consumers"]} == {"submitOrder"}
+    assert all(c["hop_kind"] == "direct" for c in post_route["direct_consumers"])
+    assert any(
+        c["hop_kind"] == "one_hop" and c["via_symbol"] and "submitOrder" in c["via_symbol"]
+        for c in post_route["indirect_consumers"]
+    )
+    # GET /orders/{} chỉ nối với fetchOrderUntyped, không nhận nhầm submitOrder
+    assert {c["label"].removesuffix("()") for c in get_route["direct_consumers"]} == {"fetchOrderUntyped"}
+
+    # Lệch kiểu DTO: response total: number -> string
+    total_drift = next(
+        d for d in post_route["drifts"]
+        if d["field"] == "total" and d["location"] == "response" and d["drift_kind"] == "type_changed"
+    )
+    assert total_drift["expected_type"] == "number"
+    assert total_drift["actual_type"] == "string"
+    assert with_drift["drift"]["routes_with_drift"] >= 1
+
+    # GET dùng `const raw: any = await res.json()` -> báo type_uninferable, không nhầm thành type_changed
+    assert any(d["drift_kind"] == "type_uninferable" for d in get_route["drifts"])
+    assert not any(d["drift_kind"] == "type_changed" for d in get_route["drifts"])
+
+    # route_sequence(include_contract=True) trả hợp đồng đầy đủ
+    seq_plain = route_sequence(store, root, post_route["id"])
+    assert seq_plain is not None and "contract" not in seq_plain
+    seq_contract = route_sequence(store, root, post_route["id"], include_contract=True)
+    assert seq_contract is not None and "contract" in seq_contract
+    contract = seq_contract["contract"]
+    assert contract["method"] == "POST"
+    assert contract["pattern"] == "/orders/{}"
+    assert any(f["name"] == "total" and f["type"] == "string" for f in contract["output_dto_fields"])
+    assert any(d["drift_kind"] == "type_changed" and d["field"] == "total" for d in contract["drifts"])

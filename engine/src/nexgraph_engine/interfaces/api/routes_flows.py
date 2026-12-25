@@ -58,12 +58,29 @@ def get_semantic_twin(
         return model_payload(request, store, info, payload)
 
 
+@router.get("/flows/cross-service")
+def get_flows_cross_service(
+    project_id: str,
+    request: Request,
+) -> dict:
+    """Truy vết 6 loại kênh xuyên tiến trình (`G025 E03`), tuân thủ `SourcePolicy`."""
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        payload = trace_flow_data(
+            store,
+            root=info.path,
+            view="cross_service",
+            source=source,
+        )
+        return model_payload(request, store, info, payload)
+
+
 @router.get("/flows/{flow_id}")
 def get_flow(
     project_id: str,
     flow_id: int,
     request: Request,
-    view: Literal["bfs", "code_order"] = Query("bfs"),
+    view: Literal["bfs", "code_order", "cross_service"] = Query("bfs"),
     include_boundaries: bool = Query(False),
     depth: int | None = Query(None, ge=1, le=20),
     include_guards: bool = Query(False),
@@ -92,7 +109,7 @@ def trace_flow_route(
     flow_id: int | None = Query(None, ge=1),
     entry: str | None = Query(None),
     include_http: bool = Query(True),
-    view: Literal["bfs", "code_order"] = Query("bfs"),
+    view: Literal["bfs", "code_order", "cross_service"] = Query("bfs"),
     include_boundaries: bool = Query(False),
     depth: int | None = Query(None, ge=1, le=20),
     include_guards: bool = Query(False),
@@ -100,7 +117,10 @@ def trace_flow_route(
 ) -> dict:
     has_flow = flow_id is not None
     has_entry = bool(entry and entry.strip())
-    if has_flow == has_entry:
+    if view == "cross_service":
+        if has_flow and has_entry:
+            raise ApiError(400, "bad_param", "Chỉ truyền tối đa một trong hai tham số: flow_id hoặc entry")
+    elif has_flow == has_entry:
         raise ApiError(400, "bad_param", "Phải cung cấp đúng một trong hai tham số: flow_id hoặc entry")
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None

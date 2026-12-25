@@ -1,21 +1,38 @@
-import { useEffect, useRef, useState } from 'react'
 import type { AskResult, AstSearchMatch, AstSearchResult, GraphEdge, GraphNode, NodeKind } from '@nexgraph/contracts/graph-types'
-import type { SemanticSearchMode, SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
-import { useDebounced } from '../../shared/lib/useDebounced'
-import { vi, tr } from '../../i18n/strings'
-import { formatNumber } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
+import type {
+  SemanticExplorePageResult,
+  SemanticSavedSlice,
+  SemanticSearchCursor,
+  SemanticSearchMode,
+  SemanticSearchStatus
+} from '@nexgraph/contracts/semantic-search-types'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { shortPath } from '../../shared/lib/formatPath'
+import { formatNumber } from '../../shared/lib/locale'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useDebounced } from '../../shared/lib/useDebounced'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { isVirtualSource } from '../graph/virtualSource'
-import { shortPath } from '../../shared/lib/formatPath'
 import { buildAstPatternFromSelection } from './astPatternBuilder'
-import { fetchCrossCheck, type CrossCheckData, type ExplainedSearchHit, type SearchExplainDetail } from './crossCheck'
+import { type CrossCheckData, type ExplainedSearchHit, fetchCrossCheck, type SearchExplainDetail } from './crossCheck'
+import {
+  detectSnapshotDrift,
+  type LockedSliceState,
+  SavedSliceControls,
+  type SlicePaginationInfo,
+  type SliceSnapshotLock
+} from './SavedSliceControls'
 import './search-panel.css'
 
 interface Props {
   projectId: string
   revision?: number
+  /** Dấu quyền SourcePolicy hiện tại (tuỳ chọn, phục vụ khoá lát cắt G024 D09). */
+  policyDigest?: string
+  /** Dấu fingerprint chỉ mục ngữ nghĩa hiện tại (tuỳ chọn, phục vụ khoá lát cắt G024 D09). */
+  indexFingerprint?: string
   /** Chế độ mặc định khi mở bảng (dùng cho lệnh Hỏi đồ thị từ bảng lệnh). */
   initialMode?: 'symbol' | 'ask' | 'ast'
   /** Tăng số này để ép chuyển sang `initialMode` ngay cả khi bảng đang mở. */
@@ -26,6 +43,108 @@ interface Props {
   /** Khi có: bật chế độ "Hỏi graph", bấm "Xem trên graph" vẽ vùng con trả về. */
   onShowSubgraph?: (g: { nodes: GraphNode[]; edges: GraphEdge[] }) => void
   onOpenFlow?: (flowId: number) => void
+}
+
+type SemanticExploreParams = {
+  query: string
+  mode: SemanticSearchMode
+  scope?: string
+  kinds?: NodeKind[]
+  page_size?: number
+  cursor?: string | SemanticSearchCursor | null
+  snapshot?: {
+    revision?: string | null
+    policy?: string | null
+    policy_digest?: string | null
+    index_fingerprint?: string | null
+  }
+  compact_tree?: boolean
+  hide_utilities?: boolean
+}
+
+type ExploreResponsePayload = SemanticExplorePageResult<ExplainedSearchHit> & {
+  revision?: string | null
+  policy_digest?: string | null
+  index_fingerprint?: string | null
+  snapshot?: string | null
+}
+
+function buildExploreOutboundSnapshot(snap: SliceSnapshotLock | null | undefined): Record<string, string | null> | undefined {
+  if (!snap) return undefined
+  const fp = typeof snap.index_fingerprint === 'string' && snap.index_fingerprint.trim() ? snap.index_fingerprint.trim() : null
+  const pol = typeof snap.policy === 'string' && snap.policy.trim() ? snap.policy.trim() : null
+  const rawRev = typeof snap.revision === 'string' && snap.revision.trim() ? snap.revision.trim() : null
+  const rev = rawRev && (fp || pol || rawRev !== '0') ? rawRev : null
+  if (!fp && !pol && !rev) return undefined
+  return {
+    revision: rev,
+    policy: pol,
+    policy_digest: pol,
+    index_fingerprint: fp
+  }
+}
+
+type OptionalSemanticSliceApi = {
+  explore?: (projectId: string, params: SemanticExploreParams) => Promise<SemanticExplorePageResult<ExplainedSearchHit>>
+  listSlices?: (projectId: string) => Promise<SemanticSavedSlice[]>
+  saveSlice?: (projectId: string, slice: Omit<SemanticSavedSlice, 'id' | 'created_at'> & { id?: string }) => Promise<SemanticSavedSlice>
+  deleteSlice?: (projectId: string, sliceId: string) => Promise<void>
+}
+
+const SLICE_STORAGE_PREFIX = 'nexgraph:saved-slices:'
+const MAX_LOCAL_SLICES = 20
+
+function loadLocalSlices(projectId: string): SemanticSavedSlice[] {
+  try {
+    const raw = window.localStorage?.getItem(`${SLICE_STORAGE_PREFIX}${projectId}`)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? (parsed as SemanticSavedSlice[]).slice(0, MAX_LOCAL_SLICES) : []
+  } catch {
+    return []
+  }
+}
+
+function saveLocalSlices(projectId: string, slices: SemanticSavedSlice[]): void {
+  try {
+    window.localStorage?.setItem(`${SLICE_STORAGE_PREFIX}${projectId}`, JSON.stringify(slices.slice(0, MAX_LOCAL_SLICES)))
+  } catch {
+    /* Bỏ qua nếu môi trường chặn localStorage */
+  }
+}
+
+function isUtilityHit(hit: ExplainedSearchHit): boolean {
+  if (hit.node.is_test || hit.node.kind === 'test') return true
+  const file = (hit.node.file ?? '').toLowerCase()
+  return /(?:^|\/)(?:utils?|helpers?|common|shared|fixtures?|mocks?|__tests__)\//.test(file)
+}
+
+function sortHitsDeterministic(items: ExplainedSearchHit[]): ExplainedSearchHit[] {
+  return [...items].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    return a.node.id.localeCompare(b.node.id)
+  })
+}
+
+function buildCompactTreeGroups(
+  items: ExplainedSearchHit[]
+): Array<{ file: string; hits: ExplainedSearchHit[] }> {
+  const byFile = new Map<string, ExplainedSearchHit[]>()
+  for (const hit of items) {
+    const key = hit.node.file ?? '(ngoài tệp)'
+    const bucket = byFile.get(key)
+    if (bucket) bucket.push(hit)
+    else byFile.set(key, [hit])
+  }
+  return [...byFile.entries()].map(([file, hits]) => ({ file, hits }))
+}
+
+function getExploreFn(): OptionalSemanticSliceApi['explore'] | undefined {
+  const sem = window.nexgraph?.semanticSearch as OptionalSemanticSliceApi | undefined
+  if (typeof sem?.explore === 'function') return sem.explore
+  const gr = window.nexgraph?.graph as OptionalSemanticSliceApi | undefined
+  if (typeof gr?.explore === 'function') return gr.explore
+  return undefined
 }
 
 const DEBOUNCE_MS = 200
@@ -87,6 +206,7 @@ function NodeButton({
   score,
   explain,
   showExplain,
+  showFullName = false,
   onOpen,
   onOpenCode,
   onCrossCheck
@@ -95,12 +215,18 @@ function NodeButton({
   score: number
   explain?: SearchExplainDetail
   showExplain: boolean
+  showFullName?: boolean
   onOpen: (n: GraphNode) => void
   onOpenCode?: Props['onOpenCode']
   onCrossCheck?: (n: GraphNode) => void
 }) {
   const source = node.file && (node.line_start ? `${node.file}:${node.line_start}` : node.file)
-  const displaySource = node.file && (node.line_start ? `${shortPath(node.file, 32)}:${node.line_start}` : shortPath(node.file, 36))
+  const displaySource = node.file && (
+    showFullName
+      ? source
+      : (node.line_start ? `${shortPath(node.file, 32)}:${node.line_start}` : shortPath(node.file, 36))
+  )
+  const displayLabel = showFullName ? (node.qualified_name || node.label) : node.label
   const file = node.file
   // Cột 1 để con trỏ đặt đúng dòng của symbol, không chỉ cuộn tới đó.
   // Nguồn ảo rơi về chọn trên graph như trước (review-50 M1).
@@ -108,10 +234,24 @@ function NodeButton({
     ? () => onOpenCode(file, node.line_start ?? undefined, 1) : null
   return (
     <div className="search-hit">
-      <button type="button" className="entry" onClick={openCode ?? (() => onOpen(node))}>
-        <b>{node.label}</b>
+      <button type="button" className="entry" style={{ minWidth: 0, maxWidth: '100%' }} onClick={openCode ?? (() => onOpen(node))}>
+        <b>{displayLabel}</b>
         <span className="kind" style={{ color: kindStyle(node.kind).color }}>{kindLabel(node.kind)}</span>
-        {source && <span className="mono muted" title={source}>{displaySource}</span>}
+        {source && (
+          <span
+            className="mono muted"
+            title={source}
+            style={{
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              maxWidth: '100%'
+            }}
+          >
+            {displaySource}
+          </span>
+        )}
       </button>
       {(openCode || onCrossCheck) && (
         <div className="search-hit-actions">
@@ -282,7 +422,15 @@ type SymbolResponse = {
   error: Message | null
 }
 
-function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
+type SlicePageEntry = {
+  hits: ExplainedSearchHit[]
+  cursor: SemanticSearchCursor | null
+  nextCursor: string | null
+  skippedCount: number
+  hasMore: boolean
+}
+
+function SymbolSearch({ projectId, revision = 0, policyDigest, indexFingerprint, onOpen, onOpenCode }: Props) {
   const [text, setText] = useState('')
   const [selectedKinds, setSelectedKinds] = useState<NodeKind[]>([])
   const [searchMode, setSearchMode] = useState<SemanticSearchMode>('keyword')
@@ -294,18 +442,56 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
   const [response, setResponse] = useState<SymbolResponse | null>(null)
   const [retry, setRetry] = useState(0)
 
+  const [sliceScope, setSliceScope] = useState<string>('all')
+  const [pageSize, setPageSize] = useState<number>(LIMIT)
+  const [compactTree, setCompactTree] = useState(false)
+  const [hideUtilities, setHideUtilities] = useState(false)
+  const [showFullNames, setShowFullNames] = useState(false)
+  const [lockedSlice, setLockedSlice] = useState<LockedSliceState | null>(null)
+  const [pageHistory, setPageHistory] = useState<SlicePageEntry[]>([])
+  const [currentPageIndex, setCurrentPageIndex] = useState(0)
+  const [sliceBusy, setSliceBusy] = useState(false)
+  const [sliceError, setSliceError] = useState<Message | null>(null)
+  const [staleReason, setStaleReason] = useState<Message | null>(null)
+  const [sliceActionError, setSliceActionError] = useState<Message | null>(null)
+  const [savedSlices, setSavedSlices] = useState<SemanticSavedSlice[]>([])
+  const [previousRunDiff, setPreviousRunDiff] = useState<{ added: number; removed: number } | null>(null)
+  const previousRunIdsRef = useRef<Set<string> | null>(null)
+  const seenSliceIdsRef = useRef<Set<string>>(new Set())
+  const sliceSeqRef = useRef(0)
+
   const [crossTargetId, setCrossTargetId] = useState<string | null>(null)
   const [crossData, setCrossData] = useState<CrossCheckData | null>(null)
   const [crossBusy, setCrossBusy] = useState(false)
   const [crossError, setCrossError] = useState<Message | null>(null)
   const crossSeq = useRef(0)
 
+  const indexMeta = semantic?.index as (SemanticSearchStatus['index'] & {
+    policy_digest?: string | null
+    revision?: string | number | null
+  }) | undefined
+  const snapRevision = indexMeta?.revision !== undefined && indexMeta?.revision !== null
+    ? String(indexMeta.revision)
+    : String(revision)
+  const snapPolicy = policyDigest ?? indexMeta?.policy_digest ?? null
+  const snapFingerprint = indexFingerprint ?? indexMeta?.index_fingerprint ?? null
+  const currentSnapshot = useMemo<SliceSnapshotLock>(() => ({
+    revision: snapRevision,
+    policy: snapPolicy,
+    index_fingerprint: snapFingerprint
+  }), [snapRevision, snapPolicy, snapFingerprint])
+
   const semanticReady = !!semantic?.available
-  const shown = response?.query === draft && response.kindsKey === kindsKey && response.mode === searchMode
+  const isSliceLocked = lockedSlice !== null
+  const activeLockedEntry = isSliceLocked ? (pageHistory[currentPageIndex] ?? null) : null
+  const shown = !isSliceLocked && response?.query === draft && response.kindsKey === kindsKey && response.mode === searchMode
     && response.explain === showExplain && response.projectId === projectId && response.revision === revision ? response : null
-  const hits = shown?.hits
-  const error = shown?.error
-  const loading = !!draft && !shown
+  const rawHits = isSliceLocked ? (activeLockedEntry?.hits ?? null) : shown?.hits
+  const hits = rawHits
+    ? (hideUtilities ? rawHits.filter((item) => !isUtilityHit(item)) : rawHits)
+    : null
+  const error = isSliceLocked ? sliceError : shown?.error
+  const loading = isSliceLocked ? sliceBusy : (!!draft && !shown)
 
   useEffect(() => {
     let alive = true
@@ -317,6 +503,19 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
     load()
     const off = window.nexgraph.semanticSearch.onChanged((pid) => { if (pid === projectId) load() })
     return () => { alive = false; off() }
+  }, [projectId])
+
+  useEffect(() => {
+    let alive = true
+    const sliceApi = window.nexgraph?.semanticSearch as OptionalSemanticSliceApi | undefined
+    if (typeof sliceApi?.listSlices === 'function') {
+      sliceApi.listSlices(projectId)
+        .then((items) => { if (alive && Array.isArray(items)) setSavedSlices(items) })
+        .catch(() => { if (alive) setSavedSlices(loadLocalSlices(projectId)) })
+    } else {
+      setSavedSlices(loadLocalSlices(projectId))
+    }
+    return () => { alive = false }
   }, [projectId])
 
   useEffect(() => {
@@ -340,6 +539,45 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
     setCrossBusy(false)
     setCrossError(null)
   }, [projectId, revision])
+
+  useEffect(() => {
+    void projectId
+    sliceSeqRef.current++
+    setLockedSlice(null)
+    setPageHistory([])
+    setCurrentPageIndex(0)
+    setSliceBusy(false)
+    setSliceError(null)
+    setStaleReason(null)
+    setSliceActionError(null)
+    setPreviousRunDiff(null)
+    previousRunIdsRef.current = null
+    seenSliceIdsRef.current = new Set()
+  }, [projectId])
+
+  useEffect(() => {
+    if (!lockedSlice) return
+    const drift = detectSnapshotDrift(lockedSlice.snapshot, currentSnapshot)
+    if (drift) {
+      setStaleReason(drift)
+      return
+    }
+    if (
+      draft !== lockedSlice.query ||
+      searchMode !== lockedSlice.mode ||
+      sliceScope !== lockedSlice.scope ||
+      kindsKey !== lockedSlice.kindsKey
+    ) {
+      setStaleReason(msg('Tham số tìm kiếm đã thay đổi so với lát cắt đang khoá — hãy chạy lại truy vấn mới hoặc mở khoá lát cắt.'))
+    }
+  }, [
+    lockedSlice,
+    currentSnapshot,
+    draft,
+    searchMode,
+    sliceScope,
+    kindsKey
+  ])
 
   const toggleKind = (kind: NodeKind) => {
     setSelectedKinds((prev) => (prev.includes(kind) ? prev.filter((item) => item !== kind) : [...prev, kind]))
@@ -366,6 +604,7 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
   }
 
   useEffect(() => {
+    if (isSliceLocked) return
     void retry
     let alive = true
     setResponse(null)
@@ -392,7 +631,379 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
         }
       })
     return () => { alive = false }
-  }, [projectId, query, kindsKey, retry, revision, searchMode, selectedKinds, showExplain])
+  }, [isSliceLocked, projectId, query, kindsKey, retry, revision, searchMode, selectedKinds, showExplain])
+
+  const executeExplorePage = useCallback(async (params: {
+    sliceQuery: string
+    sliceMode: SemanticSearchMode
+    scope: string
+    kinds: NodeKind[]
+    kindsStr: string
+    size: number
+    snap: SliceSnapshotLock
+    cursorSnap?: SliceSnapshotLock | null
+    cursor: string | SemanticSearchCursor | null
+    isFirstPage: boolean
+    compact: boolean
+    hideUtils: boolean
+    trackDiffFromPrevious?: boolean
+  }) => {
+    const seq = ++sliceSeqRef.current
+    setSliceBusy(true)
+    setSliceError(null)
+    setSliceActionError(null)
+    if (params.isFirstPage) {
+      setStaleReason(null)
+      seenSliceIdsRef.current = new Set()
+    }
+    const exploreFn = getExploreFn()
+    try {
+      let pageItems: ExplainedSearchHit[] = []
+      let nextCursorObj: SemanticSearchCursor | null = null
+      let nextCursorToken: string | null = null
+      let hasMore = false
+      let skippedCount = 0
+      let resolvedCursorSnap: SliceSnapshotLock | null = params.cursorSnap ?? null
+
+      if (exploreFn) {
+        const outboundSnapshot = buildExploreOutboundSnapshot(params.cursorSnap ?? params.snap)
+        const res = (await exploreFn(projectId, {
+          query: params.sliceQuery,
+          mode: params.sliceMode,
+          scope: params.scope,
+          ...(params.kinds.length > 0 ? { kinds: params.kinds } : {}),
+          page_size: params.size,
+          cursor: params.cursor,
+          ...(outboundSnapshot ? { snapshot: outboundSnapshot } : {}),
+          compact_tree: params.compact,
+          hide_utilities: params.hideUtils
+        })) as ExploreResponsePayload
+        if (sliceSeqRef.current !== seq) return
+        if (res.stale_index_required) {
+          setStaleReason(
+            res.stale_reason?.trim()
+              || msg('Chỉ mục hoặc quyền SourcePolicy đã thay đổi giữa các trang — yêu cầu chạy lại truy vấn mới.')
+          )
+          setLockedSlice((prev) => (prev ? { ...prev, cursor: null, nextCursor: null } : prev))
+          return
+        }
+        const rawItems = Array.isArray(res.items) ? res.items : []
+        pageItems = rawItems.filter((item) => {
+          if (seenSliceIdsRef.current.has(item.node.id)) return false
+          seenSliceIdsRef.current.add(item.node.id)
+          return true
+        })
+        nextCursorObj = res.cursor ?? null
+        nextCursorToken = res.next_cursor ?? res.cursor?.token ?? null
+        hasMore = Boolean(res.has_more && (nextCursorToken || nextCursorObj))
+        skippedCount = typeof res.skipped_count === 'number' ? res.skipped_count : 0
+        const serverRev = res.cursor?.revision ?? res.revision ?? null
+        const serverPol = res.cursor?.policy_digest ?? res.policy_digest ?? null
+        const serverFp = res.cursor?.index_fingerprint ?? res.index_fingerprint ?? null
+        if (serverRev || serverPol || serverFp) {
+          resolvedCursorSnap = {
+            revision: serverRev ?? resolvedCursorSnap?.revision ?? null,
+            policy: serverPol ?? resolvedCursorSnap?.policy ?? null,
+            index_fingerprint: serverFp ?? resolvedCursorSnap?.index_fingerprint ?? null
+          }
+        }
+      } else {
+        const offset = typeof params.cursor === 'object' && params.cursor
+          ? params.cursor.offset
+          : (typeof params.cursor === 'string' && params.cursor.startsWith('local:')
+            ? Number.parseInt(params.cursor.split(':')[1] ?? '0', 10) || 0
+            : 0)
+        const raw = (await window.nexgraph.graph.search(projectId, params.sliceQuery, {
+          limit: Math.max(params.size * 5, 100),
+          ...(params.kinds.length > 0 ? { kinds: params.kinds } : {}),
+          ...(params.sliceMode !== 'keyword' ? { mode: params.sliceMode } : {}),
+          ...(showExplain ? { explain: true } : {})
+        })) as ExplainedSearchHit[]
+        if (sliceSeqRef.current !== seq) return
+        const ordered = sortHitsDeterministic(raw)
+        const filtered = params.hideUtils ? ordered.filter((h) => !isUtilityHit(h)) : ordered
+        const slice = filtered.slice(offset, offset + params.size)
+        pageItems = slice.filter((item) => {
+          if (seenSliceIdsRef.current.has(item.node.id)) return false
+          seenSliceIdsRef.current.add(item.node.id)
+          return true
+        })
+        const nextOffset = offset + slice.length
+        hasMore = nextOffset < filtered.length
+        nextCursorToken = hasMore ? `local:${nextOffset}:${params.size}` : null
+        nextCursorObj = hasMore
+          ? {
+              token: nextCursorToken ?? `local:${nextOffset}:${params.size}`,
+              revision: params.snap.revision,
+              policy_digest: params.snap.policy ?? '',
+              index_fingerprint: params.snap.index_fingerprint ?? '',
+              scope: params.scope,
+              mode: params.sliceMode,
+              page_size: params.size,
+              offset: nextOffset,
+              tie_breaker_id: pageItems[pageItems.length - 1]?.node.id ?? null
+            }
+          : null
+        skippedCount = raw.length - filtered.length
+      }
+
+      if (params.isFirstPage && params.trackDiffFromPrevious && previousRunIdsRef.current) {
+        const nextSet = new Set(pageItems.map((it) => it.node.id))
+        const prevSet = previousRunIdsRef.current
+        let added = 0
+        let removed = 0
+        for (const id of nextSet) if (!prevSet.has(id)) added++
+        for (const id of prevSet) if (!nextSet.has(id)) removed++
+        setPreviousRunDiff({ added, removed })
+      } else if (params.isFirstPage) {
+        setPreviousRunDiff(null)
+      }
+      if (params.isFirstPage) {
+        previousRunIdsRef.current = new Set(pageItems.map((it) => it.node.id))
+      }
+
+      const entry: SlicePageEntry = {
+        hits: pageItems,
+        cursor: nextCursorObj,
+        nextCursor: nextCursorToken,
+        skippedCount,
+        hasMore
+      }
+
+      setLockedSlice({
+        query: params.sliceQuery,
+        mode: params.sliceMode,
+        scope: params.scope,
+        kindsKey: params.kindsStr,
+        pageSize: params.size,
+        snapshot: params.snap,
+        cursorSnapshot: resolvedCursorSnap,
+        cursor: nextCursorObj,
+        nextCursor: nextCursorToken
+      })
+
+      if (params.isFirstPage) {
+        setPageHistory([entry])
+        setCurrentPageIndex(0)
+      } else {
+        setPageHistory((prev) => {
+          const next = [...prev.slice(0, currentPageIndex + 1), entry]
+          setCurrentPageIndex(next.length - 1)
+          return next
+        })
+      }
+    } catch (err: unknown) {
+      if (sliceSeqRef.current !== seq) return
+      const errCode = (err as { code?: string } | null)?.code ?? ''
+      const errMessage = msgText(errorMsg(err))
+      if (
+        errCode === 'stale_index' ||
+        errCode === 'stale_cursor' ||
+        errCode === 'policy_changed' ||
+        errCode === 'revision_mismatch' ||
+        /stale|cursor|chỉ mục|quyền/i.test(errMessage)
+      ) {
+        setStaleReason(errMessage)
+        setLockedSlice((prev) => (prev ? { ...prev, cursor: null, nextCursor: null } : prev))
+      } else {
+        setSliceError(errorMsg(err))
+      }
+    } finally {
+      if (sliceSeqRef.current === seq) setSliceBusy(false)
+    }
+  }, [projectId, currentPageIndex, showExplain])
+
+  const lockCurrentSlice = () => {
+    if (!draft) return
+    void executeExplorePage({
+      sliceQuery: draft,
+      sliceMode: searchMode,
+      scope: sliceScope,
+      kinds: selectedKinds,
+      kindsStr: kindsKey,
+      size: pageSize,
+      snap: currentSnapshot,
+      cursor: null,
+      isFirstPage: true,
+      compact: compactTree,
+      hideUtils: hideUtilities
+    })
+  }
+
+  const unlockSlice = () => {
+    sliceSeqRef.current++
+    setLockedSlice(null)
+    setPageHistory([])
+    setCurrentPageIndex(0)
+    setStaleReason(null)
+    setSliceError(null)
+    setPreviousRunDiff(null)
+    seenSliceIdsRef.current = new Set()
+  }
+
+  const rerunSlice = () => {
+    if (!draft) return
+    void executeExplorePage({
+      sliceQuery: draft,
+      sliceMode: searchMode,
+      scope: sliceScope,
+      kinds: selectedKinds,
+      kindsStr: kindsKey,
+      size: pageSize,
+      snap: currentSnapshot,
+      cursor: null,
+      isFirstPage: true,
+      compact: compactTree,
+      hideUtils: hideUtilities,
+      trackDiffFromPrevious: true
+    })
+  }
+
+  const goToPrevPage = () => {
+    if (currentPageIndex <= 0) return
+    const targetIdx = currentPageIndex - 1
+    const prevEntry = pageHistory[targetIdx]
+    if (!prevEntry) return
+    setCurrentPageIndex(targetIdx)
+    setLockedSlice((prev) => (prev ? { ...prev, cursor: prevEntry.cursor, nextCursor: prevEntry.nextCursor } : prev))
+  }
+
+  const goToNextPage = () => {
+    if (!lockedSlice || sliceBusy) return
+    const drift = detectSnapshotDrift(lockedSlice.snapshot, currentSnapshot)
+    if (drift) {
+      setStaleReason(drift)
+      return
+    }
+    const nextCursorParam = activeLockedEntry?.nextCursor ?? lockedSlice.nextCursor ?? lockedSlice.cursor
+    if (!nextCursorParam) return
+    if (currentPageIndex + 1 < pageHistory.length) {
+      setCurrentPageIndex(currentPageIndex + 1)
+      return
+    }
+    void executeExplorePage({
+      sliceQuery: lockedSlice.query,
+      sliceMode: lockedSlice.mode,
+      scope: lockedSlice.scope,
+      kinds: selectedKinds,
+      kindsStr: lockedSlice.kindsKey,
+      size: lockedSlice.pageSize,
+      snap: lockedSlice.snapshot,
+      cursorSnap: lockedSlice.cursorSnapshot ?? null,
+      cursor: nextCursorParam,
+      isFirstPage: false,
+      compact: compactTree,
+      hideUtils: hideUtilities
+    })
+  }
+
+  const handleSaveSlice = () => {
+    if (!draft) return
+    setSliceActionError(null)
+    const snapFp = lockedSlice?.cursorSnapshot?.index_fingerprint ?? currentSnapshot.index_fingerprint ?? ''
+    const payload: Omit<SemanticSavedSlice, 'id' | 'created_at'> = {
+      project_id: projectId,
+      query: draft,
+      mode: searchMode,
+      scope: sliceScope,
+      index_fingerprint: snapFp,
+      cursor: lockedSlice?.cursor ?? {
+        token: activeLockedEntry?.nextCursor ?? 'page-1',
+        revision: lockedSlice?.cursorSnapshot?.revision ?? currentSnapshot.revision,
+        policy_digest: lockedSlice?.cursorSnapshot?.policy ?? currentSnapshot.policy ?? '',
+        index_fingerprint: snapFp,
+        scope: sliceScope,
+        mode: searchMode,
+        page_size: pageSize,
+        offset: 0
+      },
+      compact_tree: compactTree
+    }
+    const sliceApi = window.nexgraph?.semanticSearch as OptionalSemanticSliceApi | undefined
+    if (typeof sliceApi?.saveSlice === 'function') {
+      void sliceApi.saveSlice(projectId, payload).then((saved) => {
+        setSavedSlices((prev) => [saved, ...prev.filter((x) => x.id !== saved.id)].slice(0, MAX_LOCAL_SLICES))
+      }).catch((err: unknown) => {
+        setSliceActionError(msg('Không lưu được lát cắt: {error}', { error: errorMsg(err) }))
+      })
+      return
+    }
+    const localSaved: SemanticSavedSlice = {
+      ...payload,
+      id: `slice-${Date.now()}-${savedSlices.length + 1}`,
+      created_at: Date.now()
+    }
+    const next = [localSaved, ...savedSlices.filter((x) => x.id !== localSaved.id)].slice(0, MAX_LOCAL_SLICES)
+    setSavedSlices(next)
+    saveLocalSlices(projectId, next)
+  }
+
+  const handleOpenSavedSlice = (slice: SemanticSavedSlice) => {
+    setSliceActionError(null)
+    setText(slice.query)
+    setSearchMode(slice.mode)
+    setSliceScope(slice.scope || 'all')
+    setCompactTree(slice.compact_tree ?? false)
+    const isLocalKeywordFallback = currentSnapshot.index_fingerprint === null && slice.index_fingerprint.startsWith('keyword:')
+    const savedSnap: SliceSnapshotLock = {
+      revision: isLocalKeywordFallback ? currentSnapshot.revision : (slice.cursor?.revision ?? currentSnapshot.revision),
+      policy: isLocalKeywordFallback ? currentSnapshot.policy : (slice.cursor?.policy_digest || currentSnapshot.policy),
+      index_fingerprint: isLocalKeywordFallback ? null : (slice.index_fingerprint || null)
+    }
+    const drift = detectSnapshotDrift(savedSnap, currentSnapshot)
+    if (drift) {
+      setLockedSlice({
+        query: slice.query,
+        mode: slice.mode,
+        scope: slice.scope || 'all',
+        kindsKey: '',
+        pageSize: slice.cursor?.page_size ?? pageSize,
+        snapshot: savedSnap,
+        cursor: null,
+        nextCursor: null
+      })
+      setPageHistory([])
+      setCurrentPageIndex(0)
+      setStaleReason(drift)
+      return
+    }
+    void executeExplorePage({
+      sliceQuery: slice.query,
+      sliceMode: slice.mode,
+      scope: slice.scope || 'all',
+      kinds: [],
+      kindsStr: '',
+      size: slice.cursor?.page_size ?? pageSize,
+      snap: currentSnapshot,
+      cursor: null,
+      isFirstPage: true,
+      compact: slice.compact_tree ?? false,
+      hideUtils: hideUtilities
+    })
+  }
+
+  const handleDeleteSavedSlice = (sliceId: string) => {
+    setSliceActionError(null)
+    const sliceApi = window.nexgraph?.semanticSearch as OptionalSemanticSliceApi | undefined
+    if (typeof sliceApi?.deleteSlice === 'function') {
+      void sliceApi.deleteSlice(projectId, sliceId).then(() => {
+        setSavedSlices((prev) => prev.filter((item) => item.id !== sliceId))
+      }).catch((err: unknown) => {
+        setSliceActionError(msg('Không xoá được lát cắt: {error}', { error: errorMsg(err) }))
+      })
+      return
+    }
+    const next = savedSlices.filter((item) => item.id !== sliceId)
+    setSavedSlices(next)
+    saveLocalSlices(projectId, next)
+  }
+
+  const paginationInfo: SlicePaginationInfo = {
+    page: currentPageIndex + 1,
+    hasMore: activeLockedEntry?.hasMore ?? false,
+    skippedCount: activeLockedEntry?.skippedCount ?? 0,
+    previousRunDiff
+  }
 
   return (
     <>
@@ -458,9 +1069,39 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
           )
         })}
       </div>
+      <SavedSliceControls
+        query={text}
+        mode={searchMode}
+        scope={sliceScope}
+        kinds={selectedKinds}
+        pageSize={pageSize}
+        compactTree={compactTree}
+        hideUtilities={hideUtilities}
+        showFullNames={showFullNames}
+        snapshot={currentSnapshot}
+        lockedSlice={lockedSlice}
+        pagination={paginationInfo}
+        staleReason={staleReason ? msgText(staleReason) : null}
+        sliceActionError={sliceActionError ? msgText(sliceActionError) : null}
+        busy={sliceBusy}
+        savedSlices={savedSlices}
+        onLockSlice={lockCurrentSlice}
+        onUnlockSlice={unlockSlice}
+        onChangeScope={setSliceScope}
+        onChangePageSize={setPageSize}
+        onToggleCompactTree={() => setCompactTree((v) => !v)}
+        onToggleHideUtilities={() => setHideUtilities((v) => !v)}
+        onToggleShowFullNames={() => setShowFullNames((v) => !v)}
+        onPagePrev={goToPrevPage}
+        onPageNext={goToNextPage}
+        onRerunSlice={rerunSlice}
+        onSaveSlice={handleSaveSlice}
+        onOpenSavedSlice={handleOpenSavedSlice}
+        onDeleteSavedSlice={handleDeleteSavedSlice}
+      />
       {loading && <p role="status" className="muted small">{tr('Đang tìm ký hiệu…')}</p>}
       {error && <div className="panel-error"><p role="alert" className="error">{msgText(error)}</p>
-        <button type="button" onClick={() => setRetry((value) => value + 1)}>{tr('Thử lại')}</button></div>}
+        <button type="button" onClick={() => (isSliceLocked ? rerunSlice() : setRetry((value) => value + 1))}>{tr('Thử lại')}</button></div>}
       {hits && hits.length === 0 && !error && <p className="muted">{vi.search.empty}</p>}
       {crossTargetId && (
         <CrossCheckCard
@@ -472,21 +1113,50 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
         />
       )}
       {hits && hits.length > 0 && (
-        <ul className="search-results">
-          {hits.map(({ node, score, explain }) => (
-            <li key={node.id}>
-              <NodeButton
-                node={node}
-                score={score}
-                explain={explain}
-                showExplain={showExplain}
-                onOpen={onOpen}
-                onOpenCode={onOpenCode}
-                onCrossCheck={runCrossCheck}
-              />
-            </li>
-          ))}
-        </ul>
+        compactTree ? (
+          <div className="search-compact-tree" data-testid="search-compact-tree">
+            {buildCompactTreeGroups(hits).map((group) => (
+              <details key={group.file} open>
+                <summary className="mono small">
+                  {showFullNames ? group.file : shortPath(group.file, 40)} ({group.hits.length})
+                </summary>
+                <ul className="search-results">
+                  {group.hits.map(({ node, score, explain }) => (
+                    <li key={node.id}>
+                      <NodeButton
+                        node={node}
+                        score={score}
+                        explain={explain}
+                        showExplain={showExplain}
+                        showFullName={showFullNames}
+                        onOpen={onOpen}
+                        onOpenCode={onOpenCode}
+                        onCrossCheck={runCrossCheck}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ))}
+          </div>
+        ) : (
+          <ul className="search-results">
+            {hits.map(({ node, score, explain }) => (
+              <li key={node.id}>
+                <NodeButton
+                  node={node}
+                  score={score}
+                  explain={explain}
+                  showExplain={showExplain}
+                  showFullName={showFullNames}
+                  onOpen={onOpen}
+                  onOpenCode={onOpenCode}
+                  onCrossCheck={runCrossCheck}
+                />
+              </li>
+            ))}
+          </ul>
+        )
       )}
     </>
   )

@@ -1642,7 +1642,7 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
 
     await userEvent.click(screen.getByRole('tab', { name: 'Màn hình' }))
-    await waitFor(() => expect(bundle).toHaveBeenCalledWith('p1', 'vi'))
+    await waitFor(() => expect(bundle).toHaveBeenCalledWith('p1', { lang: 'vi', sections: 'props', includeEvents: true }))
     expect(await screen.findByRole('article', { name: 'HomeScreen' })).toBeInTheDocument()
   })
 

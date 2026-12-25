@@ -30,6 +30,7 @@ from nexgraph_engine.interfaces.api import routes_prs
 from nexgraph_engine.interfaces.api import routes_semantic
 from nexgraph_engine.interfaces.api import routes_semantic_search
 from nexgraph_engine.interfaces.api import routes_db
+from nexgraph_engine.interfaces.api import routes_diagnostics
 from nexgraph_engine.interfaces.api import routes_advisor
 from nexgraph_engine.interfaces.api import routes_api_catalog
 from nexgraph_engine.interfaces.api import routes_m2
@@ -149,6 +150,7 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app.include_router(routes_semantic.router)
     app.include_router(routes_semantic_search.router)
     app.include_router(routes_db.router)
+    app.include_router(routes_diagnostics.router)
     app.include_router(routes_advisor.router)
     app.include_router(routes_verify.router)
     app.include_router(routes_workspace.router)

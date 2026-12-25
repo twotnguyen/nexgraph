@@ -30,6 +30,11 @@ export type NexProvider = {
   supportsTools?: boolean
 }
 
+export type NexThreadOverrides = {
+  /** Tuỳ chọn mức suy nghĩ riêng cho từng thread (`zed@168964ea32`), không ghi đè mặc định toàn cục. */
+  thinking?: { level?: 'low' | 'medium' | 'high'; budgetTokens?: number }
+}
+
 export type NexConfigInput = {
   root: string
   engine: EngineCommand
@@ -37,6 +42,7 @@ export type NexConfigInput = {
   /** Thư mục cấu hình OpenCode của dự án (`OPENCODE_CONFIG_DIR`), nơi sidecar ghi `nexConfigFiles()`. */
   configDir: string
   provider: Pick<NexProvider, 'label' | 'model' | 'contextWindow' | 'maxTokens' | 'supportsTools'>
+  threadOverrides?: NexThreadOverrides
 }
 
 /** Env riêng của tiến trình con: giá trị thật của `{env:…}` trong cấu hình. */
@@ -55,9 +61,11 @@ export function nexConfig(input: NexConfigInput): Record<string, unknown> {
   const model = input.provider.model
   const context = input.provider.contextWindow && input.provider.contextWindow > 0 ? input.provider.contextWindow : 128_000
   const output = input.provider.maxTokens && input.provider.maxTokens > 0 ? input.provider.maxTokens : 8_192
+  const thinking = input.threadOverrides?.thinking
   return {
     $schema: 'https://opencode.ai/config.json',
     model: `${NEX_PROVIDER_ID}/${model}`,
+    ...(thinking ? { thinking } : {}),
     providers: {
       [NEX_PROVIDER_ID]: {
         name: input.provider.label || 'NexGraph',
@@ -139,6 +147,19 @@ export const NEX_REMOVED_PLUGINS = [
   'opencode.tool.read', 'opencode.tool.grep', 'opencode.tool.glob',
   'opencode.tool.classify', 'opencode.tool.session-interrupt',
   'opencode.tool.cross-session', 'opencode.browser', 'opencode.warming'
+] as const
+
+/**
+ * Các tính năng runtime OpenCode 2.6.7 bắt buộc giữ tắt trong mô hình thread-only của NexGraph (`K03`).
+ * Khớp đồng thời với `NEX_DISABLED_TOOLS`, `NEX_REMOVED_PLUGINS` và `warming: false`.
+ */
+export const NEX_THREAD_DISABLED_FEATURES = [
+  'subagent',
+  'opencode.tool.cross-session',
+  'opencode.browser',
+  'opencode.warming',
+  'classify',
+  'session-interrupt'
 ] as const
 
 /** Chế độ chốt "tra đồ thị trước" của tool tệp MCP cho Nex (`nexgraph-engine mcp --file-guard`). */
@@ -225,13 +246,15 @@ function nexBaseConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir'
  * Cấu hình cho nhà cung cấp đã đăng nhập trong sidecar (ChatGPT, Copilot, OpenCode…):
  * model trỏ thẳng `<integration>/<model>`, không khai báo `providers` và không cần key trên đĩa.
  */
-export function nexAccountConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir' | 'configDir'> & {
+export function nexAccountConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir' | 'configDir' | 'threadOverrides'> & {
   providerID: string
   model: string
 }): Record<string, unknown> {
+  const thinking = input.threadOverrides?.thinking
   return {
     $schema: 'https://opencode.ai/config.json',
     model: `${input.providerID}/${input.model}`,
+    ...(thinking ? { thinking } : {}),
     ...nexBaseConfig(input)
   }
 }
@@ -285,10 +308,13 @@ export type NexRuntimePolicyMetadata = {
   enabledTools: readonly string[]
   disabledTools: readonly string[]
   removedPlugins: readonly string[]
+  disabledFeatures: readonly string[]
   fileGuard: typeof NEX_FILE_GUARD
   websearchProvider: typeof NEX_WEBSEARCH_PROVIDER
   basePermissionRules: NexPermissionRule[]
   subagentEnabled: false
+  threadModelIsolation: true
+  clientImpersonationAllowed: false
   projectConfigIsolated: true
   managedInstructionFile: typeof NEX_INSTRUCTIONS_FILE
   managedPlugins: readonly string[]
@@ -300,10 +326,13 @@ export function nexRuntimePolicyMetadata(): NexRuntimePolicyMetadata {
     enabledTools: [...NEX_ENABLED_TOOLS],
     disabledTools: [...NEX_DISABLED_TOOLS],
     removedPlugins: [...NEX_REMOVED_PLUGINS],
+    disabledFeatures: [...NEX_THREAD_DISABLED_FEATURES],
     fileGuard: NEX_FILE_GUARD,
     websearchProvider: NEX_WEBSEARCH_PROVIDER,
     basePermissionRules: nexBasePermissionRules(),
     subagentEnabled: false,
+    threadModelIsolation: true,
+    clientImpersonationAllowed: false,
     projectConfigIsolated: true,
     managedInstructionFile: NEX_INSTRUCTIONS_FILE,
     managedPlugins: [NEX_READ_ALIAS_PLUGIN_FILE, NEX_SHELL_ENV_PLUGIN_FILE]

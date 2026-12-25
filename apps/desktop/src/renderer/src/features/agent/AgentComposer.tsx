@@ -1,35 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react'
-import type { AgentContextItem, AgentContextPreviewResult, AgentMode, ContextBudgetBreakdown, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentContextPreviewResult, AgentMode, AgentSessionUsageDetails, ContextBudgetBreakdown, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier, formatSnippetWithPathAnchor, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
+import { type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
-import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { rankFiles } from '../../shared/ui/FileFinder'
+import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { Icon } from '../../shared/ui/icons'
-import type { AgentProfile } from './agentProfiles'
 import {
+  type AgentPreviewRequest,
+  type ComposerDraft,
   connectionLabel,
   contextLabel,
   errorMessage,
+  extractDirectiveMentions,
   extractMermaidDiagrams,
+  type FileContext,
   fileReference,
   filterSpecialMentions,
+  type ImageAttachment,
+  type MentionCommandItem,
+  type QueuedPrompt,
   readImageFiles,
   resetViewSummaryConfirmed,
   slashCommands,
   specialMentions,
-  VIEW_ENTITY_PREVIEW_MAX,
-  type AgentPreviewRequest,
-  type ComposerDraft,
-  type FileContext,
-  type ImageAttachment,
-  type MentionCommandItem,
-  type QueuedPrompt
+  VIEW_ENTITY_PREVIEW_MAX
 } from './agentPanelModel'
-import { completionToken, filterSlashCommands, imageError } from './composer'
+import type { AgentProfile } from './agentProfiles'
 import { ContextRing } from './ContextRing'
+import { completionToken, filterSlashCommands, imageError } from './composer'
 import { SavedPrompts } from './SavedPrompts'
 import type { AgentWorkbench } from './useAgentWorkbench'
 
@@ -231,16 +232,82 @@ export function AgentComposer({
   const [simState, setSimState] = useState<{ key: string; breakdown: ContextBudgetBreakdown } | null>(null)
   const [simLoading, setSimLoading] = useState(false)
   const [simError, setSimError] = useState<{ key: string; message: Message } | null>(null)
+  const [usageState, setUsageState] = useState<{ projectId: string; details: AgentSessionUsageDetails } | null>(null)
+  const [usageLoadingPid, setUsageLoadingPid] = useState<string | null>(null)
+  const [usageErrorState, setUsageErrorState] = useState<{ projectId: string; message: Message } | null>(null)
   const simulatedBreakdown = simState?.key === simKey ? simState.breakdown : null
   const activeSimError = simError?.key === simKey ? simError.message : null
+  const usageDetails = usageState?.projectId === projectId ? usageState.details : null
+  const activeUsageError = usageErrorState?.projectId === projectId ? usageErrorState.message : null
+  const usageSeq = useRef(0)
+
+  const refreshUsageDetails = useCallback(() => {
+    const fn = window.nexgraph.agent?.usageDetails
+    if (typeof fn !== 'function') return
+    const seq = ++usageSeq.current
+    setUsageLoadingPid(projectId)
+    setUsageErrorState(null)
+    void fn(projectId)
+      .then((details) => {
+        if (mounted.current && usageSeq.current === seq) {
+          setUsageState({ projectId, details })
+          setUsageErrorState(null)
+        }
+      })
+      .catch((err) => {
+        if (mounted.current && usageSeq.current === seq) {
+          setUsageErrorState({ projectId, message: errorMsg(err) })
+        }
+      })
+      .finally(() => {
+        if (mounted.current && usageSeq.current === seq) {
+          setUsageLoadingPid((cur) => (cur === projectId ? null : cur))
+        }
+      })
+  }, [projectId])
   const simulateSeq = useRef(0)
   const imageInput = useRef<HTMLInputElement>(null)
   const imageSeq = useRef(0)
   const mounted = useRef(true)
+  const pendingDirectiveSubmit = useRef<{ expectedText: string; expectedKinds: AgentContextItem['kind'][] } | null>(null)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+
+  const handleSubmit = useCallback(() => {
+    if (editingQueue) {
+      onSubmit()
+      return
+    }
+    const { cleanedText, addedItems } = extractDirectiveMentions(text, attachments)
+    if (addedItems.length === 0) {
+      onSubmit()
+      return
+    }
+    if (attachments.length + addedItems.length > 12) {
+      onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.'))
+      return
+    }
+    pendingDirectiveSubmit.current = {
+      expectedText: cleanedText,
+      expectedKinds: addedItems.map((item) => item.kind)
+    }
+    onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, ...addedItems]))
+    if (cleanedText !== text) {
+      onTextChange(cleanedText, cleanedText.length)
+    }
+  }, [editingQueue, text, attachments, onSubmit, onError, onAttachmentsChange, onTextChange])
+
+  useEffect(() => {
+    const pending = pendingDirectiveSubmit.current
+    if (!pending) return
+    const hasAll = pending.expectedKinds.every((kind) => attachments.some((item) => item.kind === kind))
+    if (text === pending.expectedText && hasAll) {
+      pendingDirectiveSubmit.current = null
+      onSubmit()
+    }
+  }, [text, attachments, onSubmit])
 
   const runSimulation = (excludedIds: string[]) => {
     const seq = ++simulateSeq.current
@@ -346,6 +413,15 @@ export function AgentComposer({
           newItem = { kind: 'playbook_preview', playbookKind: 'architecture', label: '@playbook.preview:architecture' }
         } else if (picked.item.kind === 'tools_policy') {
           newItem = { kind: 'tools_policy' }
+        } else if (picked.item.kind === 'runtime_capabilities') {
+          newItem = { kind: 'runtime_capabilities', label: '@runtime.capabilities' }
+        } else if (picked.item.kind === 'session_usage') {
+          newItem = { kind: 'session_usage', label: '@session.usage' }
+        } else if (picked.item.kind === 'context_compaction') {
+          newItem = { kind: 'context_compaction', label: '@context.compaction' }
+        } else if (picked.item.kind === 'diagram_plan') {
+          const cleanIntent = next.trim() || 'Lập kế hoạch sơ đồ kiến trúc và luồng chính'
+          newItem = { kind: 'diagram_plan', intent: cleanIntent, title: '@diagram.plan' }
         } else {
           const firstDiagram = extractMermaidDiagrams(next)[0]
           newItem = {
@@ -392,7 +468,7 @@ export function AgentComposer({
         event.preventDefault(); acceptCompletion(selectedCompletion); return
       }
     }
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit() }
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); handleSubmit() }
   }
 
   const addImages = async (files: File[]) => {
@@ -763,7 +839,7 @@ export function AgentComposer({
           {busy && !text.trim() && !attachments.length && !fileContext && !images.length && !editingQueue ? (
             <button type="button" className="agent-send" aria-label={vi.chat.stop} title={vi.chat.stop} disabled={stopping} onClick={onStop}><span className="agent-stop-square" /></button>
           ) : (
-            <button type="button" className="agent-send" aria-label={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} title={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} disabled={(text.trim() !== '/login' && composerLocked) || stagingImages || summaryGateLocked || (!text.trim() && !attachments.length && !fileContext && !images.length)} onClick={onSubmit}><Icon name="send" size={15} /></button>
+            <button type="button" className="agent-send" aria-label={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} title={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} disabled={(text.trim() !== '/login' && composerLocked) || stagingImages || summaryGateLocked || (!text.trim() && !attachments.length && !fileContext && !images.length)} onClick={handleSubmit}><Icon name="send" size={15} /></button>
           )}
         </div>
       </div>
@@ -782,9 +858,23 @@ export function AgentComposer({
         {usage && <span className="agent-usage" title={tr('Token tích lũy của phiên; chi phí ước tính khi nhà cung cấp có bảng giá')}>{usage}</span>}
         <ContextRing
           context={context && (simulatedBreakdown || context.breakdown) ? { ...context, breakdown: simulatedBreakdown ?? context.breakdown } : context}
+          usageDetails={usageDetails}
           breakdownLoading={simLoading}
           breakdownError={activeSimError}
-          onRequestBreakdown={typeof window.nexgraph.agent.simulateContextBudget === 'function' ? () => runSimulation([]) : undefined}
+          usageLoading={usageLoadingPid === projectId}
+          usageError={activeUsageError}
+          onRequestUsageDetails={typeof window.nexgraph.agent?.usageDetails === 'function' ? refreshUsageDetails : undefined}
+          onRequestBreakdown={() => {
+            refreshUsageDetails()
+            if (typeof window.nexgraph.agent.simulateContextBudget === 'function') runSimulation([])
+          }}
+          onAskUsageReview={() => {
+            const newItem: AgentContextItem = { kind: 'session_usage', label: '@session.usage' }
+            if (!attachments.some((item) => item.kind === 'session_usage')) {
+              if (attachments.length >= 12) { onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')); return }
+              onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, newItem]))
+            }
+          }}
           onSimulateExclude={(excludedIds) => {
             if (excludedIds.length === 0) {
               simulateSeq.current++

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import type { CrossServiceTraceView } from '@nexgraph/contracts/m3-screens'
 import type { ApiRouteSequence, ApiRoutesCatalog } from '@nexgraph/contracts/overview-api'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  type ApiRoutesCatalogWithM3,
   ApiView,
   buildApiCsv,
   buildApiMarkdown,
@@ -255,7 +257,10 @@ describe('ApiView', () => {
   it('chọn route mở Sequence Diagram (hỗ trợ cả 0 bảng), bật Đầy đủ/Thu gọn và sao chép Mermaid', async () => {
     const user = userEvent.setup()
     const onOpenCode = vi.fn()
-    const loadSequence = vi.fn(async (_pid: string, routeId: string, full = false) => sequenceFor(routeId, full))
+    const loadSequence = vi.fn(async (_pid: string, routeId: string, opts: boolean | { full?: boolean; includeContract?: boolean } = false) => {
+      const full = typeof opts === 'boolean' ? opts : Boolean(opts?.full)
+      return sequenceFor(routeId, full)
+    })
     const writeText = vi.fn(async () => {})
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
 
@@ -272,13 +277,17 @@ describe('ApiView', () => {
     const seqButtons = screen.getAllByRole('button', { name: 'Xem sequence diagram' })
     await user.click(seqButtons[1])
 
-    await waitFor(() => expect(loadSequence).toHaveBeenCalledWith('p1', 'route:post-health', false))
+    await waitFor(() =>
+      expect(loadSequence).toHaveBeenCalledWith('p1', 'route:post-health', { full: false, includeContract: true })
+    )
     expect(await screen.findByText(/Endpoint này chạm 0 bảng DB/)).toBeInTheDocument()
     expect(await screen.findByRole('img', { name: /Sơ đồ tuần tự luồng POST \/api\/health\/ping/ })).toBeInTheDocument()
 
     // Toggle Đầy đủ
     await user.click(screen.getByRole('button', { name: 'Đầy đủ' }))
-    await waitFor(() => expect(loadSequence).toHaveBeenLastCalledWith('p1', 'route:post-health', true))
+    await waitFor(() =>
+      expect(loadSequence).toHaveBeenLastCalledWith('p1', 'route:post-health', { full: true, includeContract: true })
+    )
 
     // Copy Mermaid
     await user.click(screen.getByRole('button', { name: /Sao chép Mermaid/ }))
@@ -399,7 +408,10 @@ describe('ApiView', () => {
   it('phân biệt các hàng có cùng route.id theo handler_id mà không trùng React key hay selection', async () => {
     const user = userEvent.setup()
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const loadSequence = vi.fn(async (_pid: string, routeId: string, full = false) => sequenceFor(routeId, full))
+    const loadSequence = vi.fn(async (_pid: string, routeId: string, opts: boolean | { full?: boolean; includeContract?: boolean } = false) => {
+      const full = typeof opts === 'boolean' ? opts : Boolean(opts?.full)
+      return sequenceFor(routeId, full)
+    })
     try {
       const splitCatalog: ApiRoutesCatalog = {
         routes: [
@@ -432,9 +444,441 @@ describe('ApiView', () => {
 
       const seqButtons = screen.getAllByRole('button', { name: 'Xem sequence diagram' })
       await user.click(seqButtons[1])
-      await waitFor(() => expect(loadSequence).toHaveBeenCalledWith('p1', 'route:shared-confirm', false))
+      await waitFor(() =>
+        expect(loadSequence).toHaveBeenCalledWith('p1', 'route:shared-confirm', { full: false, includeContract: true })
+      )
     } finally {
       errSpy.mockRestore()
     }
+  })
+
+  it('E02: tách consumer trực tiếp vs 1-hop, hiển thị field_drifts rõ ràng và phân biệt drift thiết kế với M5 observed', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const e02Catalog: ApiRoutesCatalogWithM3 = {
+      routes: [
+        {
+          id: 'route:post-orders-id',
+          method: 'POST',
+          path: '/orders/:id',
+          route_key: '__route__POST__/orders/:id',
+          handler: { id: 'fn:updateOrder', label: 'OrdersController.updateOrder', file: 'src/orders.controller.ts', line: 42 },
+          controller_or_module: 'OrdersModule',
+          middlewares: [],
+          input_dto: 'UpdateOrderDto',
+          output_dto: 'OrderDto',
+          tables_touched: ['orders'],
+          clients: [
+            { id: 'c:direct', label: 'checkoutSubmit', file: 'web/Checkout.tsx', line: 18, method: 'POST', confidence: 'EXTRACTED' }
+          ],
+          confidence: 'EXTRACTED',
+          file: 'src/orders.controller.ts',
+          line: 42,
+          contract: {
+            route_id: 'route:post-orders-id',
+            method: 'POST',
+            pattern: '/orders/:id',
+            framework: 'NestJS',
+            service_id: 'orders-service',
+            middlewares: [],
+            middleware_parser_supported: false,
+            input_dto_fields: [{ name: 'total', type: 'number' }],
+            output_dto_fields: [{ name: 'total', type: 'string' }],
+            status_codes: [200, 400],
+            drifts: [
+              {
+                field: 'total',
+                location: 'response',
+                expected_type: 'number',
+                actual_type: 'string',
+                drift_kind: 'type_changed',
+                handler_file: 'src/orders.controller.ts',
+                handler_line: 48,
+                client_file: 'web/Checkout.tsx',
+                client_line: 22
+              },
+              {
+                field: 'metadata',
+                location: 'request',
+                expected_type: null,
+                actual_type: null,
+                drift_kind: 'type_uninferable',
+                handler_file: 'src/orders.controller.ts',
+                handler_line: 50
+              }
+            ],
+            direct_consumers: [
+              {
+                consumer_id: 'c:direct',
+                label: 'checkoutSubmit',
+                file: 'web/Checkout.tsx',
+                line: 18,
+                hop_kind: 'direct',
+                method: 'POST',
+                confidence: 'EXTRACTED'
+              }
+            ],
+            indirect_consumers: [
+              {
+                consumer_id: 'c:1hop',
+                label: 'CartPage.onPayClick',
+                file: 'web/CartPage.tsx',
+                line: 64,
+                hop_kind: 'one_hop',
+                via_symbol: 'checkoutSubmit',
+                confidence: 'INFERRED'
+              }
+            ],
+            confidence: 'EXTRACTED'
+          }
+        },
+        {
+          id: 'route:get-orders-id',
+          method: 'GET',
+          path: '/orders/:id',
+          route_key: '__route__GET__/orders/:id',
+          handler: { id: 'fn:getOrder', label: 'OrdersController.getOrder', file: 'src/orders.controller.ts', line: 15 },
+          controller_or_module: 'OrdersModule',
+          middlewares: [],
+          input_dto: null,
+          output_dto: 'OrderDto',
+          tables_touched: ['orders'],
+          clients: [],
+          confidence: 'EXTRACTED',
+          file: 'src/orders.controller.ts',
+          line: 15
+        }
+      ],
+      unmatched_client_calls: [],
+      modules: ['OrdersModule'],
+      stats: { total_routes: 2, matched_routes: 1, orphan_routes: 1, unmatched_calls: 0, methods_breakdown: { POST: 1, GET: 1 } }
+    }
+
+    render(<ApiView projectId="p1" catalog={e02Catalog} onOpenCode={onOpenCode} />)
+
+    const contractPanel = screen.getByRole('region', { name: 'Chi tiết Contract, DTO Drift & Consumer' })
+    expect(within(contractPanel).getByText(/Thiết kế & Contract tĩnh \(M3 E02\) — tách biệt khỏi observed HTTP traffic \(M5\)/)).toBeInTheDocument()
+    expect(within(contractPanel).getByText(/Parser chưa hỗ trợ trích xuất middleware/)).toBeInTheDocument()
+    expect(within(contractPanel).getByText('HTTP 200, 400')).toBeInTheDocument()
+
+    // Phân biệt type_changed với type_uninferable
+    const driftSection = within(contractPanel).getByRole('region', { name: 'So lệch kiểu Contract & DTO' })
+    expect(within(driftSection).getByText('Lệch kiểu')).toBeInTheDocument()
+    expect(within(driftSection).getByText('Chưa suy ra kiểu')).toBeInTheDocument()
+    expect(within(driftSection).getByText('number → string')).toBeInTheDocument()
+
+    // Bấm 2 vị trí handler và client từ drift
+    await user.click(within(driftSection).getByRole('button', { name: /Handler: src\/orders\.controller\.ts:48/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders.controller.ts', 48)
+    await user.click(within(driftSection).getByRole('button', { name: /Client: web\/Checkout\.tsx:22/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('web/Checkout.tsx', 22)
+
+    // Tách consumer trực tiếp vs 1-hop
+    const directSection = within(contractPanel).getByRole('region', { name: 'Consumer trực tiếp' })
+    const oneHopSection = within(contractPanel).getByRole('region', { name: 'Consumer gián tiếp (1-hop)' })
+    expect(within(directSection).getByText('checkoutSubmit')).toBeInTheDocument()
+    expect(within(oneHopSection).getByText('CartPage.onPayClick')).toBeInTheDocument()
+    expect(within(oneHopSection).getByText(/qua checkoutSubmit/)).toBeInTheDocument()
+
+    // Ma trận cũng tách biệt trực tiếp vs 1-hop
+    await user.click(screen.getByRole('tab', { name: /Ma trận Client/ }))
+    expect(screen.getByText(/Trực tiếp: checkoutSubmit/)).toBeInTheDocument()
+    expect(screen.getByText(/1-hop: CartPage\.onPayClick/)).toBeInTheDocument()
+  })
+
+  it('E03: phân biệt 6 loại kênh, tách topic trùng tên khác namespace và không vẽ cạnh trả về cho event một chiều', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const crossService: CrossServiceTraceView = {
+      view: 'cross_service',
+      channels: [
+        {
+          id: 'ch:ipc-invoke',
+          channel_type: 'ipc_invoke',
+          key_label: 'orders:fetch',
+          namespace: 'desktop',
+          one_way: false,
+          has_response_edge: true,
+          ipc_channel: 'orders:fetch',
+          senders: [{ id: 's1', role: 'sender', label: 'OrdersPanel', file: 'src/OrdersPanel.tsx', line: 12, confidence: 'EXTRACTED' }],
+          receivers: [{ id: 'r1', role: 'responder', label: 'registerOrdersIpc', file: 'src/main/orders.ts', line: 20, confidence: 'EXTRACTED' }],
+          confidence: 'EXTRACTED'
+        },
+        {
+          id: 'ch:ipc-event',
+          channel_type: 'ipc_event',
+          key_label: 'orders:progress',
+          namespace: 'desktop',
+          one_way: true,
+          has_response_edge: false,
+          ipc_channel: 'orders:progress',
+          senders: [{ id: 's2', role: 'sender', label: 'emitProgress', file: 'src/main/orders.ts', line: 35, confidence: 'EXTRACTED' }],
+          receivers: [{ id: 'r2', role: 'receiver', label: 'onProgress', file: 'src/OrdersPanel.tsx', line: 44, confidence: 'EXTRACTED' }],
+          confidence: 'EXTRACTED'
+        },
+        {
+          id: 'ch:topic-billing',
+          channel_type: 'queue_topic',
+          key_label: 'orders',
+          namespace: 'billing',
+          one_way: true,
+          has_response_edge: false,
+          queue_system: 'kafka',
+          queue_topic: 'orders',
+          senders: [{ id: 's3', role: 'sender', label: 'BillingProducer', service_namespace: 'billing', file: 'billing/pub.ts', line: 9, confidence: 'EXTRACTED' }],
+          receivers: [{ id: 'r3', role: 'receiver', label: 'BillingConsumer', service_namespace: 'billing', file: 'billing/sub.ts', line: 14, confidence: 'EXTRACTED' }],
+          confidence: 'EXTRACTED'
+        },
+        {
+          id: 'ch:topic-shipping',
+          channel_type: 'queue_topic',
+          key_label: 'orders',
+          namespace: 'shipping',
+          one_way: true,
+          has_response_edge: false,
+          queue_system: 'kafka',
+          queue_topic: 'orders',
+          senders: [{ id: 's4', role: 'sender', label: 'ShippingProducer', service_namespace: 'shipping', file: 'shipping/pub.ts', line: 7, confidence: 'EXTRACTED' }],
+          receivers: [{ id: 'r4', role: 'receiver', label: 'ShippingConsumer', service_namespace: 'shipping', file: 'shipping/sub.ts', line: 11, confidence: 'EXTRACTED' }],
+          confidence: 'EXTRACTED'
+        },
+        {
+          id: 'ch:graphql',
+          channel_type: 'graphql',
+          key_label: 'createOrder',
+          namespace: 'api',
+          one_way: false,
+          has_response_edge: true,
+          graphql_operation_type: 'mutation',
+          graphql_operation: 'CreateOrder',
+          graphql_field: 'createOrder',
+          senders: [{ id: 's5', role: 'sender', label: 'useCreateOrder', file: 'web/gql.ts', line: 5, confidence: 'INFERRED' }],
+          receivers: [{ id: 'r5', role: 'responder', label: 'OrderResolver.createOrder', file: 'api/resolver.ts', line: 30, confidence: 'EXTRACTED' }],
+          confidence: 'INFERRED'
+        },
+        {
+          id: 'ch:grpc',
+          channel_type: 'grpc',
+          key_label: 'orders.OrderService/GetOrder',
+          namespace: 'orders',
+          one_way: false,
+          has_response_edge: true,
+          grpc_package: 'orders',
+          grpc_service: 'OrderService',
+          grpc_method: 'GetOrder',
+          senders: [{ id: 's6', role: 'sender', label: 'GatewayClient', file: 'gw/client.ts', line: 19, confidence: 'EXTRACTED' }],
+          receivers: [{ id: 'r6', role: 'responder', label: 'OrderGrpcImpl', file: 'orders/grpc.ts', line: 41, confidence: 'EXTRACTED' }],
+          confidence: 'EXTRACTED'
+        },
+        {
+          id: 'ch:ws',
+          channel_type: 'websocket',
+          key_label: 'order.updated',
+          namespace: 'realtime',
+          one_way: true,
+          has_response_edge: false,
+          ws_connection: '/ws/orders',
+          ws_event: 'order.updated',
+          senders: [{ id: 's7', role: 'sender', label: 'OrderGateway.broadcast', file: 'api/ws.ts', line: 27, confidence: 'EXTRACTED' }],
+          receivers: [{ id: 'r7', role: 'receiver', label: 'socket.on(order.updated)', file: 'web/ws.ts', line: 16, confidence: 'EXTRACTED' }],
+          confidence: 'EXTRACTED'
+        }
+      ],
+      unlinked_channels: [
+        {
+          id: 'ch:unlinked-emit',
+          channel_type: 'ipc_event',
+          key_label: 'orphan:notify',
+          namespace: 'desktop',
+          one_way: true,
+          has_response_edge: false,
+          senders: [{ id: 's8', role: 'sender', label: 'notifyOnly', file: 'src/main/notify.ts', line: 8, confidence: 'EXTRACTED' }],
+          receivers: [],
+          missing_consumers: ['Chưa có listener nhận orphan:notify'],
+          confidence: 'AMBIGUOUS'
+        }
+      ],
+      protocol_status: [
+        { channel_type: 'ipc_invoke', supported: true, detected_count: 1, unlinked_count: 0 },
+        { channel_type: 'ipc_event', supported: true, detected_count: 1, unlinked_count: 1 },
+        { channel_type: 'graphql', supported: true, detected_count: 1, unlinked_count: 0 },
+        { channel_type: 'grpc', supported: true, detected_count: 1, unlinked_count: 0 },
+        { channel_type: 'queue_topic', supported: true, detected_count: 2, unlinked_count: 0 },
+        { channel_type: 'websocket', supported: false, detected_count: 1, unlinked_count: 0, missing_adapter_reason: 'Chưa bật adapter WS đầy đủ' }
+      ],
+      confidence: 'EXTRACTED'
+    }
+
+    render(<ApiView projectId="p1" catalog={sampleCatalog()} crossService={crossService} onOpenCode={onOpenCode} />)
+
+    await user.click(screen.getByRole('tab', { name: /Kênh/ }))
+
+    // Đủ 6 dòng trạng thái giao thức trong bảng
+    const matrixTable = screen.getByRole('region', { name: 'Danh mục 6 loại kênh xuyên tiến trình' })
+    for (const kind of ['ipc_invoke', 'ipc_event', 'graphql', 'grpc', 'queue_topic', 'websocket']) {
+      expect(within(matrixTable).getByText(kind)).toBeInTheDocument()
+    }
+    expect(within(matrixTable).getByText('Chưa bật adapter WS đầy đủ')).toBeInTheDocument()
+
+    // Hai topic trùng tên `orders` trên hai namespace `billing` và `shipping` vẫn tách biệt
+    const billingCard = screen.getByRole('article', { name: 'Queue / Topic: orders (billing)' })
+    const shippingCard = screen.getByRole('article', { name: 'Queue / Topic: orders (shipping)' })
+    expect(within(billingCard).getByText('BillingProducer')).toBeInTheDocument()
+    expect(within(billingCard).queryByText('ShippingProducer')).not.toBeInTheDocument()
+    expect(within(shippingCard).getByText('ShippingProducer')).toBeInTheDocument()
+    expect(within(shippingCard).queryByText('BillingProducer')).not.toBeInTheDocument()
+
+    // Event một chiều KHÔNG vẽ cạnh trả về; ipc_invoke CÓ cạnh trả về
+    const invokeCard = screen.getByRole('article', { name: 'IPC Invoke: orders:fetch (desktop)' })
+    const eventCard = screen.getByRole('article', { name: 'IPC Event: orders:progress (desktop)' })
+    expect(invokeCard.querySelector('[data-testid="channel-response-edge"]')).not.toBeNull()
+    expect(eventCard.querySelector('[data-testid="channel-response-edge"]')).toBeNull()
+    expect(within(eventCard).getByText(/Sự kiện một chiều — không vẽ cạnh trả về/)).toBeInTheDocument()
+
+    // Kênh chưa nối nằm ở danh sách riêng
+    const unlinkedRegion = screen.getByRole('region', { name: 'Kênh chưa nối' })
+    expect(within(unlinkedRegion).getByRole('article', { name: /orphan:notify/ })).toBeInTheDocument()
+    await user.click(within(unlinkedRegion).getByRole('button', { name: /src\/main\/notify\.ts:8/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/main/notify.ts', 8)
+  })
+
+  it('truyền { drift: true } khi nạp danh mục, đọc đúng route.drifts & result.drift từ catalog.py và báo lỗi contract/export/pin rõ ràng', async () => {
+    const user = userEvent.setup()
+    const engineDriftCatalog: ApiRoutesCatalogWithM3 = {
+      routes: [
+        {
+          id: 'route:orders-drift',
+          method: 'POST',
+          path: '/orders/:id',
+          route_key: '__route__POST__/orders/:id',
+          handler: { id: 'fn:upd', label: 'OrdersController.update', file: 'src/orders.ts', line: 10 },
+          controller_or_module: 'OrdersModule',
+          middlewares: [],
+          input_dto: 'UpdateOrderDto',
+          output_dto: 'OrderDto',
+          tables_touched: [],
+          clients: [],
+          confidence: 'EXTRACTED',
+          file: 'src/orders.ts',
+          line: 10,
+          drifts: [
+            {
+              field: 'total',
+              location: 'response',
+              expected_type: 'number',
+              actual_type: 'string',
+              drift_kind: 'type_changed',
+              handler_file: 'src/orders.ts',
+              handler_line: 18,
+              client_file: 'web/orders.ts',
+              client_line: 9
+            }
+          ]
+        }
+      ],
+      unmatched_client_calls: [],
+      drift: {
+        routes_with_drift: 1,
+        total_drifts: 1,
+        uninferable_types: 0,
+        items: [
+          {
+            route_id: 'route:orders-drift',
+            method: 'POST',
+            path: '/orders/:id',
+            drifts: [
+              {
+                field: 'total',
+                location: 'response',
+                expected_type: 'number',
+                actual_type: 'string',
+                drift_kind: 'type_changed'
+              }
+            ]
+          }
+        ]
+      },
+      stats: { total_routes: 1, matched_routes: 0, orphan_routes: 1, unmatched_calls: 0, methods_breakdown: { POST: 1 } }
+    }
+
+    const loadCatalog = vi.fn(async () => engineDriftCatalog)
+    const loadSequence = vi.fn(async (_pid: string, routeId: string, opts: boolean | { full?: boolean; includeContract?: boolean } = false) => {
+      const full = typeof opts === 'boolean' ? opts : Boolean(opts?.full)
+      return {
+        ...sequenceFor(routeId, full),
+        contract: {
+          route_id: routeId,
+          method: 'POST',
+          pattern: '/orders/:id',
+          middlewares: [],
+          middleware_parser_supported: true,
+          input_dto_fields: [],
+          output_dto_fields: [{ name: 'total', type: 'string' }],
+          status_codes: [200],
+          drifts: engineDriftCatalog.routes[0].drifts ?? [],
+          direct_consumers: [],
+          indirect_consumers: [],
+          confidence: 'EXTRACTED' as const
+        }
+      }
+    })
+    const onExport = vi.fn(async () => {
+      throw new Error('export hỏng')
+    })
+    const onPinReport = vi.fn(async () => {
+      throw new Error('pin hỏng')
+    })
+
+    render(
+      <ApiView
+        projectId="p1"
+        loadCatalog={loadCatalog}
+        loadSequence={loadSequence}
+        onOpenCode={vi.fn()}
+        onExport={onExport}
+        onPinReport={onPinReport}
+      />
+    )
+
+    await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith('p1', { drift: true }))
+    expect(await screen.findByText('1 lệch DTO')).toBeInTheDocument()
+    const driftRegion = screen.getByRole('region', { name: 'So lệch kiểu Contract & DTO' })
+    expect(within(driftRegion).getByText('number → string')).toBeInTheDocument()
+
+    // Lỗi Export và Pin phải hiển thị alert thay vì im lặng
+    await user.click(screen.getByRole('button', { name: 'Xuất' }))
+    await user.click(screen.getByRole('menuitem', { name: /OpenAPI 3\.0/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('export hỏng')
+
+    await user.click(screen.getByRole('button', { name: /Ghim vào Báo cáo/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('pin hỏng')
+
+    // Kiểm tra loadSequence nhận includeContract: true
+    await user.click(screen.getByRole('button', { name: 'Xem sequence diagram' }))
+    await waitFor(() =>
+      expect(loadSequence).toHaveBeenCalledWith('p1', 'route:orders-drift', { full: false, includeContract: true })
+    )
+  })
+
+  it('hiển thị cảnh báo lỗi khi loadRouteContract thất bại thay vì báo giả không có lệch DTO', async () => {
+    const user = userEvent.setup()
+    const loadRouteContract = vi.fn(async () => {
+      throw new Error('contract endpoint lỗi')
+    })
+
+    render(
+      <ApiView
+        projectId="p1"
+        catalog={sampleCatalog()}
+        loadRouteContract={loadRouteContract}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    const contractBtns = screen.getAllByRole('button', { name: 'Xem contract' })
+    await user.click(contractBtns[0])
+
+    expect(await screen.findByText(/Không tải được chi tiết contract\/DTO: contract endpoint lỗi/)).toBeInTheDocument()
+    expect(screen.queryByText(/Không phát hiện lệch kiểu DTO tĩnh trên endpoint này/)).not.toBeInTheDocument()
   })
 })

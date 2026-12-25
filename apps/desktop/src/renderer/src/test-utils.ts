@@ -1,14 +1,13 @@
-import { vi } from 'vitest'
+import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
+import type { AgentContextItem, AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
+import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type {
   ArchDelta, ArchPattern, Changes, DeadCodeReport, EngineEvent, GitMergeDriverStatus, HealthScore, Job, JobState,
-  MemoryAddResult, MemoryDeleteResult, MemoryItem, ProjectSummary, VerificationReport
+  MemoryAddResult, MemoryDeleteResult, MemoryItem, MemoryRecall, ProjectSummary, VerificationReport
 } from '@nexgraph/contracts/graph-types'
-import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
-import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
-import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
-import type { AgentContextItem, AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
+import { vi } from 'vitest'
 
 export const emptyAgentSnapshot = (): AgentSessionSnapshot => ({
   session: null, messages: [], task: null, mode: 'ask', policy: 'review',
@@ -342,6 +341,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       })),
       fileGrep: vi.fn(async () => ({ matches: [], truncated: false, files_scanned: 0 })),
       tour: vi.fn(async () => ({ steps: [] })), locate: vi.fn(), context: vi.fn(),
+      trace: vi.fn(async () => ({ steps: [], edges: [] })),
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
       topoOrder: vi.fn(async (_p: string, order: string, _limit?: number, opts?: { goal?: 'learn' | 'debug' | 'modify'; flow_id?: number }) => ({
@@ -378,6 +378,93 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         citations: []
       })),
       astSearch: vi.fn(async () => ({ matches: [], truncated: false, lang: null, elapsed_s: 0 })),
+      roleMetrics: vi.fn(async () => ({
+        meta: {
+          graph_direction: 'directed' as const,
+          projection_unit: 'file' as const,
+          scope: 'project',
+          duplicate_edge_policy: 'collapse' as const,
+          approximated: false,
+          sample_count: null,
+          iterations: null,
+          converged: true,
+          budget_exhausted: false,
+          hub_excluded: false,
+          snapshot_label: null,
+          cancelled: false
+        },
+        metric: 'pagerank' as const,
+        total_nodes: 0,
+        total_edges: 0,
+        nodes: [],
+        bridges: [],
+        articulation_points: [],
+        max_k_core: null,
+        max_onion_layer: null
+      })),
+      archMetrics: vi.fn(async () => ({
+        meta: {
+          graph_direction: 'directed' as const,
+          projection_unit: 'file' as const,
+          scope: 'project',
+          duplicate_edge_policy: 'collapse' as const,
+          approximated: false,
+          sample_count: null,
+          iterations: null,
+          converged: true,
+          budget_exhausted: false,
+          hub_excluded: false,
+          snapshot_label: null,
+          cancelled: false
+        },
+        metric: 'pagerank' as const,
+        total_nodes: 0,
+        total_edges: 0,
+        nodes: [],
+        bridges: [],
+        articulation_points: [],
+        max_k_core: null,
+        max_onion_layer: null
+      })),
+      simulateHideNodes: vi.fn(async (_p: string, opts: { hiddenNodeIds: string[] }) => ({
+        hidden_node_ids: opts.hiddenNodeIds,
+        components_before: 0,
+        components_after: 0,
+        broken_edges: 0,
+        disconnected_node_ids: [],
+        meta: {
+          graph_direction: 'undirected' as const,
+          projection_unit: 'file' as const,
+          scope: 'project',
+          duplicate_edge_policy: 'collapse' as const,
+          approximated: false,
+          sample_count: null,
+          iterations: null,
+          converged: true,
+          budget_exhausted: false,
+          hub_excluded: false
+        }
+      })),
+      coupling: vi.fn(async () => ({
+        scope: 'module' as const,
+        delta_convention: 'from_minus_to' as const,
+        modules: [],
+        cells: [],
+        sdp_violations: []
+      })),
+      hyperedges: vi.fn(async () => ({
+        projection: 'file' as const,
+        total_before_filter: 0,
+        total_after_filter: 0,
+        hyperedges: [],
+        hulls: []
+      })),
+      archMetricsCancel: vi.fn(async () => ({ cancelled: false })),
+      archStory: vi.fn(async () => ({
+        project_id: 'p1',
+        scenes: [],
+        total_scenes: 0
+      })),
       ...over.graph },
     report: {
       health: vi.fn(async () => emptyHealthScore()),
@@ -538,6 +625,38 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         stale_pages: [],
         glossary: []
       })),
+      diagramIr: vi.fn(async (_pid: string, req?: { intent?: string }) => ({
+        id: 'ir-1',
+        kind: 'architecture' as const,
+        intent: req?.intent ?? null,
+        nodes: [],
+        edges: [],
+        node_budget: 9,
+        edge_budget: 12,
+        truncated: false
+      })),
+      diagramPlan: vi.fn(async (_pid: string, req: { intent?: string; question?: string; kind?: 'architecture' }) => ({
+        kind: req.kind ?? ('architecture' as const),
+        title: req.intent ?? req.question ?? 'Kế hoạch sơ đồ',
+        intent: req.intent ?? req.question ?? '',
+        node_ids: [],
+        coverage_pct: 100,
+        warnings: []
+      })),
+      diagramDiff: vi.fn(async (_pid: string, req: { diagramFormat?: 'mermaid' }) => ({
+        format: req.diagramFormat ?? ('mermaid' as const),
+        revision: null,
+        summary: { match: 0, reversed: 0, missing: 0, extra: 0, ambiguous: 0 },
+        items: []
+      })),
+      saveDirectEditDraft: vi.fn(async () => ({ saved: true as const, updatedAt: 1_700_000_000_000 })),
+      loadDirectEditDraft: vi.fn(async () => null),
+      clearDirectEditDraft: vi.fn(async () => ({ cleared: true })),
+      story: vi.fn(async (pid: string) => ({
+        project_id: pid,
+        scenes: [],
+        total_scenes: 0
+      })),
       onNodeSelected: vi.fn(() => () => {}),
       ...over.graphPages
     },
@@ -624,6 +743,14 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         content: opts?.format === 'markdown' ? '# API Routes Catalog\n' : 'openapi: "3.0.3"\npaths: {}\n',
         filename: opts?.format === 'markdown' ? 'demo-api-routes.md' : 'demo-openapi.yaml'
       })),
+      crossService: vi.fn(async () => ({
+        view: 'cross_service' as const,
+        channels: [],
+        unlinked_channels: [],
+        protocol_status: [],
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
       ...over.apiRoutes
     },
     arch: {
@@ -640,6 +767,18 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         violations: [],
         stats: { adherence_pct: 100, total_flows: 0, violations_count: 0, canonical_layers_count: 0 },
         evidence: []
+      })),
+      coupling: vi.fn(async () => ({
+        scope: 'module' as const,
+        delta_convention: 'from_minus_to' as const,
+        modules: [],
+        cells: [],
+        sdp_violations: []
+      })),
+      story: vi.fn(async (pid: string) => ({
+        project_id: pid,
+        scenes: [],
+        total_scenes: 0
       })),
       ...over.arch
     },
@@ -1013,6 +1152,50 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         layers: [],
         simulation: true
       })),
+      runtimeCapabilities: vi.fn(async () => ({
+        runtime: 'nex' as const,
+        runtime_version: '2.6.7',
+        db_backup_path: null,
+        thread_model_isolation: true,
+        provider: null,
+        model: null,
+        capabilities: [],
+        tool_access: { read_only: true, allowed_tools: ['nexgraph_*'], network_allowed: false },
+        checked_at: 1_700_000_000_000,
+        changes_since_last: []
+      })),
+      usageDetails: vi.fn(async (_pid: string, sessionId?: string) => ({
+        sessionId: sessionId ?? 's1',
+        total: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null },
+        turns: [],
+        seenEventIds: [],
+        mostExpensiveTurnId: null
+      })),
+      previewCompaction: vi.fn(async (_pid: string, opts?: { sessionId?: string }) => ({
+        sessionId: opts?.sessionId ?? 's1',
+        status: 'idle' as const,
+        goalSummary: '',
+        remainingTasks: [],
+        retainedMessageCount: 0,
+        droppedMessageCount: 0,
+        sharedAnchors: [],
+        revokedSourcesExcluded: [],
+        recheckAnchors: [],
+        copyBasedSafe: true as const
+      })),
+      executeCompaction: vi.fn(async (_pid: string, opts?: { sessionId?: string }) => ({
+        sessionId: opts?.sessionId ?? 's1',
+        status: 'completed' as const,
+        goalSummary: '',
+        remainingTasks: [],
+        retainedMessageCount: 0,
+        droppedMessageCount: 0,
+        sharedAnchors: [],
+        revokedSourcesExcluded: [],
+        recheckAnchors: [],
+        copyBasedSafe: true as const,
+        compacted: true
+      })),
       onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }), ...over.agent },
     mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
       stopHttp: vi.fn(async () => {}), httpStatus: vi.fn(async () => null), ...over.mcp },
@@ -1024,9 +1207,81 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       cancelIndex: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
       startDownload: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
       cancelDownload: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
+      health: vi.fn(async () => ({ status: 'ok', verified: 0, unverified: 0, orphaned: 0, incompatible_encoder: 0 })),
+      chunks: vi.fn(async () => ({
+        chunks: [],
+        items: [],
+        total: 0,
+        model: null,
+        unfolded_name: null,
+        encoder_version: null,
+        dim: null,
+        schema_version: null,
+        unverified_count: 0,
+        orphaned_count: 0,
+        incompatible_count: 0
+      })),
+      ...(over.graph?.search ? {} : {
+        explore: vi.fn(async () => ({
+          items: [],
+          cursor: null,
+          next_cursor: null,
+          has_more: false,
+          skipped_count: 0,
+          stale_index_required: false
+        }))
+      }),
+      query: vi.fn(async () => ({
+        items: [],
+        cursor: null,
+        next_cursor: null,
+        has_more: false,
+        skipped_count: 0,
+        stale_index_required: false
+      })),
+      listSlices: vi.fn(async () => []),
+      saveSlice: vi.fn(async (pid: string, input: { id?: string; query: string; mode: 'keyword' | 'semantic' | 'hybrid'; scope: string; index_fingerprint: string; compact_tree?: boolean }) => ({
+        id: input.id ?? 'slice-1',
+        project_id: pid,
+        query: input.query,
+        mode: input.mode,
+        scope: input.scope,
+        index_fingerprint: input.index_fingerprint,
+        cursor: null,
+        compact_tree: input.compact_tree ?? false,
+        created_at: 1_700_000_000_000
+      })),
+      deleteSlice: vi.fn(async () => {}),
       onChanged: vi.fn(() => () => {}),
       ...over.semanticSearch
     },
+    lsp: {
+      onDiagnostics: vi.fn(() => () => {}),
+      close: vi.fn(async () => {}),
+      open: vi.fn(async () => {}),
+      unifiedDiagnostics: vi.fn(async () => ({
+        scope: 'project',
+        revision: null,
+        items: [],
+        counts_by_origin: {},
+        counts_by_severity: { error: 0, warning: 0, info: 0, hint: 0 },
+        adapter_limitations: [],
+        truncated: false
+      })),
+      evaluateRules: vi.fn(async () => ({
+        mode: 'rules' as const,
+        rules_evaluated: 0,
+        rules_failed: 0,
+        files_scanned: 0,
+        findings: [],
+        exempted_findings: [],
+        rule_errors: [],
+        test_outcomes: [],
+        truncated: false,
+        elapsed_s: 0
+      })),
+      ...over.lsp
+    } as NexGraphApi['lsp'],
     watch: { start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
       status: vi.fn(async () => ({ watching: true, paused: false })),
       setPaused: vi.fn(async (_pid: string, paused: boolean) => ({ watching: !paused, paused })),

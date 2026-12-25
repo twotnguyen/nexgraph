@@ -50,9 +50,30 @@ import type {
   TechStackData
 } from '@nexgraph/contracts/m2-views'
 import type {
+  AstRuleDefinition,
+  AstRuleScanResult,
+  CouplingReport,
+  DiagramDiffResult,
+  DiagramInputFormat,
+  DiagramIr,
+  DiagramKind,
+  DiagramPlanSuggestion,
+  DiagnosticOrigin,
+  DiagnosticSeverity,
+  HyperedgeLayerData,
+  NodeHideSimulationResult,
+  RoleGraphDirection,
+  RoleMetricKind,
+  RoleMetricsReport,
+  RoleProjectionUnit,
+  StoryFilmstripData,
+  UnifiedDiagnosticsResult
+} from '@nexgraph/contracts/m3-analysis'
+import type {
   ComponentFlatItem,
   ComponentTreeData,
   ComponentTreeNode,
+  CrossServiceTraceView,
   ScreenApiCallRef,
   ScreenItem,
   ScreenNavEdge,
@@ -90,7 +111,14 @@ import type {
   StudyStageStatus
 } from '@nexgraph/contracts/m4-views'
 import type { EngineHandle } from './launcher'
-import type { SemanticSearchMode, SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
+import type {
+  SemanticChunkProvenance,
+  SemanticExplorePageResult,
+  SemanticSearchCursor,
+  SemanticSearchMode,
+  SemanticSearchStatus,
+  VectorProvenanceStatus
+} from '@nexgraph/contracts/semantic-search-types'
 
 /** Payload thô từ endpoint `/v1/projects/{id}/git/hotspots` của Engine (M4). */
 export interface EngineGitHotspotsPayload {
@@ -308,18 +336,41 @@ export class EngineApi {
   semanticSearchCancelDownload(pid: string): Promise<SemanticSearchStatus> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/download/cancel`, undefined, AbortSignal.timeout(15_000))
   }
-  architecture(pid: string, parentOrOpts?: string | ArchViewOptions): Promise<ArchView> {
+  architecture(
+    pid: string,
+    parentOrOpts?: string | (Omit<ArchViewOptions, 'view'> & {
+      view?: ArchViewOptions['view'] | 'story'
+      sections?: string[] | string
+      scope?: string
+      lang?: 'vi' | 'en'
+    })
+  ): Promise<ArchView> {
     const opts = typeof parentOrOpts === 'string' ? { parent: parentOrOpts } : parentOrOpts
     const p = new URLSearchParams()
     if (opts?.parent) p.set('parent', opts.parent)
     if (opts?.view) p.set('view', opts.view)
     if (opts?.focus) p.set('focus', opts.focus)
+    if (opts?.sections !== undefined) {
+      const sec = Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections
+      if (sec.trim()) p.set('sections', sec.trim())
+    }
+    if (opts?.scope) p.set('scope', opts.scope)
+    if (opts?.lang) p.set('lang', opts.lang)
     const qs = p.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture${qs ? `?${qs}` : ''}`)
   }
-  community(pid: string, cid: string, opts?: { includeBoundary?: boolean }): Promise<CommunityViewResult> {
+  community(
+    pid: string,
+    cid: string,
+    opts?: { limit?: number; includeBoundary?: boolean; sections?: string[] | string }
+  ): Promise<CommunityViewResult> {
     const p = new URLSearchParams()
+    if (opts?.limit !== undefined) p.set('limit', String(opts.limit))
     if (opts?.includeBoundary) p.set('include_boundary', 'true')
+    if (opts?.sections !== undefined) {
+      const sec = Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections
+      if (sec.trim()) p.set('sections', sec.trim())
+    }
     const qs = p.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/communities/${encodeURIComponent(cid)}${qs ? `?${qs}` : ''}`)
   }
@@ -340,6 +391,10 @@ export class EngineApi {
       toBlock?: string
       edge?: { sourceId: string; targetId: string; line?: number }
       claim?: Record<string, unknown> | string
+      view?: 'diagram_diff'
+      diagramSource?: string
+      diagramFormat?: DiagramInputFormat
+      scopeNodeIds?: string[]
       limit?: number
     }
   ): Promise<unknown> {
@@ -354,6 +409,10 @@ export class EngineApi {
       }
     }
     if (opts.claim !== undefined) body.claim = opts.claim
+    if (opts.view !== undefined) body.view = opts.view
+    if (opts.diagramSource !== undefined) body.diagram_source = opts.diagramSource
+    if (opts.diagramFormat !== undefined) body.diagram_format = opts.diagramFormat
+    if (opts.scopeNodeIds !== undefined) body.scope_node_ids = opts.scopeNodeIds
     if (opts.limit !== undefined) body.limit = opts.limit
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/evidence`, body, AbortSignal.timeout(20_000))
   }
@@ -592,7 +651,7 @@ export class EngineApi {
   async flow(
     pid: string,
     flowId: number,
-    opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean }
+    opts?: { view?: 'bfs' | 'code_order' | 'cross_service'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean }
   ): Promise<FlowDetail> {
     if (typeof flowId !== 'number' || !Number.isSafeInteger(flowId) || flowId < 1) {
       throw new EngineApiError(400, 'bad_param', 'flow_id không hợp lệ')
@@ -605,6 +664,34 @@ export class EngineApi {
     if (opts?.include_effects !== undefined) params.set('include_effects', String(opts.include_effects))
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/${flowId}${q ? `?${q}` : ''}`)
+  }
+  getFlowsCrossService(pid: string): Promise<CrossServiceTraceView> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/cross-service`, undefined, AbortSignal.timeout(30_000))
+  }
+  traceFlow(
+    pid: string,
+    opts?: {
+      flowId?: number
+      entry?: string
+      includeHttp?: boolean
+      view?: string
+      includeBoundaries?: boolean
+      depth?: number
+      includeGuards?: boolean
+      includeEffects?: boolean
+    }
+  ): Promise<unknown> {
+    const params = new URLSearchParams()
+    if (opts?.flowId !== undefined) params.set('flow_id', String(opts.flowId))
+    if (opts?.entry) params.set('entry', opts.entry)
+    if (opts?.includeHttp !== undefined) params.set('include_http', String(Boolean(opts.includeHttp)))
+    if (opts?.view) params.set('view', opts.view)
+    if (opts?.includeBoundaries !== undefined) params.set('include_boundaries', String(Boolean(opts.includeBoundaries)))
+    if (opts?.depth !== undefined) params.set('depth', String(opts.depth))
+    if (opts?.includeGuards !== undefined) params.set('include_guards', String(Boolean(opts.includeGuards)))
+    if (opts?.includeEffects !== undefined) params.set('include_effects', String(Boolean(opts.includeEffects)))
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/trace${q ? `?${q}` : ''}`, undefined, AbortSignal.timeout(30_000))
   }
   async semanticTwin(pid: string, opts: { nodeId?: string; file?: string }): Promise<SemanticTwinData> {
     const node = opts?.nodeId?.trim()
@@ -655,7 +742,12 @@ export class EngineApi {
   locate(pid: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/locate?${new URLSearchParams({ file, line: String(line) })}`)
   }
-  context(pid: string, question: string, budget?: number, opts?: ContextRequestOptions): Promise<ContextPack> {
+  context(
+    pid: string,
+    question: string,
+    budget?: number,
+    opts?: ContextRequestOptions & { nodeId?: string; file?: string; limit?: number }
+  ): Promise<ContextPack> {
     const body: Record<string, unknown> = { question, ...(budget != null ? { budget } : {}) }
     if (opts?.sections !== undefined) body.sections = opts.sections
     if (opts?.excerpts !== undefined) body.excerpts = opts.excerpts
@@ -670,12 +762,17 @@ export class EngineApi {
     if (opts?.selectionItems?.length) body.selection_items = opts.selectionItems
     if (opts?.historyTokens !== undefined) body.history_tokens = opts.historyTokens
     if (opts?.toolOutputTokens !== undefined) body.tool_output_tokens = opts.toolOutputTokens
+    if (opts?.view !== undefined) body.view = opts.view
+    if (opts?.nodeId !== undefined) body.node_id = opts.nodeId
+    if (opts?.file !== undefined) body.file = opts.file
+    if (opts?.limit !== undefined) body.limit = opts.limit
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/context`, body)
   }
-  map(pid: string, o?: { parent?: string; detail?: number }): Promise<ProjectMap> {
+  map(pid: string, o?: { parent?: string; detail?: number; includeHyperedges?: boolean }): Promise<ProjectMap> {
     const params = new URLSearchParams()
     if (o?.parent) params.set('parent', o.parent)
     if (o?.detail != null) params.set('detail', String(o.detail))
+    if (o?.includeHyperedges !== undefined) params.set('include_hyperedges', String(Boolean(o.includeHyperedges)))
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/map${q ? `?${q}` : ''}`)
   }
@@ -713,7 +810,23 @@ export class EngineApi {
     }
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/topo?${params}`)
   }
-  astSearch(pid: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult> {
+  astSearch(
+    pid: string,
+    pattern: string,
+    opts?: Omit<AstSearchOptions, 'mode'> & {
+      mode?: 'pattern' | 'ast' | 'cst' | 'rules'
+      file?: string
+      line?: number
+      utf16Col?: number
+      byteOffset?: number
+      bufferVersion?: number
+      rules?: AstRuleDefinition[] | string[]
+      runTests?: boolean
+      category?: string
+      textOverride?: string
+    }
+  ): Promise<AstSearchResult> {
+    const mode = opts?.mode === 'pattern' ? 'ast' : opts?.mode
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/search/ast`, {
       pattern,
       ...(opts?.lang ? { lang: opts.lang } : {}),
@@ -721,7 +834,17 @@ export class EngineApi {
       ...(opts?.timeoutS != null ? { timeout_s: opts.timeoutS } : {}),
       ...(opts?.captures !== undefined ? { captures: Boolean(opts.captures) } : {}),
       ...(opts?.context !== undefined ? { context: opts.context } : {}),
-      ...(opts?.excludePattern ? { exclude_pattern: opts.excludePattern } : {})
+      ...(opts?.excludePattern ? { exclude_pattern: opts.excludePattern } : {}),
+      ...(mode ? { mode } : {}),
+      ...(opts?.file ? { file: opts.file } : {}),
+      ...(opts?.line !== undefined ? { line: opts.line } : {}),
+      ...(opts?.utf16Col !== undefined ? { utf16_col: opts.utf16Col } : {}),
+      ...(opts?.byteOffset !== undefined ? { byte_offset: opts.byteOffset } : {}),
+      ...(opts?.bufferVersion !== undefined ? { buffer_version: opts.bufferVersion } : {}),
+      ...(opts?.rules !== undefined ? { rules: opts.rules } : {}),
+      ...(opts?.runTests !== undefined ? { run_tests: Boolean(opts.runTests) } : {}),
+      ...(opts?.category ? { category: opts.category } : {}),
+      ...(opts?.textOverride !== undefined ? { text_override: opts.textOverride } : {})
     }, AbortSignal.timeout(60_000))
   }
   exportGraph(
@@ -937,13 +1060,14 @@ export class EngineApi {
   }
   getApiRoutes(
     pid: string,
-    opts?: { method?: string; module?: string; q?: string; limit?: number }
+    opts?: { method?: string; module?: string; q?: string; limit?: number; drift?: boolean }
   ): Promise<ApiRoutesCatalog> {
     const params = new URLSearchParams()
     if (opts?.method) params.set('method', opts.method)
     if (opts?.module) params.set('module', opts.module)
     if (opts?.q) params.set('q', opts.q)
     if (opts?.limit != null) params.set('limit', String(opts.limit))
+    if (opts?.drift) params.set('drift', 'true')
     const q = params.toString()
     return this.request(
       'GET',
@@ -952,9 +1076,15 @@ export class EngineApi {
       AbortSignal.timeout(30_000)
     )
   }
-  getRouteSequence(pid: string, routeId: string, full = false): Promise<ApiRouteSequence> {
+  getRouteSequence(
+    pid: string,
+    routeId: string,
+    opts: boolean | { full?: boolean; includeContract?: boolean } = false
+  ): Promise<ApiRouteSequence> {
+    const norm = typeof opts === 'boolean' ? { full: opts } : opts
     const params = new URLSearchParams({ route_id: routeId })
-    if (full) params.set('full', 'true')
+    if (norm.full) params.set('full', 'true')
+    if (norm.includeContract) params.set('include_contract', 'true')
     return this.request(
       'GET',
       `/v1/projects/${encodeURIComponent(pid)}/api/route-sequence?${params}`,
@@ -1016,19 +1146,43 @@ export class EngineApi {
     )
   }
   // ----- Màn hình & Giao diện (M3) -----
-  async getScreensStoryboard(pid: string, lang?: 'vi' | 'en'): Promise<ScreensStoryboardData> {
+  async getScreensStoryboard(
+    pid: string,
+    langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }
+  ): Promise<ScreensStoryboardData> {
+    const opts = typeof langOrOpts === 'string' ? { lang: langOrOpts } : (langOrOpts ?? {})
+    const params = new URLSearchParams()
+    if (opts.lang) params.set('lang', opts.lang)
+    if (opts.sections !== undefined) {
+      const sec = Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections
+      if (sec.trim()) params.set('sections', sec.trim())
+    }
+    if (opts.includeEvents) params.set('include_events', 'true')
+    const q = params.toString()
     const raw = await this.request<Record<string, unknown>>(
       'GET',
-      `/v1/projects/${encodeURIComponent(pid)}/screens${langQuery(lang)}`,
+      `/v1/projects/${encodeURIComponent(pid)}/screens${q ? `?${q}` : ''}`,
       undefined,
       AbortSignal.timeout(30_000)
     )
     return normalizeScreensStoryboard(raw)
   }
-  async getScreensComponents(pid: string, lang?: 'vi' | 'en'): Promise<ComponentTreeData> {
+  async getScreensComponents(
+    pid: string,
+    langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }
+  ): Promise<ComponentTreeData> {
+    const opts = typeof langOrOpts === 'string' ? { lang: langOrOpts } : (langOrOpts ?? {})
+    const params = new URLSearchParams()
+    if (opts.lang) params.set('lang', opts.lang)
+    if (opts.sections !== undefined) {
+      const sec = Array.isArray(opts.sections) ? opts.sections.join(',') : opts.sections
+      if (sec.trim()) params.set('sections', sec.trim())
+    }
+    if (opts.includeEvents) params.set('include_events', 'true')
+    const q = params.toString()
     const raw = await this.request<Record<string, unknown>>(
       'GET',
-      `/v1/projects/${encodeURIComponent(pid)}/screens/components${langQuery(lang)}`,
+      `/v1/projects/${encodeURIComponent(pid)}/screens/components${q ? `?${q}` : ''}`,
       undefined,
       AbortSignal.timeout(30_000)
     )
@@ -1052,10 +1206,14 @@ export class EngineApi {
     )
     return normalizeScreensJourneys(raw)
   }
-  async getScreensBundle(pid: string, lang?: 'vi' | 'en'): Promise<ScreensBundleData> {
+  async getScreensBundle(
+    pid: string,
+    langOrOpts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; sections?: string[] | string; includeEvents?: boolean }
+  ): Promise<ScreensBundleData> {
+    const lang = typeof langOrOpts === 'string' ? langOrOpts : langOrOpts?.lang
     const [storyboard, components, state, journeys] = await Promise.all([
-      this.getScreensStoryboard(pid, lang),
-      this.getScreensComponents(pid, lang),
+      this.getScreensStoryboard(pid, langOrOpts),
+      this.getScreensComponents(pid, langOrOpts),
       this.getScreensState(pid, lang),
       this.getScreensJourneys(pid, lang)
     ])
@@ -1305,6 +1463,328 @@ export class EngineApi {
       undefined,
       AbortSignal.timeout(45_000)
     )
+  }
+  // ----- M3.1-int: Diagnostics, Role Metrics, Coupling, Hyperedges, Diagram IR/Plan/Diff, Semantic Search -----
+  getDiagnostics(
+    pid: string,
+    opts?: {
+      scope?: string
+      sources?: DiagnosticOrigin[]
+      severities?: DiagnosticSeverity[]
+      file?: string
+      includeAstRules?: boolean
+      includeParser?: boolean
+      includeScip?: boolean
+      includeStale?: boolean
+      limit?: number
+    }
+  ): Promise<UnifiedDiagnosticsResult> {
+    const p = new URLSearchParams()
+    if (opts?.scope) p.set('scope', opts.scope)
+    if (opts?.sources?.length) p.set('source', opts.sources.join(','))
+    if (opts?.severities?.length) p.set('severity', opts.severities.join(','))
+    if (opts?.file) p.set('file', opts.file)
+    if (opts?.includeAstRules !== undefined) p.set('include_ast_rules', String(Boolean(opts.includeAstRules)))
+    if (opts?.includeParser !== undefined) p.set('include_parser', String(Boolean(opts.includeParser)))
+    if (opts?.includeScip !== undefined) p.set('include_scip', String(Boolean(opts.includeScip)))
+    if (opts?.includeStale !== undefined) p.set('include_stale', String(Boolean(opts.includeStale)))
+    if (opts?.limit !== undefined) p.set('limit', String(opts.limit))
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/diagnostics${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(30_000))
+  }
+  queryDiagnostics(
+    pid: string,
+    opts: {
+      scope?: string
+      sources?: DiagnosticOrigin[]
+      severities?: DiagnosticSeverity[]
+      file?: string
+      lspDiagnostics?: unknown[]
+      scipDiagnostics?: unknown[]
+      parserDiagnostics?: unknown[]
+      lintDiagnostics?: unknown[]
+      sarifReports?: unknown[]
+      astRules?: AstRuleDefinition[]
+      includeAstRules?: boolean
+      includeParser?: boolean
+      includeScip?: boolean
+      workingTreeRevision?: string
+      includeStale?: boolean
+      limit?: number
+    }
+  ): Promise<UnifiedDiagnosticsResult> {
+    const body: Record<string, unknown> = {}
+    if (opts.scope !== undefined) body.scope = opts.scope
+    if (opts.sources !== undefined) body.sources = opts.sources
+    if (opts.severities !== undefined) body.severities = opts.severities
+    if (opts.file !== undefined) body.file = opts.file
+    if (opts.lspDiagnostics !== undefined) body.lsp_diagnostics = opts.lspDiagnostics
+    if (opts.scipDiagnostics !== undefined) body.scip_diagnostics = opts.scipDiagnostics
+    if (opts.parserDiagnostics !== undefined) body.parser_diagnostics = opts.parserDiagnostics
+    if (opts.lintDiagnostics !== undefined) body.lint_diagnostics = opts.lintDiagnostics
+    if (opts.sarifReports !== undefined) body.sarif_reports = opts.sarifReports
+    if (opts.astRules !== undefined) body.ast_rules = opts.astRules
+    if (opts.includeAstRules !== undefined) body.include_ast_rules = Boolean(opts.includeAstRules)
+    if (opts.includeParser !== undefined) body.include_parser = Boolean(opts.includeParser)
+    if (opts.includeScip !== undefined) body.include_scip = Boolean(opts.includeScip)
+    if (opts.workingTreeRevision !== undefined) body.working_tree_revision = opts.workingTreeRevision
+    if (opts.includeStale !== undefined) body.include_stale = Boolean(opts.includeStale)
+    if (opts.limit !== undefined) body.limit = opts.limit
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/diagnostics`, body, AbortSignal.timeout(45_000))
+  }
+  evaluateDiagnosticRules(
+    pid: string,
+    opts: {
+      rules: AstRuleDefinition[] | unknown[]
+      files?: string[]
+      lang?: string
+      category?: string
+      limit?: number
+      timeoutS?: number
+      runTests?: boolean
+      textOverrides?: Record<string, string>
+    }
+  ): Promise<AstRuleScanResult> {
+    const body: Record<string, unknown> = { rules: opts.rules }
+    if (opts.files !== undefined) body.files = opts.files
+    if (opts.lang !== undefined) body.lang = opts.lang
+    if (opts.category !== undefined) body.category = opts.category
+    if (opts.limit !== undefined) body.limit = opts.limit
+    if (opts.timeoutS !== undefined) body.timeout_s = opts.timeoutS
+    if (opts.runTests !== undefined) body.run_tests = Boolean(opts.runTests)
+    if (opts.textOverrides !== undefined) body.text_overrides = opts.textOverrides
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/diagnostics/rules/evaluate`, body, AbortSignal.timeout(45_000))
+  }
+  roleMetrics(
+    pid: string,
+    opts?: {
+      metric?: RoleMetricKind
+      scope?: RoleProjectionUnit
+      direction?: RoleGraphDirection
+      parent?: string
+      excludeHubs?: boolean
+      excludeHubsPercentile?: number
+      duplicateEdgePolicy?: string
+      relations?: string[]
+      limit?: number
+      sampleCount?: number
+      snapshotLabel?: string
+    }
+  ): Promise<RoleMetricsReport> {
+    const p = new URLSearchParams()
+    if (opts?.metric) p.set('metric', opts.metric)
+    if (opts?.scope) p.set('scope', opts.scope)
+    if (opts?.direction) p.set('direction', opts.direction)
+    if (opts?.parent) p.set('parent', opts.parent)
+    if (opts?.excludeHubs !== undefined) p.set('exclude_hubs', String(Boolean(opts.excludeHubs)))
+    if (opts?.excludeHubsPercentile !== undefined) p.set('exclude_hubs_percentile', String(opts.excludeHubsPercentile))
+    if (opts?.duplicateEdgePolicy) p.set('duplicate_edge_policy', opts.duplicateEdgePolicy)
+    if (opts?.relations?.length) p.set('relations', opts.relations.join(','))
+    if (opts?.limit !== undefined) p.set('limit', String(opts.limit))
+    if (opts?.sampleCount !== undefined) p.set('sample_count', String(opts.sampleCount))
+    if (opts?.snapshotLabel) p.set('snapshot_label', opts.snapshotLabel)
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/map/metrics${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(30_000))
+  }
+  simulateHide(
+    pid: string,
+    opts: {
+      hiddenNodeIds: string[]
+      scope?: RoleProjectionUnit
+      direction?: RoleGraphDirection
+      parent?: string
+      duplicateEdgePolicy?: string
+      relations?: string[]
+    }
+  ): Promise<NodeHideSimulationResult> {
+    const body: Record<string, unknown> = { hidden_node_ids: opts.hiddenNodeIds }
+    if (opts.scope !== undefined) body.scope = opts.scope
+    if (opts.direction !== undefined) body.direction = opts.direction
+    if (opts.parent !== undefined) body.parent = opts.parent
+    if (opts.duplicateEdgePolicy !== undefined) body.duplicate_edge_policy = opts.duplicateEdgePolicy
+    if (opts.relations !== undefined) body.relations = opts.relations
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/map/simulate-hide`, body, AbortSignal.timeout(30_000))
+  }
+  archCoupling(
+    pid: string,
+    opts?: {
+      scope?: RoleProjectionUnit | string
+      parent?: string
+      includeAbstractness?: boolean
+      relations?: string[]
+      maxSampleEdges?: number
+      snapshotLabel?: string
+    }
+  ): Promise<CouplingReport> {
+    const p = new URLSearchParams()
+    if (opts?.scope) p.set('scope', opts.scope)
+    if (opts?.parent) p.set('parent', opts.parent)
+    if (opts?.includeAbstractness !== undefined) p.set('include_abstractness', String(Boolean(opts.includeAbstractness)))
+    if (opts?.relations?.length) p.set('relations', opts.relations.join(','))
+    if (opts?.maxSampleEdges !== undefined) p.set('max_sample_edges', String(opts.maxSampleEdges))
+    if (opts?.snapshotLabel) p.set('snapshot_label', opts.snapshotLabel)
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/coupling${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(30_000))
+  }
+  archStory(pid: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }): Promise<StoryFilmstripData> {
+    const p = new URLSearchParams()
+    if (opts?.parent) p.set('parent', opts.parent)
+    if (opts?.focus) p.set('focus', opts.focus)
+    if (opts?.lang) p.set('lang', opts.lang)
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/story${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(30_000))
+  }
+  hyperedges(
+    pid: string,
+    opts?: {
+      projection?: RoleProjectionUnit | string
+      parent?: string
+      communityId?: string
+      includeInferred?: boolean
+      nguon?: string
+      limit?: number
+    }
+  ): Promise<HyperedgeLayerData> {
+    const p = new URLSearchParams()
+    if (opts?.projection) p.set('projection', opts.projection)
+    if (opts?.parent) p.set('parent', opts.parent)
+    if (opts?.communityId) p.set('community_id', opts.communityId)
+    if (opts?.includeInferred !== undefined) p.set('include_inferred', String(Boolean(opts.includeInferred)))
+    if (opts?.nguon) p.set('nguon', opts.nguon)
+    if (opts?.limit !== undefined) p.set('limit', String(opts.limit))
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/hyperedges${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(30_000))
+  }
+  diagramIr(
+    pid: string,
+    opts: {
+      intent?: string
+      kind?: DiagramKind
+      focusNodeIds?: string[]
+      parentBlock?: string
+      flowId?: number
+      candidateEdges?: unknown[]
+      preset?: string
+      nodeBudget?: number
+      edgeBudget?: number
+      maxInferredRatio?: number
+      allowHypothesis?: boolean
+    }
+  ): Promise<DiagramIr> {
+    const body: Record<string, unknown> = {}
+    if (opts.intent !== undefined) body.intent = opts.intent
+    if (opts.kind !== undefined) body.kind = opts.kind
+    if (opts.focusNodeIds !== undefined) body.focus_node_ids = opts.focusNodeIds
+    if (opts.parentBlock !== undefined) body.parent_block = opts.parentBlock
+    if (opts.flowId !== undefined) body.flow_id = opts.flowId
+    if (opts.candidateEdges !== undefined) body.candidate_edges = opts.candidateEdges
+    if (opts.preset !== undefined) body.preset = opts.preset
+    if (opts.nodeBudget !== undefined) body.node_budget = opts.nodeBudget
+    if (opts.edgeBudget !== undefined) body.edge_budget = opts.edgeBudget
+    if (opts.maxInferredRatio !== undefined) body.max_inferred_ratio = opts.maxInferredRatio
+    if (opts.allowHypothesis !== undefined) body.allow_hypothesis = Boolean(opts.allowHypothesis)
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/diagram/ir`, body, AbortSignal.timeout(30_000))
+  }
+  diagramPlan(
+    pid: string,
+    opts: {
+      question?: string
+      intent?: string
+      kind?: DiagramKind
+      focusNodeIds?: string[]
+      parentBlock?: string
+      flowId?: number
+      candidateEdges?: unknown[]
+      nodeBudget?: number
+      edgeBudget?: number
+      allowHypothesis?: boolean
+      lang?: 'vi' | 'en'
+    }
+  ): Promise<DiagramPlanSuggestion> {
+    const body: Record<string, unknown> = {}
+    if (opts.question !== undefined) body.question = opts.question
+    if (opts.intent !== undefined) body.intent = opts.intent
+    if (opts.kind !== undefined) body.kind = opts.kind
+    if (opts.focusNodeIds !== undefined) body.focus_node_ids = opts.focusNodeIds
+    if (opts.parentBlock !== undefined) body.parent_block = opts.parentBlock
+    if (opts.flowId !== undefined) body.flow_id = opts.flowId
+    if (opts.candidateEdges !== undefined) body.candidate_edges = opts.candidateEdges
+    if (opts.nodeBudget !== undefined) body.node_budget = opts.nodeBudget
+    if (opts.edgeBudget !== undefined) body.edge_budget = opts.edgeBudget
+    if (opts.allowHypothesis !== undefined) body.allow_hypothesis = Boolean(opts.allowHypothesis)
+    if (opts.lang !== undefined) body.lang = opts.lang
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/diagram/plan`, body, AbortSignal.timeout(30_000))
+  }
+  diagramDiff(
+    pid: string,
+    opts: { diagramSource: string; diagramFormat?: DiagramInputFormat; scopeNodeIds?: string[] }
+  ): Promise<DiagramDiffResult> {
+    const body: Record<string, unknown> = { diagram_source: opts.diagramSource }
+    if (opts.diagramFormat !== undefined) body.diagram_format = opts.diagramFormat
+    if (opts.scopeNodeIds !== undefined) body.scope_node_ids = opts.scopeNodeIds
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/diagram/diff`, body, AbortSignal.timeout(30_000))
+  }
+  semanticSearchHealth(pid: string): Promise<Record<string, unknown>> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/health`, undefined, AbortSignal.timeout(20_000))
+  }
+  semanticSearchChunks(
+    pid: string,
+    opts?: { limit?: number; offset?: number; status?: VectorProvenanceStatus; nodeId?: string; file?: string }
+  ): Promise<{
+    chunks: SemanticChunkProvenance[]
+    items?: SemanticChunkProvenance[]
+    total?: number
+    model?: string | null
+    unfolded_name?: string | null
+    encoder_version?: string | null
+    dim?: number | null
+    schema_version?: number | null
+    unverified_count?: number
+    orphaned_count?: number
+    incompatible_count?: number
+  }> {
+    const p = new URLSearchParams()
+    if (opts?.limit !== undefined) p.set('limit', String(opts.limit))
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset))
+    if (opts?.status) p.set('status', opts.status)
+    if (opts?.nodeId) p.set('node_id', opts.nodeId)
+    if (opts?.file) p.set('file', opts.file)
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/chunks${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(20_000))
+  }
+  semanticSearchExplore<TItem = unknown>(
+    pid: string,
+    body: {
+      query: string
+      mode?: SemanticSearchMode
+      kinds?: string[]
+      scope?: string
+      page_size?: number
+      cursor?: string | SemanticSearchCursor | null
+      snapshot?: Record<string, unknown> | null
+      hide_utilities?: boolean
+      compact_tree?: boolean
+      include_tests?: boolean
+    }
+  ): Promise<SemanticExplorePageResult<TItem>> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/explore`, body, AbortSignal.timeout(20_000))
+  }
+  semanticSearchQuery<TItem = unknown>(
+    pid: string,
+    body: {
+      query: string
+      mode?: SemanticSearchMode
+      kinds?: string[]
+      scope?: string
+      page_size?: number
+      cursor?: string | SemanticSearchCursor | null
+      snapshot?: Record<string, unknown> | null
+      hide_utilities?: boolean
+      compact_tree?: boolean
+      include_tests?: boolean
+    }
+  ): Promise<SemanticExplorePageResult<TItem>> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/query`, body, AbortSignal.timeout(20_000))
   }
 }
 

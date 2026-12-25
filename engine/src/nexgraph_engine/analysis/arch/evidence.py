@@ -5,12 +5,13 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from nexgraph_engine.analysis.arch.builder import LINK_TYPES, files_of_block
+from nexgraph_engine.analysis.arch.diagram_diff import diff_diagram_with_graph
 from nexgraph_engine.analysis.policy import MAX_MODEL_SOURCE_BYTES, SourcePolicy, protected_source, safe_project_path
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE, EXTERNAL_LABEL
@@ -897,6 +898,24 @@ def verify_claims_evidence(
     }
 
 
+def diagram_diff_evidence(
+    store: GraphStore,
+    *,
+    diagram_source: str,
+    diagram_format: str = "mermaid",
+    source: SourcePolicy | None = None,
+    scope_node_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Đối sánh sơ đồ tĩnh (Mermaid/draw.io/Excalidraw/SVG) với đồ thị mã hiện tại (G031 I03)."""
+    return diff_diagram_with_graph(
+        store,
+        source_text=diagram_source,
+        diagram_format=diagram_format,
+        source=source,
+        scope_node_ids=scope_node_ids,
+    )
+
+
 def evidence_for(
     store_or_conn: GraphStore | sqlite3.Connection,
     source_block: str | None = None,
@@ -904,11 +923,27 @@ def evidence_for(
     *,
     claim: dict[str, Any] | str | None = None,
     citations: list[dict[str, Any]] | None = None,
+    view: str | None = None,
+    diagram_source: str | None = None,
+    diagram_format: str = "mermaid",
+    scope_node_ids: Sequence[str] | None = None,
     limit: int = 50,
     root: Path | None = None,
     source: SourcePolicy | None = None,
 ) -> Any:
-    """Truy xuất bằng chứng theo hai khối kiến trúc (tương thích ngược) hoặc kiểm chứng theo `claim` (J03)."""
+    """Truy xuất bằng chứng theo hai khối kiến trúc (tương thích ngược), kiểm chứng `claim` (J03), hoặc `view='diagram_diff'` (I03)."""
+    if view == "diagram_diff":
+        if diagram_source is None:
+            raise ValueError("Cần diagram_source khi view='diagram_diff'")
+        store = store_or_conn if isinstance(store_or_conn, GraphStore) else GraphStore(store_or_conn)
+        return diagram_diff_evidence(
+            store,
+            diagram_source=diagram_source,
+            diagram_format=diagram_format,
+            source=source,
+            scope_node_ids=scope_node_ids,
+        )
+
     if claim is not None or citations is not None:
         store = store_or_conn if isinstance(store_or_conn, GraphStore) else GraphStore(store_or_conn)
         if isinstance(claim, dict):

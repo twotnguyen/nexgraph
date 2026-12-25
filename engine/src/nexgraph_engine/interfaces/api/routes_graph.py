@@ -22,6 +22,8 @@ from nexgraph_engine.analysis.query.contracts import (
 from nexgraph_engine.analysis.query.model_view import MODEL_AUDIENCE_HEADER, ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.health import compute_health
+from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, models_root
+from nexgraph_engine.analysis.semantic_search.index import retrieval_health, vectors_db_path
 from nexgraph_engine.analysis.study.builder import build_feature_lessons
 from nexgraph_engine.analysis.tour.build import build_feature_tour
 from nexgraph_engine.core.schema.enums import EdgeType
@@ -39,7 +41,7 @@ from nexgraph_engine.storage.store.projects import ProjectInfo
 router = APIRouter(prefix="/v1/projects/{project_id}")
 
 _HTTP_STATS_SECTIONS = frozenset({
-    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip",
+    "coverage", "freshness", "health", "stats", "summary", "preflight", "index_runs", "scip", "retrieval_health",
 })
 _HTTP_NODE_SECTIONS = frozenset({"calls", "lesson", "scip", "twin", "profile"})
 
@@ -195,6 +197,15 @@ def stats(project_id: str, request: Request, sections: str | None = None) -> dic
                 out["index_runs"] = _index_runs_summary(store, request, project_id)
             elif sec == "scip":
                 out["scip"] = inspect_scip_stats(store, info.path, source=source)
+            elif sec == "retrieval_health":
+                data_dir = request.app.state.services.data_dir
+                out["retrieval_health"] = retrieval_health(
+                    vectors_db_path(data_dir, project_id),
+                    info.graph_db,
+                    DEFAULT_MODEL,
+                    models_root(data_dir),
+                    source=source,
+                )
         return model_payload(request, store, info, out)
 
 

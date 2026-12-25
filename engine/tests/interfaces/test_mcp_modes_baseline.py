@@ -24,7 +24,7 @@ from support import call, payload
 
 SNAPSHOT = Path(__file__).parent / "__snapshots__" / "mcp_tools_cc3323df.json"
 MODES = {"default": {}, "global": {"global_graph": True}, "compact": {"compact_tools": True}}
-COUNTS = {"default": 40, "global": 41, "compact": 1}
+COUNTS = {"default": 41, "global": 42, "compact": 1}
 MODEL_HEADERS = {"X-NexGraph-Audience": "model"}
 
 
@@ -74,7 +74,7 @@ def test_mode_tool_sets_do_not_leak_out_of_scope(indexed_flow):
     compact_srv = build_server(root, app_dir, compact_tools=True)
     compact = {t.name: t for t in _tools(compact_srv)}
 
-    assert (len(default), len(global_), len(compact)) == (40, 41, 1)
+    assert (len(default), len(global_), len(compact)) == (41, 42, 1)
     assert set(compact) == {"nexgraph_explore"}
     assert set(default) - set(global_) == set()
     assert set(global_) - set(default) == {"list_repositories"}
@@ -869,3 +869,226 @@ def test_mcp_m24_investigations_claims_evidence_and_recall(api, tmp_path):
     # 5. Xoá mục điều tra
     assert api.delete(f"/v1/projects/{pid}/study/investigations/inv-1").status_code == 200
     assert api.client.delete(f"/v1/projects/{pid}/study/investigations/inv-1", headers=api.headers).status_code == 404
+
+
+def test_wave1_http_and_mcp_parity_and_source_policy(api, tmp_path):
+    """M3 Wave 1: đối chiếu parity HTTP /v1 ↔ MCP và SourcePolicy trên toàn bộ endpoint/tool mở rộng."""
+    root = tmp_path / "wave1_repo"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "src" / "a.ts").write_text(
+        "export function alpha(x: number): number {\n"
+        "  if (x > 0) {\n"
+        "    return x + 1;\n"
+        "  }\n"
+        "  return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "b.ts").write_text(
+        "import { alpha } from './a';\n"
+        "export function beta(v: number): number {\n"
+        "  return alpha(v);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "c.ts").write_text(
+        "import { alpha } from './a';\n"
+        "import { beta } from './b';\n"
+        "export function gamma(n: number): number {\n"
+        "  return alpha(n) + beta(n);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "routes.ts").write_text(
+        "import { gamma } from './c';\n"
+        "const app = { get: (_p: string, _fn: any) => {} };\n"
+        "export function getItems(_req: any, res: any) {\n"
+        "  return res.json({ value: gamma(1) });\n"
+        "}\n"
+        "app.get('/items', getItems);\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.ts").write_text(
+        "export function hiddenFn(): string {\n  return 'top-secret';\n}\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    # Chặn secret/hidden.ts bằng .gitignore sau khi index để kiểm SourcePolicy khi DB vẫn chứa nút bí mật.
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    app_dir = api.client.app.state.services.data_dir
+    server = build_server(root, app_dir)
+
+    # 1. get_diagnostics MCP + GET/POST /diagnostics + model policy
+    mcp_diag = payload(call(server, "get_diagnostics", {}))
+    http_diag = api.post(f"/v1/projects/{pid}/diagnostics", json={}, headers=MODEL_HEADERS)
+    assert http_diag.status_code == 200
+    assert mcp_diag["counts_by_severity"] == http_diag.json()["counts_by_severity"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_diag)
+    assert "secret/hidden.ts" not in json.dumps(http_diag.json())
+    assert api.get(f"/v1/projects/{pid}/diagnostics", params={"file": "secret/hidden.ts"}, headers=MODEL_HEADERS).status_code == 403
+    assert call(server, "get_diagnostics", {"file": "secret/hidden.ts"}).isError is True
+
+    # 2. god_nodes (role metrics + simulate_hide) & /map/metrics + /map/role-metrics + /map/simulate-hide
+    mcp_role = payload(call(server, "god_nodes", {"metric": "pagerank", "scope": "file"}))
+    http_role = api.get(
+        f"/v1/projects/{pid}/map/metrics",
+        params={"metric": "pagerank", "scope": "file"},
+        headers=MODEL_HEADERS,
+    )
+    http_role_alias = api.get(
+        f"/v1/projects/{pid}/map/role-metrics",
+        params={"metric": "pagerank", "scope": "file"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_role.status_code == 200 and http_role_alias.status_code == 200
+    assert [it["node_id"] for it in mcp_role["nodes"]] == [it["node_id"] for it in http_role.json()["nodes"]]
+    assert "secret/hidden.ts" not in json.dumps(mcp_role)
+
+    mcp_sim = payload(call(server, "god_nodes", {"simulate_hide": ["src/a.ts"], "scope": "file"}))
+    http_sim = api.post(
+        f"/v1/projects/{pid}/map/simulate-hide",
+        json={"hidden_node_ids": ["src/a.ts"], "scope": "file"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_sim.status_code == 200
+    assert mcp_sim["broken_edges"] == http_sim.json()["broken_edges"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_sim)
+
+    # 3. get_architecture(sections='coupling,hyperedges', view='story') & /architecture/coupling + /story + /hyperedges + /map
+    mcp_arch_sec = payload(call(server, "get_architecture", {"sections": ["coupling", "hyperedges"]}))
+    http_arch_sec = api.get(
+        f"/v1/projects/{pid}/architecture",
+        params={"sections": "coupling,hyperedges"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_arch_sec.status_code == 200
+    assert "coupling" in mcp_arch_sec and "hyperedges" in mcp_arch_sec
+    assert "coupling" in http_arch_sec.json() and "hyperedges" in http_arch_sec.json()
+    assert "secret/hidden.ts" not in json.dumps(mcp_arch_sec)
+
+    mcp_story = payload(call(server, "get_architecture", {"view": "story", "lang": "vi"}))
+    http_story = api.get(f"/v1/projects/{pid}/architecture/story", params={"lang": "vi"}, headers=MODEL_HEADERS)
+    assert http_story.status_code == 200
+    assert len(mcp_story.get("scenes", [])) == len(http_story.json().get("scenes", [])) == 3
+    assert api.get(f"/v1/projects/{pid}/architecture/coupling", headers=MODEL_HEADERS).status_code == 200
+    assert api.get(f"/v1/projects/{pid}/hyperedges", headers=MODEL_HEADERS).status_code == 200
+    http_map = api.get(f"/v1/projects/{pid}/map", params={"include_hyperedges": True}, headers=MODEL_HEADERS)
+    assert http_map.status_code == 200 and "hyperedges" in http_map.json()
+    assert "secret/hidden.ts" not in json.dumps(http_map.json())
+
+    # 4. Diagram IR, Plan, Diff & 4-way XOR get_evidence(view='diagram_diff')
+    http_ir = api.post(f"/v1/projects/{pid}/diagram/ir", json={"view": "blocks"}, headers=MODEL_HEADERS)
+    assert http_ir.status_code == 200
+    assert api.post(f"/v1/projects/{pid}/diagram/plan", json={"view": "blocks"}, headers=MODEL_HEADERS).status_code == 200
+    mermaid_src = "flowchart LR\n  a[\"src/a.ts\"] --> b[\"src/b.ts\"]\n"
+    http_diff = api.post(
+        f"/v1/projects/{pid}/diagram/diff",
+        json={"source_text": mermaid_src, "diagram_format": "mermaid"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_diff.status_code == 200
+    assert call(server, "get_evidence", {"from_block": "dir:src", "to_block": "dir:src", "view": "diagram_diff", "diagram_source": mermaid_src}).isError is True
+    mcp_ev_diff = payload(call(server, "get_evidence", {"view": "diagram_diff", "diagram_source": mermaid_src}))
+    http_ev_diff = api.post(
+        f"/v1/projects/{pid}/evidence",
+        json={"view": "diagram_diff", "diagram_source": mermaid_src},
+        headers=MODEL_HEADERS,
+    )
+    assert http_ev_diff.status_code == 200
+    assert mcp_ev_diff["summary"] == http_ev_diff.json()["summary"] == http_diff.json()["summary"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_ev_diff)
+
+    # 5. get_community(sections='hyperedges'), graph_stats(sections='retrieval_health'), get_context(view='chunks'), explore cursor/snapshot
+    report_comms = api.get(f"/v1/projects/{pid}/report", headers=MODEL_HEADERS).json().get("communities") or []
+    if not report_comms:
+        api.post(f"/v1/projects/{pid}/communities")
+        report_comms = api.get(f"/v1/projects/{pid}/report", headers=MODEL_HEADERS).json().get("communities") or []
+    comm_id = report_comms[0]["id"]
+    mcp_comm = payload(call(server, "get_community", {"community_id": comm_id, "sections": ["hyperedges"]}))
+    http_comm = api.get(
+        f"/v1/projects/{pid}/communities/{_q(comm_id)}",
+        params={"sections": "hyperedges"},
+        headers=MODEL_HEADERS,
+    )
+    assert http_comm.status_code == 200
+    assert "hyperedges" in mcp_comm and "hyperedges" in http_comm.json()
+    assert mcp_comm["hyperedges"] == http_comm.json()["hyperedges"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_comm)
+
+    mcp_stats = payload(call(server, "graph_stats", {"sections": ["retrieval_health"]}))
+    http_stats = api.get(f"/v1/projects/{pid}/stats", params={"sections": "retrieval_health"}, headers=MODEL_HEADERS)
+    assert http_stats.status_code == 200
+    assert "retrieval_health" in mcp_stats and "retrieval_health" in http_stats.json()
+
+    mcp_ctx = payload(call(server, "get_context", {"question": "alpha", "view": "chunks"}))
+    http_ctx = api.post(f"/v1/projects/{pid}/context", json={"question": "alpha", "view": "chunks"}, headers=MODEL_HEADERS)
+    assert http_ctx.status_code == 200
+    assert "items" in mcp_ctx and "items" in http_ctx.json()
+    assert mcp_ctx["items"] == http_ctx.json()["items"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_ctx)
+
+    http_exp1 = api.post(
+        f"/v1/projects/{pid}/explore",
+        json={"query": "alpha", "page_size": 1},
+        headers=MODEL_HEADERS,
+    )
+    assert http_exp1.status_code == 200
+    exp1 = http_exp1.json()
+    assert "items" in exp1 and "snapshot" in exp1
+    mcp_exp = payload(call(server, "nexgraph_explore", {"query": "alpha", "page_size": 1, "snapshot": exp1["snapshot"]}))
+    assert mcp_exp["snapshot"] == exp1["snapshot"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_exp)
+
+    # 6. ast_search(mode='cst'|'rules') & trace_flow(view='cross_service')
+    mcp_cst = payload(call(server, "ast_search", {"mode": "cst", "file": "src/a.ts", "line": 1, "utf16_col": 1}))
+    http_cst = api.post(
+        f"/v1/projects/{pid}/search/ast",
+        json={"mode": "cst", "file": "src/a.ts", "line": 1, "utf16_col": 1},
+        headers=MODEL_HEADERS,
+    )
+    assert http_cst.status_code == 200
+    assert mcp_cst["file"] == http_cst.json()["file"] == "src/a.ts"
+    assert mcp_cst["node"] == http_cst.json()["node"]
+    assert call(server, "ast_search", {"mode": "cst", "file": "secret/hidden.ts", "line": 1, "utf16_col": 1}).isError is True
+
+    rule_def = [{"id": "ret-zero", "language": "typescript", "rule": {"pattern": "return 0;"}, "message": "zero"}]
+    mcp_rules = payload(call(server, "ast_search", {"mode": "rules", "rules": rule_def}))
+    http_rules = api.post(
+        f"/v1/projects/{pid}/search/ast",
+        json={"mode": "rules", "rules": rule_def},
+        headers=MODEL_HEADERS,
+    )
+    assert http_rules.status_code == 200
+    assert mcp_rules["mode"] == http_rules.json()["mode"] == "rules"
+    assert len(mcp_rules["findings"]) == len(http_rules.json()["findings"]) >= 1
+    assert "secret/hidden.ts" not in json.dumps(mcp_rules)
+
+    mcp_cross = payload(call(server, "trace_flow", {"view": "cross_service"}))
+    http_cross = api.get(f"/v1/projects/{pid}/flows/cross-service", headers=MODEL_HEADERS)
+    http_cross_trace = api.get(f"/v1/projects/{pid}/trace", params={"view": "cross_service"}, headers=MODEL_HEADERS)
+    assert http_cross.status_code == 200 and http_cross_trace.status_code == 200
+    assert mcp_cross["channels"] == http_cross.json()["channels"] == http_cross_trace.json()["channels"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_cross)
+
+    # 7. list_routes(drift=True) & route_sequence(include_contract=True)
+    mcp_routes = payload(call(server, "list_routes", {"drift": True}))
+    http_routes = api.get(f"/v1/projects/{pid}/api/routes", params={"drift": True}, headers=MODEL_HEADERS)
+    assert http_routes.status_code == 200
+    assert mcp_routes["routes"] == http_routes.json()["routes"]
+    assert "secret/hidden.ts" not in json.dumps(mcp_routes)
+    if mcp_routes.get("routes"):
+        assert "contract" in mcp_routes["routes"][0]
+        rid = mcp_routes["routes"][0]["id"]
+        mcp_seq = payload(call(server, "route_sequence", {"route_id": rid, "include_contract": True}))
+        http_seq = api.get(
+            f"/v1/projects/{pid}/api/route-sequence",
+            params={"route_id": rid, "include_contract": True},
+            headers=MODEL_HEADERS,
+        )
+        assert http_seq.status_code == 200
+        assert mcp_seq["route"]["id"] == http_seq.json()["route"]["id"] == rid
+        assert "contract" in mcp_seq and "contract" in http_seq.json()

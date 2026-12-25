@@ -1,12 +1,18 @@
-import { app, dialog } from 'electron'
 import type {
   AffectedOptions, AnswerRating, ArchDeltaOptions, ArchViewName, ArchViewOptions, AskOptions, AstSearchOptions, CallersOptions, CloneOptions, ContextExcerptInput, ContextRequestOptions, CycleOptions, ExplainOptions, FlowQuery, ImpactAnchor, ImpactDiffScope, ImpactOfOptions, MemoryAddOptions, MemoryKind,
   MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, ReadingOrderGoal, SourceAddOptions, TopoOrderDirection, TopoOrderOptions, TopoOrderScope,
   VerifyOptions
 } from '@nexgraph/contracts/graph-types'
+import type {
+  AstRuleDefinition,
+  DiagramInputFormat
+} from '@nexgraph/contracts/m3-analysis'
+import { app, dialog } from 'electron'
 import { EngineApiError } from '../../platform/engine/api'
 import type { IpcContext } from '../../platform/ipc-context'
+import { resolveInside } from '../../platform/project-fs'
 import { collectProjectLspDiagnostics } from '../lsp/ipc'
+import { registerArchMetricsIpc } from './arch-metrics'
 
 const MEMORY_STATUSES = new Set<MemoryStatus>(['hieu_luc', 'can_ra_lai', 'het_hieu_luc'])
 const MAX_VERIFY_FILES = 500
@@ -281,22 +287,22 @@ function sanitizeTopoOpts(opts: unknown): TopoOrderOptions | undefined {
 
 function sanitizeFlowOpts(
   opts: unknown
-): { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean } | undefined {
+): { view?: 'bfs' | 'code_order' | 'cross_service'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean } | undefined {
   if (opts === undefined || opts === null) return undefined
   if (typeof opts !== 'object' || Array.isArray(opts)) {
     throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn luồng không hợp lệ')
   }
   const raw = opts as Record<string, unknown>
   const out: {
-    view?: 'bfs' | 'code_order'
+    view?: 'bfs' | 'code_order' | 'cross_service'
     include_boundaries?: boolean
     depth?: number
     include_guards?: boolean
     include_effects?: boolean
   } = {}
   if (raw.view !== undefined && raw.view !== null) {
-    if (raw.view !== 'bfs' && raw.view !== 'code_order') {
-      throw new EngineApiError(400, 'bad_param', 'Chế độ xem luồng phải là bfs hoặc code_order')
+    if (raw.view !== 'bfs' && raw.view !== 'code_order' && raw.view !== 'cross_service') {
+      throw new EngineApiError(400, 'bad_param', 'Chế độ xem luồng phải là bfs, code_order hoặc cross_service')
     }
     out.view = raw.view
   }
@@ -480,13 +486,13 @@ function sanitizeFileGrepOpts(
   return out
 }
 
-function sanitizeContextOpts(opts: unknown): ContextRequestOptions | undefined {
+function sanitizeContextOpts(opts: unknown): (ContextRequestOptions & { nodeId?: string; file?: string; limit?: number }) | undefined {
   if (opts === undefined || opts === null) return undefined
   if (typeof opts !== 'object' || Array.isArray(opts)) {
     throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn ngữ cảnh không hợp lệ')
   }
   const raw = opts as Record<string, unknown>
-  const out: ContextRequestOptions = {}
+  const out: ContextRequestOptions & { nodeId?: string; file?: string; limit?: number } = {}
   const sections = sanitizeSectionsOpt(raw.sections)
   if (sections !== undefined) out.sections = sections
   if (raw.excerpts !== undefined && raw.excerpts !== null) {
@@ -593,6 +599,24 @@ function sanitizeContextOpts(opts: unknown): ContextRequestOptions | undefined {
     }
     out.selectionItems = raw.selectionItems
   }
+  if (raw.view !== undefined && raw.view !== null) {
+    if (raw.view !== 'default' && raw.view !== 'chunks') {
+      throw new EngineApiError(400, 'bad_param', 'view ngữ cảnh không hợp lệ')
+    }
+    out.view = raw.view
+  }
+  if (raw.nodeId !== undefined && raw.nodeId !== null) {
+    out.nodeId = assertNonEmptyString(raw.nodeId, 'nodeId', 1024)
+  }
+  if (raw.file !== undefined && raw.file !== null) {
+    out.file = assertNonEmptyString(raw.file, 'file', 2048)
+  }
+  if (raw.limit !== undefined && raw.limit !== null) {
+    if (typeof raw.limit !== 'number' || !Number.isSafeInteger(raw.limit) || raw.limit < 1 || raw.limit > 500) {
+      throw new EngineApiError(400, 'bad_param', 'limit ngữ cảnh không hợp lệ')
+    }
+    out.limit = raw.limit
+  }
   return Object.keys(out).length ? out : undefined
 }
 
@@ -617,14 +641,41 @@ function sanitizeEdgeEvidenceOpts(opts: unknown): { sourceId: string; targetId: 
   return { sourceId: raw.sourceId, targetId: raw.targetId, ...(line !== undefined ? { line } : {}) }
 }
 
-function sanitizeAstSearch(
-  pattern: unknown,
-  opts?: AstSearchOptions
-): { pattern: string; lang?: string; limit: number; timeoutS: number; captures?: boolean; context?: number; excludePattern?: string } {
-  if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 2000) {
+type SanitizedAstSearch = {
+  pattern: string
+  lang?: string
+  limit: number
+  timeoutS: number
+  captures?: boolean
+  context?: number
+  excludePattern?: string
+  mode?: 'pattern' | 'ast' | 'cst' | 'rules'
+  file?: string
+  line?: number
+  utf16Col?: number
+  byteOffset?: number
+  bufferVersion?: string | number
+  rules?: AstRuleDefinition[] | string[]
+  runTests?: boolean
+  category?: string
+  textOverride?: string
+}
+
+function sanitizeAstSearch(pattern: unknown, opts?: unknown): SanitizedAstSearch {
+  const o = opts && typeof opts === 'object' && !Array.isArray(opts) ? (opts as Record<string, unknown>) : undefined
+  let mode: SanitizedAstSearch['mode']
+  if (o?.mode !== undefined && o?.mode !== null) {
+    if (o.mode !== 'pattern' && o.mode !== 'ast' && o.mode !== 'cst' && o.mode !== 'rules') {
+      throw new EngineApiError(400, 'bad_param', 'Chế độ tìm kiếm AST không hợp lệ')
+    }
+    mode = o.mode
+  }
+  if (typeof pattern !== 'string' || pattern.includes('\0') || pattern.length > 2000) {
     throw new EngineApiError(400, 'bad_param', 'Mẫu AST không hợp lệ')
   }
-  const o = opts && typeof opts === 'object' ? opts : undefined
+  if (!pattern.trim() && mode !== 'cst' && mode !== 'rules') {
+    throw new EngineApiError(400, 'bad_param', 'Mẫu AST không hợp lệ')
+  }
   let lang: string | undefined
   if (o?.lang !== undefined && o?.lang !== null) {
     if (typeof o.lang !== 'string' || o.lang.trim().length > 32) {
@@ -645,38 +696,101 @@ function sanitizeAstSearch(
     }
     excludePattern = o.excludePattern.trim() || undefined
   }
-  return {
+  const out: SanitizedAstSearch = {
     pattern: pattern.trim(),
     lang,
     limit: Math.min(1000, Math.max(1, limitRaw)),
     timeoutS: Math.min(30, Math.max(0, timeoutRaw)),
     ...(captures !== undefined ? { captures } : {}),
     ...(context !== undefined && context > 0 ? { context } : {}),
-    ...(excludePattern ? { excludePattern } : {})
+    ...(excludePattern ? { excludePattern } : {}),
+    ...(mode ? { mode } : {})
   }
+  if (o?.file !== undefined && o?.file !== null) {
+    out.file = assertNonEmptyString(o.file, 'file', 2048)
+  }
+  for (const [k, minVal, maxVal] of [
+    ['line', 1, 1_000_000],
+    ['utf16Col', 0, 100_000],
+    ['byteOffset', 0, 50_000_000]
+  ] as const) {
+    const val = o?.[k]
+    if (val !== undefined && val !== null) {
+      if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < minVal || val > maxVal) {
+        throw new EngineApiError(400, 'bad_param', `${k} AST không hợp lệ`)
+      }
+      out[k] = val
+    }
+  }
+  if (o?.bufferVersion !== undefined && o?.bufferVersion !== null) {
+    const bv = o.bufferVersion
+    if (typeof bv === 'number') {
+      if (!Number.isSafeInteger(bv) || bv < 0 || bv > 1_000_000_000) {
+        throw new EngineApiError(400, 'bad_param', 'bufferVersion AST không hợp lệ')
+      }
+      out.bufferVersion = bv
+    } else if (typeof bv === 'string') {
+      out.bufferVersion = assertNonEmptyString(bv, 'bufferVersion', 128)
+    } else {
+      throw new EngineApiError(400, 'bad_param', 'bufferVersion AST không hợp lệ')
+    }
+  }
+  if (o?.rules !== undefined && o?.rules !== null) {
+    if (!Array.isArray(o.rules) || o.rules.length > 200) {
+      throw new EngineApiError(400, 'bad_param', 'Danh sách rules AST không hợp lệ')
+    }
+    out.rules = o.rules as AstRuleDefinition[] | string[]
+  }
+  if (o?.runTests !== undefined) {
+    if (typeof o.runTests !== 'boolean') throw new EngineApiError(400, 'bad_param', 'runTests không hợp lệ')
+    out.runTests = o.runTests
+  }
+  if (o?.category !== undefined && o?.category !== null) {
+    out.category = assertNonEmptyString(o.category, 'category', 64)
+  }
+  if (o?.textOverride !== undefined && o?.textOverride !== null) {
+    if (typeof o.textOverride !== 'string' || o.textOverride.includes('\0') || o.textOverride.length > 512_000) {
+      throw new EngineApiError(400, 'bad_param', 'textOverride không hợp lệ')
+    }
+    out.textOverride = o.textOverride
+  }
+  return out
 }
 
-const ARCH_VIEW_NAMES = new Set<ArchViewName>(['blocks', 'features', 'folder', 'logic', 'capability', 'swimlane', 'c4'])
+const ARCH_VIEW_NAMES = new Set<ArchViewName | 'story'>(['blocks', 'features', 'folder', 'logic', 'capability', 'swimlane', 'c4', 'story'])
 
-function sanitizeArchOpts(raw: unknown): string | ArchViewOptions | undefined {
+function sanitizeArchOpts(
+  raw: unknown
+): string | (Omit<ArchViewOptions, 'view'> & { view?: ArchViewName | 'story'; sections?: string[] | string; scope?: string; lang?: 'vi' | 'en' }) | undefined {
   if (raw === undefined || raw === null) return undefined
   if (typeof raw === 'string') return raw
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn kiến trúc không hợp lệ')
   }
   const rec = raw as Record<string, unknown>
-  const out: ArchViewOptions = {}
+  const out: Omit<ArchViewOptions, 'view'> & { view?: ArchViewName | 'story'; sections?: string[] | string; scope?: string; lang?: 'vi' | 'en' } = {}
   if (rec.parent !== undefined && rec.parent !== null) {
     out.parent = assertNonEmptyString(rec.parent, 'parent', 1024)
   }
   if (rec.view !== undefined && rec.view !== null) {
-    if (typeof rec.view !== 'string' || !ARCH_VIEW_NAMES.has(rec.view as ArchViewName)) {
+    if (typeof rec.view !== 'string' || !ARCH_VIEW_NAMES.has(rec.view as ArchViewName | 'story')) {
       throw new EngineApiError(400, 'bad_param', 'Góc nhìn kiến trúc không hợp lệ')
     }
-    out.view = rec.view as ArchViewName
+    out.view = rec.view as ArchViewName | 'story'
   }
   if (rec.focus !== undefined && rec.focus !== null) {
     out.focus = assertNonEmptyString(rec.focus, 'focus', 1024)
+  }
+  const sections = sanitizeSectionsOpt(rec.sections)
+  if (sections !== undefined) out.sections = sections
+  if (rec.scope !== undefined && rec.scope !== null) {
+    out.scope = assertNonEmptyString(rec.scope, 'scope', 64)
+  }
+  if (rec.lang !== undefined && rec.lang !== null) {
+    if (rec.lang !== 'vi' && rec.lang !== 'en') {
+      throw new EngineApiError(400, 'bad_param', 'lang kiến trúc không hợp lệ')
+    }
+    out.lang = rec.lang
   }
   return Object.keys(out).length ? out : undefined
 }
@@ -799,7 +913,8 @@ function sanitizeVerifyFiles(files: unknown): string[] | undefined {
 
 /** Truy vấn đồ thị qua engine, cùng nguồn ngoài (W6), bộ nhớ làm việc (W10), graph chung (W8), pull request (W7) và Verification 4 lớp (2D). */
 export function registerGraphIpc(ctx: IpcContext): void {
-  const { on, onFrom, onTrusted, api, getWindow } = ctx
+  const { on, onFrom, onTrusted, api, getWindow, rootOf } = ctx
+  registerArchMetricsIpc(ctx)
   on('graph:stats', (pid: string, opts?: unknown) => {
     const safeOpts = sanitizeStatsOpts(opts)
     return safeOpts ? api().stats(assertProjectId(pid), safeOpts) : api().stats(pid)
@@ -819,8 +934,21 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:community', (pid: unknown, cid: unknown, opts?: unknown) => {
     const projectId = assertProjectId(pid)
     const safeCid = assertNonEmptyString(cid, 'cid', 256)
-    const includeBoundary = Boolean(opts && typeof opts === 'object' && (opts as Record<string, unknown>).includeBoundary === true)
-    return api().community(projectId, safeCid, includeBoundary ? { includeBoundary: true } : undefined)
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn cộng đồng không hợp lệ')
+    }
+    const rec = (opts ?? {}) as Record<string, unknown>
+    const out: { limit?: number; includeBoundary?: boolean; sections?: string[] | string } = {}
+    if (rec.includeBoundary === true) out.includeBoundary = true
+    if (rec.limit !== undefined && rec.limit !== null) {
+      if (typeof rec.limit !== 'number' || !Number.isSafeInteger(rec.limit) || rec.limit < 1 || rec.limit > 2000) {
+        throw new EngineApiError(400, 'bad_param', 'limit cộng đồng không hợp lệ')
+      }
+      out.limit = rec.limit
+    }
+    const sections = sanitizeSectionsOpt(rec.sections)
+    if (sections !== undefined) out.sections = sections
+    return api().community(projectId, safeCid, Object.keys(out).length ? out : undefined)
   })
   on('graph:arch-evidence', (pid: string, from: string, to: string, limit?: number) => api().archEvidence(pid, from, to, limit))
   on('graph:arch-pattern', (pid: string, lang?: 'vi' | 'en') => api().archPattern(pid, lang))
@@ -883,6 +1011,48 @@ export function registerGraphIpc(ctx: IpcContext): void {
     }
     return api().flow(pid, flowId, sanitizeFlowOpts(opts))
   })
+  on('graph:trace', (pid: unknown, opts?: unknown) => {
+    const projectId = assertProjectId(pid)
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn trace không hợp lệ')
+    }
+    const rec = (opts ?? {}) as Record<string, unknown>
+    const out: Parameters<ReturnType<typeof api>['traceFlow']>[1] = {}
+    if (rec.flowId !== undefined && rec.flowId !== null) {
+      if (typeof rec.flowId !== 'number' || !Number.isSafeInteger(rec.flowId) || rec.flowId < 1) {
+        throw new EngineApiError(400, 'bad_param', 'flowId trace không hợp lệ')
+      }
+      out.flowId = rec.flowId
+    }
+    if (rec.entry !== undefined && rec.entry !== null) out.entry = assertNonEmptyString(rec.entry, 'entry', 1024)
+    if (typeof rec.includeHttp === 'boolean') out.includeHttp = rec.includeHttp
+    if (rec.view !== undefined && rec.view !== null) out.view = assertNonEmptyString(rec.view, 'view', 64)
+    if (typeof rec.includeBoundaries === 'boolean') out.includeBoundaries = rec.includeBoundaries
+    if (rec.depth !== undefined && rec.depth !== null) {
+      if (typeof rec.depth !== 'number' || !Number.isSafeInteger(rec.depth) || rec.depth < 1 || rec.depth > 20) {
+        throw new EngineApiError(400, 'bad_param', 'depth trace không hợp lệ')
+      }
+      out.depth = rec.depth
+    }
+    if (typeof rec.includeGuards === 'boolean') out.includeGuards = rec.includeGuards
+    if (typeof rec.includeEffects === 'boolean') out.includeEffects = rec.includeEffects
+    return api().traceFlow(projectId, out)
+  })
+  on('graph:arch-story', (pid: unknown, opts?: unknown) => {
+    const projectId = assertProjectId(pid)
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn arch story không hợp lệ')
+    }
+    const rec = (opts ?? {}) as Record<string, unknown>
+    const out: { parent?: string; focus?: string; lang?: 'vi' | 'en' } = {}
+    if (rec.parent !== undefined && rec.parent !== null) out.parent = assertNonEmptyString(rec.parent, 'parent', 1024)
+    if (rec.focus !== undefined && rec.focus !== null) out.focus = assertNonEmptyString(rec.focus, 'focus', 1024)
+    if (rec.lang !== undefined && rec.lang !== null) {
+      if (rec.lang !== 'vi' && rec.lang !== 'en') throw new EngineApiError(400, 'bad_param', 'lang không hợp lệ')
+      out.lang = rec.lang
+    }
+    return api().archStory(projectId, out)
+  })
   on('graph:semantic-twin', (pid: string, opts: unknown) =>
     api().semanticTwin(assertProjectId(pid), sanitizeSemanticTwinOpts(opts)))
   on('graph:symbol-profile', (pid: string, opts: unknown) =>
@@ -897,7 +1067,9 @@ export function registerGraphIpc(ctx: IpcContext): void {
     const safeOpts = sanitizeContextOpts(opts)
     return safeOpts ? api().context(assertProjectId(pid), q, budget, safeOpts) : api().context(pid, q, budget)
   })
-  on('graph:map', (pid: string, o?: { parent?: string; detail?: number }) => api().map(pid, o))
+  on('graph:map', (pid: string, o?: { parent?: string; detail?: number; includeHyperedges?: boolean }) =>
+    api().map(assertProjectId(pid), o)
+  )
   on('graph:cycles', (pid: string, opts?: unknown) => api().cycles(assertProjectId(pid), sanitizeCyclesOpts(opts)))
   on('graph:topo-order', (pid: string, order: TopoOrderDirection, limit?: number, opts?: unknown) => {
     const t = sanitizeTopoOrder(order, limit)
@@ -914,13 +1086,50 @@ export function registerGraphIpc(ctx: IpcContext): void {
     const hasBlocks = fromBlock !== undefined || toBlock !== undefined
     const hasEdge = rec.edge !== undefined
     const hasClaim = rec.claim !== undefined
-    const selected = Number(hasBlocks) + Number(hasEdge) + Number(hasClaim)
+    const hasDiagramDiff = rec.view === 'diagram_diff' || rec.diagramSource !== undefined
+    const selected = Number(hasBlocks) + Number(hasEdge) + Number(hasClaim) + Number(hasDiagramDiff)
     if (selected !== 1) {
-      throw new EngineApiError(400, 'bad_param', 'Chỉ cung cấp đúng một trong ba: (fromBlock, toBlock), edge hoặc claim')
+      throw new EngineApiError(
+        400,
+        'bad_param',
+        'Chỉ cung cấp đúng một trong bốn: (fromBlock, toBlock), edge, claim hoặc diagram_diff'
+      )
     }
     const limit = typeof rec.limit === 'number' && Number.isSafeInteger(rec.limit)
       ? Math.max(1, Math.min(200, rec.limit))
       : undefined
+    if (hasDiagramDiff) {
+      if (rec.view !== undefined && rec.view !== 'diagram_diff') {
+        throw new EngineApiError(400, 'bad_param', 'view bằng chứng không hợp lệ')
+      }
+      const diagramSource = assertNonEmptyString(rec.diagramSource, 'diagramSource', 200_000)
+      let diagramFormat: DiagramInputFormat | undefined
+      if (rec.diagramFormat !== undefined && rec.diagramFormat !== null) {
+        if (
+          rec.diagramFormat !== 'mermaid' &&
+          rec.diagramFormat !== 'drawio' &&
+          rec.diagramFormat !== 'excalidraw' &&
+          rec.diagramFormat !== 'svg'
+        ) {
+          throw new EngineApiError(400, 'bad_param', 'diagramFormat không hợp lệ')
+        }
+        diagramFormat = rec.diagramFormat
+      }
+      let scopeNodeIds: string[] | undefined
+      if (rec.scopeNodeIds !== undefined && rec.scopeNodeIds !== null) {
+        if (!Array.isArray(rec.scopeNodeIds) || rec.scopeNodeIds.length > 500) {
+          throw new EngineApiError(400, 'bad_param', 'scopeNodeIds không hợp lệ')
+        }
+        scopeNodeIds = rec.scopeNodeIds.map((id) => assertNonEmptyString(id, 'scopeNodeId', 1024))
+      }
+      return api().evidence(assertProjectId(pid), {
+        view: 'diagram_diff',
+        diagramSource,
+        ...(diagramFormat ? { diagramFormat } : {}),
+        ...(scopeNodeIds ? { scopeNodeIds } : {}),
+        ...(limit ? { limit } : {})
+      })
+    }
     if (hasBlocks) {
       if (!fromBlock || !toBlock) {
         throw new EngineApiError(400, 'bad_param', 'Cần cả fromBlock và toBlock')
@@ -946,15 +1155,30 @@ export function registerGraphIpc(ctx: IpcContext): void {
     }
     throw new EngineApiError(400, 'bad_param', 'claim không hợp lệ')
   })
-  on('graph:ast-search', (pid: string, pattern: unknown, opts?: AstSearchOptions) => {
+  on('graph:ast-search', async (pid: string, pattern: unknown, opts?: AstSearchOptions) => {
+    const projectId = assertProjectId(pid)
     const t = sanitizeAstSearch(pattern, opts)
-    return api().astSearch(pid, t.pattern, {
+    if (t.file) {
+      const root = await rootOf(projectId)
+      resolveInside(root, t.file)
+    }
+    return api().astSearch(projectId, t.pattern, {
       lang: t.lang,
       limit: t.limit,
       timeoutS: t.timeoutS,
       ...(t.captures !== undefined ? { captures: t.captures } : {}),
       ...(t.context !== undefined ? { context: t.context } : {}),
-      ...(t.excludePattern ? { excludePattern: t.excludePattern } : {})
+      ...(t.excludePattern ? { excludePattern: t.excludePattern } : {}),
+      ...(t.mode ? { mode: t.mode } : {}),
+      ...(t.file ? { file: t.file } : {}),
+      ...(t.line !== undefined ? { line: t.line } : {}),
+      ...(t.utf16Col !== undefined ? { utf16Col: t.utf16Col } : {}),
+      ...(t.byteOffset !== undefined ? { byteOffset: t.byteOffset } : {}),
+      ...(t.bufferVersion !== undefined ? { bufferVersion: t.bufferVersion as never } : {}),
+      ...(t.rules !== undefined ? { rules: t.rules } : {}),
+      ...(t.runTests !== undefined ? { runTests: t.runTests } : {}),
+      ...(t.category ? { category: t.category } : {}),
+      ...(t.textOverride !== undefined ? { textOverride: t.textOverride } : {})
     })
   })
 

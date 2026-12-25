@@ -21,6 +21,7 @@ from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.paths import read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
+from nexgraph_engine.indexing.routes.canonical import canonicalize_route
 from nexgraph_engine.indexing.routes.client_http import HttpCallSite, extract_client_http_calls
 from nexgraph_engine.indexing.routes.server_http import (
     HttpRouteHandler,
@@ -122,10 +123,190 @@ def _read_text_safe(root: Path, rel: str) -> str | None:
         return None
 
 
+def _balanced_delim_span(text: str, open_idx: int, open_ch: str, close_ch: str, limit: int = 2000) -> tuple[str, int] | None:
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for i in range(open_idx, min(len(text), open_idx + limit)):
+        ch = text[i]
+        if escaped:
+            escaped = False
+            continue
+        if quote is not None:
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i], i
+    return None
+
+
+_TS_CONST_RE = re.compile(
+    r"""^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*string)?\s*=\s*(['"`])([^'"`\n]+)\2""",
+    re.MULTILINE,
+)
+_FETCH_HEAD_RE = re.compile(r"\bfetch\s*\(")
+_AXIOS_REQ_HEAD_RE = re.compile(r"\baxios(?:\s*\.\s*request)?\s*\(\s*\{")
+_OBJ_METHOD_RE = re.compile(r"""\bmethod\s*:\s*(['"])([A-Za-z]+)\1""", re.IGNORECASE)
+_OBJ_URL_RE = re.compile(r"""\burl\s*:\s*([^,\n\}]+)""")
+_TEMPLATE_INTERP_RE = re.compile(r"\$\{([^}]+)\}")
+
+
+def _fold_simple_ts_url(expr: str, consts: dict[str, str]) -> str | None:
+    raw = expr.strip()
+    if not raw:
+        return None
+    parts = [p.strip() for p in raw.split("+")]
+    chunks: list[str] = []
+    for part in parts:
+        if len(part) >= 2 and part[0] == part[-1] and part[0] in ("'", '"', "`"):
+            body = part[1:-1]
+            if part[0] == "`" or "${" in body:
+                body = _TEMPLATE_INTERP_RE.sub(
+                    lambda m: consts.get(m.group(1).strip(), "{}"),
+                    body,
+                )
+            chunks.append(body)
+        elif part in consts:
+            chunks.append(consts[part])
+        elif re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.]*", part):
+            chunks.append("{}")
+        else:
+            return None
+    folded = "".join(chunks)
+    return folded or None
+
+
+def _split_first_comma_arg(args_body: str) -> tuple[str, str]:
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for i, ch in enumerate(args_body):
+        if escaped:
+            escaped = False
+            continue
+        if quote is not None:
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch in ("(", "[", "{"):
+            depth += 1
+        elif ch in (")", "]", "}"):
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            return args_body[:i].strip(), args_body[i + 1 :].strip()
+    return args_body.strip(), ""
+
+
+def _scan_fetch_calls_refined(
+    rel_path: str,
+    text: str,
+    consts: dict[str, str],
+    out: dict[tuple[int, str], HttpCallSite],
+) -> None:
+    for m in _FETCH_HEAD_RE.finditer(text):
+        call_blk = _balanced_delim_span(text, m.end() - 1, "(", ")")
+        if call_blk is None:
+            continue
+        url_expr, opts_expr = _split_first_comma_arg(call_blk[0])
+        url = _fold_simple_ts_url(url_expr, consts)
+        if not url:
+            continue
+        m_meth = _OBJ_METHOD_RE.search(opts_expr)
+        method = m_meth.group(2).upper() if m_meth else "GET"
+        canon = canonicalize_route(method, url)
+        if canon is None:
+            continue
+        line = text.count("\n", 0, m.start()) + 1
+        out[(line, canon.path)] = HttpCallSite(
+            file=rel_path,
+            line=line,
+            method=canon.method,
+            canon_path=canon.path,
+            route_key=canon.key,
+            raw_url=url,
+            library="fetch",
+        )
+
+
+def _scan_axios_calls_refined(
+    rel_path: str,
+    text: str,
+    consts: dict[str, str],
+    out: dict[tuple[int, str], HttpCallSite],
+) -> None:
+    for m in _AXIOS_REQ_HEAD_RE.finditer(text):
+        obj_blk = _balanced_delim_span(text, m.end() - 1, "{", "}")
+        if obj_blk is None:
+            continue
+        body = obj_blk[0]
+        m_url = _OBJ_URL_RE.search(body)
+        if not m_url:
+            continue
+        url = _fold_simple_ts_url(m_url.group(1), consts)
+        if not url:
+            continue
+        m_meth = _OBJ_METHOD_RE.search(body)
+        method = m_meth.group(2).upper() if m_meth else "GET"
+        canon = canonicalize_route(method, url)
+        if canon is None:
+            continue
+        line = text.count("\n", 0, m.start()) + 1
+        out[(line, canon.path)] = HttpCallSite(
+            file=rel_path,
+            line=line,
+            method=canon.method,
+            canon_path=canon.path,
+            route_key=canon.key,
+            raw_url=url,
+            library="axios",
+        )
+
+
+def _extract_ts_client_calls_refined(rel_path: str, text: str) -> list[HttpCallSite]:
+    """Bổ sung trích literal `method` cho `fetch(url, { headers: {...}, method: 'POST' })` và `axios({ ... })`."""
+    base_calls = extract_client_http_calls(rel_path, text, "typescript")
+    consts = {m.group(1): m.group(3) for m in _TS_CONST_RE.finditer(text)}
+    refined_by_line_path: dict[tuple[int, str], HttpCallSite] = {}
+    _scan_fetch_calls_refined(rel_path, text, consts, refined_by_line_path)
+    _scan_axios_calls_refined(rel_path, text, consts, refined_by_line_path)
+
+    merged: list[HttpCallSite] = []
+    seen: set[tuple[int, str]] = set()
+    for c in base_calls:
+        chosen = refined_by_line_path.get((c.line, c.canon_path)) or c
+        key = (chosen.line, chosen.route_key)
+        if key not in seen:
+            seen.add(key)
+            merged.append(chosen)
+    seen_lp = {(c.line, c.canon_path) for c in merged}
+    for key_lp, site in sorted(refined_by_line_path.items()):
+        key = (site.line, site.route_key)
+        if key not in seen and key_lp not in seen_lp:
+            seen.add(key)
+            merged.append(site)
+    return merged
+
+
 def _match_server_routes(
     call: HttpCallSite,
     routes_by_key: dict[str, list[str]],
     routes_by_path: dict[str, list[tuple[str, str]]],
+    *,
+    routes_by_method_segs: dict[str, list[tuple[list[str], str, str]]] | None = None,
+    call_service_root: str | None = None,
 ) -> list[tuple[str, Confidence, float, str]]:
     """Khớp lời gọi client với danh sách `route_node_id` của server trong cùng kho."""
     exact = routes_by_key.get(call.route_key, [])
@@ -134,6 +315,25 @@ def _match_server_routes(
             score = round(0.9 / len(exact), 4)
             return [(rid, Confidence.AMBIGUOUS, score, "http.client_ambiguous") for rid in exact]
         return [(exact[0], Confidence.EXTRACTED, 0.9, "http.client_exact")]
+
+    # Khớp theo segment tham số cùng method (vd `POST /orders/42` -> `POST /orders/:id`), tuyệt đối không ghép GET vào POST.
+    if routes_by_method_segs and call.method != "ANY":
+        c_segs = [s for s in call.canon_path.split("/") if s]
+        scored_cands: list[tuple[int, str, str]] = []
+        for s_segs, rid, svc_root in routes_by_method_segs.get(call.method, ()):
+            if len(s_segs) != len(c_segs):
+                continue
+            if all(ss == cs or ss == "{}" or cs == "{}" for cs, ss in zip(c_segs, s_segs, strict=True)):
+                static_matches = sum(1 for cs, ss in zip(c_segs, s_segs, strict=True) if cs == ss and ss != "{}")
+                same_svc = 1 if (call_service_root and svc_root == call_service_root) else 0
+                scored_cands.append((static_matches * 10 + same_svc, rid, svc_root))
+        if scored_cands:
+            best_score = max(item[0] for item in scored_cands)
+            best_rids = list(dict.fromkeys(item[1] for item in scored_cands if item[0] == best_score))
+            if len(best_rids) > 1:
+                score = round(0.85 / len(best_rids), 4)
+                return [(rid, Confidence.AMBIGUOUS, score, "http.client_ambiguous") for rid in best_rids]
+            return [(best_rids[0], Confidence.EXTRACTED, 0.9, "http.client_param_match")]
 
     # Khớp theo `ANY` method hoặc path trùng khác method khi client dùng method `ANY`
     any_key = f"__route__ANY__{call.canon_path}"
@@ -251,12 +451,22 @@ def _collect_http_sites(
             go_files.append((rel, text))  # cần ngữ cảnh toàn dự án (prefix truyền qua hàm đăng ký)
         else:
             server_handlers.extend(extract_server_http_routes(rel, text, lang))
-        client_calls.extend(extract_client_http_calls(rel, text, lang))
+        if lang in ("typescript", "javascript"):
+            client_calls.extend(_extract_ts_client_calls_refined(rel, text))
+        else:
+            client_calls.extend(extract_client_http_calls(rel, text, lang))
     if go_files:
         server_handlers.extend(extract_go_project_routes(go_files))
     if any(h.framework == "openapi" for h in server_handlers):
         server_handlers = _bind_openapi_operations(server_handlers, jvm_files)
     return server_handlers, client_calls
+
+
+def _service_scope(rel_path: str) -> str:
+    parts = rel_path.split("/")
+    if len(parts) >= 2 and parts[0] in ("services", "apps", "packages", "modules"):
+        return f"{parts[0]}/{parts[1]}"
+    return parts[0] if len(parts) >= 2 else ""
 
 
 def link_http_routes_in_store(
@@ -292,6 +502,7 @@ def link_http_routes_in_store(
     created_route_ids: set[str] = set()
     routes_by_key: dict[str, list[str]] = defaultdict(list)
     routes_by_path: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    routes_by_method_segs: dict[str, list[tuple[list[str], str, str]]] = defaultdict(list)
     edges_to_add: list[Edge] = []
 
     # 1. Tạo nút `route` và cạnh `HANDLES` cho các handler server
@@ -334,6 +545,9 @@ def link_http_routes_in_store(
                 )
                 routes_by_key[h.route_key].append(rid)
                 routes_by_path[h.canon_path].append((h.method, rid))
+                routes_by_method_segs[h.method].append(
+                    ([s for s in h.canon_path.split("/") if s], rid, _service_scope(h.file))
+                )
         rid = server_route_node_by_key[h.route_key]
         edges_to_add.append(
             Edge(
@@ -355,7 +569,13 @@ def link_http_routes_in_store(
         src_id, ev_line = _enclosing_node(fid, callables, c.line)
         if src_id is None:
             continue
-        matches = _match_server_routes(c, routes_by_key, routes_by_path)
+        matches = _match_server_routes(
+            c,
+            routes_by_key,
+            routes_by_path,
+            routes_by_method_segs=routes_by_method_segs,
+            call_service_root=_service_scope(c.file),
+        )
         if matches:
             for rid, conf, score, subtype in matches:
                 # Nếu nhiều handler server cùng khai báo một route_key, hạ tin cậy xuống AMBIGUOUS.

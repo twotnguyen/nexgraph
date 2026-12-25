@@ -4,11 +4,9 @@ import type {
   MemoryRecall
 } from '@nexgraph/contracts/graph-types'
 import type {
-  FeatureLesson,
-  FeatureLessonReturnAnchor,
-  FeatureLessonStep,
-  ReadingOrderGoal
-} from '@nexgraph/contracts/overview-api'
+  DiagramIr,
+  StoryFilmstripData
+} from '@nexgraph/contracts/m3-analysis'
 import type {
   InvestigationEvidenceItem,
   InvestigationEvidenceRole,
@@ -30,6 +28,12 @@ import type {
   StudySubView
 } from '@nexgraph/contracts/m4-views'
 import type {
+  FeatureLesson,
+  FeatureLessonReturnAnchor,
+  FeatureLessonStep,
+  ReadingOrderGoal
+} from '@nexgraph/contracts/overview-api'
+import type {
   CreatePinnedReportInput,
   CrossLinkEntity,
   CrossLinkTarget,
@@ -37,14 +41,15 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
+import { type Dispatch, type FormEvent, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
-import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
-import { ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
+import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
+import { StoryFilmstrip } from './StoryFilmstrip'
 import './study-view.css'
 
 export type { StudyLessonReturnState, StudyNavigationState, StudySubView }
@@ -260,6 +265,15 @@ interface StudyBridge {
       options?: { mode?: string; hiRes?: boolean }
     ) => Promise<string | null>
   }
+  graphPages?: {
+    story?: (projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }) => Promise<StoryFilmstripData>
+  }
+  graph?: {
+    archStory?: (projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }) => Promise<StoryFilmstripData>
+  }
+  arch?: {
+    story?: (projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }) => Promise<StoryFilmstripData>
+  }
 }
 
 export interface StudyViewProps {
@@ -272,6 +286,12 @@ export interface StudyViewProps {
   onNavigationStateChange?: Dispatch<SetStateAction<StudyNavigationState>>
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
   data?: StudyPlanWithChallenges | null
+  /** Chuỗi 3 cảnh kể chuyện kiến trúc 0-LLM (H05). */
+  storyData?: StoryFilmstripData | null
+  /** Bộ nạp câu chuyện 3 cảnh tuỳ chọn; mặc định gọi `graphPages.story` / `graph.archStory`. */
+  loadStory?: (projectId: string, opts?: { lang?: 'vi' | 'en' }) => Promise<StoryFilmstripData>
+  /** IR sơ đồ I02 dùng chung tập ID cho StoryFilmstrip (H05). */
+  diagramIr?: DiagramIr | null
   /** Sổ điều tra H09 truyền trực tiếp hoặc tải qua callback. */
   investigations?: StudyInvestigationItem[] | null
   investigationRefreshKey?: number
@@ -469,6 +489,9 @@ export function StudyView({
   navigationState: controlledNav,
   onNavigationStateChange,
   data: injectedData,
+  storyData: injectedStoryData,
+  loadStory,
+  diagramIr,
   investigations: injectedInvestigations,
   investigationRefreshKey = 0,
   onLoadInvestigations,
@@ -495,6 +518,8 @@ export function StudyView({
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
+  const [fetchedStoryData, setFetchedStoryData] = useState<StoryFilmstripData | null>(injectedStoryData ?? null)
+  const [storyNotice, setStoryNotice] = useState<Message | null>(null)
 
   const [internalNav, setInternalNav] = useState<StudyNavigationState>(() => ({
     subView: initialSubView ?? 'stages',
@@ -519,8 +544,18 @@ export function StudyView({
   const lessonStepIndex = nav.lessonStepIndex
   const lessonReturnState = nav.lessonReturnState
 
+  const [storyTabActive, setStoryTabActive] = useState<boolean>(false)
+  const prevControlledSubViewRef = useRef<StudySubView | undefined>(controlledNav?.subView)
+  useEffect(() => {
+    if (controlledNav?.subView !== prevControlledSubViewRef.current) {
+      prevControlledSubViewRef.current = controlledNav?.subView
+      setStoryTabActive(false)
+    }
+  }, [controlledNav?.subView])
+
   const setSubView = useCallback(
     (next: LocalStudySubView) => {
+      setStoryTabActive(false)
       updateNav((cur) => ({ ...cur, subView: next }))
     },
     [updateNav]
@@ -639,6 +674,44 @@ export function StudyView({
       alive = false
     }
   }, [projectId, revision, reloadSeq, locale, injectedData, loadStudy])
+
+  useEffect(() => {
+    if (injectedStoryData !== undefined) {
+      setFetchedStoryData(injectedStoryData)
+      setStoryNotice(null)
+      return
+    }
+    void revision
+    void reloadSeq
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+    const bridgeStory = bridge?.graphPages?.story ?? bridge?.graph?.archStory ?? bridge?.arch?.story
+    const storyLoader = loadStory ?? bridgeStory
+    if (!storyLoader) {
+      setFetchedStoryData(null)
+      setStoryNotice(null)
+      return
+    }
+    let alive = true
+    setStoryNotice(null)
+    void storyLoader(projectId, { lang: locale })
+      .then((res) => {
+        if (!alive) return
+        if (res && Array.isArray(res.scenes) && res.scenes.length > 0) {
+          setFetchedStoryData(res)
+          setStoryNotice(null)
+        } else {
+          setFetchedStoryData(null)
+        }
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setFetchedStoryData(null)
+        setStoryNotice(msg('Không tải được cảnh Story từ engine ({error}) — đang hiển thị bản 0-LLM nội bộ.', { error: errorMsg(err) }))
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, reloadSeq, locale, injectedStoryData, loadStory])
 
   const rawStudyData = (injectedData !== undefined ? injectedData : fetchedData) as StudyPlanWithChallenges | null
   const challenges = useMemo(() => {
@@ -839,6 +912,7 @@ export function StudyView({
     setInvConflictError(null)
     setInvLatestServer(null)
     setInvValidationError(null)
+    setStoryTabActive(false)
     updateNav({
       subView: initialSubView ?? 'stages',
       selectedStageId: null,
@@ -1607,11 +1681,14 @@ export function StudyView({
       initialSubView === 'investigation' ||
       investigationsList.length > 0
   )
+  const effectiveStoryData = injectedStoryData !== undefined ? injectedStoryData : fetchedStoryData
+  const hasStoryContext = Boolean(effectiveStoryData)
 
   const isEmpty =
     (!rawStudyData ||
       (stages.length === 0 && rawStudyData.glossary.length === 0 && featureLessonGroups.length === 0 && challenges.length === 0)) &&
-    !hasInvestigationContext
+    !hasInvestigationContext &&
+    !hasStoryContext
 
   const effectiveSubView: LocalStudySubView =
     subView === 'stages' && stages.length === 0 && featureLessonGroups.length > 0 && !initialSubView
@@ -1619,6 +1696,7 @@ export function StudyView({
       : subView === 'stages' && stages.length === 0 && featureLessonGroups.length === 0 && challenges.length > 0 && !initialSubView
         ? 'challenges'
         : subView
+  const showStoryView = storyTabActive || (hasStoryContext && !rawStudyData?.stages.length && !rawStudyData?.glossary.length && !featureLessonGroups.length && !challenges.length && !hasInvestigationContext)
 
   const toolbar = !isEmpty && (
     <div className="study-toolbar">
@@ -1626,7 +1704,7 @@ export function StudyView({
         <button
           type="button"
           role="tab"
-          aria-selected={effectiveSubView === 'stages'}
+          aria-selected={!showStoryView && effectiveSubView === 'stages'}
           className="study-subtab"
           onClick={() => setSubView('stages')}
         >
@@ -1637,7 +1715,7 @@ export function StudyView({
           <button
             type="button"
             role="tab"
-            aria-selected={effectiveSubView === 'lessons'}
+            aria-selected={!showStoryView && effectiveSubView === 'lessons'}
             className="study-subtab"
             onClick={() => setSubView('lessons')}
           >
@@ -1649,7 +1727,7 @@ export function StudyView({
           <button
             type="button"
             role="tab"
-            aria-selected={effectiveSubView === 'challenges'}
+            aria-selected={!showStoryView && effectiveSubView === 'challenges'}
             className="study-subtab"
             onClick={() => setSubView('challenges')}
           >
@@ -1660,7 +1738,7 @@ export function StudyView({
         <button
           type="button"
           role="tab"
-          aria-selected={effectiveSubView === 'glossary'}
+          aria-selected={!showStoryView && effectiveSubView === 'glossary'}
           className="study-subtab"
           onClick={() => setSubView('glossary')}
         >
@@ -1670,12 +1748,22 @@ export function StudyView({
         <button
           type="button"
           role="tab"
-          aria-selected={effectiveSubView === 'investigation'}
+          aria-selected={!showStoryView && effectiveSubView === 'investigation'}
           className="study-subtab"
           onClick={() => setSubView('investigation')}
         >
           <span>{tr('Điều tra')}</span>
           <span className="study-subtab-count">{investigationsList.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={showStoryView}
+          className="study-subtab"
+          onClick={() => setStoryTabActive(true)}
+        >
+          <span>{tr('Câu chuyện')}</span>
+          <span className="study-subtab-count">{effectiveStoryData?.scenes.length ?? 3}</span>
         </button>
       </div>
 
@@ -1736,7 +1824,7 @@ export function StudyView({
             </p>
           )}
 
-          {effectiveSubView === 'stages' && (
+          {!showStoryView && effectiveSubView === 'stages' && (
             <div className="study-layout">
               <aside className="study-rail" aria-label={tr('Danh sách chặng học')}>
                 <div className="study-rail-head">
@@ -2034,7 +2122,7 @@ export function StudyView({
             </div>
           )}
 
-          {effectiveSubView === 'lessons' && featureLessonGroups.length > 0 && (
+          {!showStoryView && effectiveSubView === 'lessons' && featureLessonGroups.length > 0 && (
             <section className="study-lessons-section" aria-label={tr('Bài học theo chức năng (ngoại tuyến)')}>
               <div className="study-lessons-layout">
                 <aside className="study-rail" aria-label={tr('Danh sách chức năng')}>
@@ -2251,7 +2339,7 @@ export function StudyView({
             </section>
           )}
 
-          {effectiveSubView === 'challenges' && challenges.length > 0 && (
+          {!showStoryView && effectiveSubView === 'challenges' && challenges.length > 0 && (
             <section className="study-lessons-section" aria-label={tr('Thử thách săn hành vi')}>
               <div className="study-glossary-controls" style={{ marginBottom: 10 }}>
                 <div className="study-glossary-pills" role="group" aria-label={tr('Lọc theo nguồn bằng chứng')}>
@@ -2460,7 +2548,7 @@ export function StudyView({
             </section>
           )}
 
-          {effectiveSubView === 'glossary' && rawStudyData && (
+          {!showStoryView && effectiveSubView === 'glossary' && rawStudyData && (
             <section className="study-glossary-section" aria-label={tr('Bảng thuật ngữ')}>
               <div className="study-glossary-controls">
                 <input
@@ -2525,7 +2613,7 @@ export function StudyView({
             </section>
           )}
 
-          {effectiveSubView === 'investigation' && (
+          {!showStoryView && effectiveSubView === 'investigation' && (
             <section className="study-lessons-section" aria-label={tr('Sổ điều tra')}>
               <div className="study-lessons-layout">
                 <aside className="study-rail" aria-label={tr('Danh sách điều tra')}>
@@ -2868,6 +2956,19 @@ export function StudyView({
                 </div>
               </div>
             </section>
+          )}
+
+          {showStoryView && (
+            <StoryFilmstrip
+              projectId={projectId}
+              storyData={effectiveStoryData}
+              studyData={rawStudyData}
+              diagramIr={diagramIr}
+              storyNotice={storyNotice}
+              onOpenCode={onOpenCode}
+              onOpenNode={onOpenNode}
+              onAskNex={onAskNex}
+            />
           )}
         </div>
       )}

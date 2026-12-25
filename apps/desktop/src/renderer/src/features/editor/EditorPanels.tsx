@@ -1,21 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GitHunk, LspDiagnostic, LspDocumentSymbol } from '@nexgraph/contracts/api'
 import type { FileOutlineSymbol, GraphNode, NodeImpact, TestsForResult } from '@nexgraph/contracts/graph-types'
-import type { ActiveEditor } from './activeEditor'
-import { refreshDiagnostics, useDiagnostics } from './diagnostics'
+import type { DiagnosticOrigin, DiagnosticSeverity, UnifiedDiagnosticItem, UnifiedDiagnosticsResult } from '@nexgraph/contracts/m3-analysis'
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgText, type Message } from '../../shared/lib/messages'
 import { fuzzyMatch } from '../../shared/lib/fuzzy'
+import { type Message, msgText } from '../../shared/lib/messages'
+import type { ActiveEditor } from './activeEditor'
+import {
+  ALL_DIAGNOSTIC_ORIGINS,
+  filterUnifiedDiagnosticsByOrigins,
+  refreshDiagnostics,
+  useDiagnostics
+} from './diagnostics'
+import { RuleStudioPanel } from './RuleStudioPanel'
 import {
   buildFallbackOutline,
   computeTextRevision,
   normalizeDocumentSymbols,
+  type OutlineSource,
   pickRevisionMatchedOutline,
   shouldApplyDefaultExpand,
-  smallestSymbolAt,
-  type OutlineSource
+  smallestSymbolAt
 } from './syntaxSelection'
-import { tr } from '../../i18n/strings'
 import './editor-tools.css'
 
 export type OpenEditorLocation = (file: string, line: number, column?: number) => void
@@ -617,27 +624,138 @@ const readAcked = (projectId: string): Set<string> => {
   } catch { return new Set() }
 }
 
+const ORIGIN_LABELS: Record<DiagnosticOrigin, string> = {
+  lsp: 'LSP',
+  scip: 'SCIP',
+  parser: 'Parser',
+  ast_rule: 'AST Rule',
+  sarif: 'SARIF',
+  lint: 'Lint'
+}
+
+const toolbarButtonStyle = (active = false): CSSProperties => ({
+  width: 'auto',
+  display: 'inline-flex',
+  flexDirection: 'row',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 4,
+  padding: '4px 8px',
+  border: '1px solid var(--color-border)',
+  borderRadius: 4,
+  background: active ? 'var(--accent-soft, var(--track))' : 'var(--color-surface)',
+  color: 'var(--color-text)',
+  whiteSpace: 'nowrap',
+  overflowWrap: 'normal',
+  flexShrink: 0
+})
+
+const sourceChipStyle = (active = false): CSSProperties => ({
+  width: 'auto',
+  display: 'inline-flex',
+  flexDirection: 'row',
+  alignItems: 'center',
+  gap: 4,
+  padding: '2px 7px',
+  border: '1px solid var(--color-border)',
+  borderRadius: 4,
+  background: active ? 'var(--accent-soft, var(--track))' : 'var(--color-surface)',
+  color: 'var(--color-text)',
+  fontSize: 11,
+  whiteSpace: 'nowrap',
+  overflowWrap: 'normal',
+  flexShrink: 0
+})
+
+function unifiedSeverityLabel(severity: DiagnosticSeverity): string {
+  if (severity === 'warning') return tr('Cảnh báo')
+  if (severity === 'info') return tr('Thông tin')
+  if (severity === 'hint') return tr('Gợi ý')
+  return tr('Lỗi')
+}
+
 export function DiagnosticsPanel({ projectId, onOpen }: { projectId: string; onOpen: OpenEditorLocation }) {
   const diagnostics = useDiagnostics(projectId)
   const [acked, setAcked] = useState(() => readAcked(projectId))
   const [includeWarnings, setIncludeWarnings] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [studioOpen, setStudioOpen] = useState(false)
+  const [selectedOrigins, setSelectedOrigins] = useState<DiagnosticOrigin[]>([])
+  const [unifiedResult, setUnifiedResult] = useState<UnifiedDiagnosticsResult | null>(null)
+  const [unifiedError, setUnifiedError] = useState<Message | null>(null)
+  const unifiedSeq = useRef(0)
   const loaded = useRef(projectId)
   useEffect(() => {
     if (loaded.current === projectId) return
     loaded.current = projectId
     setAcked(readAcked(projectId))
+    setSelectedOrigins([])
+    setUnifiedResult(null)
+    setUnifiedError(null)
   }, [projectId])
+
+  const loadUnified = useCallback(async () => {
+    const unifiedApi = window.nexgraph?.lsp?.unifiedDiagnostics
+    if (typeof unifiedApi !== 'function') {
+      setUnifiedResult(null)
+      setUnifiedError(null)
+      return
+    }
+    const req = ++unifiedSeq.current
+    try {
+      const res = await unifiedApi(projectId)
+      if (req !== unifiedSeq.current) return
+      setUnifiedResult(res)
+      setUnifiedError(null)
+    } catch (err) {
+      if (req !== unifiedSeq.current) return
+      setUnifiedError(errorMsg(err))
+    }
+  }, [projectId])
+
+  useEffect(() => {
+    void diagnostics
+    void loadUnified()
+    return () => { unifiedSeq.current++ }
+  }, [diagnostics, loadUnified])
+
+  const hasUnifiedApi = typeof window.nexgraph?.lsp?.unifiedDiagnostics === 'function'
+  const filteredUnified = useMemo(() => {
+    if (!unifiedResult) return null
+    const byOrigin = selectedOrigins.length > 0
+      ? filterUnifiedDiagnosticsByOrigins(unifiedResult, selectedOrigins)
+      : unifiedResult
+    const items = includeWarnings
+      ? byOrigin.items
+      : byOrigin.items.filter((item) => item.severity !== 'warning')
+    const byFile = new Map<string, UnifiedDiagnosticItem[]>()
+    for (const item of items) {
+      const list = byFile.get(item.file) ?? []
+      list.push(item)
+      byFile.set(item.file, list)
+    }
+    return [...byFile.entries()].sort(([a], [b]) => a.localeCompare(b))
+  }, [unifiedResult, selectedOrigins, includeWarnings])
 
   const files = Object.entries(diagnostics)
     .map(([file, items]) => [file, includeWarnings ? items : items.filter((item) => item.severity !== 2)] as [string, LspDiagnostic[]])
     .filter(([, items]) => items.length > 0)
     .sort(([a], [b]) => a.localeCompare(b))
+
   const refresh = async () => {
     if (refreshing) return
     setRefreshing(true)
-    try { await refreshDiagnostics(projectId) }
-    finally { setRefreshing(false) }
+    try {
+      await refreshDiagnostics(projectId)
+      await loadUnified()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+  const toggleOriginFilter = (origin: DiagnosticOrigin) => {
+    setSelectedOrigins((prev) =>
+      prev.includes(origin) ? prev.filter((item) => item !== origin) : [...prev, origin]
+    )
   }
   const acknowledge = (file: string, line: number) => {
     const next = new Set(acked).add(`${file}:${line}`)
@@ -654,26 +772,110 @@ export function DiagnosticsPanel({ projectId, onOpen }: { projectId: string; onO
       {!seen && <button type="button" onClick={() => acknowledge(file, line)}>{tr('Đã xem')}</button>}
     </li>
   }
+  const unifiedRow = (item: UnifiedDiagnosticItem, seen: boolean) => {
+    const zeroBasedLine = Math.max(0, item.range.start_line - 1)
+    const severity = unifiedSeverityLabel(item.severity)
+    const originText = item.origins.map((origin) => ORIGIN_LABELS[origin] ?? origin).join(' · ')
+    return <li key={item.id} data-origins={item.origins.join(',')} className={seen ? 'diagnostic-seen' : undefined} style={seen ? { opacity: 0.6 } : undefined}>
+      <button type="button" onClick={() => onOpen(item.file, item.range.start_line, item.range.start_col)}>
+        <span>{severity}: {item.message}</span>
+        <small>
+          {item.range.start_line}:{item.range.start_col} · {originText}
+          {item.rule_id ? ` · ${item.rule_id}` : ''}
+          {item.working_tree_status === 'stale' ? ` · ${tr('Cũ')}` : ''}
+        </small>
+        {item.source_evidences.length > 1 && (
+          <small>
+            {tr('Xác nhận bởi {n} nguồn: {evidences}', {
+              n: item.source_evidences.length,
+              evidences: item.source_evidences.map((ev) => `${ORIGIN_LABELS[ev.origin] ?? ev.origin}${ev.rule_id ? ` (${ev.rule_id})` : ''}`).join(', ')
+            })}
+          </small>
+        )}
+      </button>
+      {!seen && <button type="button" onClick={() => acknowledge(item.file, zeroBasedLine)}>{tr('Đã xem')}</button>}
+    </li>
+  }
+
+  const useUnifiedView = hasUnifiedApi && filteredUnified !== null
+
   return <div className="editor-diagnostics">
-    <div className="editor-tool-actions" style={{ justifyContent: 'flex-start', margin: '6px 0' }}>
+    <div
+      className="editor-tool-actions"
+      style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-start', alignItems: 'center', gap: '6px', margin: '6px 0' }}
+    >
       <button type="button" aria-pressed={includeWarnings} title={tr('Bao gồm cảnh báo')}
-        style={{ width: 'auto', display: 'inline-flex', padding: '3px 6px' }}
+        style={toolbarButtonStyle(includeWarnings)}
         onClick={() => setIncludeWarnings((value) => !value)}>{tr('Bao gồm cảnh báo')}</button>
       <button type="button" disabled={refreshing} title={tr('Làm mới chẩn đoán')} aria-label={tr('Làm mới chẩn đoán')}
-        style={{ width: 'auto', display: 'inline-flex', padding: '3px 6px' }}
+        style={toolbarButtonStyle(false)}
         onClick={() => void refresh()}>{refreshing ? tr('Đang làm mới…') : tr('Làm mới')}</button>
+      <button type="button" aria-pressed={studioOpen} title={tr('Mở Rule Studio kiểm thử luật AST')}
+        style={toolbarButtonStyle(studioOpen)}
+        onClick={() => setStudioOpen((v) => !v)}>{tr('Rule Studio AST')}</button>
     </div>
-    {files.length === 0 ? <p className="muted">{tr('Không có lỗi trong dự án')}</p> : files.map(([file, items]) => {
-      const unseen = items.filter((item) => !acked.has(`${file}:${item.range.start.line}`))
-      const seen = items.filter((item) => acked.has(`${file}:${item.range.start.line}`))
-      return <section key={file}>
-        <h3 title={file}>{file} <small>({unseen.length})</small></h3>
-        <ul aria-label={tr('Chưa xem')}>{unseen.map((item, index) => row(file, item, false, index))}</ul>
-        {seen.length > 0 && <>
-          <h4>{tr('Đã xem')} ({seen.length})</h4>
-          <ul aria-label={tr('Đã xem')}>{seen.map((item, index) => row(file, item, true, index))}</ul>
-        </>}
-      </section>
-    })}
+    {hasUnifiedApi && (
+      <div
+        className="diagnostics-origin-filters"
+        role="group"
+        aria-label={tr('Lọc theo nguồn chẩn đoán')}
+        style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', margin: '0 0 8px' }}
+      >
+        <button
+          type="button"
+          aria-pressed={selectedOrigins.length === 0}
+          style={sourceChipStyle(selectedOrigins.length === 0)}
+          onClick={() => setSelectedOrigins([])}
+        >
+          {tr('Tất cả nguồn')}
+        </button>
+        {ALL_DIAGNOSTIC_ORIGINS.map((origin) => {
+          const count = unifiedResult?.counts_by_origin[origin] ?? 0
+          const active = selectedOrigins.includes(origin)
+          return (
+            <button
+              key={origin}
+              type="button"
+              aria-pressed={active}
+              style={sourceChipStyle(active)}
+              onClick={() => toggleOriginFilter(origin)}
+            >
+              {ORIGIN_LABELS[origin]} ({count})
+            </button>
+          )
+        })}
+      </div>
+    )}
+    {unifiedError && (
+      <p role="alert" className="error small">{msgText(unifiedError)}</p>
+    )}
+    {studioOpen && <RuleStudioPanel projectId={projectId} onOpenLocation={onOpen} />}
+    {useUnifiedView ? (
+      filteredUnified.length === 0 ? <p className="muted">{tr('Không có lỗi trong dự án')}</p> : filteredUnified.map(([file, items]) => {
+        const unseen = items.filter((item) => !acked.has(`${file}:${Math.max(0, item.range.start_line - 1)}`))
+        const seen = items.filter((item) => acked.has(`${file}:${Math.max(0, item.range.start_line - 1)}`))
+        return <section key={file}>
+          <h3 title={file}>{file} <small>({unseen.length})</small></h3>
+          <ul aria-label={tr('Chưa xem')}>{unseen.map((item) => unifiedRow(item, false))}</ul>
+          {seen.length > 0 && <>
+            <h4>{tr('Đã xem')} ({seen.length})</h4>
+            <ul aria-label={tr('Đã xem')}>{seen.map((item) => unifiedRow(item, true))}</ul>
+          </>}
+        </section>
+      })
+    ) : (
+      files.length === 0 ? <p className="muted">{tr('Không có lỗi trong dự án')}</p> : files.map(([file, items]) => {
+        const unseen = items.filter((item) => !acked.has(`${file}:${item.range.start.line}`))
+        const seen = items.filter((item) => acked.has(`${file}:${item.range.start.line}`))
+        return <section key={file}>
+          <h3 title={file}>{file} <small>({unseen.length})</small></h3>
+          <ul aria-label={tr('Chưa xem')}>{unseen.map((item, index) => row(file, item, false, index))}</ul>
+          {seen.length > 0 && <>
+            <h4>{tr('Đã xem')} ({seen.length})</h4>
+            <ul aria-label={tr('Đã xem')}>{seen.map((item, index) => row(file, item, true, index))}</ul>
+          </>}
+        </section>
+      })
+    )}
   </div>
 }

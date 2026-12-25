@@ -1,5 +1,5 @@
 import type { ComponentTreeData, ComponentTreeNode, ScreenApiCallRef, ScreenItem, ScreenNavEdge, StateReaderWriterRef } from '@nexgraph/contracts/m3-screens'
-import { MarkerType, type Edge, type Node } from '@xyflow/react'
+import { type Edge, MarkerType, type Node } from '@xyflow/react'
 import { tr } from '../../i18n/strings'
 
 export const TREEMAP_COLORS = [
@@ -14,7 +14,7 @@ export const TREEMAP_COLORS = [
 
 export const FLOW_NODE_W = 212
 export const FLOW_NODE_H = 88
-export const FLOW_MAX_ROWS = 8
+export const FLOW_MAX_ROWS = 4
 
 /** Rút gọn trigger kỹ thuật (`ui.react_router.navigate`) thành nhãn ngắn dễ đọc (`navigate`). */
 export function navTriggerLabel(raw: string | null | undefined): string {
@@ -383,6 +383,8 @@ export function layoutScreenNodes(
       id: s.id,
       type: 'screenFlow',
       position: { x: (layerX.get(layer) ?? 0) + subCol * (FLOW_NODE_W + 40), y: row * (FLOW_NODE_H + 34) },
+      initialWidth: FLOW_NODE_W,
+      initialHeight: FLOW_NODE_H,
       data: {
         label: s.name,
         routeText: screenRouteText(s),

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+
+import type { NexGraphApi } from '@nexgraph/contracts/api'
+import type { SemanticChunkProvenance, VectorProvenanceStatus } from '@nexgraph/contracts/semantic-search-types'
 import { act, render, screen, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installNexgraph } from '../../test-utils'
 import { setLocale, useLocale } from '../../shared/lib/locale'
+import { emptySemanticSearchStatus, installNexgraph } from '../../test-utils'
 import { SemanticDialog } from './SemanticDialog'
 
 afterEach(() => setLocale('vi'))
@@ -225,5 +228,214 @@ describe('SemanticDialog — ngữ nghĩa mã nguồn opt-in (W3.6)', () => {
     const modeSelect = await screen.findByRole('combobox', { name: 'Chế độ ngữ nghĩa mã nguồn' })
     expect(modeSelect).toHaveValue('off')
     expect((screen.getByLabelText(/Đồng ý gửi ngữ nghĩa mã nguồn/) as HTMLInputElement).checked).toBe(false)
+  })
+})
+
+describe('SemanticDialog — G024 D07 thanh tra chỉ mục vector & provenance', () => {
+  it('hiển thị model unfolded (chieu), danh sách chunk có line_start..line_end, overlap và chi tiết khi bấm', async () => {
+    const chunks: SemanticChunkProvenance[] = [
+      {
+        node_id: 'src/pay.py::charge#function',
+        model: 'intfloat/multilingual-e5-small',
+        encoder_version: 'onnx-int8-v1',
+        dim: 384,
+        line_start: 10,
+        line_end: 28,
+        file_hash: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff66667777888899990000',
+        provenance_status: 'verified',
+        token_count: 142,
+        overlap_range: [24, 28]
+      },
+      {
+        node_id: 'src/legacy.py::old_fn#function',
+        model: 'intfloat/multilingual-e5-small',
+        encoder_version: null,
+        dim: 384,
+        line_start: null,
+        line_end: null,
+        file_hash: null,
+        provenance_status: 'unverified'
+      }
+    ]
+    const status = vi.fn(async () => emptySemanticSearchStatus({
+      enabled: true,
+      available: true,
+      model: {
+        ...emptySemanticSearchStatus().model,
+        id: 'multilingual-e5-small',
+        unfolded_name: 'intfloat/multilingual-e5-small',
+        encoder_version: 'onnx-int8-v1',
+        dim: 384,
+        installed: true,
+        verified: true
+      },
+      index: {
+        ...emptySemanticSearchStatus().index,
+        state: 'done',
+        model: 'multilingual-e5-small',
+        embedded: 2,
+        total: 2,
+        done: 2,
+        schema_version: 2,
+        index_fingerprint: 'fp-v2-abcdef123456',
+        unverified_count: 1
+      }
+    }))
+    const chunksFn = vi.fn(async () => ({
+      chunks,
+      unfolded_name: 'intfloat/multilingual-e5-small',
+      dim: 384,
+      schema_version: 2,
+      unverified_count: 1
+    }))
+
+    installNexgraph({
+      semanticSearch: {
+        status,
+        chunks: chunksFn
+      } as Partial<NexGraphApi['semanticSearch']>
+    })
+
+    const user = userEvent.setup()
+    render(<SemanticDialog projectId="p1" onClose={() => {}} />)
+
+    const inspector = await screen.findByTestId('semantic-vector-inspector')
+    expect(inspector).toHaveTextContent('Model gốc (unfolded): intfloat/multilingual-e5-small')
+    expect(inspector).toHaveTextContent('chiều: 384')
+    expect(inspector).toHaveTextContent('Dòng 10..28')
+    expect(inspector).toHaveTextContent('giao nhau 24..28')
+    expect(inspector).toHaveTextContent('142 token')
+    expect(inspector).toHaveTextContent('Thiếu offset dòng')
+
+    await user.click(screen.getByRole('button', { name: /src\/pay\.py::charge#function/ }))
+    const detail = await screen.findByTestId('semantic-chunk-detail')
+    expect(detail).toHaveTextContent('aaaa1111bbbb2222')
+    expect(detail).toHaveTextContent('onnx-int8-v1')
+  })
+
+  it('kho v1 cũ thiếu provenance tách rõ trạng thái unverified, không báo lỗi giả hay từ chối mở', async () => {
+    const legacyChunks: SemanticChunkProvenance[] = [
+      {
+        node_id: 'docs/guide.md::intro#document',
+        model: 'multilingual-e5-small',
+        encoder_version: null,
+        dim: 384,
+        line_start: 1,
+        line_end: null,
+        file_hash: null,
+        provenance_status: 'unverified'
+      },
+      {
+        node_id: 'src/deleted.py::gone#function',
+        model: 'multilingual-e5-small',
+        encoder_version: null,
+        dim: 384,
+        line_start: 5,
+        line_end: 12,
+        file_hash: null,
+        provenance_status: 'orphaned'
+      },
+      {
+        node_id: 'src/other.py::fn#function',
+        model: 'other-encoder',
+        encoder_version: 'v0',
+        dim: 768,
+        line_start: 1,
+        line_end: 9,
+        file_hash: '1111',
+        provenance_status: 'incompatible_encoder'
+      }
+    ]
+    installNexgraph({
+      semanticSearch: {
+        status: vi.fn(async () => emptySemanticSearchStatus({
+          enabled: true,
+          available: true,
+          model: { ...emptySemanticSearchStatus().model, unfolded_name: 'Xenova/multilingual-e5-small', dim: 384 },
+          index: {
+            ...emptySemanticSearchStatus().index,
+            state: 'done',
+            embedded: 3,
+            total: 3,
+            done: 3,
+            schema_version: 1,
+            unverified_count: 1,
+            orphaned_count: 1,
+            incompatible_count: 1
+          }
+        })),
+        chunks: vi.fn(async () => ({ chunks: legacyChunks, schema_version: 1, unverified_count: 1, orphaned_count: 1, incompatible_count: 1 }))
+      } as Partial<NexGraphApi['semanticSearch']>
+    })
+
+    const user = userEvent.setup()
+    render(<SemanticDialog projectId="p1" onClose={() => {}} />)
+
+    const unverifiedNotice = await screen.findByTestId('semantic-unverified-notice')
+    expect(unverifiedNotice).toHaveTextContent('unverified')
+    expect(unverifiedNotice).toHaveTextContent('không từ chối mở')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    const inspector = screen.getByTestId('semantic-vector-inspector')
+    expect(inspector).toHaveTextContent('Schema kho vector: v1')
+    expect(inspector).toHaveTextContent('unverified: 1')
+    expect(inspector).toHaveTextContent('orphaned: 1')
+    expect(inspector).toHaveTextContent('incompatible: 1')
+    expect(inspector).toHaveTextContent('Dòng 1..—')
+
+    await user.click(screen.getByRole('button', { name: 'unverified' }))
+    expect(screen.getByText('docs/guide.md::intro#document')).toBeInTheDocument()
+    expect(screen.queryByText('src/deleted.py::gone#function')).not.toBeInTheDocument()
+  })
+
+  it('truyền offset/status khi lọc và phân trang chunk, hỗ trợ payload items từ engine', async () => {
+    const page1: SemanticChunkProvenance = {
+      node_id: 'src/a.py::fn_a#function',
+      model: 'intfloat/multilingual-e5-small',
+      encoder_version: 'onnx-v1',
+      dim: 384,
+      line_start: 1,
+      line_end: 10,
+      file_hash: 'aaaa',
+      provenance_status: 'verified'
+    }
+    const page2: SemanticChunkProvenance = {
+      ...page1,
+      node_id: 'src/b.py::fn_b#function',
+      provenance_status: 'unverified'
+    }
+    const chunksFn = vi.fn(async (_pid: string, opts?: { limit?: number; offset?: number; status?: VectorProvenanceStatus }) => {
+      if (opts?.status === 'unverified') {
+        return { items: [page2], total: 1, schema_version: 2, unverified_count: 1 }
+      }
+      if ((opts?.offset ?? 0) >= 50) {
+        return { items: [page2], total: 51, schema_version: 2, unverified_count: 1 }
+      }
+      return { items: [page1], total: 51, schema_version: 2, unverified_count: 1 }
+    })
+
+    installNexgraph({
+      semanticSearch: {
+        status: vi.fn(async () => emptySemanticSearchStatus({
+          enabled: true,
+          available: true,
+          model: { ...emptySemanticSearchStatus().model, unfolded_name: 'intfloat/multilingual-e5-small', dim: 384 },
+          index: { ...emptySemanticSearchStatus().index, state: 'done', embedded: 51, total: 51, done: 51, schema_version: 2, unverified_count: 1 }
+        })),
+        chunks: chunksFn
+      } as unknown as Partial<NexGraphApi['semanticSearch']>
+    })
+
+    const user = userEvent.setup()
+    render(<SemanticDialog projectId="p1" onClose={() => {}} />)
+    expect(await screen.findByText('src/a.py::fn_a#function')).toBeInTheDocument()
+    expect(chunksFn).toHaveBeenCalledWith('p1', { limit: 50, offset: 0 })
+
+    await user.click(screen.getByRole('button', { name: 'Chunk sau' }))
+    await waitFor(() => expect(chunksFn).toHaveBeenCalledWith('p1', { limit: 50, offset: 50 }))
+    expect(await screen.findByText('src/b.py::fn_b#function')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'unverified' }))
+    await waitFor(() => expect(chunksFn).toHaveBeenCalledWith('p1', { limit: 50, offset: 0, status: 'unverified' }))
   })
 })

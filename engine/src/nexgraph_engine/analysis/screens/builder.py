@@ -22,6 +22,7 @@ from nexgraph_engine.core.paths import (
     resolve_contained_path,
 )
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+from nexgraph_engine.core.text.sanitize import escape_display_identifier
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 _MAX_FILE_BYTES = 1_000_000
@@ -32,8 +33,8 @@ _MAX_SERVER_HOPS = 3
 MAX_TREE_DEPTH = 64
 _NEXT_CONFIG_NAMES = frozenset({"next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"})
 
-_UI_LANGS = frozenset({"typescript", "javascript", "vue", "dart", "kotlin", "java", "swift"})
-_UI_EXTS = frozenset({".tsx", ".jsx", ".vue", ".dart", ".kt", ".kts", ".swift"})
+_UI_LANGS = frozenset({"typescript", "javascript", "vue", "svelte", "dart", "kotlin", "java", "swift"})
+_UI_EXTS = frozenset({".tsx", ".jsx", ".vue", ".svelte", ".dart", ".kt", ".kts", ".swift"})
 
 _PARAM_COLON_RE = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
 _PARAM_BRACKET_RE = re.compile(r"\[(?:\.\.\.)?([A-Za-z_][A-Za-z0-9_]*)\]")
@@ -70,6 +71,7 @@ _COMPOSE_ROUTE_RE = re.compile(
 )
 _NEXT_APP_PAGE_RE = re.compile(r"(?:^|/)app(?P<subpath>(?:/[^/]+)*)/page\.(?:[cm]?[jt]sx?)$")
 _NEXT_PAGES_RE = re.compile(r"(?:^|/)pages(?P<subpath>(?:/[^/]+)+)\.(?:[cm]?[jt]sx?)$")
+_SVELTE_PAGE_RE = re.compile(r"(?:^|/)(?:src/)?routes(?P<subpath>(?:/[^/]+)*)/\+page\.svelte$")
 
 _SKIP_WIDGET_NAMES = frozenset({
     "Routes", "Route", "Switch", "BrowserRouter", "Router", "Link", "NavLink", "Outlet",
@@ -107,18 +109,24 @@ _ANDROID_VM_RE = re.compile(
 _SWIFT_OBS_RE = re.compile(
     r"""(?:@Observable\s+(?:final\s+)?class\s+([A-Z][A-Za-z0-9_]*)|class\s+([A-Z][A-Za-z0-9_]*)\s*:\s*[^{]*\bObservableObject\b)""",
 )
+_SVELTE_STORE_RE = re.compile(
+    r"""(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:writable|readable|derived|\$state|\$derived)\s*(?:<[^>]*>)?\s*\(""",
+)
+_SVELTE_LOCAL_STATE_RE = re.compile(
+    r"""\blet\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:\$state|\$derived)\s*(?:<[^>]*>)?\s*\(""",
+)
 
 # Hàm vòng đời của Notifier/Bloc/ViewModel: không phải hành động người dùng kích hoạt.
 _STATE_LIFECYCLE_METHODS = frozenset({"build", "dispose", "initState", "didChangeDependencies", "onInit", "onReady", "onClose", "close"})
 
 _STATE_READ_LINE_RE = re.compile(
-    r"\b(?:useSelector|useAppSelector|useContext|BlocBuilder|BlocConsumer|context\.watch|ref\.watch|Obx|collectAsState|storeToRefs|@ObservedObject|@StateObject|@EnvironmentObject)\b"
+    r"\b(?:useSelector|useAppSelector|useContext|BlocBuilder|BlocConsumer|context\.watch|ref\.watch|Obx|collectAsState|storeToRefs|@ObservedObject|@StateObject|@EnvironmentObject|\$derived)\b"
 )
 _STATE_WRITE_LINE_RE = re.compile(
-    r"\b(?:dispatch|emit|setState|notifyListeners|useDispatch|context\.read|ref\.read)\b|\.add\s*\(|(?:\.update|\.value\s*=)"
+    r"\b(?:dispatch|emit|setState|notifyListeners|useDispatch|context\.read|ref\.read)\b|\.add\s*\(|(?:\.update|\.set|\.value\s*=)"
 )
 _TRIGGER_ATTR_RE = re.compile(
-    r"""\b(onClick|onChange|onSubmit|onPress|onPressed|onTap|@click|@submit)\s*[:=]\s*\{?\s*(?:\(\)\s*=>\s*)?([A-Za-z_$][A-Za-z0-9_$.]*)"""
+    r"""\b(onClick|onChange|onSubmit|onPress|onPressed|onTap|@click|@submit|on:[a-zA-Z]+(?:\|[a-zA-Z]+)*|onclick|onsubmit|onchange)\s*[:=]\s*\{?\s*(?:\(\)\s*=>\s*)?([A-Za-z_$][A-Za-z0-9_$.]*)"""
 )
 
 
@@ -405,6 +413,8 @@ _FW_SLUG_LABELS: dict[str, str] = {
     "nextjs": "Next.js",
     "vue_router": "Vue Router",
     "vue": "Vue",
+    "svelte": "Svelte",
+    "sveltekit": "SvelteKit",
     "flutter": "Flutter",
     "go_router": "Flutter (go_router)",
     "getx": "Flutter (GetX)",
@@ -486,6 +496,8 @@ def _infer_ui_framework(
     text = reader.text(rel) or ""
     if low_rel.endswith(".vue") or "vue-router" in imps or "vue-router" in text:
         return "Vue Router" if "vue-router" in imps or "vue-router" in text else "Vue"
+    if low_rel.endswith(".svelte") or "@sveltejs/kit" in imps or "$app/navigation" in text:
+        return "SvelteKit" if ("@sveltejs/kit" in imps or "$app/" in text or "+page.svelte" in low_rel) else "Svelte"
     if (
         (has_nextjs and (_NEXT_APP_PAGE_RE.search(rel) or _NEXT_PAGES_RE.search(rel)))
         or "next/navigation" in imps
@@ -552,6 +564,11 @@ def _collect_router_mappings(
             next_path = _next_page_route(rel)
             if next_path is not None:
                 by_file.setdefault(rel, (next_path, "Next.js"))
+        m_svelte = _SVELTE_PAGE_RE.search(rel)
+        if m_svelte:
+            sub_s = m_svelte.group("subpath") or ""
+            segs_s = [s for s in sub_s.split("/") if s and not (s.startswith("(") and s.endswith(")"))]
+            by_file.setdefault(rel, ("/" + "/".join(segs_s), "SvelteKit"))
 
         text = reader.text(rel)
         if not text:
@@ -897,6 +914,22 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 node_pk=n.pk if n else None,
             ))
 
+        if rel.endswith((".svelte", ".ts", ".js")) and (
+            "svelte/store" in text or "$state" in text or "$derived" in text
+        ):
+            for m in _SVELTE_STORE_RE.finditer(text):
+                sname = m.group(1)
+                n = node_by_name.get(sname)
+                add_store(_StateStoreInfo(
+                    id=n.id if n else f"state:{rel}:{sname}",
+                    name=sname,
+                    library="Svelte Store",
+                    kind="store",
+                    file=rel,
+                    line=_line_of_offset(text, m.start()),
+                    node_pk=n.pk if n else None,
+                ))
+
     stores.sort(key=lambda s: (s.file, s.line, s.name))
     return stores
 
@@ -966,7 +999,9 @@ def _state_refs_for_screen(
             or any(ctx.nodes_by_pk[tpk].file == st.file for tpk in edge_target_pks if tpk in ctx.nodes_by_pk)
             or any(st_stem and (st_stem in imp or st.name.lower() in imp) for imp in unresolved_imps)
         )
-        text_hit = bool(snippet) and any(re.search(rf"\b{re.escape(tok)}\b", snippet) for tok in tokens)
+        text_hit = bool(snippet) and any(
+            re.search(rf"(?<![A-Za-z0-9_])\$?{re.escape(tok)}\b", snippet) for tok in tokens
+        )
         if not (edge_hit or text_hit):
             continue
         if st.id in seen:
@@ -1003,15 +1038,334 @@ def _state_refs_for_screen(
     return found
 
 
+_LIST_SCREEN_SECTIONS = frozenset({"props", "state", "events", "navigation", "all"})
+
+
+def _parse_screen_sections(sections: list[str] | str | None) -> set[str]:
+    if sections is None:
+        return set()
+    items = [sections] if isinstance(sections, str) else list(sections)
+    parsed = {part.strip().lower() for it in items for part in str(it).split(",") if part.strip()}
+    if "all" in parsed:
+        return {"props", "state", "events", "navigation"}
+    return parsed & _LIST_SCREEN_SECTIONS
+
+
+_SVELTE_IF_OPEN_RE = re.compile(r"\{#if\s+([^}]+)\}")
+_SVELTE_ELSE_IF_RE = re.compile(r"\{:else\s+if\s+([^}]+)\}")
+_SVELTE_IF_CLOSE_RE = re.compile(r"\{/if\}")
+_SVELTE_ON_EVENT_RE = re.compile(
+    r"""\bon:([a-zA-Z0-9_]+)(?:\|[a-zA-Z0-9_]+)*\s*=\s*\{([^}]+)\}"""
+)
+_SVELTE5_ON_EVENT_RE = re.compile(
+    r"""\bon(click|submit|change|input|keydown|keyup|focus|blur|pointerdown|tap|press)\s*=\s*\{([^}]+)\}""",
+    re.IGNORECASE,
+)
+_JSX_EVENT_RE = re.compile(
+    r"""\b(on[A-Z][A-Za-z0-9_]*)\s*=\s*\{([^}]+)\}"""
+)
+_VUE_EVENT_RE = re.compile(
+    r"""(?:@|v-on:)([a-zA-Z0-9_.-]+)\s*=\s*(['"])([^'"]+)\2"""
+)
+_DART_EVENT_RE = re.compile(
+    r"""\b(onPressed|onTap|onChanged|onSubmitted|onLongPress)\s*:\s*([^,\n]+)""",
+)
+_JSX_COND_RE = re.compile(r"""\{\s*([A-Za-z_$][A-Za-z0-9_$.! ]{1,80}?)\s*(?:&&|\?)""")
+_VUE_VIF_RE = re.compile(r"""\bv-(?:if|else-if)\s*=\s*(['"])([^'"]+)\1""")
+_HANDLER_CALL_NAME_RE = re.compile(r"""(?:\([^)]*\)\s*=>\s*)?(?:this\.)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\(|$)""")
+
+_DYN_NAV_EXPR_RE = re.compile(
+    r"""\b(?:navigate|goto|router\.(?:push|replace)|history\.(?:push|replace)|\$?router\.(?:push|replace)|context\.(?:go|push)|navController\.navigate)\s*\(\s*([^)\n,;]+)"""
+)
+_DYN_LINK_EXPR_RE = re.compile(r"""<(?:Link|NavLink|Navigate|a)\b[^>]*?\b(?:to|href)\s*=\s*\{\s*([^}\n]+)\s*\}""")
+_STATIC_LITERAL_RE = re.compile(r"""^(['"])([^'"`]*)\1$""")
+_NUM_LIT_RE = re.compile(r"""^[+-]?\d+$""")
+
+
+def _resolve_handler_and_api(
+    handler_name: str | None,
+    file_rel: str,
+    ctx: _GraphContext,
+) -> tuple[str | None, str | None]:
+    if not handler_name:
+        return None, None
+    h_node = next(
+        (
+            n for n in ctx.nodes_by_file.get(file_rel, ())
+            if n.kind in (NodeKind.FUNCTION.value, NodeKind.METHOD.value) and _clean_name(n.label) == handler_name
+        ),
+        None,
+    )
+    if h_node is None:
+        return None, None
+    api_id: str | None = None
+    visited: set[int] = {h_node.pk}
+    queue: deque[tuple[int, int]] = deque([(h_node.pk, 0)])
+    while queue and api_id is None:
+        cur, depth = queue.popleft()
+        for rpk, _, _ in ctx.http_calls_out.get(cur, ()):
+            rn = ctx.nodes_by_pk.get(rpk)
+            if rn is not None and rn.kind == NodeKind.ROUTE.value:
+                api_id = rn.id
+                break
+        if depth >= _MAX_UI_HOPS:
+            continue
+        for nxt in ctx.calls_out.get(cur, ()):
+            if nxt not in visited and nxt in ctx.nodes_by_pk:
+                visited.add(nxt)
+                queue.append((nxt, depth + 1))
+    return h_node.id, api_id
+
+
+def _extract_handler_ident(raw_expr: str) -> str | None:
+    cleaned = raw_expr.strip()
+    m = _HANDLER_CALL_NAME_RE.search(cleaned)
+    if not m:
+        return None
+    name = m.group(1)
+    return None if name in ("true", "false", "null", "undefined") else name
+
+
+def _extract_svelte_events_and_conds(
+    rel: str,
+    lines: list[str],
+    start_line: int,
+    end_line: int,
+    ctx: _GraphContext,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    events: list[dict[str, Any]] = []
+    conds: list[str] = []
+    cond_stack: list[str] = []
+    in_script = False
+    in_style = False
+    for lineno in range(max(1, start_line), min(len(lines), end_line) + 1):
+        line_text = lines[lineno - 1]
+        low = line_text.lower()
+        if "<script" in low:
+            in_script = True
+        if "<style" in low:
+            in_style = True
+        is_markup = not in_script and not in_style
+        if "</script>" in low:
+            in_script = False
+        if "</style>" in low:
+            in_style = False
+        if not is_markup:
+            continue
+
+        for m_if in _SVELTE_IF_OPEN_RE.finditer(line_text):
+            c = escape_display_identifier(m_if.group(1).strip())
+            cond_stack.append(c)
+            if c not in conds:
+                conds.append(c)
+        for m_elif in _SVELTE_ELSE_IF_RE.finditer(line_text):
+            c = escape_display_identifier(m_elif.group(1).strip())
+            if cond_stack:
+                cond_stack[-1] = c
+            else:
+                cond_stack.append(c)
+            if c not in conds:
+                conds.append(c)
+        if _SVELTE_IF_CLOSE_RE.search(line_text) and cond_stack:
+            cond_stack.pop()
+
+        current_cond = cond_stack[-1] if cond_stack else None
+        for m_ev in _SVELTE_ON_EVENT_RE.finditer(line_text):
+            ev_type = escape_display_identifier(m_ev.group(1))
+            hname = _extract_handler_ident(m_ev.group(2))
+            hid, aid = _resolve_handler_and_api(hname, rel, ctx)
+            events.append({
+                "name": escape_display_identifier(f"on:{ev_type}"),
+                "event_type": ev_type,
+                "handler": escape_display_identifier(hname) if hname else None,
+                "handler_node_id": hid,
+                "api_call_id": aid,
+                "file": rel,
+                "line": lineno,
+                "conditional": current_cond,
+                "scope_kind": "svelte_markup",
+            })
+        for m_ev5 in _SVELTE5_ON_EVENT_RE.finditer(line_text):
+            ev_type = escape_display_identifier(m_ev5.group(1).lower())
+            hname = _extract_handler_ident(m_ev5.group(2))
+            hid, aid = _resolve_handler_and_api(hname, rel, ctx)
+            events.append({
+                "name": escape_display_identifier(f"on{ev_type}"),
+                "event_type": ev_type,
+                "handler": escape_display_identifier(hname) if hname else None,
+                "handler_node_id": hid,
+                "api_call_id": aid,
+                "file": rel,
+                "line": lineno,
+                "conditional": current_cond,
+                "scope_kind": "svelte_markup",
+            })
+    return events, conds
+
+
+def _extract_component_events_and_conds(
+    node: _NodeRow,
+    ctx: _GraphContext,
+    reader: _FileTextReader,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    lines = reader.lines(node.file)
+    if not lines:
+        return [], []
+    ext = posixpath.splitext(node.file)[1].lower()
+    ls = max(1, node.line_start)
+    le = min(len(lines), max(ls, node.line_end))
+    if ext == ".svelte":
+        return _extract_svelte_events_and_conds(node.file, lines, 1, len(lines), ctx)
+
+    events: list[dict[str, Any]] = []
+    conds: list[str] = []
+    scope = "jsx" if ext in (".tsx", ".jsx", ".ts", ".js") else ("template" if ext == ".vue" else "dart")
+    for lineno in range(ls, le + 1):
+        line_text = lines[lineno - 1]
+        if scope == "jsx":
+            for mc in _JSX_COND_RE.finditer(line_text):
+                c = escape_display_identifier(mc.group(1).strip())
+                if c not in conds:
+                    conds.append(c)
+            for me in _JSX_EVENT_RE.finditer(line_text):
+                raw_name = me.group(1)
+                ev_type = raw_name[2:].lower()
+                hname = _extract_handler_ident(me.group(2))
+                hid, aid = _resolve_handler_and_api(hname, node.file, ctx)
+                events.append({
+                    "name": escape_display_identifier(raw_name),
+                    "event_type": escape_display_identifier(ev_type),
+                    "handler": escape_display_identifier(hname) if hname else None,
+                    "handler_node_id": hid,
+                    "api_call_id": aid,
+                    "file": node.file,
+                    "line": lineno,
+                    "conditional": None,
+                    "scope_kind": "jsx",
+                })
+        elif scope == "template":
+            for mc in _VUE_VIF_RE.finditer(line_text):
+                c = escape_display_identifier(mc.group(2).strip())
+                if c not in conds:
+                    conds.append(c)
+            for me in _VUE_EVENT_RE.finditer(line_text):
+                ev_type = me.group(1).split(".")[0]
+                hname = _extract_handler_ident(me.group(3))
+                hid, aid = _resolve_handler_and_api(hname, node.file, ctx)
+                events.append({
+                    "name": escape_display_identifier(f"@{me.group(1)}"),
+                    "event_type": escape_display_identifier(ev_type),
+                    "handler": escape_display_identifier(hname) if hname else None,
+                    "handler_node_id": hid,
+                    "api_call_id": aid,
+                    "file": node.file,
+                    "line": lineno,
+                    "conditional": None,
+                    "scope_kind": "template",
+                })
+        elif scope == "dart":
+            for me in _DART_EVENT_RE.finditer(line_text):
+                raw_name = me.group(1)
+                ev_type = raw_name[2:].lower()
+                hname = _extract_handler_ident(me.group(2))
+                hid, aid = _resolve_handler_and_api(hname, node.file, ctx)
+                events.append({
+                    "name": escape_display_identifier(raw_name),
+                    "event_type": escape_display_identifier(ev_type),
+                    "handler": escape_display_identifier(hname) if hname else None,
+                    "handler_node_id": hid,
+                    "api_call_id": aid,
+                    "file": node.file,
+                    "line": lineno,
+                    "conditional": None,
+                    "scope_kind": "dart",
+                })
+    return events, conds
+
+
+def _extract_unresolved_nav_for_screen(
+    node: _NodeRow,
+    reader: _FileTextReader,
+    resolved_targets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    meta = _parse_doc_meta(node.doc)
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int | None]] = set()
+    raw_stored = meta.get("unresolved_navigation")
+    if isinstance(raw_stored, list):
+        for item in raw_stored:
+            if not isinstance(item, dict):
+                continue
+            expr = escape_display_identifier(str(item.get("expression") or ""))
+            reason = str(item.get("reason") or "unresolved")
+            line = item.get("line") if isinstance(item.get("line"), int) else None
+            k = (expr, reason, line)
+            if expr and k not in seen:
+                seen.add(k)
+                out.append({
+                    "expression": expr,
+                    "reason": reason,
+                    "file": item.get("file") or node.file,
+                    "line": line,
+                })
+    if out:
+        return out
+
+    lines = reader.lines(node.file)
+    if not lines:
+        return out
+    ls = 1 if node.file.endswith((".svelte", ".vue")) else max(1, node.line_start)
+    le = len(lines) if node.file.endswith((".svelte", ".vue")) else min(len(lines), max(ls, node.line_end))
+    resolved_routes = {str(t.get("route_path")) for t in resolved_targets if t.get("route_path")}
+    for lineno in range(ls, le + 1):
+        line_text = lines[lineno - 1]
+        for pat in (_DYN_NAV_EXPR_RE, _DYN_LINK_EXPR_RE):
+            for m in pat.finditer(line_text):
+                expr = m.group(1).strip()
+                if not expr or _NUM_LIT_RE.match(expr):
+                    continue
+                m_str = _STATIC_LITERAL_RE.match(expr)
+                if m_str:
+                    val = m_str.group(2).strip()
+                    if val and val not in resolved_routes and val.startswith("/"):
+                        k = (escape_display_identifier(val), "unresolved", lineno)
+                        if k not in seen:
+                            seen.add(k)
+                            out.append({
+                                "expression": k[0],
+                                "reason": "unresolved",
+                                "file": node.file,
+                                "line": lineno,
+                            })
+                    continue
+                if expr.startswith("{") and ("name:" in expr or "path:" in expr):
+                    continue
+                k = (escape_display_identifier(expr[:160]), "dynamic_target", lineno)
+                if k not in seen:
+                    seen.add(k)
+                    out.append({
+                        "expression": k[0],
+                        "reason": "dynamic_target",
+                        "file": node.file,
+                        "line": lineno,
+                    })
+    return out
+
+
 def list_screens(
     store: GraphStore,
     root: Path,
     *,
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
+    sections: list[str] | str | None = None,
+    include_events: bool = False,
 ) -> dict[str, Any]:
     """Liệt kê các màn hình UI, route path, params, navigation edges, APIs gọi và state tham chiếu."""
     del lang
+    req_sections = _parse_screen_sections(sections)
+    want_props = bool(req_sections & {"props", "state", "navigation"})
+    want_events = include_events or ("events" in req_sections)
     ctx = _load_graph_context(store, keep_file)
     reader = _FileTextReader(root, keep_file)
     has_nextjs = _is_nextjs_project(root, ctx, keep_file)
@@ -1054,18 +1408,22 @@ def list_screens(
             if key in seen_nav:
                 continue
             seen_nav.add(key)
-            edge_lbl = (sub or "NAVIGATES_TO").strip()
-            nav_edges_list.append({
+            edge_lbl = escape_display_identifier((sub or "NAVIGATES_TO").strip())
+            edge_entry: dict[str, Any] = {
                 "id": f"nav:{len(nav_edges_list)}",
                 "source": src_screen.id,
                 "target": dst_screen.id,
                 "label": edge_lbl,
                 "file": src_node.file,
                 "line": ev_line or src_node.line_start,
-            })
+            }
+            if want_props or want_events:
+                edge_entry["dynamic"] = bool(sub and sub.endswith(".dynamic"))
+                edge_entry["unresolved"] = False
+            nav_edges_list.append(edge_entry)
             nav_targets_by_screen[src_screen.id].append({
                 "id": dst_screen.id,
-                "name": _clean_name(dst_screen.label),
+                "name": escape_display_identifier(_clean_name(dst_screen.label)),
                 "route_path": route_by_screen_id.get(dst_screen.id),
                 "file": dst_screen.file,
                 "line": dst_screen.line_start,
@@ -1086,9 +1444,10 @@ def list_screens(
             routes_count += 1
         if framework:
             frameworks_set.add(framework)
-        screens_out.append({
+        nav_targets = nav_targets_by_screen.get(node.id, [])
+        screen_entry: dict[str, Any] = {
             "id": node.id,
-            "name": _clean_name(node.label),
+            "name": escape_display_identifier(_clean_name(node.label)),
             "route_path": route_path,
             "params": _extract_route_params(route_path),
             "framework": framework,
@@ -1096,9 +1455,24 @@ def list_screens(
             "line": node.line_start,
             "apis_called": apis_called,
             "state_used": state_used,
-            "navigates_to": nav_targets_by_screen.get(node.id, []),
+            "navigates_to": nav_targets,
             "confidence": conf,
-        })
+        }
+        if want_props:
+            props_detail = _extract_component_props_detail(node, reader)
+            screen_entry["props"] = [p["name"] for p in props_detail]
+            screen_entry["props_detail"] = props_detail
+            screen_entry["unresolved_navigation"] = _extract_unresolved_nav_for_screen(
+                node, reader, nav_targets
+            )
+            if not want_events:
+                _, conds = _extract_component_events_and_conds(node, ctx, reader)
+                screen_entry["render_conditions"] = conds
+        if want_events:
+            events, conds = _extract_component_events_and_conds(node, ctx, reader)
+            screen_entry["events"] = events
+            screen_entry["render_conditions"] = conds
+        screens_out.append(screen_entry)
 
     evidence = [
         {"file": s["file"], "line": s["line"], "label": s["name"]}
@@ -1135,7 +1509,7 @@ def _looks_like_ui_component(node: _NodeRow, ctx: _GraphContext, reader: _FileTe
     name = _clean_name(node.label)
     if name in _SKIP_WIDGET_NAMES or _NON_COMPONENT_SUFFIX_RE.search(name):
         return False
-    if ext == ".vue":
+    if ext in (".vue", ".svelte"):
         return node.kind in (NodeKind.CLASS.value, NodeKind.FUNCTION.value, NodeKind.MODULE.value, NodeKind.FILE.value)
     if not name[:1].isupper() or node.kind not in (NodeKind.FUNCTION.value, NodeKind.CLASS.value):
         return False
@@ -1153,33 +1527,136 @@ def _looks_like_ui_component(node: _NodeRow, ctx: _GraphContext, reader: _FileTe
     return False
 
 
-def _add_clean_prop(props: list[str], raw_name: str) -> None:
+def _add_prop_detail(
+    props: list[dict[str, Any]],
+    raw_name: str,
+    *,
+    prop_type: str | None = None,
+    required: bool = True,
+    default_value: str | None = None,
+    source_file: str,
+    line: int | None = None,
+) -> None:
     clean = raw_name.strip().lstrip("?")
-    if clean and clean not in ("key", "super", "this", "children", "context") and clean not in props:
-        props.append(clean)
+    if not clean or clean in ("key", "super", "this", "children", "context"):
+        return
+    if any(p["name"] == clean for p in props):
+        return
+    props.append({
+        "name": escape_display_identifier(clean),
+        "type": escape_display_identifier(prop_type.strip()) if prop_type and prop_type.strip() else None,
+        "required": required,
+        "default_value": escape_display_identifier(default_value.strip()) if default_value and default_value.strip() else None,
+        "source_file": source_file,
+        "line": line,
+    })
 
 
-def _extract_ts_props(header: str, lines: list[str], props: list[str]) -> None:
-    m_dest = re.search(r"\(\s*\{([^}]+)\}", header)
+def _extract_svelte_props_detail(lines: list[str], rel: str, props: list[dict[str, Any]]) -> None:
+    full_text = "\n".join(lines)
+    # Svelte 4: `export let title: string = 'Hi';`
+    for idx, line_text in enumerate(lines, 1):
+        m_let = re.match(
+            r"""^\s*export\s+let\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*([^=;\n]+))?(?:=\s*([^;\n]+))?""",
+            line_text,
+        )
+        if m_let:
+            default_val = m_let.group(3)
+            _add_prop_detail(
+                props,
+                m_let.group(1),
+                prop_type=m_let.group(2),
+                required=default_val is None,
+                default_value=default_val,
+                source_file=rel,
+                line=idx,
+            )
+    # Svelte 5: `let { count = 0, title }: Props = $props();`
+    m_rune = re.search(
+        r"""\blet\s*\{([^}]+)\}\s*(?::\s*([A-Za-z_$][A-Za-z0-9_$]*))?\s*=\s*\$props\s*\(\s*\)""",
+        full_text,
+    )
+    if m_rune:
+        rune_line = _line_of_offset(full_text, m_rune.start())
+        type_map: dict[str, tuple[str | None, bool]] = {}
+        if m_rune.group(2):
+            m_iface = re.search(
+                rf"(?:interface|type)\s+{re.escape(m_rune.group(2))}\s*(?:=\s*)?\{{([^}}]+)\}}",
+                full_text,
+            )
+            if m_iface:
+                for pm in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*([^;\n,}]+)", m_iface.group(1)):
+                    type_map[pm.group(1)] = (pm.group(3).strip(), pm.group(2) is None)
+        for part in m_rune.group(1).split(","):
+            tok = part.strip()
+            if not tok or tok.startswith("..."):
+                continue
+            lhs, _, default_val = tok.partition("=")
+            pname = lhs.strip().split(":", 1)[0].strip()
+            if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", pname):
+                ptype, req = type_map.get(pname, (None, default_val == ""))
+                _add_prop_detail(
+                    props,
+                    pname,
+                    prop_type=ptype,
+                    required=req and not default_val,
+                    default_value=default_val or None,
+                    source_file=rel,
+                    line=rune_line,
+                )
+
+
+def _extract_ts_props_detail(
+    header: str,
+    lines: list[str],
+    rel: str,
+    start_line: int,
+    props: list[dict[str, Any]],
+) -> None:
+    m_dest = re.search(r"\(\s*\{([^}]+)\}(?:\s*:\s*([A-Z][A-Za-z0-9_]*))?", header)
+    full_text = "\n".join(lines)
+    type_map: dict[str, tuple[str | None, bool]] = {}
+    iface_name = m_dest.group(2) if (m_dest and m_dest.group(2)) else None
+    if not iface_name:
+        m_typed = re.search(r"\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*([A-Z][A-Za-z0-9_]*)\s*\)", header)
+        if m_typed:
+            iface_name = m_typed.group(1)
+    if iface_name:
+        m_iface = re.search(
+            rf"(?:interface|type)\s+{re.escape(iface_name)}\s*(?:=\s*)?\{{([^}}]+)\}}",
+            full_text,
+        )
+        if m_iface:
+            iface_line = _line_of_offset(full_text, m_iface.start())
+            for pm in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*([^;\n,}]+)", m_iface.group(1)):
+                type_map[pm.group(1)] = (pm.group(3).strip(), pm.group(2) is None)
+                if not m_dest:
+                    _add_prop_detail(
+                        props,
+                        pm.group(1),
+                        prop_type=pm.group(3).strip(),
+                        required=pm.group(2) is None,
+                        source_file=rel,
+                        line=iface_line,
+                    )
     if m_dest:
         for part in m_dest.group(1).split(","):
-            tok = part.strip().split(":", 1)[0].split("=", 1)[0].strip()
+            lhs, _, default_val = part.strip().partition("=")
+            tok = lhs.strip().split(":", 1)[0].strip()
             if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", tok):
-                _add_clean_prop(props, tok)
-        return
-    m_typed = re.search(r"\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*([A-Z][A-Za-z0-9_]*)\s*\)", header)
-    if not m_typed:
-        return
-    m_iface = re.search(
-        rf"(?:interface|type)\s+{re.escape(m_typed.group(1))}\s*(?:=\s*)?\{{([^}}]+)\}}",
-        "\n".join(lines),
-    )
-    if m_iface:
-        for pname in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\??\s*:", m_iface.group(1)):
-            _add_clean_prop(props, pname)
+                ptype, req = type_map.get(tok, (None, not default_val))
+                _add_prop_detail(
+                    props,
+                    tok,
+                    prop_type=ptype,
+                    required=req and not default_val,
+                    default_value=default_val or None,
+                    source_file=rel,
+                    line=start_line,
+                )
 
 
-def _extract_component_props(node: _NodeRow, reader: _FileTextReader) -> list[str]:
+def _extract_component_props_detail(node: _NodeRow, reader: _FileTextReader) -> list[dict[str, Any]]:
     lines = reader.lines(node.file)
     if not lines:
         return []
@@ -1187,51 +1664,93 @@ def _extract_component_props(node: _NodeRow, reader: _FileTextReader) -> list[st
     start_idx = max(0, node.line_start - 1)
     header = " ".join(lines[start_idx : min(len(lines), start_idx + 8)])
     body = "\n".join(lines[start_idx : min(len(lines), node.line_end)])
-    props: list[str] = []
+    props: list[dict[str, Any]] = []
 
-    if ext == ".vue":
+    if ext == ".svelte":
+        _extract_svelte_props_detail(lines, node.file, props)
+    elif ext == ".vue":
         m_gen = re.search(r"defineProps\s*<\s*\{([^}]+)\}\s*>", body)
         if m_gen:
-            for pname in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\??\s*:", m_gen.group(1)):
-                _add_clean_prop(props, pname)
+            for pname, opt, ptype in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*([^;\n,}]+)", m_gen.group(1)):
+                _add_prop_detail(
+                    props, pname, prop_type=ptype, required=not opt, source_file=node.file, line=node.line_start
+                )
         m_arr = re.search(r"defineProps\s*\(\s*\[([^\]]+)\]", body)
         if m_arr:
             for pname in re.findall(r"['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", m_arr.group(1)):
-                _add_clean_prop(props, pname)
+                _add_prop_detail(props, pname, source_file=node.file, line=node.line_start)
     elif ext in (".tsx", ".jsx", ".ts", ".js"):
-        _extract_ts_props(header, lines, props)
+        _extract_ts_props_detail(header, lines, node.file, node.line_start, props)
     elif ext == ".dart":
         for m_this in re.finditer(r"\bthis\.([A-Za-z_][A-Za-z0-9_]*)", header):
-            _add_clean_prop(props, m_this.group(1))
-        for m_field in re.finditer(r"\bfinal\s+[A-Za-z0-9_<>?, ]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", body):
-            _add_clean_prop(props, m_field.group(1))
+            _add_prop_detail(props, m_this.group(1), source_file=node.file, line=node.line_start)
+        for m_field in re.finditer(r"\bfinal\s+([A-Za-z0-9_<>?, ]+?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", body):
+            ftype = m_field.group(1).strip()
+            _add_prop_detail(
+                props,
+                m_field.group(2),
+                prop_type=ftype,
+                required=not ftype.endswith("?"),
+                source_file=node.file,
+                line=node.line_start,
+            )
     elif ext in (".kt", ".kts", ".swift"):
         m_params = re.search(r"\(([^)]+)\)", header)
         if m_params:
             for p_part in m_params.group(1).split(","):
-                pname = p_part.strip().split(":", 1)[0].strip().split()[-1] if ":" in p_part else ""
+                if ":" not in p_part:
+                    continue
+                lhs, rhs = p_part.split(":", 1)
+                pname = lhs.strip().split()[-1]
+                ptype, _, dval = rhs.partition("=")
                 if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", pname):
-                    _add_clean_prop(props, pname)
+                    _add_prop_detail(
+                        props,
+                        pname,
+                        prop_type=ptype.strip(),
+                        required=not dval,
+                        default_value=dval or None,
+                        source_file=node.file,
+                        line=node.line_start,
+                    )
         if ext == ".swift":
-            for m_sw in re.finditer(r"(?:@(?:Binding|State|ObservedObject)\s+)?(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:", body):
+            for m_sw in re.finditer(
+                r"(?:@(?:Binding|State|ObservedObject)\s+)?(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^\n=]+)",
+                body,
+            ):
                 if m_sw.group(1) != "body":
-                    _add_clean_prop(props, m_sw.group(1))
+                    _add_prop_detail(
+                        props, m_sw.group(1), prop_type=m_sw.group(2).strip(), source_file=node.file, line=node.line_start
+                    )
 
     return props[:25]
+
+
+def _extract_component_props(node: _NodeRow, reader: _FileTextReader) -> list[str]:
+    return [p["name"] for p in _extract_component_props_detail(node, reader)]
+
+
+def _component_display_name(node: _NodeRow) -> str:
+    if node.kind == NodeKind.FILE.value and node.file.endswith((".vue", ".svelte")):
+        return posixpath.splitext(posixpath.basename(node.file))[0]
+    return _clean_name(node.label)
 
 
 def _collect_ui_components(
     ctx: _GraphContext,
     reader: _FileTextReader,
 ) -> tuple[dict[int, _NodeRow], dict[int, int]]:
-    vue_has_symbol = {
+    sfc_has_component = {
         n.file
         for n in ctx.nodes_by_pk.values()
-        if n.file.endswith(".vue") and n.kind != NodeKind.FILE.value
+        if n.file.endswith((".vue", ".svelte"))
+        and n.kind in (NodeKind.SCREEN.value, NodeKind.WIDGET.value, NodeKind.CLASS.value)
     }
     raw_components: dict[int, _NodeRow] = {}
     for pk, node in ctx.nodes_by_pk.items():
-        if node.kind == NodeKind.FILE.value and (not node.file.endswith(".vue") or node.file in vue_has_symbol):
+        if node.kind == NodeKind.FILE.value and (
+            not node.file.endswith((".vue", ".svelte")) or node.file in sfc_has_component
+        ):
             continue
         if _looks_like_ui_component(node, ctx, reader):
             raw_components[pk] = node
@@ -1254,13 +1773,13 @@ def _collect_ui_components(
     }
     best_by_key: dict[tuple[str, str], _NodeRow] = {}
     for node in raw_components.values():
-        key = (node.file, _clean_name(node.label))
+        key = (node.file, _component_display_name(node))
         prev = best_by_key.get(key)
         if prev is None or (kind_rank.get(node.kind, 9), node.pk) < (kind_rank.get(prev.kind, 9), prev.pk):
             best_by_key[key] = node
 
     canonical_pk = {
-        pk: best_by_key[(node.file, _clean_name(node.label))].pk
+        pk: best_by_key[(node.file, _component_display_name(node))].pk
         for pk, node in raw_components.items()
     }
     return {n.pk: n for n in best_by_key.values()}, canonical_pk
@@ -1277,7 +1796,7 @@ def _infer_source_composition(
         if not lines:
             continue
         snippet = "\n".join(lines[max(0, p_node.line_start - 1) : min(len(lines), p_node.line_end)])
-        if p_node.file.endswith((".tsx", ".jsx", ".vue")):
+        if p_node.file.endswith((".tsx", ".jsx", ".vue", ".svelte")):
             child_names = _JSX_TAG_RE.findall(snippet)
         elif p_node.file.endswith((".dart", ".kt", ".kts", ".swift")):
             child_names = _DART_CTOR_RE.findall(snippet)
@@ -1335,6 +1854,7 @@ def component_tree(
     *,
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
+    include_events: bool = False,
 ) -> dict[str, Any]:
     """Dựng cây Component / Widget phân cấp kèm props, usages_count và kích thước LOC."""
     del lang
@@ -1345,7 +1865,7 @@ def component_tree(
 
     comp_by_name: dict[str, list[int]] = defaultdict(list)
     for pk, node in components.items():
-        comp_by_name[_clean_name(node.label)].append(pk)
+        comp_by_name[_component_display_name(node)].append(pk)
 
     parents_of: dict[int, list[int]] = defaultdict(list)
     usages_count: Counter[int] = Counter()
@@ -1378,12 +1898,13 @@ def component_tree(
         if fw:
             frameworks.add(fw)
         p_pk = primary_parent[pk]
-        flat_by_pk[pk] = {
+        props_detail = _extract_component_props_detail(node, reader)
+        entry_comp: dict[str, Any] = {
             "id": node.id,
-            "name": _clean_name(node.label),
+            "name": escape_display_identifier(_component_display_name(node)),
             "kind": node.kind,
             "framework": fw,
-            "props": _extract_component_props(node, reader),
+            "props": [p["name"] for p in props_detail],
             "usages_count": int(usages_count.get(pk, 0)),
             "loc": loc,
             "self_loc": loc,
@@ -1391,6 +1912,12 @@ def component_tree(
             "line": node.line_start,
             "parent_id": components[p_pk].id if p_pk is not None else None,
         }
+        if include_events:
+            evs, conds = _extract_component_events_and_conds(node, ctx, reader)
+            entry_comp["props_detail"] = props_detail
+            entry_comp["events"] = evs
+            entry_comp["render_conditions"] = conds
+        flat_by_pk[pk] = entry_comp
 
     max_depth = 0
     roots: list[dict[str, Any]] = []

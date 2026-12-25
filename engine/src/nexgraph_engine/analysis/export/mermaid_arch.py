@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from nexgraph_engine.analysis.arch.builder import ArchView, Block
 
@@ -281,3 +282,114 @@ def render_mermaid_markdown(view: ArchView, project_name: str, *, lang: str = "v
         *rows,
     ]
     return "\n".join(parts) + "\n"
+
+
+_SAFE_MERMAID_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+
+
+def _safe_ir_mermaid_id(raw_id: object, idx: int) -> str:
+    text = str(raw_id or "").strip()
+    if _SAFE_MERMAID_ID_RE.match(text) and text.lower() not in (
+        "flowchart", "subgraph", "end", "classdef", "class", "style", "linkstyle", "click", "direction"
+    ):
+        return text
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("_.-")
+    if cleaned and cleaned[0].isalpha():
+        return cleaned[:64]
+    return f"n{idx}"
+
+
+def _emit_ir_nodes(lines: list[str], kind: str, nodes: list[dict[str, Any]], id_map: dict[str, str], lang: str) -> None:
+    if kind == "sequence":
+        lines.append("sequenceDiagram")
+        for node in nodes:
+            mid = id_map[str(node.get("id"))]
+            lbl = _safe_label(str(node.get("label") or mid), 40)
+            lines.append(f"    participant {mid} as {lbl}")
+        if not nodes:
+            lines.append(f"    participant n0 as {'Trống' if lang == 'vi' else 'Empty'}")
+        return
+    if kind == "state":
+        lines.append("stateDiagram-v2")
+        for node in nodes:
+            mid = id_map[str(node.get("id"))]
+            lbl = _safe_label(str(node.get("label") or mid), 40)
+            lines.append(f'    state "{lbl}" as {mid}')
+        return
+    if kind == "erd":
+        lines.append("erDiagram")
+        for node in nodes:
+            mid = id_map[str(node.get("id"))]
+            lines.append(f"    {mid} {{\n        string label\n    }}")
+        return
+    lines.extend([
+        "flowchart TD",
+        "    classDef grounded fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px",
+        "    classDef focus fill:#ede9fe,stroke:#6d28d9,color:#0f172a,stroke-width:2px",
+    ])
+    for node in nodes:
+        mid = id_map[str(node.get("id"))]
+        lbl = _safe_label(str(node.get("label") or mid), 44)
+        lines.append(f'    {mid}["{lbl}"]:::grounded')
+    if not nodes:
+        empty_msg = "Chưa có nút sơ đồ" if lang == "vi" else "No diagram nodes"
+        lines.append(f'    n0["{empty_msg}"]:::grounded')
+
+
+def _format_ir_edge_line(kind: str, src: str, dst: str, lbl: str, inferred: bool) -> str:
+    if kind == "sequence":
+        op = "-->>" if inferred else "->>"
+        return f"    {src}{op}{dst}: {lbl}"
+    if kind == "state":
+        return f"    {src} --> {dst}: {lbl}"
+    if kind == "erd":
+        return f'    {src} ||--o{{ {dst} : "{lbl}"'
+    op = "-.->" if inferred else "-->"
+    return f'    {src} {op}|"{lbl}"| {dst}'
+
+
+def compile_diagram_ir_to_mermaid(
+    ir: dict[str, Any],
+    *,
+    project_name: str = "NexGraph",
+    lang: str = "vi",
+    include_hypothesis: bool = False,
+) -> str:
+    """Deterministically compile a `DiagramIr` (I02) to strict-mode-safe Mermaid source."""
+    kind = str(ir.get("kind") or "architecture")
+    title = _safe_label(project_name, 60)
+    rev = _safe_label(str(ir.get("revision") or ""), 40)
+    lines: list[str] = [f"%% NexGraph I02 IR ({kind}): {title}"]
+    if rev:
+        lines.append(f"%% revision: {rev}")
+
+    nodes = list(ir.get("nodes") or [])
+    edges = list(ir.get("edges") or [])
+    id_map = {str(node.get("id") or f"n{idx}"): _safe_ir_mermaid_id(node.get("id"), idx) for idx, node in enumerate(nodes)}
+    _emit_ir_nodes(lines, kind, nodes, id_map, lang)
+
+    emitted = 0
+    for edge in edges:
+        if emitted >= MAX_MERMAID_EDGES:
+            break
+        has_ev = bool(edge.get("has_evidence"))
+        if not has_ev and not (include_hypothesis and bool(edge.get("is_hypothesis"))):
+            continue
+        src = id_map.get(str(edge.get("from") or ""))
+        dst = id_map.get(str(edge.get("to") or ""))
+        if not src or not dst or src == dst:
+            continue
+        raw_lbl = str(edge.get("label") or "CALLS")
+        if not has_ev:
+            raw_lbl = f"{raw_lbl} ({'giả thuyết' if lang == 'vi' else 'hypothesis'})"
+        lbl = _safe_label(raw_lbl, 36)
+        edge_line = _format_ir_edge_line(kind, src, dst, lbl, bool(edge.get("inferred")) or not has_ev)
+        if sum(len(ln) + 1 for ln in lines) + len(edge_line) + 1 > MAX_MERMAID_SOURCE_LENGTH - 64:
+            break
+        lines.append(edge_line)
+        emitted += 1
+
+    rendered = "\n".join(lines) + "\n"
+    if len(rendered) > MAX_MERMAID_SOURCE_LENGTH:
+        rendered = rendered[: MAX_MERMAID_SOURCE_LENGTH - 1].rsplit("\n", 1)[0] + "\n"
+    return rendered

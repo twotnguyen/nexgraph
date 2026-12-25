@@ -62,7 +62,7 @@ export interface GraphEdge {
   control_label?: EdgeControlLabel | null
 }
 
-/** Siêu cạnh 3NF nối nhiều nút thành viên (SQLite v10 `sieu_canh`). */
+/** Siêu cạnh 3NF nối nhiều nút thành viên (SQLite v10 `sieu_canh`, mở rộng vai trò M3 `G022`). */
 export interface Hyperedge {
   id: string
   label: string
@@ -71,6 +71,14 @@ export interface Hyperedge {
   confidence: 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS'
   confidence_score: number
   origin: string
+  /** Nguồn nguyên gốc (`sieu_canh.nguon`, G022 B11). */
+  nguon?: string | null
+  /** Thành viên kèm vai trò (`sieu_canh_thanh_vien.vai_tro`, G022 B11). */
+  members?: Array<{
+    node_id: string
+    vai_tro: string | null
+    label?: string | null
+  }>
   rationale?: string | null
   file?: string | null
 }
@@ -209,6 +217,8 @@ export interface GraphStats {
   parse_errors?: ParseErrorsSummary | ParseErrorItem[]
   unmapped_files?: string[]
   generic_languages?: string[]
+  /** Thống kê sức khỏe chỉ mục ngữ nghĩa (`graph_stats(sections='retrieval_health')`, G024 D07). */
+  retrieval_health?: Record<string, unknown> | null
 }
 
 /** Bí danh tương thích cho `GraphStats` (W2.3). */
@@ -322,7 +332,7 @@ export interface CallersResult {
   [key: string]: unknown
 }
 
-/** Tuỳ chọn tìm kiếm cấu trúc AST (W4.1): chỉ đọc, không bao giờ rewrite mã nguồn. */
+/** Tuỳ chọn tìm kiếm cấu trúc AST (W4.1) và chế độ CST/Rules (G023): chỉ đọc, không bao giờ rewrite mã nguồn. */
 export interface AstSearchOptions {
   /** Ngôn ngữ đích (tên engine chấp nhận); vắng = suy từ mẫu/tệp. */
   lang?: string | null
@@ -331,6 +341,7 @@ export interface AstSearchOptions {
   captures?: boolean
   context?: number
   excludePattern?: string | null
+  mode?: 'pattern' | 'cst' | 'rules'
 }
 
 export interface AstSearchMatch {
@@ -350,6 +361,7 @@ export interface AstSearchResult {
   truncated: boolean
   lang: string | null
   elapsed_s: number
+  mode?: 'pattern' | 'cst' | 'rules'
 }
 
 export type BlockKind = 'directory' | 'package' | 'community' | 'file' | 'group'
@@ -877,6 +889,16 @@ export interface DocSection {
   text: string
   truncated: boolean
   stale: boolean
+  /** Chi tiết đóng góp theo từng nguồn tài liệu (`get_section(include_contributions=True)`, G030 H10). */
+  contributions?: Array<{
+    source_id: string
+    source_name: string
+    content_hash: string
+    location_kind: string
+    location_label: string
+    shared_with_sources: string[]
+    exclusive: boolean
+  }>
 }
 
 export interface GraphFreshness {
@@ -1553,6 +1575,7 @@ export interface FlowQuery {
 export type ExportFormat =
   | 'html' | 'callflow_html' | 'tree_html' | 'canvas' | 'obsidian' | 'wiki' | 'svg' | 'graphml' | 'cypher' | 'json' | 'markdown'
   | 'mermaid' | 'svg_deterministic' | 'static_site'
+  | 'handout' | 'pdf' | 'gexf'
 
 export type ExportScope = { kind: 'all' } | { kind: 'community'; value: string } | { kind: 'node'; value: string }
 
@@ -1770,6 +1793,8 @@ export interface MemoryItem {
   question?: string
   answer?: string
   correction?: string
+  /** Thời điểm (epoch giây) bắt đầu hiệu lực thực tế trên trục nghiệp vụ (SQLite v13 `ky_uc.valid_at`, G030 H07). */
+  valid_at?: number | null
   /** Mã commit khi ghi nhớ có hiệu lực (W2.1). */
   valid_from_commit?: string | null
   /** Thời điểm (epoch giây) hết hiệu lực trên trục nghiệp vụ (W2.1). */
@@ -1822,14 +1847,19 @@ export interface MemoryQuery {
   /** Bao gồm cả các phiên bản cũ đã `het_hieu_luc` (W2.1). */
   includeHistory?: boolean
   limit?: number
-  /** Phạm vi truy hồi: `memory` (mặc định), `investigation` (sổ điều tra) hoặc `all`. */
-  scope?: 'memory' | 'investigation' | 'all'
+  /** Mốc thời gian hiệu lực nghiệp vụ (epoch giây, G030 H07). */
+  as_of?: number | null
+  /** Mốc thời gian hệ thống biết (epoch giây, G030 H07). */
+  known_at?: number | null
+  /** Phạm vi truy hồi: `memory` (mặc định), `investigation`, `annotations`, `lessons` hoặc `all`. */
+  scope?: 'memory' | 'investigation' | 'annotations' | 'lessons' | 'all'
 }
 
 export interface MemoryRecall {
   memories: MemoryItem[]
   investigations?: Record<string, unknown>[]
-  scope?: 'memory' | 'investigation' | 'all'
+  annotations?: Record<string, unknown>[]
+  scope?: 'memory' | 'investigation' | 'annotations' | 'lessons' | 'all'
   node_id?: string; node_exists?: boolean
   lesson?: (LessonEntry & { status: 'preferred' | 'tentative' | 'contested' }) | null
 }
@@ -2245,4 +2275,5 @@ export interface ContextRequestOptions {
   selectionItems?: unknown[]
   historyTokens?: number
   toolOutputTokens?: number
+  view?: 'default' | 'chunks'
 }

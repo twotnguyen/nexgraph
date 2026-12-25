@@ -22,6 +22,8 @@ from nexgraph_engine.analysis.arch.builder import (
     compute_edge_set_hash,
     get_snapshot_cache,
 )
+from nexgraph_engine.analysis.arch.communities import read_hyperedges_with_roles
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
 from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE, EXTERNAL_LABEL
 
@@ -89,12 +91,47 @@ def _file_communities(conn: sqlite3.Connection, base_comm: dict[str, int]) -> di
     return comm
 
 
+def build_hyperedge_layer(
+    conn: sqlite3.Connection,
+    *,
+    projection: str = "file",
+    community_id: int | str | None = None,
+    source: SourcePolicy | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """Dựng lớp phủ siêu cạnh `HyperedgeLayerData` (B11): giữ cấu trúc gốc, vai trò, nguồn & vùng bao."""
+    raw = read_hyperedges_with_roles(
+        conn,
+        community_id=community_id,
+        source=source,
+        keep_file=keep_file,
+    )
+    hyperedges = raw["hyperedges"]
+    hulls = [
+        {
+            "hyperedge_id": he["id"],
+            "label": he["label"],
+            "node_ids": list(he["nodes"]),
+            "render_mode": "hull" if len(he["nodes"]) >= 3 else "table",
+        }
+        for he in hyperedges
+    ]
+    return {
+        "projection": projection,
+        "total_before_filter": raw["total_before_filter"],
+        "total_after_filter": raw["total_after_filter"],
+        "hyperedges": hyperedges,
+        "hulls": hulls,
+    }
+
+
 def build_map(
     conn: sqlite3.Connection,
     parent: str | None = None,
     detail: int = 400,
     *,
     keep_file: Callable[[str], bool] | None = None,
+    include_hyperedges: bool = False,
 ) -> dict:
     kind, _, base = (parent or "").partition(":")
     if parent and kind != "dir":
@@ -175,7 +212,7 @@ def build_map(
     edge_set_hash = compute_edge_set_hash(edges)
     if len(edges) > MAX_EDGES:
         edges, truncated = edges[:MAX_EDGES], True
-    return {
+    out = {
         "parent": {"id": parent, "label": base.rsplit("/", 1)[-1]} if parent else None,
         "nodes": out_nodes,
         "edges": edges,
@@ -186,6 +223,9 @@ def build_map(
         "ungrouped_count": len(ungrouped_node_ids),
         "ungrouped_node_ids": ungrouped_node_ids,
     }
+    if include_hyperedges:
+        out["hyperedges"] = build_hyperedge_layer(conn, projection="file", keep_file=keep_file)
+    return out
 
 
 def build_community_view(
@@ -194,6 +234,7 @@ def build_community_view(
     *,
     limit: int = 200,
     include_boundary: bool = False,
+    include_hyperedges: bool = False,
     keep_file: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Đọc thành viên, nút đại diện và (tuỳ chọn) ranh giới liên cụm cho `get_community(include_boundary=...)` (B02)."""
@@ -328,6 +369,13 @@ def build_community_view(
                 for ncid, cnt in sorted(neighbor_comm_counts.items(), key=lambda kv: (-kv[1], kv[0]))
             ],
         }
+    if include_hyperedges:
+        result["hyperedges"] = build_hyperedge_layer(
+            conn,
+            projection="community",
+            community_id=cid,
+            keep_file=keep_file,
+        )
     return result
 
 

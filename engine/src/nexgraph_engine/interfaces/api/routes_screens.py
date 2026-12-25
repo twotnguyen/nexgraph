@@ -33,11 +33,20 @@ def project_screens(
     project_id: str,
     request: Request,
     lang: Literal["vi", "en"] = Query("vi"),
+    sections: str | None = Query(None),
+    include_events: bool = Query(False),
 ) -> dict[str, Any]:
     """Storyboard các màn hình UI, route path, params, API gọi, state sử dụng và cạnh điều hướng."""
     with open_store(request, project_id) as (store, info):
         keep = _keep_file_for_request(request, store, info)
-        payload = list_screens(store, info.path, keep_file=keep, lang=lang)
+        payload = list_screens(
+            store,
+            info.path,
+            keep_file=keep,
+            lang=lang,
+            sections=sections,
+            include_events=include_events,
+        )
         return model_payload(request, store, info, payload)
 
 
@@ -46,11 +55,18 @@ def project_screen_components(
     project_id: str,
     request: Request,
     lang: Literal["vi", "en"] = Query("vi"),
+    include_events: bool = Query(False),
 ) -> dict[str, Any]:
     """Cây Component / Widget phân cấp kèm props, số lần sử dụng và kích thước LOC."""
     with open_store(request, project_id) as (store, info):
         keep = _keep_file_for_request(request, store, info)
-        payload = component_tree(store, info.path, keep_file=keep, lang=lang)
+        payload = component_tree(
+            store,
+            info.path,
+            keep_file=keep,
+            lang=lang,
+            include_events=include_events,
+        )
         return model_payload(request, store, info, payload)
 
 

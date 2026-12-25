@@ -13,11 +13,18 @@ Mọi nút `screen`/`widget` và cạnh `NAVIGATES_TO`/`COMPOSES` đều bảo t
 from __future__ import annotations
 
 import json
+import posixpath
+import re
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
+
 from nexgraph_engine.core.ids import node_id
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+from nexgraph_engine.core.text.sanitize import escape_display_identifier
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node
@@ -43,12 +50,18 @@ def _match_route(target_route: str, route_to_screen: dict[str, tuple[str, str]])
     return None, Confidence.INFERRED
 
 
-def _build_screen_node(decl: _ScreenDecl, sid: str) -> Node:
-    meta = {"framework": decl.framework, "screen": decl.name}
+def _build_screen_node(
+    decl: _ScreenDecl,
+    sid: str,
+    unresolved_navs: list[dict[str, Any]] | None = None,
+) -> Node:
+    meta: dict[str, Any] = {"framework": decl.framework, "screen": decl.name}
     if decl.route_path is not None:
         meta["route_path"] = decl.route_path
     if decl.route_name is not None:
         meta["route_name"] = decl.route_name
+    if unresolved_navs:
+        meta["unresolved_navigation"] = unresolved_navs
     return Node(
         id=sid,
         kind=NodeKind.SCREEN,
@@ -105,10 +118,7 @@ def _anchor_source(
 def _resolve_nav_target(
     collector: _UiCollector,
     nav: _NavIntent,
-    existing_ids: set[str],
     screen_ids: dict[tuple[str, str], str],
-    new_nodes: list[Node],
-    edges: list[Edge],
 ) -> tuple[str | None, Confidence]:
     target_key: tuple[str, str] | None = None
     conf = nav.confidence
@@ -122,27 +132,7 @@ def _resolve_nav_target(
         cands = collector.screen_by_name.get(nav.target_screen_name, [])
         if cands:
             target_key = cands[0]
-    if target_key is None:
-        inferred_name = nav.target_screen_name or nav.target_route_name or _normalize_route(nav.target_route or "/")
-        if inferred_name and nav.src_rel in collector.sym_index.file_ids:
-            target_key = collector.register_screen(
-                rel=nav.src_rel,
-                name=inferred_name,
-                route_path=nav.target_route,
-                route_name=nav.target_route_name,
-                framework=nav.framework,
-                line_start=nav.line,
-                line_end=nav.line,
-            )
-            fid = collector.sym_index.file_ids[nav.src_rel]
-            sdecl = collector.screens[target_key]
-            sid = node_id(nav.src_rel, sdecl.qname, NodeKind.SCREEN)
-            screen_ids[target_key] = sid
-            if sid not in existing_ids:
-                existing_ids.add(sid)
-                new_nodes.append(_build_screen_node(sdecl, sid))
-                edges.append(Edge(source=fid, target=sid, type=EdgeType.DEFINES, origin=Origin.RESOLVER))
-            conf = Confidence.INFERRED
+    # Không đoán hay tự bịa nút màn hình mới khi đích điều hướng không giải được.
     return (screen_ids.get(target_key) if target_key else None), conf
 
 
@@ -151,6 +141,7 @@ def _emit_declared_nodes(
     existing_ids: set[str],
     new_nodes: list[Node],
     edges: list[Edge],
+    unresolved_by_screen: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
 ) -> tuple[dict[tuple[str, str], str], dict[tuple[str, str], str]]:
     screen_ids: dict[tuple[str, str], str] = {}
     widget_ids: dict[tuple[str, str], str] = {}
@@ -163,7 +154,7 @@ def _emit_declared_nodes(
         screen_ids[key] = sid
         if sid not in existing_ids:
             existing_ids.add(sid)
-            new_nodes.append(_build_screen_node(decl, sid))
+            new_nodes.append(_build_screen_node(decl, sid, (unresolved_by_screen or {}).get(key)))
             edges.append(Edge(source=fid, target=sid, type=EdgeType.DEFINES, origin=Origin.RESOLVER))
         if decl.backing_nid and decl.backing_nid != sid and decl.backing_nid in existing_ids:
             edges.append(
@@ -230,17 +221,215 @@ def _resolve_comp_target(
     return chosen
 
 
-def _emit_to_store(store: GraphStore, collector: _UiCollector) -> int:
+_SVELTE_PAGE_RE = re.compile(r"(?:^|/)(?:src/)?routes(?P<subpath>(?:/[^/]+)*)/\+page\.svelte$")
+_SVELTE_SCRIPT_RE = re.compile(r"<script\b[^>]*>([\s\S]*?)</script>", re.IGNORECASE)
+_SVELTE_STYLE_RE = re.compile(r"<style\b[^>]*>([\s\S]*?)</style>", re.IGNORECASE)
+_SVELTE_GOTO_STR_RE = re.compile(r"""\bgoto\s*\(\s*(['"`])([^'"`$]+)\1""")
+_SVELTE_LINK_HREF_RE = re.compile(r"""<a\b[^>]*?\bhref\s*=\s*(['"])([^'"]+)\1""")
+_SVELTE_TAG_RE = re.compile(r"<([A-Z][A-Za-z0-9_]*)\b(?:\s|/|>)")
+
+# Dynamic navigation expression patterns across frameworks
+_DYN_NAV_CALL_RE = re.compile(
+    r"""\b(?:navigate|goto|router\.(?:push|replace)|history\.(?:push|replace)|\$?router\.(?:push|replace)|context\.(?:go|push)|navController\.navigate)\s*\(\s*([^)\n,;]+)"""
+)
+_DYN_FLUTTER_NAMED_RE = re.compile(r"""\bNavigator\.pushNamed\s*\(\s*[^,\n]+,\s*([^)\n,]+)""")
+_DYN_JSX_LINK_RE = re.compile(r"""<(?:Link|NavLink|Navigate|a)\b[^>]*?\b(?:to|href)\s*=\s*\{\s*([^}\n]+)\s*\}""")
+_STATIC_STR_RE = re.compile(r"""^(['"])([^'"`]*)\1$""")
+_TEMPLATE_LIT_RE = re.compile(r"""^`([^`]*)`$""")
+_TEMPLATE_EXPR_RE = re.compile(r"""\$\{([^}]+)\}""")
+_INT_LIT_RE = re.compile(r"""^[+-]?\d+$""")
+
+
+def _svelte_component_name(rel: str) -> str:
+    base = posixpath.basename(rel).rsplit(".", 1)[0]
+    if base == "+page":
+        parent = posixpath.basename(posixpath.dirname(rel))
+        if not parent or parent == "routes":
+            return "RootPage"
+        clean = re.sub(r"[\[\]()]", "", parent)
+        return (clean[:1].upper() + clean[1:] if clean else "Index") + "Page"
+    return base[:1].upper() + base[1:] if base else "SvelteComponent"
+
+
+def _svelte_page_route(rel: str) -> str | None:
+    m = _SVELTE_PAGE_RE.search(rel)
+    if not m:
+        return None
+    sub = m.group("subpath") or ""
+    segs: list[str] = []
+    for s in sub.split("/"):
+        if not s or (s.startswith("(") and s.endswith(")")):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            segs.append("{}")
+        else:
+            segs.append(s)
+    return "/" + "/".join(segs)
+
+
+def _extract_svelte_ui(collector: _UiCollector, rel: str, text: str) -> None:
+    collector.index_js_imports(rel, text)
+    sym_idx = collector.sym_index
+    imports = collector.js_imports.get(rel, {})
+    comp_name = _svelte_component_name(rel)
+    page_route = _svelte_page_route(rel)
+    line_count = collector.line_counts.get(rel, 1)
+
+    if page_route is not None:
+        collector.register_screen(
+            rel=rel,
+            name=comp_name,
+            route_path=page_route,
+            route_name=None,
+            framework="sveltekit",
+            line_start=1,
+            line_end=line_count,
+        )
+
+    for sm in _SVELTE_SCRIPT_RE.finditer(text):
+        body = sm.group(1)
+        base_off = sm.start(1)
+        for gm in _SVELTE_GOTO_STR_RE.finditer(body):
+            target = gm.group(2).strip()
+            if not target or target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            line = text.count("\n", 0, base_off + gm.start()) + 1
+            collector.nav_intents.append(
+                _NavIntent(
+                    src_rel=rel,
+                    line=line,
+                    src_hint=comp_name,
+                    target_route=target,
+                    target_route_name=None,
+                    target_screen_name=None,
+                    subtype="ui.sveltekit.goto",
+                    framework="sveltekit",
+                    confidence=Confidence.EXTRACTED,
+                    score=0.9,
+                )
+            )
+
+    markup = _SVELTE_STYLE_RE.sub("", _SVELTE_SCRIPT_RE.sub("", text))
+    for lm in _SVELTE_LINK_HREF_RE.finditer(markup):
+        href = lm.group(2).strip()
+        if not href or href.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        pos = text.find(lm.group(0))
+        line = text.count("\n", 0, max(0, pos)) + 1
+        collector.nav_intents.append(
+            _NavIntent(
+                src_rel=rel,
+                line=line,
+                src_hint=comp_name,
+                target_route=href,
+                target_route_name=None,
+                target_screen_name=None,
+                subtype="ui.sveltekit.link",
+                framework="sveltekit",
+                confidence=Confidence.EXTRACTED,
+                score=0.95,
+            )
+        )
+
+    for tm in _SVELTE_TAG_RE.finditer(markup):
+        tag = tm.group(1)
+        if tag == comp_name:
+            continue
+        resolved = sym_idx.resolve_symbol(tag, rel, imports=imports)
+        w_rel = resolved.rel if resolved else imports.get(tag)
+        if not w_rel:
+            continue
+        ls = resolved.start if resolved else 1
+        le = resolved.end if resolved else collector.line_counts.get(w_rel, 1)
+        pos = text.find(tm.group(0))
+        line = text.count("\n", 0, max(0, pos)) + 1
+        collector.register_widget(rel=w_rel, name=tag, framework="svelte", line_start=ls, line_end=le)
+        collector.comp_intents.append(
+            _CompIntent(
+                src_rel=rel,
+                line=line,
+                src_hint=comp_name,
+                target_name=tag,
+                subtype="ui.svelte.component",
+                framework="svelte",
+                target_is_screen=False,
+            )
+        )
+
+
+def _collect_dynamic_nav_intents(
+    collector: _UiCollector,
+    rel: str,
+    lang: str,
+    text: str,
+    dynamic_records: list[tuple[str, int, str, str]],
+) -> None:
+    """Nhận diện biểu thức điều hướng động/template; không đoán bừa màn đích khi chưa giải được."""
+    fw = "sveltekit" if lang == "svelte" else ("flutter" if lang == "dart" else "react_router")
+    candidates: list[tuple[int, str]] = []
+    for m in _DYN_NAV_CALL_RE.finditer(text):
+        candidates.append((m.start(), m.group(1).strip()))
+    if lang == "dart":
+        for m in _DYN_FLUTTER_NAMED_RE.finditer(text):
+            candidates.append((m.start(), m.group(1).strip()))
+    if lang in ("typescript", "javascript", "vue", "svelte"):
+        for m in _DYN_JSX_LINK_RE.finditer(text):
+            candidates.append((m.start(), m.group(1).strip()))
+
+    seen_lines: set[tuple[int, str]] = set()
+    for offset, expr in candidates:
+        if not expr or _STATIC_STR_RE.match(expr) or _INT_LIT_RE.match(expr):
+            continue
+        if expr.startswith("{") and ("name:" in expr or "path:" in expr):
+            continue
+        line = text.count("\n", 0, max(0, offset)) + 1
+        if (line, expr) in seen_lines:
+            continue
+        seen_lines.add((line, expr))
+
+        m_tpl = _TEMPLATE_LIT_RE.match(expr)
+        if m_tpl:
+            tpl_body = m_tpl.group(1)
+            # Chỉ thử ghép tĩnh nếu đầu template là `/` cố định (không phải `${base}/...`)
+            if tpl_body.startswith("/"):
+                norm_tpl = _normalize_route(_TEMPLATE_EXPR_RE.sub("{}", tpl_body))
+                target_key, _ = _match_route(norm_tpl, collector.route_to_screen)
+                if target_key is not None:
+                    enc = collector.sym_index.enclosing_at(rel, line)
+                    collector.nav_intents.append(
+                        _NavIntent(
+                            src_rel=rel,
+                            line=line,
+                            src_hint=enc.name if enc else None,
+                            target_route=norm_tpl,
+                            target_route_name=None,
+                            target_screen_name=None,
+                            subtype=f"ui.{fw}.dynamic",
+                            framework=fw,
+                            confidence=Confidence.INFERRED,
+                            score=0.75,
+                        )
+                    )
+                    continue
+        dynamic_records.append((rel, line, escape_display_identifier(expr[:160]), "dynamic_target"))
+
+
+def _emit_to_store(
+    store: GraphStore,
+    collector: _UiCollector,
+    dynamic_records: list[tuple[str, int, str, str]] | None = None,
+) -> int:
     existing_ids = {str(r[0]) for r in store.conn.execute("SELECT id_nut FROM nut")}
     new_nodes: list[Node] = []
     edges: list[Edge] = []
     screen_ids, widget_ids = _emit_declared_nodes(collector, existing_ids, new_nodes, edges)
+    unresolved_by_screen_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     for nav in collector.nav_intents:
         src_id, ev_line = _anchor_source(collector, screen_ids, widget_ids, nav.src_rel, nav.line, nav.src_hint)
         if src_id is None:
             continue
-        nav_target_id, conf = _resolve_nav_target(collector, nav, existing_ids, screen_ids, new_nodes, edges)
+        nav_target_id, conf = _resolve_nav_target(collector, nav, screen_ids)
         if nav_target_id and nav_target_id != src_id:
             edges.append(
                 Edge(
@@ -254,6 +443,25 @@ def _emit_to_store(store: GraphStore, collector: _UiCollector) -> int:
                     line=ev_line,
                 )
             )
+        elif nav_target_id is None:
+            raw_expr = nav.target_route or nav.target_route_name or nav.target_screen_name or ""
+            if raw_expr:
+                unresolved_by_screen_id[src_id].append({
+                    "expression": escape_display_identifier(raw_expr),
+                    "reason": "dynamic_target" if ".dynamic" in nav.subtype else "unresolved",
+                    "file": nav.src_rel,
+                    "line": ev_line,
+                })
+
+    for dyn_rel, dyn_line, dyn_expr, dyn_reason in (dynamic_records or ()):
+        src_id, ev_line = _anchor_source(collector, screen_ids, widget_ids, dyn_rel, dyn_line, None)
+        if src_id is not None:
+            unresolved_by_screen_id[src_id].append({
+                "expression": dyn_expr,
+                "reason": dyn_reason,
+                "file": dyn_rel,
+                "line": ev_line,
+            })
 
     for comp in collector.comp_intents:
         src_id, ev_line = _anchor_source(collector, screen_ids, widget_ids, comp.src_rel, comp.line, comp.src_hint)
@@ -274,6 +482,21 @@ def _emit_to_store(store: GraphStore, collector: _UiCollector) -> int:
                 )
             )
 
+    if unresolved_by_screen_id:
+        for idx, node in enumerate(new_nodes):
+            if node.id in unresolved_by_screen_id:
+                meta = json.loads(node.doc) if node.doc else {}
+                items = unresolved_by_screen_id[node.id]
+                dedup_items: list[dict[str, Any]] = []
+                seen_u: set[tuple[str, str, int | None]] = set()
+                for it in items:
+                    uk = (str(it.get("expression") or ""), str(it.get("reason") or ""), it.get("line"))
+                    if uk not in seen_u:
+                        seen_u.add(uk)
+                        dedup_items.append(it)
+                meta["unresolved_navigation"] = dedup_items
+                new_nodes[idx] = replace(node, doc=json.dumps(meta, ensure_ascii=False, sort_keys=True))
+
     if new_nodes:
         store.add_nodes(new_nodes)
 
@@ -290,16 +513,18 @@ def _emit_to_store(store: GraphStore, collector: _UiCollector) -> int:
 def _collect_target_files(
     store: GraphStore,
     files_by_lang: Mapping[str, Iterable[str]] | Iterable[str] | None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> list[tuple[str, str]]:
+    scan_langs = _UI_SCAN_LANGS | {"svelte"}
     tep_rows = {
         str(r[0]): str(r[1])
         for r in store.conn.execute("SELECT duong_dan_tuong_doi, ngon_ngu FROM tep ORDER BY duong_dan_tuong_doi")
-        if "://" not in str(r[0]) and str(r[0]) != "<external>"
+        if "://" not in str(r[0]) and str(r[0]) != "<external>" and (keep_file is None or keep_file(str(r[0])))
     }
     if isinstance(files_by_lang, Mapping):
         selected: dict[str, str] = {}
         for lang, paths in files_by_lang.items():
-            if lang not in _UI_SCAN_LANGS:
+            if lang not in scan_langs:
                 continue
             for p in paths:
                 norm = _normalize_rel(str(p))
@@ -308,8 +533,8 @@ def _collect_target_files(
         return sorted(selected.items())
     if files_by_lang is not None:
         allow = {_normalize_rel(str(p)) for p in files_by_lang}
-        return sorted((rel, lang) for rel, lang in tep_rows.items() if rel in allow and lang in _UI_SCAN_LANGS)
-    return sorted((rel, lang) for rel, lang in tep_rows.items() if lang in _UI_SCAN_LANGS)
+        return sorted((rel, lang) for rel, lang in tep_rows.items() if rel in allow and lang in scan_langs)
+    return sorted((rel, lang) for rel, lang in tep_rows.items() if lang in scan_langs)
 
 
 def _discover_android_nav_xml_on_disk(root: Path) -> list[str]:
@@ -349,10 +574,11 @@ def _dispatch_extractors(
     collector: _UiCollector,
     files: list[tuple[str, str]],
     texts: dict[str, str],
-) -> None:
+) -> list[tuple[str, int, str, str]]:
     is_nextjs_project = _is_nextjs_repo(texts)
     composable_names: set[str] = set()
     swift_views: set[str] = set()
+    dynamic_records: list[tuple[str, int, str, str]] = []
     for rel, lang in files:
         txt = texts.get(rel, "")
         if lang == "kotlin":
@@ -370,6 +596,8 @@ def _dispatch_extractors(
                 _extract_vue_router_and_sfc(collector, rel, src_txt, is_sfc=False)
         elif lang == "vue":
             _extract_vue_router_and_sfc(collector, rel, src_txt, is_sfc=True)
+        elif lang == "svelte":
+            _extract_svelte_ui(collector, rel, src_txt)
         elif lang == "dart":
             _extract_flutter_ui(collector, rel, src_txt)
         elif lang in ("kotlin", "java"):
@@ -378,12 +606,16 @@ def _dispatch_extractors(
             _extract_android_nav_xml(collector, rel, src_txt)
         elif lang == "swift":
             _extract_swiftui(collector, rel, src_txt, swift_views)
+        _collect_dynamic_nav_intents(collector, rel, lang, src_txt, dynamic_records)
+    return dynamic_records
 
 
 def resolve_ui_navigation(
     store_or_conn: GraphStore | sqlite3.Connection,
     root: Path,
     files_by_lang: Mapping[str, Iterable[str]] | Iterable[str] | None = None,
+    *,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> int:
     """Quét và liên kết màn hình (`screen`), widget (`widget`), điều hướng (`NAVIGATES_TO`) và cấu thành (`COMPOSES`)."""
     store = store_or_conn if isinstance(store_or_conn, GraphStore) else GraphStore(store_or_conn)
@@ -392,7 +624,7 @@ def resolve_ui_navigation(
     store.conn.execute("DELETE FROM nut WHERE nguon_goc = 'resolver' AND loai_nut IN ('screen', 'widget')")
 
     root_resolved = Path(root).resolve()
-    files = _collect_target_files(store, files_by_lang)
+    files = _collect_target_files(store, files_by_lang, keep_file=keep_file)
     if not files:
         return 0
 
@@ -404,16 +636,16 @@ def resolve_ui_navigation(
     if any(lang in ("kotlin", "java") for _, lang in files):
         seen_rels = {rel for rel, _ in files}
         for xrel in _discover_android_nav_xml_on_disk(root_resolved):
-            if xrel not in seen_rels:
+            if xrel not in seen_rels and (keep_file is None or keep_file(xrel)):
                 xtxt = _read_text_safe(root_resolved, xrel)
                 if xtxt:
                     extra_nav_xml[xrel] = xtxt
 
     sym_index = _SymbolIndex(store)
     collector = _UiCollector(sym_index, files, texts)
-    _dispatch_extractors(collector, files, texts)
+    dynamic_records = _dispatch_extractors(collector, files, texts)
 
     for xrel, xtxt in sorted(extra_nav_xml.items()):
         _extract_android_nav_xml(collector, xrel, xtxt)
 
-    return _emit_to_store(store, collector)
+    return _emit_to_store(store, collector, dynamic_records=dynamic_records)

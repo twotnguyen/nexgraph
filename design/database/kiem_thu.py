@@ -397,8 +397,8 @@ def kiem_thu_do_thi():
        "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
 
     # v9/v12: db_bang, db_cot, db_khoa_ngoai, db_chi_muc, resolution_inputs_digest
-    duong(G, "graph.sql đặt PRAGMA user_version = 12",
-          con.execute("PRAGMA user_version").fetchone()[0] == 12)
+    duong(G, "graph.sql đặt PRAGMA user_version = 13",
+          con.execute("PRAGMA user_version").fetchone()[0] == 13)
     duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận SHA-256 hex 64 ký tự", con,
                "update lan_lap_chi_muc set resolution_inputs_digest = ? where ma_lan = ?", (sha("cfg"), lan))
     duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận NULL", con,
@@ -557,18 +557,116 @@ def kiem_thu_do_thi():
     am(G, "v10 ky_uc valid_from_commit ngắn", con,
        "insert into ky_uc(loai, noi_dung, tao_luc, nguon, valid_from_commit) values ('lesson', 'x', 1, 'mcp', 'short')",
        (), CHECK)
+
+    # v13: sieu_canh_thanh_vien.vai_tro (G022 B11), ky_uc.valid_at (G030 H07), vet_chay_lan & vet_chay_quan_sat (G029 F04/F05)
+    duong_chay(G, "v13 sieu_canh_thanh_vien.vai_tro nhận NULL và chuỗi <= 64 ký tự", con,
+               "update sieu_canh_thanh_vien set vai_tro = ? where ma_sieu_canh = ? and ma_nut = ?",
+               ("entry", sc_id, n_build))
+    duong_chay(G, "v13 sieu_canh_thanh_vien.vai_tro nhận đúng 64 ký tự", con,
+               "update sieu_canh_thanh_vien set vai_tro = ? where ma_sieu_canh = ? and ma_nut = ?",
+               ("r" * 64, sc_id, n_auth))
+    am(G, "v13 sieu_canh_thanh_vien.vai_tro vượt 64 ký tự", con,
+       "update sieu_canh_thanh_vien set vai_tro = ? where ma_sieu_canh = ? and ma_nut = ?",
+       ("r" * 65, sc_id, n_build), CHECK)
+
+    duong(G, "v13 ky_uc.valid_at mặc định NULL cho bản ghi cũ",
+          con.execute("select valid_at from ky_uc where id = ?", (k1,)).fetchone()[0] is None)
+    duong_chay(G, "v13 ky_uc.valid_at lưu mốc hiệu lực bitemporal hợp lệ", con,
+               "insert into ky_uc(loai, noi_dung, tao_luc, nguon, valid_at, invalid_at) values ('decision', 'Quyết định B', 10, 'nguoi_dung', 5, 12)")
+
+    r1_id = chen(con, "vet_chay_lan", run_id="run-1", dinh_dang="nexgraph_json", loai_tin_hieu="call_count",
+                 source_fingerprint=sha("run-1"), commit_sha="a" * 40, nap_luc=5000)
+    r2_id = chen(con, "vet_chay_lan", run_id="run-2", dinh_dang="coverage_py", loai_tin_hieu="line_coverage",
+                 source_fingerprint=sha("run-2"), commit_sha=None, nap_luc=0)
+    duong(G, "v13 ghi vet_chay_lan hợp lệ (R1 + R2)", r1_id > 0 and r2_id > 0)
+    duong_chay(G, "v13 vet_chay_lan nhận đủ dinh_dang và loai_tin_hieu hợp lệ", con,
+               "insert into vet_chay_lan(run_id, dinh_dang, loai_tin_hieu, source_fingerprint, nap_luc) values"
+               " ('r-ist', 'istanbul', 'line_coverage', ?, 1),"
+               " ('r-v8', 'v8', 'cpu_sample', ?, 1),"
+               " ('r-cpu', 'cpu_profile', 'cpu_sample', ?, 1),"
+               " ('r-pprof', 'pprof', 'cpu_sample', ?, 1),"
+               " ('r-har', 'har', 'http_request', ?, 1),"
+               " ('r-otlp', 'otlp', 'span', ?, 1)",
+               (sha("1"), sha("2"), sha("3"), sha("4"), sha("5"), sha("6")))
+
+    obs1 = chen(con, "vet_chay_quan_sat", ma_lan_chay=r1_id, ma_nut_nguon=n_build, ma_nut_dich=n_auth,
+                ma_tep=t_login, dong=30, cot=8, loai_tin_hieu="call_count", don_vi="calls", so_luong=2.0)
+    obs2 = chen(con, "vet_chay_quan_sat", ma_lan_chay=r1_id, ma_nut_nguon=None, ma_nut_dich=None,
+                ma_tep=t_login, dong=7, cot=None, loai_tin_hieu="line_coverage", don_vi="lines", so_luong=1.0)
+    obs_r2 = chen(con, "vet_chay_quan_sat", ma_lan_chay=r2_id, ma_nut_nguon=n_auth, ma_nut_dich=None,
+                  ma_tep=None, dong=None, cot=None, loai_tin_hieu="cpu_sample", don_vi="samples", so_luong=0.0)
+    duong(G, "v13 ghi vet_chay_quan_sat hợp lệ (call_count, line_coverage theo tệp, cpu_sample theo nút)",
+          obs1 > 0 and obs2 > 0 and obs_r2 > 0)
+
+    con.execute("savepoint s_vc_del_r1")
+    con.execute("delete from vet_chay_lan where ma_lan_chay = ?", (r1_id,))
+    duong(G, "v13 xóa vet_chay_lan R1 chỉ xóa quan sát của R1, giữ R2 và cạnh tĩnh",
+          con.execute("select count(*) from vet_chay_quan_sat where ma_lan_chay = ?", (r1_id,)).fetchone()[0] == 0
+          and con.execute("select count(*) from vet_chay_quan_sat where ma_lan_chay = ?", (r2_id,)).fetchone()[0] == 1
+          and con.execute("select count(*) from canh where loai_canh = 'CALLS'").fetchone()[0] == 2)
+    con.execute("rollback to s_vc_del_r1"); con.execute("release s_vc_del_r1")
+
+    con.execute("savepoint s_vc_del_tep")
+    con.execute("delete from tep where ma_tep = ?", (t_login,))
+    duong(G, "v13 xóa tep xóa dây chuyền vet_chay_quan_sat tham chiếu tệp đó",
+          con.execute("select count(*) from vet_chay_quan_sat where ma_quan_sat in (?, ?)", (obs1, obs2)).fetchone()[0] == 0
+          and con.execute("select count(*) from vet_chay_quan_sat where ma_quan_sat = ?", (obs_r2,)).fetchone()[0] == 1)
+    con.execute("rollback to s_vc_del_tep"); con.execute("release s_vc_del_tep")
+
+    def vcl_sql(**doi):
+        d = dict(run_id="run-new", dinh_dang="nexgraph_json", loai_tin_hieu="call_count",
+                 source_fingerprint=sha("new"), commit_sha="b" * 40, nap_luc=10)
+        d.update(doi)
+        return ("insert into vet_chay_lan (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v13 vet_chay_lan run_id toàn khoảng trắng", dict(run_id="   "), CHECK),
+        ("v13 vet_chay_lan run_id quá 128 ký tự", dict(run_id="r" * 129), CHECK),
+        ("v13 vet_chay_lan trùng run_id", dict(run_id="run-1"), UNIQUE),
+        ("v13 vet_chay_lan dinh_dang không hợp lệ", dict(dinh_dang="xml"), CHECK),
+        ("v13 vet_chay_lan loai_tin_hieu không hợp lệ", dict(loai_tin_hieu="memory"), CHECK),
+        ("v13 vet_chay_lan source_fingerprint ngắn", dict(source_fingerprint="abc"), CHECK),
+        ("v13 vet_chay_lan source_fingerprint có chữ hoa", dict(source_fingerprint="A" * 64), CHECK),
+        ("v13 vet_chay_lan source_fingerprint không phải hex", dict(source_fingerprint="g" * 64), CHECK),
+        ("v13 vet_chay_lan commit_sha ngắn", dict(commit_sha="short"), CHECK),
+        ("v13 vet_chay_lan commit_sha quá 64 ký tự", dict(commit_sha="a" * 65), CHECK),
+        ("v13 vet_chay_lan nap_luc âm", dict(nap_luc=-1), CHECK),
+    ]:
+        s, p = vcl_sql(**doi); am(G, ten, con, s, p, mong)
+
+    def vcqs_sql(**doi):
+        d = dict(ma_lan_chay=r1_id, ma_nut_nguon=n_build, ma_nut_dich=n_auth, ma_tep=t_login,
+                 dong=30, cot=8, loai_tin_hieu="call_count", don_vi="calls", so_luong=1.0)
+        d.update(doi)
+        return ("insert into vet_chay_quan_sat (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v13 vet_chay_quan_sat ma_lan_chay không tồn tại", dict(ma_lan_chay=999999), FK),
+        ("v13 vet_chay_quan_sat ma_nut_nguon không tồn tại", dict(ma_nut_nguon=999999), FK),
+        ("v13 vet_chay_quan_sat ma_nut_dich không tồn tại", dict(ma_nut_dich=999999), FK),
+        ("v13 vet_chay_quan_sat ma_tep không tồn tại", dict(ma_tep=999999), FK),
+        ("v13 vet_chay_quan_sat dong = 0", dict(dong=0), CHECK),
+        ("v13 vet_chay_quan_sat cot = -1", dict(cot=-1), CHECK),
+        ("v13 vet_chay_quan_sat có cot nhưng thiếu dong", dict(dong=None, cot=0), CHECK),
+        ("v13 vet_chay_quan_sat thiếu cả ma_tep và ma_nut_nguon", dict(ma_tep=None, ma_nut_nguon=None), CHECK),
+        ("v13 vet_chay_quan_sat loai_tin_hieu không hợp lệ", dict(loai_tin_hieu="gc"), CHECK),
+        ("v13 vet_chay_quan_sat don_vi toàn khoảng trắng", dict(don_vi="   "), CHECK),
+        ("v13 vet_chay_quan_sat don_vi quá 32 ký tự", dict(don_vi="u" * 33), CHECK),
+        ("v13 vet_chay_quan_sat so_luong âm", dict(so_luong=-0.5), CHECK),
+    ]:
+        s, p = vcqs_sql(**doi); am(G, ten, con, s, p, mong)
     con.close()
 
 
-# ------------------------------------------------------------ CSDL cá nhân (app.sql v7)
+# ------------------------------------------------------------ CSDL cá nhân (app.sql v8)
 def kiem_thu_ca_nhan():
     P = "Cá nhân"
     con = mo("app.sql")
-    duong(P, "app.sql đặt PRAGMA user_version = 7",
-          con.execute("PRAGMA user_version").fetchone()[0] == 7)
+    duong(P, "app.sql đặt PRAGMA user_version = 8",
+          con.execute("PRAGMA user_version").fetchone()[0] == 8)
     tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
     triggers = {r[0] for r in con.execute("select name from sqlite_master where type='trigger'")}
-    duong(P, "app.sql v7 có đúng 8 bảng và 0 trigger chết",
+    duong(P, "app.sql v8 có đúng 9 bảng và 0 trigger chết",
           tables == {
               "du_an_da_mo",
               "ai_theo_du_an",
@@ -578,6 +676,7 @@ def kiem_thu_ca_nhan():
               "tien_do_hoc",
               "lo_trinh_hoc",
               "so_dieu_tra",
+              "ghi_chu_neo",
           } and triggers == set(),
           f"tables={sorted(tables)}, triggers={sorted(triggers)}")
 
@@ -642,15 +741,28 @@ def kiem_thu_ca_nhan():
                " ('inv-3', ?, 'Q3', 'verified', '{}', 1, 1, 1),"
                " ('inv-4', ?, 'Q4', 'closed', '{}', 1, 1, 1)", (ma_da, ma_da, ma_da))
 
+    # v8: ghi_chu_neo (G030 H06)
+    chen(con, "ghi_chu_neo", id="note-1", project_id=ma_da, rel_path="lib/main.dart", line=12,
+         node_id="lib/main.dart::AuthService#class", content_digest=sha("line-12"),
+         body="Ghi chú riêng tư", author="user", created_at=1700000000005, updated_at=1700000000005)
+    duong(P, "v8 ghi ghi_chu_neo mặc định shared=0 và rebind_status='bound'",
+          con.execute("select shared, rebind_status from ghi_chu_neo where id='note-1'").fetchone()[:] == (0, "bound"))
+    duong_chay(P, "v8 ghi_chu_neo nhận shared=1, node_id=NULL, nex_pinned và các rebind_status hợp lệ", con,
+               "insert into ghi_chu_neo (id, project_id, rel_path, line, node_id, content_digest, body, shared, rebind_status, author, created_at, updated_at) values"
+               " ('note-2', ?, 'lib/a.dart', 1, NULL, ?, 'Đã chia sẻ', 1, 'ambiguous', 'nex_pinned', 0, 0),"
+               " ('note-3', ?, 'lib/b.dart', 5, NULL, ?, 'Chưa gắn lại', 0, 'unbound', 'user', 1, 2)",
+               (ma_da, sha("n2"), ma_da, sha("n3")))
+
     con.execute("savepoint s")
     con.execute("delete from du_an_da_mo where ma_du_an=?", (ma_da,))
-    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an nhưng giữ tuy_chon_the, bao_cao_ghim, tien_do_hoc, lo_trinh_hoc, so_dieu_tra",
+    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an nhưng giữ tuy_chon_the, bao_cao_ghim, tien_do_hoc, lo_trinh_hoc, so_dieu_tra, ghi_chu_neo",
           con.execute("select count(*) from ai_theo_du_an").fetchone()[0] == 0
           and con.execute("select count(*) from tuy_chon_the where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
           and con.execute("select count(*) from bao_cao_ghim where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
           and con.execute("select count(*) from tien_do_hoc where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
           and con.execute("select count(*) from lo_trinh_hoc where project_id=?", (ma_da,)).fetchone()[0] == 1
-          and con.execute("select count(*) from so_dieu_tra where project_id=?", (ma_da,)).fetchone()[0] == 1)
+          and con.execute("select count(*) from so_dieu_tra where project_id=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from ghi_chu_neo where project_id=?", (ma_da,)).fetchone()[0] == 1)
     con.execute("rollback to s"); con.execute("release s")
 
     ins = lambda b, d: ("insert into %s (%s) values (%s)" % (b, ",".join(d), ",".join("?" * len(d))), tuple(d.values()))
@@ -709,6 +821,25 @@ def kiem_thu_ca_nhan():
         ("v7 so_dieu_tra version < 1", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="{}", version=0, updated_at=1, created_at=1)), CHECK),
         ("v7 so_dieu_tra created_at âm", *ins("so_dieu_tra", D(id="i2", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=-1)), CHECK),
         ("v7 so_dieu_tra trùng id", *ins("so_dieu_tra", D(id="inv-1", project_id=ma_da, title="T", status="open", payload_json="{}", version=1, updated_at=1, created_at=1)), UNIQUE),
+        ("v8 ghi_chu_neo id rỗng", *ins("ghi_chu_neo", D(id="  ", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo id quá 128 ký tự", *ins("ghi_chu_neo", D(id="n" * 129, project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo trùng id", *ins("ghi_chu_neo", D(id="note-1", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), UNIQUE),
+        ("v8 ghi_chu_neo project_id sai độ dài", *ins("ghi_chu_neo", D(id="n2", project_id="short", rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path rỗng", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="   ", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path quá 1024 ký tự", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a" * 1025, line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path bắt đầu bằng /", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="/a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rel_path chứa \\", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a\\b.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo line = 0", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=0, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo content_digest ngắn", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest="abc", body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo content_digest có chữ hoa", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest="A" * 64, body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo content_digest không phải hex", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest="g" * 64, body="b", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo body toàn khoảng trắng", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="   ", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo body quá 8000 ký tự", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b" * 8001, author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo shared = 2", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", shared=2, author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo rebind_status không hợp lệ", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", rebind_status="lost", author="user", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo author không hợp lệ", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="system", created_at=1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo created_at âm", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=-1, updated_at=1)), CHECK),
+        ("v8 ghi_chu_neo updated_at âm", *ins("ghi_chu_neo", D(id="n2", project_id=ma_da, rel_path="a.py", line=1, content_digest=sha("x"), body="b", author="user", created_at=1, updated_at=-1)), CHECK),
     ]
     for ten, sql, tham_so, mong in ca:
         am(P, ten, con, sql, tham_so, mong)

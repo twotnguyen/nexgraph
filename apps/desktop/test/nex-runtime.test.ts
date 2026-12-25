@@ -326,3 +326,444 @@ describe('nex-runtime: download có hạn chót (AbortSignal.timeout)', () => {
     expect(Date.now() - started).toBeLessThan(3_000)
   }, 4_000)
 })
+
+// =================================================================================================
+// G033 (J07, K03, K10, K11) · Runtime Capabilities, Idempotent Usage, Compaction & Loop/SSE Guard
+// =================================================================================================
+import type { AgentTranscriptMessage } from '@nexgraph/contracts/agent-types'
+import { executeCompaction, formatCompactionForNex, previewCompaction } from '../src/main/features/agent/compaction'
+import {
+  CrashLoopGuard,
+  McpCancellationTracker,
+  SessionMemoryCleaner,
+  SseReconnectGuard,
+  ToolLoopMonitor,
+  type McpCancelledNotification
+} from '../src/main/features/agent/loop-guard'
+import { NexClient } from '../src/main/features/agent/nex/client'
+import { nexRuntimePolicyMetadata } from '../src/main/features/agent/nex/config'
+import { resolveThreadModelSelection } from '../src/main/features/agent/nex/runtime'
+import {
+  buildRuntimeCapabilitiesReport,
+  ensureOpencodeDbBackupForRuntime,
+  formatRuntimeCapabilitiesForNex,
+  RuntimeCapabilitiesRegistry
+} from '../src/main/features/agent/runtime-capabilities'
+import {
+  formatSessionUsageForNex,
+  IdempotentUsageTracker,
+  reduceTurnUsageEvents
+} from '../src/main/features/agent/session-transcript'
+
+describe('G033 K03: bảng năng lực runtime OpenCode 2.6.7, backup DB & cô lập thread', () => {
+  it('tách rõ năng lực hỗ trợ/không hỗ trợ/chưa đo, giữ tắt 6 tính năng cấm và không rò bí mật', () => {
+    const report = buildRuntimeCapabilitiesReport({
+      runtimeVersion: '2.6.7',
+      provider: { id: 'openai', model: 'gpt-5', hasPricing: null, isMocked: false },
+      observed: { usageReported: true, cacheReported: false },
+      mode: 'ask',
+      allowNetwork: false
+    })
+    expect(report.runtime_version).toBe('2.6.7')
+    expect(report.thread_model_isolation).toBe(true)
+    expect(report.tool_access.read_only).toBe(true)
+    expect(report.tool_access.network_allowed).toBe(false)
+    expect(report.tool_access.allowed_tools).not.toContain('edit')
+    expect(report.tool_access.allowed_tools).not.toContain('shell')
+
+    const statusOf = (feature: string) => report.capabilities.find((c) => c.feature === feature)?.status
+    expect(statusOf('usage')).toBe('supported')
+    expect(statusOf('pricing')).toBe('unmeasured')
+    expect(statusOf('cache')).toBe('unmeasured')
+    expect(statusOf('compaction')).toBe('supported')
+    expect(statusOf('reconnect')).toBe('supported')
+    expect(statusOf('fork_replay')).toBe('supported')
+    for (const disabled of [
+      'subagent', 'opencode.tool.cross-session', 'opencode.browser',
+      'opencode.warming', 'classify', 'session-interrupt'
+    ]) {
+      expect(statusOf(disabled), disabled).toBe('unsupported')
+    }
+
+    const policy = nexRuntimePolicyMetadata()
+    expect(policy.subagentEnabled).toBe(false)
+    expect(policy.threadModelIsolation).toBe(true)
+    expect(policy.clientImpersonationAllowed).toBe(false)
+    expect(policy.disabledFeatures).toEqual([
+      'subagent', 'opencode.tool.cross-session', 'opencode.browser',
+      'opencode.warming', 'classify', 'session-interrupt'
+    ])
+
+    const text = formatRuntimeCapabilitiesForNex(report)
+    expect(text).toContain('@runtime.capabilities')
+    expect(text).not.toMatch(/sk-|Bearer /)
+  })
+
+  it('theo dõi thay đổi giữa 2 lần kiểm và sao lưu opencode.db trước nâng migration', () => {
+    const home = join(root, 'nex-home')
+    const dbDir = join(home, '.local', 'share', 'opencode')
+    mkdirSync(dbDir, { recursive: true })
+    writeFileSync(join(dbDir, 'opencode.db'), 'sqlite-dummy')
+    writeFileSync(join(dbDir, '.nex-runtime-version'), '2.5.1\n')
+
+    const backup = ensureOpencodeDbBackupForRuntime(home, '2.6.7')
+    expect(backup).toBeTruthy()
+    expect(backup ? existsSync(backup) : false).toBe(true)
+
+    const registry = new RuntimeCapabilitiesRegistry()
+    const first = registry.inspect('proj-1', {
+      homeDir: home,
+      provider: { id: 'custom', model: 'm1', hasPricing: null }
+    })
+    expect(first.db_backup_path).toBe(backup)
+    expect(first.changes_since_last).toEqual([])
+
+    const second = registry.inspect('proj-1', {
+      homeDir: home,
+      provider: { id: 'openai', model: 'gpt-5', hasPricing: true },
+      observed: { usageReported: true, costReported: true }
+    })
+    expect(second.changes_since_last).toEqual(expect.arrayContaining([
+      'provider: custom -> openai',
+      'model: m1 -> gpt-5',
+      'usage: unmeasured -> supported',
+      'pricing: unmeasured -> supported'
+    ]))
+  })
+
+  it('resolveThreadModelSelection giữ model riêng theo thread, không ghi đè mặc định toàn cục', () => {
+    expect(resolveThreadModelSelection(
+      { provider: 'openai', id: 'gpt-5-mini' },
+      { provider: 'anthropic', id: 'claude-sonnet' }
+    )).toEqual({ provider: 'openai', id: 'gpt-5-mini', providerId: 'openai' })
+    expect(resolveThreadModelSelection(
+      { provider: 'anthropic', id: 'claude-sonnet' },
+      { provider: 'anthropic', id: 'claude-sonnet' }
+    )).toEqual({ provider: 'anthropic', id: 'claude-sonnet', providerId: 'anthropic' })
+  })
+
+  it('tôn trọng readOnly khi workspace chưa tin cậy và cập nhật usage/pricing/cache theo observedUsage', () => {
+    const untrusted = buildRuntimeCapabilitiesReport({
+      mode: 'edit',
+      readOnly: true,
+      allowedMcpTools: ['nexgraph_search', 'edit', 'write', 'run_process'],
+      observedUsage: {
+        sessionId: 'ses_obs',
+        total: { inputTokens: 140, outputTokens: 30, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: null },
+        turns: [{ turnId: 'U1', inputTokens: 140, outputTokens: 30, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: null }],
+        seenEventIds: ['evt_1']
+      }
+    })
+    expect(untrusted.tool_access.read_only).toBe(true)
+    expect(untrusted.tool_access.allowed_tools).not.toContain('edit')
+    expect(untrusted.tool_access.allowed_tools).not.toContain('write')
+    expect(untrusted.tool_access.allowed_tools).not.toContain('run_process')
+    expect(untrusted.tool_access.allowed_tools).toContain('nexgraph_search')
+
+    const statusOf = (feature: string) => untrusted.capabilities.find((c) => c.feature === feature)?.status
+    expect(statusOf('usage')).toBe('supported')
+    expect(statusOf('cache')).toBe('supported')
+    expect(statusOf('pricing')).toBe('unsupported')
+  })
+})
+
+describe('G033 J07: theo dõi usage idempotent và thiếu bảng giá trả costUsd = null', () => {
+  it('test_usage_counts_event_once: U1 gửi lặp 2 lần + U2 = {input:140, output:30, cost:null}', () => {
+    const details = reduceTurnUsageEvents('ses_j07', [
+      { turnId: 'U1', eventId: 'evt_u1', inputTokens: 100, outputTokens: 20, pricingKnown: false },
+      { turnId: 'U1', eventId: 'evt_u1', inputTokens: 100, outputTokens: 20, pricingKnown: false },
+      { turnId: 'U2', eventId: 'evt_u2', inputTokens: 40, outputTokens: 10, pricingKnown: false }
+    ])
+    expect(details.total).toEqual({
+      inputTokens: 140,
+      outputTokens: 30,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: null
+    })
+    expect(details.mostExpensiveTurnId).toBe('U1')
+    expect(formatSessionUsageForNex(details)).toContain('chưa rõ (thiếu bảng giá provider)')
+  })
+
+  it('phân biệt delta vs snapshot, cập nhật từng trường bỏ trống mà không cộng đúp cache', () => {
+    const tracker = new IdempotentUsageTracker('ses_partial')
+    tracker.record({ turnId: 'T1', inputTokens: 80, outputTokens: 20, cacheReadTokens: 12, pricingKnown: false })
+    // Bản cập nhật một phần chỉ gửi outputTokens mới — không xoá inputTokens hoặc cacheReadTokens trước đó.
+    tracker.record({ turnId: 'T1', outputTokens: 35, pricingKnown: false })
+    // Sự kiện delta có eventId trùng bị bỏ qua.
+    expect(tracker.record({ turnId: 'T1', eventId: 'd1', inputTokens: 10, isDelta: true, pricingKnown: false })).toBe(true)
+    expect(tracker.record({ turnId: 'T1', eventId: 'd1', inputTokens: 10, isDelta: true, pricingKnown: false })).toBe(false)
+
+    const snap = tracker.snapshot()
+    expect(snap.total).toEqual({
+      inputTokens: 90,
+      outputTokens: 35,
+      cacheReadTokens: 12,
+      cacheWriteTokens: 0,
+      costUsd: null
+    })
+  })
+})
+
+describe('G033 K10: compaction 2 ngưỡng trên bản sao, lọc bỏ nguồn S bị thu hồi', () => {
+  const sampleMessages: AgentTranscriptMessage[] = [
+    {
+      id: 'm1',
+      role: 'user',
+      text: 'Phân tích luồng đăng nhập trong src/auth.ts',
+      timestamp: 1,
+      citations: [{ raw: 'src/auth.ts:1-10', file: 'src/auth.ts', start: 1, end: 10, valid: true, reason: null }],
+      tools: []
+    },
+    {
+      id: 'm2',
+      role: 'assistant',
+      text: 'Đoạn bí mật từ nguồn S secret-vault.ts: SECRET_TOKEN=abc',
+      timestamp: 2,
+      citations: [{ raw: 'secret-vault.ts:5-12', file: 'secret-vault.ts', start: 5, end: 12, valid: true, reason: null }],
+      tools: []
+    },
+    {
+      id: 'm3',
+      role: 'assistant',
+      text: 'Đã kiểm tra src/auth.ts và ghi nhận cần bổ sung kiểm thử.',
+      timestamp: 3,
+      citations: [{ raw: 'src/auth.ts:15-25', file: 'src/auth.ts', start: 15, end: 25, valid: true, reason: null }],
+      tools: []
+    }
+  ]
+
+  it('lọc bỏ nguồn S vừa bị thu hồi trước khi tóm tắt và không giữ mã cấm trong bản nén', async () => {
+    const originalSnapshot = JSON.stringify(sampleMessages)
+    const { preview, thresholds } = await previewCompaction({
+      sessionId: 'ses_k10',
+      messages: sampleMessages,
+      contextWindow: 32_000,
+      thresholds: { reserveTokens: 4000, backgroundTokens: 8000 },
+      revokedSources: ['secret-vault.ts'],
+      staleFiles: ['src/auth.ts']
+    })
+
+    expect(thresholds).toEqual({ reserveTokens: 4000, backgroundTokens: 8000 })
+    expect(preview.copyBasedSafe).toBe(true)
+    expect(preview.revokedSourcesExcluded).toContain('secret-vault.ts')
+    expect(preview.sharedAnchors).toEqual(['src/auth.ts:1-10', 'src/auth.ts:15-25'])
+    expect(preview.recheckAnchors).toContain('src/auth.ts:1-10')
+    expect(preview.goalSummary).not.toContain('SECRET_TOKEN')
+    const formatted = formatCompactionForNex(preview)
+    expect(formatted).not.toContain('SECRET_TOKEN')
+    // Không sửa đổi lịch sử gốc của caller.
+    expect(JSON.stringify(sampleMessages)).toBe(originalSnapshot)
+  })
+
+  it('loại bỏ sạch claims[].citations[].file trỏ tới nguồn S vừa bị thu hồi khỏi filteredCopy và retainedMessages', async () => {
+    const withClaims: AgentTranscriptMessage[] = [
+      {
+        id: 'mc1',
+        role: 'user',
+        text: 'Giải thích cơ chế xác thực',
+        timestamp: 1,
+        citations: [],
+        tools: []
+      },
+      {
+        id: 'mc2',
+        role: 'assistant',
+        text: 'Hệ thống kiểm tra phiên người dùng qua helper chuẩn.',
+        timestamp: 2,
+        citations: [],
+        claims: [
+          {
+            claimId: 'cl-revoked',
+            text: 'Đọc khoá bí mật từ tệp nội bộ',
+            anchorValid: true,
+            claimRole: 'supporting',
+            claimSupported: true,
+            questionOpen: false,
+            citations: [
+              {
+                raw: 'private/keys.ts:1-5',
+                file: 'private/keys.ts',
+                start: 1,
+                end: 5,
+                anchorValid: true,
+                role: 'supporting'
+              }
+            ]
+          }
+        ],
+        tools: []
+      }
+    ]
+    const { preview, filteredCopy, retainedMessages } = await previewCompaction({
+      sessionId: 'ses_claims',
+      messages: withClaims,
+      revokedSources: ['private/keys.ts']
+    })
+    expect(preview.revokedSourcesExcluded).toContain('private/keys.ts')
+    expect(filteredCopy.map((m) => m.id)).toEqual(['mc1'])
+    expect(retainedMessages.map((m) => m.id)).toEqual(['mc1'])
+  })
+
+  it('huỷ hoặc lỗi tóm tắt giữ nguyên lịch sử gốc và không commit', async () => {
+    let committed = false
+    const ac = new AbortController()
+    ac.abort()
+    const cancelled = await executeCompaction({
+      sessionId: 'ses_cancel',
+      messages: sampleMessages,
+      signal: ac.signal,
+      commit: () => { committed = true }
+    })
+    expect(cancelled.preview.status).toBe('cancelled')
+    expect(cancelled.committed).toBe(false)
+    expect(cancelled.originalIntact).toBe(true)
+    expect(committed).toBe(false)
+
+    const failed = await executeCompaction({
+      sessionId: 'ses_fail',
+      messages: sampleMessages,
+      summarize: async () => { throw new Error('summarizer unavailable') },
+      commit: () => { committed = true }
+    })
+    expect(failed.preview.status).toBe('failed')
+    expect(failed.committed).toBe(false)
+    expect(failed.originalIntact).toBe(true)
+    expect(committed).toBe(false)
+  })
+})
+
+describe('G033 K11: hủy MCP notifications/cancelled, crash-loop guard, SSE reconnect & dọn bộ nhớ', () => {
+  it('phát notifications/cancelled và dọn pending handler khi huỷ lượt hoặc quá hạn', () => {
+    const sent: McpCancelledNotification[] = []
+    let cleaned = 0
+    const tracker = new McpCancellationTracker()
+    tracker.registerPending({
+      requestId: 'req_1',
+      method: 'tools/call',
+      sessionId: 'ses_k11',
+      turnId: 'turn_1',
+      sendNotification: (n) => sent.push(n),
+      onCancel: () => { cleaned++ }
+    })
+    expect(tracker.pendingCount('ses_k11')).toBe(1)
+    expect(tracker.cancelTurn('turn_1', 'user_abort')).toBe(1)
+    expect(tracker.pendingCount('ses_k11')).toBe(0)
+    expect(cleaned).toBe(1)
+    expect(sent).toEqual([{
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 'req_1', reason: 'user_abort' }
+    }])
+  })
+
+  it('phân biệt lặp có tiến độ vs không tiến triển và chặn crash-loop + giữ nguyên ngân sách retry', () => {
+    const monitor = new ToolLoopMonitor()
+    monitor.recordCall({ sessionId: 's1', toolName: 'grep', args: { b: 2, a: 1 }, output: 'hit-1' })
+    monitor.recordCall({ sessionId: 's1', toolName: 'grep', args: { a: 1, b: 2 }, output: 'hit-2', stateChanged: true })
+    expect(monitor.shouldHalt('s1', 2).halt).toBe(false)
+
+    monitor.recordCall({ sessionId: 's1', toolName: 'edit', args: { file: 'a.ts' }, output: 'err', isError: true })
+    monitor.recordCall({ sessionId: 's1', toolName: 'edit', args: { file: 'a.ts' }, output: 'err', isError: true })
+    monitor.recordCall({ sessionId: 's1', toolName: 'edit', args: { file: 'a.ts' }, output: 'err', isError: true })
+    const halt = monitor.shouldHalt('s1', 3)
+    expect(halt.halt).toBe(true)
+    expect(halt.warning?.noProgress).toBe(true)
+
+    const guard = new CrashLoopGuard({ maxRestarts: 2, windowMs: 60_000, cooldownMs: 10_000 })
+    expect(guard.recordCrash('proj', 1000).allowed).toBe(true)
+    expect(guard.recordCrash('proj', 2000).allowed).toBe(true)
+    const tripped = guard.recordCrash('proj', 3000)
+    expect(tripped.allowed).toBe(false)
+    expect(tripped.tripped).toBe(true)
+    expect(guard.canStart('proj', 4000).allowed).toBe(false)
+
+    expect(guard.consumeRetry('s1:turn1', 2)).toEqual({ allowed: true, used: 1, remaining: 1 })
+    expect(guard.consumeRetry('s1:turn1', 2)).toEqual({ allowed: true, used: 2, remaining: 0 })
+    expect(guard.consumeRetry('s1:turn1', 2).allowed).toBe(false)
+  })
+
+  it('mất kết nối SSE thu hồi token duyệt cũ, chặn phát lại lệnh ghi và buộc lấy lại trạng thái server', async () => {
+    const sseGuard = new SseReconnectGuard()
+    expect(sseGuard.issueApprovalToken('s1', 'tok_write_1')).toBe(true)
+    const dropped = sseGuard.markSseDisconnected('s1', ['write_1'])
+    expect(dropped.invalidatedApprovals).toBe(1)
+    expect(dropped.autoReplayAllowed).toBe(false)
+    expect(sseGuard.consumeApprovalToken('s1', 'tok_write_1').ok).toBe(false)
+    expect(sseGuard.isWriteReplayBlocked('s1', 'write_1')).toBe(true)
+
+    const reconciled = await sseGuard.reconcileAfterReconnect('s1', async () => ({ status: 'idle' }))
+    expect(reconciled.ok).toBe(true)
+    expect(reconciled.autoReplayAllowed).toBe(false)
+    expect(sseGuard.needsReconciliation('s1')).toBe(false)
+
+    // Kiểm tra NexClient.subscribe gọi onDisconnect/onReconnect khi luồng SSE đứt rồi nối lại, không gọi POST.
+    let sseCalls = 0
+    let postCalls = 0
+    const server = createServer((req, res) => {
+      if (req.method !== 'GET') postCalls++
+      if (req.url === '/api/event') {
+        sseCalls++
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ type: 'server.connected', data: { seq: sseCalls } })}\n\n`)
+        setTimeout(() => res.end(), 15)
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = (server.address() as AddressInfo).port
+      const client = new NexClient({ baseUrl: `http://127.0.0.1:${port}`, secret: 'pw', reconnectDelayMs: 20 })
+      let disconnects = 0
+      let reconnects = 0
+      const stop = client.subscribe(() => {}, {
+        onDisconnect: (info) => {
+          expect(info.replayWritesAllowed).toBe(false)
+          disconnects++
+        },
+        onReconnect: () => { reconnects++ }
+      })
+      await new Promise((resolve) => setTimeout(resolve, 160))
+      stop()
+      expect(disconnects).toBeGreaterThanOrEqual(1)
+      expect(reconnects).toBeGreaterThanOrEqual(1)
+      expect(postCalls).toBe(0)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('SessionMemoryCleaner giải phóng URL ảnh, disposer và pending MCP khi đóng phiên', () => {
+    const revoked: string[] = []
+    const monitor = new ToolLoopMonitor()
+    const mcp = new McpCancellationTracker()
+    const sse = new SseReconnectGuard()
+    const crash = new CrashLoopGuard()
+    const cleaner = new SessionMemoryCleaner({
+      loopMonitor: monitor,
+      mcpTracker: mcp,
+      sseGuard: sse,
+      crashGuard: crash,
+      revokeUrl: (u) => revoked.push(u)
+    })
+
+    let disposed = false
+    cleaner.trackDisposer('ses_close', () => { disposed = true })
+    cleaner.trackObjectUrl('ses_close', 'blob:fake-image-1')
+    mcp.registerPending({
+      requestId: 'r_close',
+      method: 'tools/call',
+      sessionId: 'ses_close',
+      sendNotification: () => {}
+    })
+
+    const summary = cleaner.releaseSession('ses_close')
+    expect(summary).toEqual({ releasedDisposers: 1, revokedUrls: 1, cancelledMcp: 1 })
+    expect(disposed).toBe(true)
+    expect(revoked).toEqual(['blob:fake-image-1'])
+    expect(mcp.pendingCount('ses_close')).toBe(0)
+    expect(cleaner.trackedSessions()).toEqual([])
+  })
+})

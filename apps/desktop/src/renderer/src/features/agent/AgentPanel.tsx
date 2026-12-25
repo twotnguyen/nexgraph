@@ -1,12 +1,15 @@
+import { useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText } from '../../shared/lib/messages'
+import type { CompactionPreviewResult } from '@nexgraph/contracts/agent-types'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentComposer } from './AgentComposer'
 import { AgentMessageList } from './AgentMessageList'
 import { AgentToolbar } from './AgentToolbar'
-import type { AgentPanelProps } from './agentPanelModel'
+import { CompactionCard } from './CompactionCard'
+import { resetViewSummaryConfirmed, type AgentPanelProps } from './agentPanelModel'
 import { ConnectionDialog } from './ConnectionDialog'
 import { useAgentController } from './useAgentController'
 import { WorkbenchHistory, WorkbenchSettings, WorkbenchStatus, workbenchUsage } from './WorkbenchControls'
@@ -37,6 +40,31 @@ function ProjectAgentPanel(props: AgentPanelProps) {
   } = props
   const c = useAgentController(props)
   const usage = workbenchUsage(c.work)
+  const [compactionPreview, setCompactionPreview] = useState<CompactionPreviewResult | null>(null)
+  const [compactionLoading, setCompactionLoading] = useState(false)
+
+  const previewCompactionFn = window.nexgraph.agent?.previewCompaction
+  const executeCompactionFn = window.nexgraph.agent?.executeCompaction
+
+  const handlePreviewCompaction = previewCompactionFn
+    ? () => {
+        setCompactionLoading(true)
+        void previewCompactionFn(projectId, c.work.sessionId ? { sessionId: c.work.sessionId } : undefined)
+          .then((res) => setCompactionPreview(res))
+          .catch((err) => c.setError(errorMsg(err)))
+          .finally(() => setCompactionLoading(false))
+      }
+    : undefined
+
+  const handleExecuteCompaction = executeCompactionFn
+    ? () => {
+        setCompactionLoading(true)
+        void executeCompactionFn(projectId, c.work.sessionId ? { sessionId: c.work.sessionId } : undefined)
+          .then((res) => setCompactionPreview(res))
+          .catch((err) => c.setError(errorMsg(err)))
+          .finally(() => setCompactionLoading(false))
+      }
+    : undefined
 
   const pinDiagramFn = window.nexgraph.graphPages?.pinDiagram
   const handlePinDiagram = pinDiagramFn
@@ -102,6 +130,24 @@ function ProjectAgentPanel(props: AgentPanelProps) {
             onToggleWorkspaceTrust={window.nexgraph.agent.setWorkspaceTrust ? c.toggleWorkspaceTrust : undefined}
             onSuggest={(suggestion) => {
               c.setText(suggestion)
+              c.setView('chat')
+              c.inputRef.current?.focus()
+            }}
+          />
+          <CompactionCard
+            preview={compactionPreview}
+            loading={compactionLoading}
+            onPreview={handlePreviewCompaction}
+            onConfirmCompact={handleExecuteCompaction}
+            onCancel={() => setCompactionPreview(null)}
+            onAttachForNex={(preview) => {
+              c.setAttachments((current) => {
+                if (current.some((item) => item.kind === 'context_compaction')) return current
+                return resetViewSummaryConfirmed([
+                  ...current,
+                  { kind: 'context_compaction', sessionId: preview.sessionId, label: '@context.compaction' }
+                ])
+              })
               c.setView('chat')
               c.inputRef.current?.focus()
             }}
