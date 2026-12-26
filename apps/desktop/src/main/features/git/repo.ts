@@ -8,6 +8,20 @@ import { UserError } from '../../platform/user-error'
 
 export const fail = (code: string, message: string): Error => new UserError(code, message)
 
+/**
+ * Chờ mọi tác vụ song song kết thúc trước khi ném lại lỗi đầu tiên,
+ * tránh để tiến trình `git` con còn giữ tay cầm thư mục `cwd` trên Windows (`EBUSY` khi dọn thư mục).
+ */
+export async function settleAll<T extends readonly unknown[]>(
+  promises: { [K in keyof T]: Promise<T[K]> }
+): Promise<T> {
+  const results = await Promise.allSettled(promises)
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+  }
+  return results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as unknown as T
+}
+
 /** Git không cần credential của app; chỉ LC_ALL/GIT_* đặt tường minh, không kế thừa process.env. */
 export const gitEnv = (source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => safeProcessEnv(source, {
   LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'false', SSH_ASKPASS: 'false',
@@ -189,7 +203,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
     }
     throw error
   }
-  const [branchRaw, head, raw, stagedRaw, unstagedRaw, remotesRaw] = await Promise.all([
+  const [branchRaw, head, raw, stagedRaw, unstagedRaw, remotesRaw] = await settleAll([
     git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { okCodes: [1] }),
     git(root, ['rev-parse', '--verify', '-q', 'HEAD'], { okCodes: [1] }),
     git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.']),
@@ -209,7 +223,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
   const remote = remotes.includes(branchRemote) ? branchRemote : remotes.includes('origin') ? 'origin' : remotes[0] ?? null
   let lastCommit: GitStatus['lastCommit'] = null
   if (head.trim()) {
-    const [log, pushed] = await Promise.all([
+    const [log, pushed] = await settleAll([
       git(root, ['log', '-1', '--format=%H%x00%s%x00%B%x00%P%x00']),
       gitHeadPublished(root)
     ])
@@ -360,7 +374,7 @@ export async function gitDiffSides(
     return indexed.split('\0').filter(Boolean).length ? showBytesOrMissing(`:${rel}`, { isIndexSpec: true }) : null
   })()
 
-  const [beforeBuf, afterBuf] = await Promise.all([beforePromise, afterPromise])
+  const [beforeBuf, afterBuf] = await settleAll([beforePromise, afterPromise])
 
   const isDeleted = afterBuf === null && beforeBuf !== null
   const isBinary = (beforeBuf !== null && isBinaryBuffer(beforeBuf)) || (afterBuf !== null && isBinaryBuffer(afterBuf))
@@ -383,7 +397,7 @@ export async function gitBlame(root: string, file: unknown): Promise<GitBlameLin
   const [input] = safePaths(root, [file])
   const path = relativePath(root, input)
   if (isProtectedRel(path)) throw fail('protected_path', 'Tệp hoặc thư mục được bảo vệ')
-  const [contents, filterArgs] = await Promise.all([
+  const [contents, filterArgs] = await settleAll([
     readFile(resolveInside(root, path), 'utf8'),
     gitFilterDisableArgs(root)
   ])

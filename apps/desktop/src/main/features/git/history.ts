@@ -1,7 +1,7 @@
 import { relative, sep } from 'node:path'
 import type { GitCommit, GitFileChange } from '@nexgraph/contracts/api'
 import { isProtectedRel, resolveInside } from '../../platform/project-fs'
-import { fail, git, gitBytes, gitFilterDisableArgs, isBinaryBuffer, safePaths } from './repo'
+import { fail, git, gitBytes, gitFilterDisableArgs, isBinaryBuffer, safePaths, settleAll } from './repo'
 
 export function parseGitLog(raw: string): GitCommit[] {
   if (!raw) return []
@@ -110,13 +110,13 @@ export async function gitCommitDiff(
 ): Promise<{ before: string; after: string; binary?: boolean; deleted?: boolean }> {
   const [path, oldPath] = safePaths(root, [file, from === undefined ? file : from])
   if (isProtectedRel(path) || isProtectedRel(oldPath)) throw fail('protected_path', 'Tệp hoặc thư mục được bảo vệ')
-  const [{ commit, parent }, prefixRaw, filterArgs] = await Promise.all([
+  const [{ commit, parent }, prefixRaw, filterArgs] = await settleAll([
     commitAndParent(root, sha),
     git(root, ['rev-parse', '--show-prefix']),
     gitFilterDisableArgs(root)
   ])
   const prefix = prefixRaw.replace(/\r?\n$/, '')
-  const [beforeEntry, afterEntry] = await Promise.all([
+  const [beforeEntry, afterEntry] = await settleAll([
     parent ? blobAt(root, parent, prefix, oldPath, filterArgs) : Promise.resolve<CommitBlobResult>({ kind: 'missing', bytes: null }),
     blobAt(root, commit, prefix, path, filterArgs)
   ])
