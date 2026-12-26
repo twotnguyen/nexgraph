@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import sqlite3
 from collections.abc import Callable
@@ -49,8 +50,12 @@ async def run_off_loop(work: Callable[[], Any]) -> Any:
 
 async def offload(tool_name: str, work: Callable[[], Any]) -> Any:
     """Chạy thân tool ngoài vòng sự kiện stdio, có giới hạn thời gian tuỳ chọn (NEXGRAPH_MCP_TIMEOUT giây)."""
-    timeout = float(os.environ.get("NEXGRAPH_MCP_TIMEOUT", "0") or 0)
-    if timeout <= 0:
+    raw_timeout = os.environ.get("NEXGRAPH_MCP_TIMEOUT", "0") or "0"
+    try:
+        timeout = float(raw_timeout)
+    except ValueError:
+        timeout = 0.0
+    if not math.isfinite(timeout) or timeout <= 0:
         return await run_off_loop(work)
     try:
         return await asyncio.wait_for(run_off_loop(work), timeout=timeout)
@@ -129,7 +134,14 @@ class McpRuntime:
         """Gốc phụ `sources/` (nguồn tải từ URL, W6)."""
         return sources_root(self.data_dir, store.project_id())
 
-    def run_sync(self, tool_name: str, body: Callable[[GraphStore], Any], guard: tuple[str, ...] = ()) -> Any:
+    def run_sync(
+        self,
+        tool_name: str,
+        body: Callable[[GraphStore], Any],
+        guard: tuple[str, ...] = (),
+        *,
+        mark_consulted: bool = True,
+    ) -> Any:
         try:
             conn = open_graph_db(self.graph_db, read_only=True)
         except (sqlite3.Error, OSError) as exc:
@@ -143,15 +155,23 @@ class McpRuntime:
             if not all(model.allows_node(node_id) for node_id in guard):
                 raise protected_source()
             result = model.filter(body(store))
-            self.guard_state["consulted"] = True
+            if mark_consulted:
+                self.guard_state["consulted"] = True
             return result
         except ApiError as exc:  # lỗi nghiệp vụ dùng chung với HTTP -> lỗi tool đọc được
             raise ToolError(exc.message) from exc
         finally:
             conn.close()
 
-    async def run(self, tool_name: str, body: Callable[[GraphStore], Any], guard: tuple[str, ...] = ()) -> Any:
-        return await offload(tool_name, lambda: self.run_sync(tool_name, body, guard))
+    async def run(
+        self,
+        tool_name: str,
+        body: Callable[[GraphStore], Any],
+        guard: tuple[str, ...] = (),
+        *,
+        mark_consulted: bool = True,
+    ) -> Any:
+        return await offload(tool_name, lambda: self.run_sync(tool_name, body, guard, mark_consulted=mark_consulted))
 
     def project_id(self) -> str | None:
         """Id dự án trong graph.db, đọc một lần; None khi chưa có CSDL."""
@@ -367,11 +387,20 @@ class McpRuntime:
         """Tool tệp không cần đồ thị đã xuất bản: đọc thẳng đĩa, mọi đường dẫn qua `SourcePolicy`."""
         def work() -> Any:
             policy = self.files_policy()
+            # Nếu đường dẫn bị SourcePolicy chặn, để body(policy) ném protected_source trước khi kích file_guard.
+            target_allowed = True
+            if read_target is not None:
+                norm = read_target.strip().replace("\\", "/")
+                while norm.startswith("./"):
+                    norm = norm[2:]
+                if norm and norm != "." and not policy.allows(norm):
+                    target_allowed = False
+            # Chốt strict phải chặn TRƯỚC khi đọc tệp / quét đĩa để không tốn I/O vô ích.
+            hint = self.file_guard_hint(read_target) if target_allowed else None
             try:
                 result = body(policy)
             except ApiError as exc:
                 raise ToolError(exc.message) from exc
-            hint = self.file_guard_hint(read_target)
             return {**result, "hint": hint} if hint else result
 
         return await offload(tool_name, work)

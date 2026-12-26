@@ -25,9 +25,14 @@ MANY_LOOSE_FILES = 8           # từ ngần này tệp rời trở lên (và qu
 LINK_TYPES = ("IMPORTS", "CALLS")
 UNGROUPED_BLOCK_ID = "ungrouped:overview"
 ARCH_VIEWS = frozenset({"blocks", "folder", "logic", "capability", "swimlane", "c4", "atlas"})
-_MANIFEST_NAMES = frozenset({"package.json", "pyproject.toml", "pubspec.yaml"})
+_MANIFEST_NAMES = frozenset({
+    "package.json", "pyproject.toml", "pubspec.yaml",
+    "Cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts",
+})
 _TOML_NAME_RE = re.compile(r'(?m)^\s*name\s*=\s*["\']([^"\']+)["\']')
 _YAML_NAME_RE = re.compile(r"(?m)^\s*name\s*:\s*([A-Za-z0-9_.\-/]+)")
+_GO_MOD_RE = re.compile(r"(?m)^\s*module\s+(\S+)")
+_ROLE_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9_]+")
 
 # Quy tắc miền năng lực dùng chung cho Engine và UI (`CapabilityLens.tsx`), bảo đảm 1 bộ luật thống nhất (B01).
 CAPABILITY_RULES: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
@@ -152,11 +157,27 @@ def _read_package_label(root: Path | None, pkg_dir: str) -> str | None:
                 return m.group(1).strip()
         except OSError:
             pass
+    cargo = base / "Cargo.toml"
+    if cargo.is_file():
+        try:
+            m = _TOML_NAME_RE.search(cargo.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                return m.group(1).strip()
+        except OSError:
+            pass
+    gomod = base / "go.mod"
+    if gomod.is_file():
+        try:
+            m = _GO_MOD_RE.search(gomod.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                return m.group(1).strip().rsplit("/", 1)[-1]
+        except OSError:
+            pass
     return None
 
 
 def detect_package_roots(files: list[str], root: Path | None = None) -> dict[str, str]:
-    """Phát hiện ranh giới gói thật (`package.json`, `pyproject.toml`, `pubspec.yaml`, NestJS `*.module.ts`).
+    """Phát hiện ranh giới gói thật (`package.json`, `pyproject.toml`, `pubspec.yaml`, `Cargo.toml`, `go.mod`, `*.csproj`, NestJS `*.module.ts`).
 
     Trả ánh xạ `dir_rel -> display_label` cho các gói con (bỏ qua thư mục gốc `""` để không sập toàn repo về 1 khối).
     """
@@ -167,7 +188,7 @@ def detect_package_roots(files: list[str], root: Path | None = None) -> dict[str
         parent = posixpath.dirname(f)
         if not parent:
             continue
-        if base in _MANIFEST_NAMES or base.endswith(".module.ts"):
+        if base in _MANIFEST_NAMES or base.endswith((".module.ts", ".csproj")):
             candidates.add(parent)
     # 2. Khi có `root` trên đĩa, kiểm tra nhanh các thư mục xuất hiện trong cây `files` (độ sâu <= 3)
     if root is not None:
@@ -287,7 +308,11 @@ def get_snapshot_cache(conn: sqlite3.Connection) -> _SnapshotCache:
             _SNAPSHOT_CACHE.move_to_end(key)
             return cached[1]
 
-    files = tuple(r[0] for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep ORDER BY 1"))
+    files = tuple(
+        r[0]
+        for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep ORDER BY 1")
+        if r[0] == EXTERNAL_FILE or "://" not in str(r[0])
+    )
     file_set = frozenset(files)
     symbols: Counter[str] = Counter(dict(conn.execute(
         "SELECT t.duong_dan_tuong_doi, count(*) FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
@@ -735,18 +760,19 @@ def build_capability_projection(
 
 
 def _lane_role_for_block(block: Block) -> str:
-    hay = f"{block.id} {block.label}".lower()
-    if any(tok in hay for tok in ("test", "spec", "__tests__")):
+    raw = f"{block.id} {block.label}".lower()
+    tokens = {t for seg in _ROLE_TOKEN_SPLIT_RE.split(raw) if seg for t in (seg, *seg.split("_")) if t}
+    if tokens & {"test", "tests", "spec", "specs", "__tests__"}:
         return "tests"
-    if any(tok in hay for tok in ("screen", "page", "view", "widget", "ui", "component", "controller", "route", "api")):
+    if tokens & {"screen", "screens", "page", "pages", "view", "views", "widget", "widgets", "ui", "component", "components", "controller", "controllers", "route", "routes", "router", "routers", "api"}:
         return "presentation"
-    if any(tok in hay for tok in ("service", "usecase", "application", "handler", "workflow", "auth")):
+    if tokens & {"service", "services", "usecase", "usecases", "application", "handler", "handlers", "workflow", "workflows", "auth"}:
         return "application"
-    if any(tok in hay for tok in ("domain", "entity", "model", "core", "schema")):
+    if tokens & {"domain", "entity", "entities", "model", "models", "core", "schema", "schemas"}:
         return "domain"
-    if any(tok in hay for tok in ("repo", "repository", "store", "db", "database", "sql", "migration")):
+    if tokens & {"repo", "repos", "repository", "repositories", "store", "stores", "db", "database", "databases", "sql", "migration", "migrations", "storage"}:
         return "data"
-    if any(tok in hay for tok in ("infra", "adapter", "config", "queue", "worker", "client")):
+    if tokens & {"infra", "infrastructure", "adapter", "adapters", "config", "configs", "queue", "worker", "workers", "client", "clients"}:
         return "infrastructure"
     return "ungrouped"
 

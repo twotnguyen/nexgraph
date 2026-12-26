@@ -1,4 +1,5 @@
 """Single source of truth for node-ID normalization.
+# Modified by NexGraph contributors, 2026
 
 Three independent producers must agree on node IDs or the graph splits a single
 entity into disconnected ghost nodes:
@@ -248,4 +249,10 @@ def _file_stem(path: Path) -> str:
     protects every caller, not just ``_semantic_id_remap`` (#1618)."""
     if not path.name:
         return ""
-    return path.with_suffix("").as_posix()
+    stem_path = path.with_suffix("")
+    # Avoid GID collision between `main.py` and `__main__.py`: normalize_id strips
+    # leading/trailing underscores so both would otherwise collapse to `main`.
+    if stem_path.name == "__main__":
+        parent = stem_path.parent
+        return "dunder_main" if str(parent) in ("", ".") else (parent / "dunder_main").as_posix()
+    return stem_path.as_posix()

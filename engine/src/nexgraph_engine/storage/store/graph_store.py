@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
+from pathlib import Path
 from typing import Literal
 
 from nexgraph_engine.core.ids import is_valid_sha256, is_valid_uuid
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.core.text.keywords import search_keywords
 from nexgraph_engine.core.schema.db import GRAPH_SCHEMA_VERSION
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
@@ -41,6 +44,58 @@ class GraphStore:
         self._file_pk: dict[str, int] = {}
         self._node_pk: dict[str, int] = {}
         self._atomic_depth = 0  # >0: đang trong `atomic()`, các commit bên trong chỉ là mốc
+        self._include_globs: list[str] | None = None
+
+    def _scope_globs_path(self) -> Path | None:
+        """Đường dẫn tệp phụ `include-globs.json` cạnh `graph.db` (None cho `:memory:`)."""
+        try:
+            for row in self.conn.execute("PRAGMA database_list"):
+                if str(row[1]) == "main":
+                    raw = str(row[2] or "").strip()
+                    if raw:
+                        p = Path(raw)
+                        return p.with_name("include-globs.json")
+        except sqlite3.Error:
+            return None
+        return None
+
+    def set_include_globs(self, include_globs: list[str] | None) -> None:
+        """Lưu bền vững `include_globs` (tệp phụ nguyên tử cạnh `graph.db` + bộ nhớ) để refresh dùng lại."""
+        cleaned = [g.strip() for g in (include_globs or []) if isinstance(g, str) and g.strip()]
+        self._include_globs = cleaned
+        path = self._scope_globs_path()
+        if path is None or is_reparse_or_symlink(path) or is_reparse_or_symlink(path.parent):
+            return
+        try:
+            if not cleaned:
+                path.unlink(missing_ok=True)
+                return
+            tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                tmp.write_text(json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, path)
+            finally:
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def last_include_globs(self) -> list[str]:
+        """Đọc lại `include_globs` của lần lập chỉ mục đầy đủ gần nhất (rỗng nếu không giới hạn)."""
+        if self._include_globs is not None:
+            return list(self._include_globs)
+        path = self._scope_globs_path()
+        if path is None or not path.is_file() or is_reparse_or_symlink(path):
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        cleaned = [g.strip() for g in data if isinstance(g, str) and g.strip()]
+        self._include_globs = cleaned
+        return list(cleaned)
 
     # --- dự án và lần lập chỉ mục ---------------------------------------------------
     def init_project(self, name: str, has_git: bool, project_id: str | None = None) -> str:
@@ -172,7 +227,7 @@ class GraphStore:
             sets.append("resolution_inputs_digest = ?")
             args.append(resolution_inputs_digest)
         if state in _END_STATES:
-            sets.append("ket_thuc_luc = ?")
+            sets.append("ket_thuc_luc = max(bat_dau_luc, ?)")
             args.append(int(time.time()))
         if state == "loi":
             sets.append("thong_bao_loi = ?")
@@ -307,7 +362,7 @@ class GraphStore:
         self.conn.execute(f"RELEASE {name}")
 
     def clear_graph(self) -> None:
-        for table in ("sieu_canh", "db_bang", "canh", "nut", "tep", "khoi_kien_truc", "luong"):
+        for table in ("sieu_canh", "db_enum", "db_bang", "canh", "nut", "tep", "khoi_kien_truc", "luong"):
             self.conn.execute(f"DELETE FROM {table}")
         self._commit()
         self._file_pk.clear()
@@ -348,6 +403,13 @@ class GraphStore:
         gid = old_id.rpartition("#")[0]
         new_id = f"{gid}#{kind.value}" if gid else old_id
         signature = (signature or None) and signature[:2000]
+        if new_id != old_id:
+            collision = self.conn.execute(
+                "SELECT 1 FROM nut WHERE id_nut = ? AND ma_nut <> ?", (new_id, pk)
+            ).fetchone()
+            if collision is not None:
+                # Tránh va chạm UNIQUE `id_nut` khi nâng loại nút: giữ `id_nut` cũ, vẫn cập nhật span/chữ ký.
+                new_id = old_id
         self.conn.execute(
             "UPDATE nut SET id_nut = ?, loai_nut = ?, dong_ket_thuc = ?, chu_ky = ?, nguon_goc = ? WHERE ma_nut = ?",
             (new_id, kind.value, line_end, signature, origin.value, pk))
@@ -445,7 +507,7 @@ class GraphStore:
         if source_file:
             with suppress(KeyError, sqlite3.Error):
                 # `loai` phải nằm trong RB4: dùng 'extract' (lỗi khi dựng cạnh), chi tiết giữ nguyên RB22.
-                self.add_file_error(source_file, "extract", f"{e.target} ({e.type.value}): {detail}")
+                self.add_file_error(source_file, "extract", f"{e.source} -> {e.target} ({e.type.value}): {detail}")
 
     def add_unresolved(self, refs: Iterable[UnresolvedRef]) -> None:
         for r in refs:

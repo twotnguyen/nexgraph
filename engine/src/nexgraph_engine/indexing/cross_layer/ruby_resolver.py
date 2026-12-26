@@ -26,6 +26,7 @@ from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Or
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.discovery import ALWAYS_SKIP_DIRS, SKIP_DIRS, is_test_path
 from nexgraph_engine.indexing.routes.canonical import canonicalize_path
+from nexgraph_engine.indexing.routes.lang_ruby import extract_ruby_server_routes
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node
 
@@ -433,6 +434,24 @@ def _resolve_ctrl_render_target(raw_ref: str, ctrl_prefix: str | None, *, is_par
     return cands
 
 
+def _norm_rails_ctrl_key(name: str) -> str:
+    cleaned = name.strip().replace("::", "/")
+    if cleaned.lower().endswith("controller"):
+        cleaned = cleaned[: -len("controller")]
+    return re.sub(r"[^a-z0-9/]", "", cleaned.lower())
+
+
+def _fallback_ruby_action_routes(rb_texts: dict[str, str]) -> dict[tuple[str, str], str]:
+    routes_map: dict[tuple[str, str], str] = {}
+    for rel, text in sorted(rb_texts.items()):
+        if "routes" not in rel.lower() and "routes.draw" not in text:
+            continue
+        for h in extract_ruby_server_routes(rel, text):
+            if h.handler_owner and h.handler_name and h.canon_path:
+                routes_map.setdefault((_norm_rails_ctrl_key(h.handler_owner), h.handler_name), h.canon_path)
+    return routes_map
+
+
 def _collect_erb_references(
     idx: _RubyIndex,
     rb_texts: dict[str, str],
@@ -441,11 +460,13 @@ def _collect_erb_references(
     """Thu thập view được controller render và ánh xạ `view_name -> route_path`."""
     rendered_views: set[str] = set()
     view_routes: dict[str, str] = {}
+    fallback_routes = {} if idx.route_path_by_handler_id else _fallback_ruby_action_routes(rb_texts)
 
     for rel, text in sorted(rb_texts.items()):
         ctrl_prefix = _controller_view_prefix(rel)
         if ctrl_prefix is None:
             continue
+        ctrl_key = _norm_rails_ctrl_key(ctrl_prefix)
         func_ranges = _ruby_func_ranges(text)
 
         # Explicit render calls
@@ -457,9 +478,15 @@ def _collect_erb_references(
             cands = _resolve_ctrl_render_target(raw_v, ctrl_prefix, is_partial=is_partial)
             matched = next((c for c in cands if c in erb_views_known), cands[0])
             rendered_views.add(matched)
-            src_id, _ = idx.enclosing_source(rel, _line_of(text, m.start()), func_ranges)
-            if src_id and src_id in idx.route_path_by_handler_id:
-                view_routes.setdefault(matched, idx.route_path_by_handler_id[src_id])
+            lineno = _line_of(text, m.start())
+            src_id, _ = idx.enclosing_source(rel, lineno, func_ranges)
+            rpath = idx.route_path_by_handler_id.get(src_id) if src_id else None
+            if rpath is None and fallback_routes:
+                enc_fn = next((fn for fn, fs, fe in func_ranges if fs <= lineno <= fe), None)
+                if enc_fn:
+                    rpath = fallback_routes.get((ctrl_key, enc_fn))
+            if rpath:
+                view_routes.setdefault(matched, rpath)
 
         # Implicit Rails convention: OrdersController#index -> orders/index
         for fname, f_start, _f_end in func_ranges:
@@ -468,8 +495,11 @@ def _collect_erb_references(
                 continue
             rendered_views.add(cand_view)
             src_id, _ = idx.enclosing_source(rel, f_start, func_ranges)
-            if src_id and src_id in idx.route_path_by_handler_id:
-                view_routes.setdefault(cand_view, idx.route_path_by_handler_id[src_id])
+            rpath = idx.route_path_by_handler_id.get(src_id) if src_id else None
+            if rpath is None and fallback_routes:
+                rpath = fallback_routes.get((ctrl_key, fname))
+            if rpath:
+                view_routes.setdefault(cand_view, rpath)
 
     return rendered_views, view_routes
 

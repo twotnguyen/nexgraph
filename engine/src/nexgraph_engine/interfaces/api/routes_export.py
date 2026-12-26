@@ -194,8 +194,11 @@ def export(project_id: str, request: Request, body: ExportBody) -> dict:
             return {"files": [], "truncated": False, "collapsed_edges": 0, "cancelled": True, "destination_preserved": True}
         except QualityGateBlockedError as exc:
             raise ApiError(422, "quality_gate_blocked", str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
         except Exception as exc:  # lỗi trong exporter của Graphify: trả lỗi JSON thay vì 500 trần
-            raise ApiError(500, "export_failed", f"Xuất {body.format} thất bại: {type(exc).__name__}: {exc}") from exc
+            detail = type(exc).__name__ if for_model(request) else str(exc)
+            raise ApiError(500, "export_failed", f"Xuất {body.format} thất bại: {detail}") from exc
         return {"files": r.files, "truncated": r.truncated, "collapsed_edges": r.collapsed_edges}
 
 
@@ -224,6 +227,8 @@ def export_review(project_id: str, request: Request, body: DiagramReviewBody | N
             )
         except KeyError as exc:
             raise ApiError(404, "unknown_scope", f"Không có phạm vi {req.scope.value}") from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
 
 
 @router.post("/export/preview")

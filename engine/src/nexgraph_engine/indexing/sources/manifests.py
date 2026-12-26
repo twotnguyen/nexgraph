@@ -22,14 +22,16 @@ from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError
 
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_LOCKFILE_BYTES = 8 * 1024 * 1024
-_MAX_SCAN_DEPTH = 3
-_MAX_MANIFEST_FILES = 64
-_MAX_LOCKFILES = 32
+_MAX_SCAN_DEPTH = 6
+_MAX_MANIFEST_FILES = 256
+_MAX_LOCKFILES = 64
 
 _SKIP_DIRS = frozenset({
     ".git", ".nexgraph", ".venv", "venv", "node_modules", "dist", "build",
     "out", "target", "__pycache__", ".dart_tool", ".mypy_cache", ".pytest_cache",
-    "pods", ".gradle", "vendor",
+    "pods", ".gradle", "vendor", "vendored", "third_party",
+    "test", "tests", "__tests__", "fixtures", "__fixtures__", "snapshots",
+    "__snapshots__", "eval", "evals", "conformance", "__mocks__",
 })
 
 _MANIFEST_FILENAMES = frozenset({
@@ -40,6 +42,8 @@ _MANIFEST_FILENAMES = frozenset({
     "pom.xml",
     "build.gradle",
     "build.gradle.kts",
+    "build.sbt",
+    "module.bazel",
     "go.mod",
     "composer.json",
     "gemfile",
@@ -50,6 +54,8 @@ _MANIFEST_FILENAMES = frozenset({
 _LOCKFILE_FILENAMES = frozenset({
     "package-lock.json",
     "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
     "uv.lock",
     "poetry.lock",
     "cargo.lock",
@@ -60,7 +66,7 @@ _LOCKFILE_FILENAMES = frozenset({
 })
 
 _ECOSYSTEM_LOCKFILES: dict[str, tuple[str, ...]] = {
-    "npm": ("package-lock.json", "pnpm-lock.yaml"),
+    "npm": ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"),
     "pypi": ("uv.lock", "poetry.lock"),
     "cargo": ("Cargo.lock",),
     "go": ("go.sum",),
@@ -192,7 +198,8 @@ def _collect_candidates(root: Path) -> tuple[list[str], list[str]]:
         subdirs: list[tuple[Path, str]] = []
         for entry in entries:
             try:
-                if entry.is_symlink():
+                is_junc = getattr(entry, "is_junction", None)
+                if entry.is_symlink() or (callable(is_junc) and is_junc()):
                     continue
                 rel = f"{prefix}/{entry.name}" if prefix else entry.name
                 if entry.is_file(follow_symlinks=False):
@@ -223,7 +230,31 @@ def _norm_pkg_key(ecosystem: str, name: str) -> str:
     return low
 
 
-def _extract_license_text(value: Any) -> str | None:
+def _detect_license_from_file(root: Path, manifest_rel: str, rel_lic_file: str,
+                              keep_file: Callable[[str], bool] | None = None) -> str:
+    base_dir = posixpath.dirname(manifest_rel)
+    joined = posixpath.normpath(posixpath.join(base_dir, rel_lic_file)) if base_dir else posixpath.normpath(rel_lic_file)
+    text = safe_read_repo_text(root, joined, max_bytes=32 * 1024, keep_file=keep_file)
+    if text:
+        head = text[:2048]
+        for marker, spdx in (
+            ("Apache License", "Apache-2.0"),
+            ("MIT License", "MIT"),
+            ("BSD 3-Clause", "BSD-3-Clause"),
+            ("BSD 2-Clause", "BSD-2-Clause"),
+            ("Mozilla Public License", "MPL-2.0"),
+            ("ISC License", "ISC"),
+            ("GNU GENERAL PUBLIC LICENSE", "GPL"),
+            ("GNU AFFERO GENERAL PUBLIC LICENSE", "AGPL"),
+            ("GNU LESSER GENERAL PUBLIC LICENSE", "LGPL"),
+        ):
+            if marker.lower() in head.lower():
+                return spdx
+    return f"file:{rel_lic_file.strip()}"
+
+
+def _extract_license_text(value: Any, *, root: Path | None = None, manifest_rel: str = "",
+                          keep_file: Callable[[str], bool] | None = None) -> str | None:
     if isinstance(value, str):
         cleaned = value.strip()
         return cleaned or None
@@ -231,6 +262,11 @@ def _extract_license_text(value: Any) -> str | None:
         for key in ("type", "text", "name"):
             if isinstance(value.get(key), str) and value[key].strip():
                 return value[key].strip()
+        if isinstance(value.get("file"), str) and value["file"].strip():
+            lic_file = value["file"].strip()
+            if root is not None:
+                return _detect_license_from_file(root, manifest_rel, lic_file, keep_file=keep_file)
+            return f"file:{lic_file}"
     if isinstance(value, list):
         parts = [str(item).strip() for item in value if isinstance(item, str) and item.strip()]
         return ", ".join(parts) if parts else None
@@ -343,7 +379,13 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _parse_pyproject(text: str, rel: str) -> tuple[ManifestInfo | None, list[ManifestDependency]]:
+def _parse_pyproject(
+    text: str,
+    rel: str,
+    *,
+    root: Path | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+) -> tuple[ManifestInfo | None, list[ManifestDependency]]:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
@@ -357,7 +399,12 @@ def _parse_pyproject(text: str, rel: str) -> tuple[ManifestInfo | None, list[Man
 
     name = project.get("name") or poetry.get("name")
     version = project.get("version") or poetry.get("version")
-    lic = _extract_license_text(project.get("license") or poetry.get("license"))
+    lic = _extract_license_text(
+        project.get("license") or poetry.get("license"),
+        root=root,
+        manifest_rel=rel,
+        keep_file=keep_file,
+    )
     has_cli = bool(project.get("scripts") or project.get("gui-scripts") or poetry.get("scripts"))
     is_monorepo = isinstance(uv_cfg.get("workspace"), dict)
 
@@ -798,6 +845,109 @@ def _parse_pnpm_workspace(text: str, rel: str) -> tuple[ManifestInfo, list[Manif
     return ManifestInfo(path=rel, kind="pnpm-workspace.yaml", ecosystem="npm", is_monorepo=is_mono), []
 
 
+_SBT_NAME_RE = re.compile(r"""\bname\s*:=\s*["']([^"']+)["']""")
+_SBT_VER_RE = re.compile(r"""\bversion\s*:=\s*["']([^"']+)["']""")
+_SBT_DEP_RE = re.compile(r"""["']([^"'\s]+)["']\s*%%?\s*["']([^"'\s]+)["']\s*%\s*["']([^"'\s]+)["'](?:\s*%\s*([^\n,)]+))?""")
+_BAZEL_MOD_RE = re.compile(r"""\bmodule\s*\(([^)]*)\)""", re.DOTALL)
+_BAZEL_DEP_RE = re.compile(r"""\bbazel_dep\s*\(([^)]*)\)""", re.DOTALL)
+_BAZEL_KV_RE = re.compile(r"""\b(name|version|dev_dependency)\s*=\s*(?:"([^"]*)"|'([^']*)'|(True|False))""")
+
+
+def _parse_build_sbt(text: str, rel: str) -> tuple[ManifestInfo, list[ManifestDependency]]:
+    name_m = _SBT_NAME_RE.search(text)
+    ver_m = _SBT_VER_RE.search(text)
+    deps: list[ManifestDependency] = []
+    seen: set[tuple[str, bool]] = set()
+    for m in _SBT_DEP_RE.finditer(text):
+        org, art, ver, scope = m.group(1), m.group(2), m.group(3), (m.group(4) or "").lower()
+        is_dev = "test" in scope
+        pkg = f"{org}:{art}"
+        if (pkg, is_dev) not in seen:
+            seen.add((pkg, is_dev))
+            deps.append(ManifestDependency(pkg, ver, None, None, "maven", rel, is_dev))
+    return ManifestInfo(
+        path=rel, kind="build.sbt", ecosystem="maven",
+        name=name_m.group(1) if name_m else None,
+        version=ver_m.group(1) if ver_m else None,
+    ), deps
+
+
+def _parse_module_bazel(text: str, rel: str) -> tuple[ManifestInfo, list[ManifestDependency]]:
+    mod_name: str | None = None
+    mod_ver: str | None = None
+    mod_m = _BAZEL_MOD_RE.search(text)
+    if mod_m:
+        for kv in _BAZEL_KV_RE.finditer(mod_m.group(1)):
+            k = kv.group(1)
+            val = kv.group(2) if kv.group(2) is not None else kv.group(3)
+            if k == "name" and val:
+                mod_name = val
+            elif k == "version" and val:
+                mod_ver = val
+    deps: list[ManifestDependency] = []
+    seen: set[tuple[str, bool]] = set()
+    for m in _BAZEL_DEP_RE.finditer(text):
+        dname = dver = ""
+        is_dev = False
+        for kv in _BAZEL_KV_RE.finditer(m.group(1)):
+            k = kv.group(1)
+            val = kv.group(2) if kv.group(2) is not None else (kv.group(3) or kv.group(4) or "")
+            if k == "name":
+                dname = val
+            elif k == "version":
+                dver = val
+            elif k == "dev_dependency":
+                is_dev = val == "True"
+        if dname and (dname, is_dev) not in seen:
+            seen.add((dname, is_dev))
+            deps.append(ManifestDependency(dname, dver, None, None, "bazel", rel, is_dev))
+    return ManifestInfo(path=rel, kind="MODULE.bazel", ecosystem="bazel", name=mod_name, version=mod_ver), deps
+
+
+def _ingest_catalog_section(catalogs: dict[tuple[str, str], str], container: object) -> None:
+    if not isinstance(container, dict):
+        return
+    default_cat = container.get("catalog")
+    if isinstance(default_cat, dict):
+        for pkg, ver in default_cat.items():
+            if isinstance(ver, str) and ver.strip():
+                catalogs.setdefault(("", str(pkg).lower()), ver.strip())
+    named_cats = container.get("catalogs")
+    if isinstance(named_cats, dict):
+        for cat_name, mapping in named_cats.items():
+            if not isinstance(mapping, dict):
+                continue
+            for pkg, ver in mapping.items():
+                if isinstance(ver, str) and ver.strip():
+                    catalogs.setdefault((str(cat_name).strip(), str(pkg).lower()), ver.strip())
+
+
+def _extract_catalog_entries(root: Path, manifest_paths: list[str], keep_file: Callable[[str], bool] | None) -> dict[tuple[str, str], str]:
+    """Đọc `workspaces.catalog`/`workspaces.catalogs` (Bun/package.json) và `catalog`/`catalogs` (pnpm-workspace.yaml)."""
+    catalogs: dict[tuple[str, str], str] = {}
+    for rel in sorted(manifest_paths):
+        low = posixpath.basename(rel).lower()
+        if low not in ("package.json", "pnpm-workspace.yaml"):
+            continue
+        text = safe_read_repo_text(root, rel, max_bytes=MAX_MANIFEST_BYTES, keep_file=keep_file)
+        if not text:
+            continue
+        if low == "package.json":
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                _ingest_catalog_section(catalogs, data.get("workspaces"))
+        else:
+            try:
+                data = yaml.safe_load(text)
+            except yaml.YAMLError:
+                continue
+            _ingest_catalog_section(catalogs, data)
+    return catalogs
+
+
 # --- Lockfile Parsers (local-only, zero network) ---------------------------------------
 
 def _parse_package_lock(text: str) -> dict[str, _LockEntry]:
@@ -851,16 +1001,7 @@ def _parse_pnpm_lock(text: str) -> dict[str, _LockEntry]:
         return out
     if not isinstance(data, dict):
         return out
-    for section_name in ("packages", "snapshots"):
-        section = data.get(section_name)
-        if isinstance(section, dict):
-            for key, meta in section.items():
-                parsed = _extract_pnpm_pkg_key(str(key))
-                if not parsed:
-                    continue
-                name, ver = parsed
-                lic = _extract_license_text(meta.get("license")) if isinstance(meta, dict) else None
-                out.setdefault(name, _LockEntry(ver or None, lic))
+    # Đọc `importers:` TRƯỚC `packages:` để phiên bản phụ thuộc trực tiếp thắng bản transitive trùng tên (vd. ajv).
     importers = data.get("importers")
     if isinstance(importers, dict):
         for imp in importers.values():
@@ -870,9 +1011,105 @@ def _parse_pnpm_lock(text: str) -> dict[str, _LockEntry]:
                 block = imp.get(sec)
                 if isinstance(block, dict):
                     for pkg_name, meta in block.items():
-                        ver = str(meta.get("version") or "").split("(", 1)[0].strip() if isinstance(meta, dict) else ""
-                        if ver:
-                            out.setdefault(str(pkg_name).lower(), _LockEntry(ver, None))
+                        raw_ver = str(meta.get("version") or "").split("(", 1)[0].strip() if isinstance(meta, dict) else ""
+                        if raw_ver and not raw_ver.startswith(("link:", "file:")):
+                            out.setdefault(str(pkg_name).lower(), _LockEntry(raw_ver, None))
+    for section_name in ("packages", "snapshots"):
+        section = data.get(section_name)
+        if isinstance(section, dict):
+            for key, meta in section.items():
+                parsed = _extract_pnpm_pkg_key(str(key))
+                if not parsed:
+                    continue
+                name, ver = parsed
+                lic = _extract_license_text(meta.get("license")) if isinstance(meta, dict) else None
+                existing = out.get(name)
+                if existing is None:
+                    out[name] = _LockEntry(ver or None, lic)
+                elif existing.license is None and lic is not None:
+                    out[name] = _LockEntry(existing.version, lic)
+    return out
+
+
+def _strip_jsonc(text: str) -> str:
+    """Loại chú thích // và dấu phẩy thừa trong `bun.lock` JSONC mà không hỏng chuỗi URL (`https://`)."""
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl < 0 else nl
+            continue
+        out.append(ch)
+        i += 1
+    cleaned = "".join(out)
+    return re.sub(r",(\s*[}\]])", r"\1", cleaned)
+
+
+def _parse_bun_lock(text: str) -> dict[str, _LockEntry]:
+    out: dict[str, _LockEntry] = {}
+    try:
+        data = json.loads(_strip_jsonc(text))
+    except ValueError:
+        return out
+    if not isinstance(data, dict):
+        return out
+    packages = data.get("packages")
+    if isinstance(packages, dict):
+        for pkg_key, entry in packages.items():
+            if not isinstance(entry, list) or not entry or not isinstance(entry[0], str):
+                continue
+            ident = entry[0].strip()
+            # Dạng `"@scope/pkg@1.2.3"` hoặc `"pkg@1.2.3"`
+            parsed = _extract_pnpm_pkg_key(ident)
+            if parsed:
+                name, ver = parsed
+                if ver and not ver.startswith(("workspace:", "file:")):
+                    out.setdefault(name, _LockEntry(ver, None))
+                    out.setdefault(str(pkg_key).lower(), _LockEntry(ver, None))
+    return out
+
+
+_YARN_HEADER_RE = re.compile(r"""^"?(@?[^@":,\s]+(?:/[^@":,\s]+)?)@""")
+_YARN_VER_RE = re.compile(r"""^\s+version(?::\s*|\s+)["']?([^"'\s]+)["']?""")
+
+
+def _parse_yarn_lock(text: str) -> dict[str, _LockEntry]:
+    out: dict[str, _LockEntry] = {}
+    cur_pkg: str | None = None
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if not line[0].isspace():
+            if line.startswith("__metadata"):
+                cur_pkg = None
+                continue
+            m = _YARN_HEADER_RE.match(line)
+            cur_pkg = m.group(1).lower() if m else None
+        elif cur_pkg is not None:
+            vm = _YARN_VER_RE.match(line)
+            if vm:
+                out.setdefault(cur_pkg, _LockEntry(vm.group(1).strip(), None))
+                cur_pkg = None
     return out
 
 
@@ -966,6 +1203,10 @@ def _parse_lockfile(rel: str, text: str) -> tuple[str, dict[str, _LockEntry]]:
         return "npm", _parse_package_lock(text)
     if name == "pnpm-lock.yaml":
         return "npm", _parse_pnpm_lock(text)
+    if name == "bun.lock":
+        return "npm", _parse_bun_lock(text)
+    if name == "yarn.lock":
+        return "npm", _parse_yarn_lock(text)
     if name in ("uv.lock", "poetry.lock"):
         return "pypi", _parse_toml_lock_packages(text, "pypi")
     if name == "cargo.lock":
@@ -981,7 +1222,13 @@ def _parse_lockfile(rel: str, text: str) -> tuple[str, dict[str, _LockEntry]]:
     return "", {}
 
 
-def _parse_single_manifest(rel: str, text: str) -> tuple[ManifestInfo | None, list[ManifestDependency]]:
+def _parse_single_manifest(
+    rel: str,
+    text: str,
+    *,
+    root: Path | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+) -> tuple[ManifestInfo | None, list[ManifestDependency]]:
     name = posixpath.basename(rel)
     low = name.lower()
     if low == "package.json":
@@ -989,7 +1236,7 @@ def _parse_single_manifest(rel: str, text: str) -> tuple[ManifestInfo | None, li
     if low == "pnpm-workspace.yaml":
         return _parse_pnpm_workspace(text, rel)
     if low == "pyproject.toml":
-        return _parse_pyproject(text, rel)
+        return _parse_pyproject(text, rel, root=root, keep_file=keep_file)
     if _REQ_FILE_RE.match(name):
         return _parse_requirements(text, rel)
     if low == "pubspec.yaml":
@@ -1000,6 +1247,10 @@ def _parse_single_manifest(rel: str, text: str) -> tuple[ManifestInfo | None, li
         return _parse_pom_xml(text, rel)
     if low in ("build.gradle", "build.gradle.kts"):
         return _parse_gradle(text, rel, name)
+    if low == "build.sbt":
+        return _parse_build_sbt(text, rel)
+    if low == "module.bazel":
+        return _parse_module_bazel(text, rel)
     if low == "go.mod":
         return _parse_go_mod(text, rel)
     if low == "composer.json":
@@ -1030,9 +1281,9 @@ def _find_matching_lockfile(
         if not cur_dir:
             break
         cur_dir = posixpath.dirname(cur_dir)
-    # Fallback: bất kỳ lockfile cùng ecosystem trong repo
+    # Chỉ fallback sang lockfile ở gốc dự án (depth 0), tuyệt đối không gắn nhầm lockfile của thư mục con/fixture vào gốc.
     for lock_rel, (eco, entries) in sorted(lock_by_path.items()):
-        if eco == ecosystem:
+        if eco == ecosystem and "/" not in lock_rel:
             return lock_rel, entries
     return None, {}
 
@@ -1044,6 +1295,7 @@ def scan_manifests(
 ) -> ManifestScanResult:
     """Quét và phân tích toàn bộ manifest + lockfile cục bộ trong `root` (0 gọi mạng)."""
     manifest_paths, lockfile_paths = _collect_candidates(root)
+    catalogs = _extract_catalog_entries(root, manifest_paths, keep_file)
 
     lock_by_path: dict[str, tuple[str, dict[str, _LockEntry]]] = {}
     valid_lockfiles: list[str] = []
@@ -1064,7 +1316,7 @@ def scan_manifests(
         text = safe_read_repo_text(root, rel, max_bytes=MAX_MANIFEST_BYTES, keep_file=keep_file)
         if text is None:
             continue
-        info, deps = _parse_single_manifest(rel, text)
+        info, deps = _parse_single_manifest(rel, text, root=root, keep_file=keep_file)
         if info is None:
             continue
         matched_lock, lock_entries = _find_matching_lockfile(rel, info.ecosystem, lock_by_path)
@@ -1085,13 +1337,23 @@ def scan_manifests(
         for dep in deps:
             # Một manifest có thể khai báo phụ thuộc thuộc hệ sinh thái khác (vd. Gradle → maven).
             ecosystems_seen.add(dep.ecosystem)
+            dep_ver = dep.version
+            resolved_ver = dep.resolved_version
+            if dep.ecosystem == "npm" and dep_ver.startswith("catalog:"):
+                cat_name = dep_ver[len("catalog:"):].strip()
+                cat_ver = catalogs.get((cat_name, dep.name.lower())) or catalogs.get(("", dep.name.lower()))
+                if cat_ver:
+                    dep_ver = cat_ver
             lock_hit = lock_entries.get(_norm_pkg_key(dep.ecosystem, dep.name))
-            resolved_ver = lock_hit.version if lock_hit and lock_hit.version else dep.resolved_version
+            if lock_hit and lock_hit.version:
+                resolved_ver = lock_hit.version
+            elif resolved_ver is None and dep.version.startswith("catalog:") and dep_ver != dep.version:
+                resolved_ver = dep_ver.lstrip("^~")
             lic = lock_hit.license if lock_hit and lock_hit.license else dep.license
             dependencies.append(
                 ManifestDependency(
                     name=dep.name,
-                    version=dep.version,
+                    version=dep_ver,
                     resolved_version=resolved_ver,
                     license=lic,
                     ecosystem=dep.ecosystem,

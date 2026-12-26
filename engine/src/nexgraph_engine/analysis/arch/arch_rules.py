@@ -980,17 +980,21 @@ class _DepEdge:
     to_symbol: str
 
 
+_LAYER_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9_]+")
+
+
 def _infer_layer(rel_path: str, block_label: str) -> str:
-    text = f"{rel_path} {block_label}".lower()
-    if any(tok in text for tok in ("/ui/", "ui/", "view", "screen", "widget", "controller", "route", "presentation", "component")):
+    raw = f"{rel_path} {block_label}".lower()
+    tokens = {t for seg in _LAYER_TOKEN_SPLIT_RE.split(raw) if seg for t in (seg, *seg.split("_")) if t}
+    if tokens & {"ui", "view", "views", "screen", "screens", "widget", "widgets", "controller", "controllers", "route", "routes", "router", "presentation", "component", "components"}:
         return "presentation"
-    if any(tok in text for tok in ("service", "usecase", "application", "handler", "workflow", "logic")):
+    if tokens & {"service", "services", "usecase", "usecases", "application", "handler", "handlers", "workflow", "workflows", "logic"}:
         return "application"
-    if any(tok in text for tok in ("domain", "entity", "model", "core")):
+    if tokens & {"domain", "entity", "entities", "model", "models", "core"}:
         return "domain"
-    if any(tok in text for tok in ("/db/", "db/", "repo", "repository", "store", "storage", "database", "dao", "sql", "data")):
+    if tokens & {"db", "repo", "repos", "repository", "repositories", "store", "stores", "storage", "database", "databases", "dao", "sql", "data"}:
         return "data"
-    if any(tok in text for tok in ("infra", "adapter", "gateway", "client", "queue")):
+    if tokens & {"infra", "infrastructure", "adapter", "adapters", "gateway", "gateways", "client", "clients", "queue"}:
         return "infrastructure"
     return "shared"
 

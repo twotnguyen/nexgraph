@@ -1,4 +1,5 @@
 """Rust extractor. Moved verbatim from graphify/extract.py."""
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
 
 
@@ -12,6 +13,7 @@ from graphify.extractors.base import (
     _make_id,
     _read_source_bytes,
     _read_text,
+    active_scan_root,
 )
 
 
@@ -153,6 +155,97 @@ def _rust_simple_generic_impl_key(node, source: bytes) -> str | None:
 
     owner_name = _read_text(owner, source)
     return f"{owner_name}/{len(parameter_names)}" if owner_name else None
+
+
+_RUST_ITEM_KINDS: dict[str, str] = {
+    "struct_item": "struct",
+    "enum_item": "enum",
+    "trait_item": "trait",
+    "union_item": "union",
+    "type_item": "type_alias",
+}
+
+
+def _rust_clean_use_path(raw: str) -> str:
+    """Normalize a Rust `use` path into a full `::`-separated path.
+
+    Preserves `crate::`/`super::`/`self::`/crate prefixes, removes whitespace
+    around `::`, and strips trailing ` as <alias>` and `::*` wildcards.
+    """
+    text = raw.split("{", 1)[0].strip()
+    text = re.sub(r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*\s*$", "", text)
+    text = re.sub(r"\s*::\s*", "::", text)
+    text = text.strip(":")
+    while text.endswith("::*") or text.endswith("*"):
+        text = text[:-3] if text.endswith("::*") else text[:-1]
+        text = text.rstrip(":")
+    return text.strip()
+
+
+def _rust_impl_target_name(type_node, source: bytes) -> str:
+    """Return an `impl` block's target type name stripped of generic/lifetime args.
+
+    Prevents minting phantom generic classes (`Node<'tree>`, `RuleConfig<L>`) and
+    attaches `impl` methods directly onto the declared `struct`/`enum` node.
+    """
+    cur = type_node
+    while cur is not None:
+        t = cur.type
+        if t == "generic_type":
+            inner = cur.child_by_field_name("type")
+            if inner is None:
+                inner = next(
+                    (c for c in cur.children if c.type in ("type_identifier", "scoped_type_identifier")),
+                    None,
+                )
+            if inner is not None:
+                cur = inner
+                continue
+        elif t in ("reference_type", "pointer_type", "parenthesized_type"):
+            inner = cur.child_by_field_name("type")
+            if inner is not None:
+                cur = inner
+                continue
+        break
+    text = _read_text(cur, source).strip() if cur is not None else _read_text(type_node, source).strip()
+    if "<" in text:
+        text = text.split("<", 1)[0].strip()
+    text = text.lstrip("&* ").strip()
+    return text or _read_text(type_node, source).strip()
+
+
+def _rust_resolve_mod_file(path: Path, mod_name: str) -> Path | None:
+    """Locate the target `.rs` file for an out-of-line `mod <name>;` declaration."""
+    candidates: list[Path] = []
+    if path.stem in ("lib", "main", "mod"):
+        candidates.extend([
+            path.parent / f"{mod_name}.rs",
+            path.parent / mod_name / "mod.rs",
+        ])
+    else:
+        candidates.extend([
+            path.parent / path.stem / f"{mod_name}.rs",
+            path.parent / path.stem / mod_name / "mod.rs",
+            path.parent / f"{mod_name}.rs",
+            path.parent / mod_name / "mod.rs",
+        ])
+    scan_root = active_scan_root()
+    resolved_root: Path | None = None
+    if scan_root is not None:
+        try:
+            resolved_root = scan_root.resolve()
+        except OSError:
+            resolved_root = None
+    for cand in candidates:
+        try:
+            if not cand.is_file():
+                continue
+            if resolved_root is not None:
+                cand.resolve().relative_to(resolved_root)
+            return cand
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return None
 
 
 def _rust_use_module(argument: str) -> str:
@@ -360,22 +453,33 @@ def extract_rust(path: Path) -> dict:
     # (once per declaration, that scan was quadratic in the file's size).
     node_by_id: dict[str, dict] = {}
 
-    def add_node(nid: str, label: str, line: int) -> None:
+    def add_node(nid: str, label: str, line: int,
+                 metadata: dict | None = None) -> None:
         if nid not in seen_ids:
             seen_ids.add(nid)
-            node_by_id[nid] = {
+            node_dict: dict = {
                 "id": nid,
                 "label": label,
                 "file_type": "code",
                 "source_file": str_path,
                 "source_location": f"L{line}",
             }
+            if metadata:
+                node_dict["metadata"] = dict(metadata)
+            node_by_id[nid] = node_dict
             nodes.append(node_by_id[nid])
+        elif metadata:
+            existing = node_by_id[nid]
+            merged = dict(existing.get("metadata") or {})
+            merged.update(metadata)
+            existing["metadata"] = merged
 
     def add_edge(src: str, tgt: str, relation: str, line: int,
                  confidence: str = "EXTRACTED", weight: float = 1.0,
-                 context: str | None = None) -> None:
-        edge = {
+                 context: str | None = None,
+                 metadata: dict | None = None,
+                 target_file: str | None = None) -> None:
+        edge: dict = {
             "source": src,
             "target": tgt,
             "relation": relation,
@@ -386,6 +490,10 @@ def extract_rust(path: Path) -> dict:
         }
         if context:
             edge["context"] = context
+        if metadata:
+            edge["metadata"] = dict(metadata)
+        if target_file:
+            edge["target_file"] = target_file
         edges.append(edge)
 
     file_nid = _make_id(str(path))
@@ -439,10 +547,10 @@ def extract_rust(path: Path) -> dict:
         if t == "impl_item":
             type_node = node.child_by_field_name("type")
             if type_node is not None:
-                type_name = _read_text(type_node, source).strip()
+                type_name = _rust_impl_target_name(type_node, source)
                 refs: list[tuple[str, str]] = []
                 _rust_collect_type_refs(type_node, source, False, refs)
-                bare = next((ref for ref, role in refs if role == "type"), type_name)
+                bare = next((ref for ref, role in refs if role == "type"), type_name.rsplit("::", 1)[-1])
                 impl_pre_nid = _make_id(stem, type_name)
                 items_by_id.setdefault(impl_pre_nid, set()).add((True, bare))
                 impl_bare_names[node.start_byte] = bare
@@ -635,6 +743,40 @@ def extract_rust(path: Path) -> dict:
                     macro_nids_by_name.setdefault(macro_name, macro_nid)
             return
 
+        if t == "mod_item":
+            body = node.child_by_field_name("body")
+            if body is not None:
+                for child in body.children:
+                    walk(child, parent_impl_nid=None)
+                return
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
+                mod_name = _read_text(name_node, source).strip()
+                if mod_name:
+                    line = node.start_point[0] + 1
+                    mod_file = _rust_resolve_mod_file(path, mod_name)
+                    meta = {"raw_import": f"mod::{mod_name}", "rust_mod": mod_name}
+                    if mod_file is not None:
+                        add_edge(
+                            file_nid,
+                            _make_id(str(mod_file)),
+                            "imports_from",
+                            line,
+                            context="import",
+                            metadata=meta,
+                            target_file=str(mod_file),
+                        )
+                    else:
+                        add_edge(
+                            file_nid,
+                            f"self::{mod_name}",
+                            "imports_from",
+                            line,
+                            context="import",
+                            metadata=meta,
+                        )
+            return
+
         # An associated type in an `impl` body (`type Output = Meters;`) is a
         # type_item too, but not a file-level item: it would mint one colliding
         # `Output` node per `impl Add`. Only an alias at module level is one.
@@ -647,7 +789,13 @@ def extract_rust(path: Path) -> dict:
                 item_name = _read_text(name_node, source)
                 line = node.start_point[0] + 1
                 item_nid = file_item_nid(_make_id(stem, item_name), item_name)
-                add_node(item_nid, item_name, line)
+                item_kind = _RUST_ITEM_KINDS[t]
+                add_node(
+                    item_nid,
+                    item_name,
+                    line,
+                    metadata={"language": "rust", "kind": item_kind},
+                )
                 declaration_node = node_by_id[item_nid]
                 declaration_node["_rust_declaration_count"] = (
                     declaration_node.get("_rust_declaration_count", 0) + 1
@@ -824,17 +972,17 @@ def extract_rust(path: Path) -> dict:
             impl_key: str | None = None
             impl_pre_nid: str | None = None
             if type_node:
-                type_name = _read_text(type_node, source).strip()
+                type_name = _rust_impl_target_name(type_node, source)
                 impl_pre_nid = _make_id(stem, type_name)
                 impl_nid = file_item_nid(
-                    impl_pre_nid, impl_bare_names.get(node.start_byte, type_name)
+                    impl_pre_nid, impl_bare_names.get(node.start_byte, type_name.rsplit("::", 1)[-1])
                 )
                 add_node(impl_nid, type_name, node.start_point[0] + 1)
                 impl_key = _rust_simple_generic_impl_key(node, source)
                 # Bare name (generics stripped) for typing a `self.` receiver
                 # inside this block's methods (#2234) — `impl Foo<T>` types
                 # `self` as `Foo`, not the literal `Foo<T>` text.
-                impl_type_bare = type_name.split("<")[0].strip()
+                impl_type_bare = type_name.rsplit("::", 1)[-1].split("<")[0].strip()
             if trait_node is not None and impl_nid is not None:
                 refs: list[tuple[str, str]] = []
                 _rust_collect_type_refs(trait_node, source, False, refs, local_type_names)
@@ -918,18 +1066,42 @@ def extract_rust(path: Path) -> dict:
                         use_roots.setdefault(bound, set()).add(first)
                         if reexport and bound.isidentifier():
                             edges[-1]["_rust_pub_use"] = {"label": bound, "root": first}
-                module_name = _rust_use_module(_read_text(arg, source))
+                raw_arg = _read_text(arg, source)
+                module_name = _rust_use_module(raw_arg)
                 grouped = arg.type in ("use_list", "scoped_use_list")
                 if module_name:
-                    tgt_nid = _make_id(module_name)
-                    add_edge(file_nid, tgt_nid, "imports_from", node.start_point[0] + 1, context="import")
-                    name_use(module_name, _read_text(arg, source))
+                    full_path = _rust_clean_use_path(raw_arg)
+                    tgt_nid = _make_id(module_name) if grouped else (full_path or _make_id(module_name))
+                    use_meta = {"raw_import": full_path, "target_fqn": full_path} if full_path else None
+                    add_edge(
+                        file_nid,
+                        tgt_nid,
+                        "imports_from",
+                        node.start_point[0] + 1,
+                        context="import",
+                        metadata=use_meta,
+                    )
+                    name_use(module_name, raw_arg)
                     if grouped:  # call evidence as in v8, then dropped (extract.py)
                         edges[-1]["_rust_use_group"] = True
                 # A group imports what the plain `use` of each of its bindings would.
                 for binding, line in _rust_use_bindings(arg, source) if grouped else []:
                     if binding_name := _rust_use_module(binding):
-                        add_edge(file_nid, _make_id(binding_name), "imports_from", line, context="import")
+                        full_binding = _rust_clean_use_path(binding)
+                        binding_tgt = full_binding or _make_id(binding_name)
+                        binding_meta = (
+                            {"raw_import": full_binding, "target_fqn": full_binding}
+                            if full_binding
+                            else None
+                        )
+                        add_edge(
+                            file_nid,
+                            binding_tgt,
+                            "imports_from",
+                            line,
+                            context="import",
+                            metadata=binding_meta,
+                        )
                         name_use(binding_name, binding)
                         edges[-1]["_rust_use_binding"] = True  # not call evidence: v8 had no such edge
             return

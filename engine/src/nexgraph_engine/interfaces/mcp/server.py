@@ -111,6 +111,8 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
     if compact_tools:
         register_explore_tool(mcp, rt)
         register_resources(mcp, rt)
+        if global_graph:
+            register_global_tools(mcp, rt)
         return mcp
     register_query_tools(mcp, rt)
     register_graph_tools(mcp, rt)
@@ -153,12 +155,12 @@ class ApiKeyMiddleware:
 
 
 def run_http(project: Path, data_dir: Path | None, port: int, key: str, global_graph: bool = False,
-             *, compact_tools: bool = False) -> int:
+             file_guard: str = "off", *, compact_tools: bool = False) -> int:
     import socket
 
     import uvicorn
 
-    mcp = build_server(project, data_dir, global_graph=global_graph, compact_tools=compact_tools)
+    mcp = build_server(project, data_dir, global_graph=global_graph, file_guard=file_guard, compact_tools=compact_tools)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", port))
     sock.listen(128)

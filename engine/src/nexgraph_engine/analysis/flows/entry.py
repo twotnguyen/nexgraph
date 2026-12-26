@@ -1,8 +1,11 @@
 """Dò điểm vào (entry points) cho các luồng thực thi (F11)."""
 from __future__ import annotations
 
+import json
+import posixpath
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +26,80 @@ _NEXT_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD",
 _USE_SERVER_DIRECTIVE_RE = re.compile(r"""^\s*['"]use server['"]\s*;?$""")
 _EXPRESS_REGISTER_RE = re.compile(r"\b(?:app|router)\s*\.\s*(?:get|post|put|delete|patch|all|use)\s*\([^;\n]*\b")
 _FLUTTER_ROUTE_CALL_RE = re.compile(r"\b(?:GoRoute|MaterialApp)\b")
+_JS_TS_EXTS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+_MAX_ENTRY_FILE_BYTES = 2 * 1024 * 1024
+_NODE_CLI_NAMES = frozenset({"cli", "run", "start", "execute", "runCli", "run_cli", "parseArgs", "program"})
+_BIN_WORKSPACE_DIRS = ("packages", "apps", "cli", "tools")
+
+
+def _strip_dot_slash(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def _add_bin_variants(mapping: dict[str, str], pkg_prefix: str, rel_target: str, bin_name: str) -> None:
+    norm = _strip_dot_slash(rel_target)
+    if not norm:
+        return
+    full = f"{pkg_prefix}/{norm}" if pkg_prefix else norm
+    mapping.setdefault(full, bin_name)
+    # Build outputs like dist/cli.js or build/bin/index.mjs often correspond to src/cli.ts / src/bin/index.ts
+    for out_dir in ("dist/", "build/", "out/", "lib/"):
+        if norm.startswith(out_dir):
+            tail = norm[len(out_dir):]
+            stem, ext = posixpath.splitext(tail)
+            if ext.lower() in (".js", ".mjs", ".cjs"):
+                for src_dir in ("src/", ""):
+                    for src_ext in (".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"):
+                        cand = f"{pkg_prefix}/{src_dir}{stem}{src_ext}" if pkg_prefix else f"{src_dir}{stem}{src_ext}"
+                        mapping.setdefault(cand, bin_name)
+    stem, ext = posixpath.splitext(norm)
+    if ext.lower() in (".js", ".mjs", ".cjs"):
+        for src_ext in (".ts", ".tsx", ".mts", ".cts"):
+            cand = f"{pkg_prefix}/{stem}{src_ext}" if pkg_prefix else f"{stem}{src_ext}"
+            mapping.setdefault(cand, bin_name)
+
+
+def _discover_node_bin_files(root: Path) -> dict[str, str]:
+    """Đọc trường `"bin"` từ `package.json` gốc và các gói con cấp 1 để nhận diện điểm vào CLI Node/TS."""
+    pkg_files: list[tuple[Path, str]] = []
+    root_pkg = root / "package.json"
+    if root_pkg.is_file():
+        pkg_files.append((root_pkg, ""))
+    for ws in _BIN_WORKSPACE_DIRS:
+        ws_dir = root / ws
+        if not ws_dir.is_dir():
+            continue
+        try:
+            for child in sorted(ws_dir.iterdir(), key=lambda p: p.name):
+                if child.is_dir() and not child.is_symlink():
+                    sub_pkg = child / "package.json"
+                    if sub_pkg.is_file():
+                        pkg_files.append((sub_pkg, f"{ws}/{child.name}"))
+        except OSError:
+            continue
+
+    mapping: dict[str, str] = {}
+    for pkg_path, pkg_prefix in pkg_files[:64]:
+        try:
+            if pkg_path.stat().st_size > 512_000:
+                continue
+            data = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        bin_val = data.get("bin")
+        pkg_name = str(data.get("name") or pkg_prefix or root.name).rsplit("/", 1)[-1]
+        if isinstance(bin_val, str) and bin_val.strip():
+            _add_bin_variants(mapping, pkg_prefix, bin_val, pkg_name)
+        elif isinstance(bin_val, dict):
+            for cmd_name, target in bin_val.items():
+                if isinstance(cmd_name, str) and isinstance(target, str) and target.strip():
+                    _add_bin_variants(mapping, pkg_prefix, target, cmd_name.strip() or pkg_name)
+    return mapping
 
 
 @dataclass(frozen=True)
@@ -103,6 +180,127 @@ def decorators_above(lines: list[str], line_start: int) -> list[str]:
     return out
 
 
+@dataclass(frozen=True)
+class _FileEntryScan:
+    file_lines: dict[str, list[str]]
+    express_lines: dict[str, list[str]]
+    flutter_lines: dict[str, list[str]]
+    export_default_lines: dict[str, list[str]]
+    server_action_lines: dict[str, list[str]]
+    node_shebang_files: set[str]
+
+
+def _prescan_entry_files(rel_paths: Iterable[str], root: Path) -> _FileEntryScan:
+    file_lines: dict[str, list[str]] = {}
+    express_lines: dict[str, list[str]] = {}
+    flutter_lines: dict[str, list[str]] = {}
+    export_default_lines: dict[str, list[str]] = {}
+    server_action_lines: dict[str, list[str]] = {}
+    node_shebang_files: set[str] = set()
+
+    for rel_path in rel_paths:
+        full_path = root / rel_path
+        lines: list[str] = []
+        if full_path.is_file():
+            try:
+                if full_path.stat().st_size <= _MAX_ENTRY_FILE_BYTES:
+                    lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines = []
+        file_lines[rel_path] = lines
+        if not lines:
+            continue
+        low_path = rel_path.lower()
+        if low_path.endswith(_JS_TS_EXTS):
+            express_hits = [ln for ln in lines if _EXPRESS_REGISTER_RE.search(ln)]
+            if express_hits:
+                express_lines[rel_path] = express_hits
+            if _NEXT_PAGE_PATH_RE.search(rel_path):
+                ed_hits = [ln for ln in lines if "export default" in ln]
+                if ed_hits:
+                    export_default_lines[rel_path] = ed_hits
+            if any(_USE_SERVER_DIRECTIVE_RE.match(ln) for ln in lines[:5]):
+                sa_hits = [ln for ln in lines if "export" in ln and "function " in ln]
+                if sa_hits:
+                    server_action_lines[rel_path] = sa_hits
+            if lines[0].startswith("#!") and any(tok in lines[0] for tok in ("node", "tsx", "ts-node", "bun")):
+                node_shebang_files.add(rel_path)
+        elif low_path.endswith(".dart"):
+            fl_hits = [ln for ln in lines if _FLUTTER_ROUTE_CALL_RE.search(ln)]
+            if fl_hits:
+                flutter_lines[rel_path] = fl_hits
+
+    return _FileEntryScan(
+        file_lines=file_lines,
+        express_lines=express_lines,
+        flutter_lines=flutter_lines,
+        export_default_lines=export_default_lines,
+        server_action_lines=server_action_lines,
+        node_shebang_files=node_shebang_files,
+    )
+
+
+def _match_route_detail(
+    c: sqlite3.Row,
+    rel_file: str,
+    name: str,
+    lines: list[str],
+    decs: list[str],
+    scan: _FileEntryScan,
+) -> str | None:
+    dec = next((d for d in decs if ROUTE_RE.search(d) and not _MOCK_PATCH_RE.search(d)), None)
+    if dec:
+        return dec.lstrip("@").strip()[:200]
+    if lines and c["handles_route"]:
+        return str(c["handles_route"])[:200]
+    if _NEXT_ROUTE_PATH_RE.search(rel_file) and name in _NEXT_HTTP_METHODS:
+        return f"nextjs:{name}"
+    if rel_file in scan.export_default_lines and any(name in ln for ln in scan.export_default_lines[rel_file]):
+        return f"nextjs:page:{name}"
+    if rel_file in scan.server_action_lines and any(
+        f"function {name}" in ln for ln in scan.server_action_lines[rel_file]
+    ):
+        return f"nextjs:server_action:{name}"
+    if rel_file in scan.express_lines or rel_file in scan.flutter_lines:
+        name_pat = re.compile(rf"\b{re.escape(name)}\b")
+        if rel_file in scan.express_lines and any(name_pat.search(ln) for ln in scan.express_lines[rel_file]):
+            return f"express:{name}"
+        if rel_file in scan.flutter_lines and any(name_pat.search(ln) for ln in scan.flutter_lines[rel_file]):
+            return f"flutter:{name}"
+    return None
+
+
+def _classify_entry_candidate(
+    c: sqlite3.Row,
+    scan: _FileEntryScan,
+    node_bin_files: dict[str, str],
+) -> tuple[str | None, str | None]:
+    rel_file = c["file"]
+    lines = scan.file_lines.get(rel_file, [])
+    decs = decorators_above(lines, c["dong_bat_dau"]) if c["dong_bat_dau"] else []
+    label = c["nhan"]
+    # Nhãn nút của pipeline vendor có `()` (`main()`); luật đặt tên khớp theo tên trần như đường cũ.
+    name = label[:-2] if label.endswith("()") else label
+
+    if MAIN_NAME_RE.match(name):
+        return "main", None
+    route_detail = _match_route_detail(c, rel_file, name, lines, decs, scan)
+    if route_detail is not None:
+        return "route", route_detail
+    if dec := next((d for d in decs if CLI_RE.search(d)), None):
+        return "cli", dec.lstrip("@").strip()[:200]
+    if (rel_file in node_bin_files or rel_file in scan.node_shebang_files) and (
+        not c["has_caller"] or name in _NODE_CLI_NAMES
+    ):
+        bin_label = node_bin_files.get(rel_file) or posixpath.splitext(posixpath.basename(rel_file))[0]
+        return "cli", f"bin:{bin_label}"[:200]
+    if (dec := next((d for d in decs if EVENT_RE.search(d)), None)) or EVENT_NAME_RE.match(name):
+        return "event", (dec.lstrip("@").strip()[:200] if dec else None)
+    if not c["has_caller"]:
+        return "root", None
+    return None, None
+
+
 def detect_entry_points(conn: sqlite3.Connection, root: Path, *, only_temp_pks: bool = False) -> list[EntryPoint]:
     """Dò các điểm vào từ đồ thị và tệp nguồn, sắp theo node_id. `only_temp_pks`: chỉ xét các nút có khoá trong temp._pks."""
     sql = """
@@ -146,77 +344,12 @@ def detect_entry_points(conn: sqlite3.Connection, root: Path, *, only_temp_pks: 
     for c in candidates:
         by_file.setdefault(c["file"], []).append(c)
 
-    file_lines: dict[str, list[str]] = {}
-    for rel_path in by_file:
-        full_path = root / rel_path
-        if full_path.is_file():
-            try:
-                file_lines[rel_path] = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
-                file_lines[rel_path] = []
-        else:
-            file_lines[rel_path] = []
+    node_bin_files = _discover_node_bin_files(root)
+    scan = _prescan_entry_files(by_file.keys(), root)
 
     out: list[EntryPoint] = []
     for c in candidates:
-        lines = file_lines.get(c["file"], [])
-        decs = decorators_above(lines, c["dong_bat_dau"]) if c["dong_bat_dau"] else []
-        label = c["nhan"]
-        # Nhãn nút của pipeline vendor có `()` (`main()`); luật đặt tên khớp theo tên trần như đường cũ.
-        name = label[:-2] if label.endswith("()") else label
-
-        kind: str | None = None
-        detail: str | None = None
-
-        # 1. main
-        if MAIN_NAME_RE.match(name):
-            kind = "main"
-            detail = None
-        # 2. route (decorator NestJS/FastAPI/Flask/Spring/ASP.NET, cạnh HANDLES, Next.js App Router, Express, Flutter)
-        elif dec := next((d for d in decs if ROUTE_RE.search(d) and not _MOCK_PATCH_RE.search(d)), None):
-            kind = "route"
-            detail = dec.lstrip("@").strip()[:200]
-        elif lines and c["handles_route"]:
-            kind = "route"
-            detail = str(c["handles_route"])[:200]
-        elif _NEXT_ROUTE_PATH_RE.search(c["file"]) and name in _NEXT_HTTP_METHODS:
-            kind = "route"
-            detail = f"nextjs:{name}"
-        elif _NEXT_PAGE_PATH_RE.search(c["file"]) and any(
-            "export default" in ln and name in ln for ln in lines
-        ):
-            kind = "route"
-            detail = f"nextjs:page:{name}"
-        elif lines and any(_USE_SERVER_DIRECTIVE_RE.match(ln) for ln in lines[:5]) and any(
-            f"function {name}" in ln and "export" in ln for ln in lines
-        ):
-            kind = "route"
-            detail = f"nextjs:server_action:{name}"
-        elif any(
-            _EXPRESS_REGISTER_RE.search(ln) and re.search(rf"\b{re.escape(name)}\b", ln)
-            for ln in lines
-        ):
-            kind = "route"
-            detail = f"express:{name}"
-        elif c["file"].endswith(".dart") and any(
-            _FLUTTER_ROUTE_CALL_RE.search(ln) and re.search(rf"\b{re.escape(name)}\b", ln)
-            for ln in lines
-        ):
-            kind = "route"
-            detail = f"flutter:{name}"
-        # 3. cli
-        elif dec := next((d for d in decs if CLI_RE.search(d)), None):
-            kind = "cli"
-            detail = dec.lstrip("@").strip()[:200]
-        # 4. event
-        elif (dec := next((d for d in decs if EVENT_RE.search(d)), None)) or EVENT_NAME_RE.match(name):
-            kind = "event"
-            detail = dec.lstrip("@").strip()[:200] if dec else None
-        # 5. root
-        elif not c["has_caller"]:
-            kind = "root"
-            detail = None
-
+        kind, detail = _classify_entry_candidate(c, scan, node_bin_files)
         if kind is not None:
             out.append(
                 EntryPoint(

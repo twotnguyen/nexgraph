@@ -17,9 +17,10 @@ from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
-from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path, open_graph_db
 from nexgraph_engine.core.tasks import TaskCancelled
 from nexgraph_engine.indexing.index.events import EventBus
+from nexgraph_engine.indexing.index.extra_sources import is_source_path
 from nexgraph_engine.indexing.sources import sources_root
 from nexgraph_engine.pipeline.incremental import PhaseClockTracker, PhaseStatus
 from nexgraph_engine.pipeline.job_manager import JobManager, UnknownProject
@@ -39,7 +40,7 @@ def _candidate_touched_files(store: GraphStore, root: Path) -> list[str]:
     """Lọc nhanh các tệp đã lập chỉ mục bị xoá hoặc đổi `(size, mtime)` trên đĩa (không băm lại)."""
     touched: list[str] = []
     for rel, rec in store.file_records().items():
-        if "://" in rel or rel == "<external>":
+        if "://" in rel or rel == "<external>" or is_source_path(rel):
             continue
         path = root / rel
         try:
@@ -170,6 +171,8 @@ class RefreshService:
         self._global_cancels: dict[str, threading.Event] = {}
         self._last_event_at: dict[str, float] = {}
         self._burst_count: dict[str, int] = {}
+        self._active_local: dict[str, int] = {}
+        self._running_local = 0
         self._active_global: dict[str, int] = {}
         self._running_global = 0
         self._closed = False
@@ -196,14 +199,19 @@ class RefreshService:
             }
 
     def _phase_key(self, project_id: str, *, new_cycle: bool = False) -> str:
+        old_key: str | None = None
         with self._watch_cv:
             seq = self._phase_seq.get(project_id, 0)
             if new_cycle or seq == 0:
+                if seq > 0:
+                    old_key = self._last_phase_key.get(project_id)
                 seq += 1
                 self._phase_seq[project_id] = seq
             key = f"refresh:{project_id}:{seq}"
             self._last_phase_key[project_id] = key
-            return key
+        if old_key is not None and old_key != key:
+            self._phase_clock.forget(old_key)
+        return key
 
     def last_structural_delta(self, project_id: str) -> dict[str, Any] | None:
         """Trả `StructuralDelta` gần nhất của `project_id` sau một lượt refresh có thay đổi."""
@@ -235,8 +243,29 @@ class RefreshService:
             raise IndexAlreadyRunning(project_id) from exc
         finally:
             lock.release()
+        self._mark_pages_dirty_and_notify(info, project_id)
         self._bus.publish({"type": "graph_updated", "project_id": project_id})
         return count
+
+    def _mark_pages_dirty_and_notify(self, info, project_id: str) -> None:
+        from nexgraph_engine.pipeline.refresh import mark_graph_html_stale, mark_graph_json_stale
+
+        storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
+        try:
+            out = Path(storage_dir).resolve() if storage_dir is not None else ensure_safe_nexgraph_path(info.path)
+            if out.is_dir():
+                with suppress(OSError):
+                    mark_graph_html_stale(out)
+                if (out / "graph.json").is_file():
+                    with suppress(OSError):
+                        mark_graph_json_stale(out)
+        except Exception:
+            logger.debug("Không đánh dấu trang cũ sau recluster/Phase 2 cho %s", project_id, exc_info=True)
+        for callback in list(self.on_refresh_done):
+            try:
+                callback(project_id)
+            except Exception:
+                logger.warning("Hook on_refresh_done lỗi cho dự án %s", project_id, exc_info=True)
 
     def refresh(self, project_id: str, *, two_tier: bool = False) -> dict:
         """Cập nhật tăng dần cho `project_id`.
@@ -278,6 +307,7 @@ class RefreshService:
             if action == "pipeline_mismatch":
                 self._phase_clock.finish(phase_key, "local", "skipped", reason="pipeline_mismatch")
                 return None, None, self._skipped("pipeline_mismatch")
+            before_files = set(store.file_records())
             touched_candidates = _candidate_touched_files(store, info.path)
             before_nodes = _snapshot_node_signatures(conn, touched_candidates)
             before_snaps = _capture_structural_snapshots(conn, touched_candidates)
@@ -295,8 +325,15 @@ class RefreshService:
                     if run_global
                     else refresh_project(store, info.path, transcript_dir=tdir, sources_dir=sdir, run_global=False, cancel=cancel)
                 )
+            newly_added = sorted(
+                rel for rel in (set(store.file_records()) - before_files)
+                if "://" not in rel and rel != "<external>" and not is_source_path(rel)
+            )
+            delta_touched = sorted(set(touched_candidates) | set(newly_added))
+            if newly_added and before_snaps is None:
+                before_snaps = {}
             structural_delta = (
-                _reconcile_and_diff_after_refresh(conn, touched_candidates, before_nodes, before_snaps)
+                _reconcile_and_diff_after_refresh(conn, delta_touched, before_nodes, before_snaps)
                 if (result.added or result.changed or result.removed)
                 else None
             )
@@ -443,12 +480,23 @@ class RefreshService:
             if self._closed:
                 return
             self._local_timers.pop(project_id, None)
+            self._running_local += 1
+            self._active_local[project_id] = self._active_local.get(project_id, 0) + 1
         try:
             self.refresh(project_id, two_tier=True)
         except UnknownProject:
             self.cancel_watch(project_id, wait=False)
         except Exception:
             logger.warning("Pha cục bộ watch refresh thất bại (dự án %s)", project_id, exc_info=True)
+        finally:
+            with self._watch_cv:
+                self._running_local -= 1
+                remaining = self._active_local.get(project_id, 1) - 1
+                if remaining > 0:
+                    self._active_local[project_id] = remaining
+                else:
+                    self._active_local.pop(project_id, None)
+                self._watch_cv.notify_all()
 
     def _schedule_global_phase(self, project_id: str, *, phase_key: str | None = None) -> bool:
         """Hẹn Pha 2 toàn cục (cộng đồng + luồng) sau `global_debounce_seconds`; giữ trần trì hoãn khi burst."""
@@ -612,6 +660,8 @@ class RefreshService:
             lock.release()
 
         self._phase_clock.finish(phase_key, "global", "done")
+        if info is not None:
+            self._mark_pages_dirty_and_notify(info, project_id)
         extra = {"warnings": warnings} if warnings else {}
         self._bus.publish({"type": "graph_updated", "project_id": project_id, "phase": "global", **extra})
         return {
@@ -657,11 +707,14 @@ class RefreshService:
             key = self._last_phase_key.get(project_id)
             if key:
                 self._phase_clock.finish_running_phases(key, "cancelled", reason="cancelled")
-            if wait and self._active_global.get(project_id, 0) > 0:
-                self._watch_cv.wait_for(lambda: self._active_global.get(project_id, 0) == 0, timeout=timeout)
+            if wait and (self._active_global.get(project_id, 0) > 0 or self._active_local.get(project_id, 0) > 0):
+                self._watch_cv.wait_for(
+                    lambda: self._active_global.get(project_id, 0) == 0 and self._active_local.get(project_id, 0) == 0,
+                    timeout=timeout,
+                )
 
     def shutdown(self, timeout: float = 5.0) -> None:
-        """Huỷ mọi hẹn Two-tier Watch Mode đang chờ và đợi lượt Pha 2 đang chạy kết thúc sạch."""
+        """Huỷ mọi hẹn Two-tier Watch Mode đang chờ và đợi lượt Pha 1/Pha 2 đang chạy kết thúc sạch."""
         with self._watch_cv:
             self._closed = True
             timers = [*self._local_timers.values(), *self._global_timers.values()]
@@ -674,5 +727,8 @@ class RefreshService:
             self._burst_count.clear()
             for timer in timers:
                 timer.cancel()
-            if self._running_global > 0:
-                self._watch_cv.wait_for(lambda: self._running_global == 0, timeout=timeout)
+            if self._running_global > 0 or self._running_local > 0:
+                self._watch_cv.wait_for(
+                    lambda: self._running_global == 0 and self._running_local == 0,
+                    timeout=timeout,
+                )

@@ -31,7 +31,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
-from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
+from nexgraph_engine.core.paths import (
+    FileTooLargeError,
+    UnsafeProjectPathError,
+    is_reparse_or_symlink,
+    read_contained_bytes,
+)
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.indexing.index.discovery import _is_blocked_sensitive
 from nexgraph_engine.indexing.runtime_trace.http_adapter import (
@@ -253,13 +258,40 @@ def _is_sensitive_rel(rel: str) -> bool:
 
 
 def _resolve_trace_path(root: Path, raw: str | Path) -> Path:
-    """Chỉ nhận tệp nằm trong root sau khi resolve; từ chối symlink, thoát biên và tệp nhạy cảm."""
+    """Chỉ nhận tệp nằm trong root sau khi resolve; từ chối symlink/junction, thoát biên và tệp nhạy cảm."""
     root_resolved = root.resolve()
     candidate = Path(raw)
     if not candidate.is_absolute():
+        cursor = root_resolved
+        for part in candidate.parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                cursor = cursor.parent
+                continue
+            cursor = cursor / part
+            if is_reparse_or_symlink(cursor):
+                raise ValueError("Từ chối runtime trace đi qua symlink/junction")
         candidate = root_resolved / candidate
-    if candidate.is_symlink():
-        raise ValueError("Từ chối tệp runtime trace là symlink")
+    else:
+        for base in (root_resolved, Path(root)):
+            try:
+                raw_rel = candidate.relative_to(base)
+            except ValueError:
+                continue
+            cursor = base
+            for part in raw_rel.parts:
+                if part in ("", "."):
+                    continue
+                if part == "..":
+                    cursor = cursor.parent
+                    continue
+                cursor = cursor / part
+                if is_reparse_or_symlink(cursor):
+                    raise ValueError("Từ chối runtime trace đi qua symlink/junction")
+            break
+    if is_reparse_or_symlink(candidate):
+        raise ValueError("Từ chối tệp runtime trace là symlink/junction")
     try:
         resolved = candidate.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -274,8 +306,8 @@ def _resolve_trace_path(root: Path, raw: str | Path) -> Path:
     current = root_resolved
     for part in rel_parts:
         current = current / part
-        if current.is_symlink():
-            raise ValueError("Từ chối runtime trace đi qua symlink")
+        if is_reparse_or_symlink(current):
+            raise ValueError("Từ chối runtime trace đi qua symlink/junction")
     rel_posix = resolved.relative_to(root_resolved).as_posix()
     if _ENV_BLOCK_RE.search(rel_posix) or _is_sensitive_rel(rel_posix):
         raise ValueError("Từ chối nạp runtime trace từ tệp nhạy cảm")

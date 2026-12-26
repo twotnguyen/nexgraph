@@ -328,12 +328,98 @@ def _apply_schema_table_line(
         )
 
 
+def _open_schema_create_table(
+    m_ct: re.Match[str],
+    lineno: int,
+    rel_path: str | None,
+    out: DbSchemaExtraction,
+) -> tuple[ParsedTable, str]:
+    raw_name = m_ct.group(1) or m_ct.group(2)
+    opts = m_ct.group(3)
+    cur_var = m_ct.group(4)
+    schema, tbl_name = split_schema_table(raw_name, "public")
+    existing = out.tables.get(make_full_name(schema, tbl_name).lower())
+    if existing is not None and existing.source == "sql":
+        table = existing
+    else:
+        table = ParsedTable(
+            schema=schema,
+            name=tbl_name,
+            kind="table",
+            source="sql",
+            file=rel_path,
+            line_start=lineno,
+            line_end=lineno,
+            model_name=existing.model_name if existing is not None else None,
+        )
+        out.add_table(table)
+    if not re.search(r"\bid\s*:\s*false\b", opts):
+        m_pk = re.search(r"""\bprimary_key\s*:\s*(?:['"]([^'"]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""", opts)
+        pk_col = (m_pk.group(1) or m_pk.group(2)) if m_pk else "id"
+        m_id_type = re.search(r"\bid\s*:\s*:([A-Za-z_]+)", opts)
+        pk_type = _RUBY_TYPE_MAP.get((m_id_type.group(1) if m_id_type else "bigint").lower(), "bigint")
+        table.upsert_column(
+            ParsedColumn(
+                name=pk_col,
+                data_type=pk_type,
+                is_pk=True,
+                is_nullable=False,
+                default_value="generated",
+                default_origin="db",
+            )
+        )
+    return table, cur_var
+
+
+def _apply_schema_add_fk(
+    m_fk: re.Match[str],
+    lineno: int,
+    rel_path: str | None,
+    out: DbSchemaExtraction,
+) -> None:
+    src_raw = m_fk.group(1) or m_fk.group(2)
+    tgt_raw = m_fk.group(3) or m_fk.group(4)
+    opts = m_fk.group(5)
+    src_schema, src_name = split_schema_table(src_raw, "public")
+    tgt_schema, tgt_name = split_schema_table(tgt_raw, src_schema)
+    m_col = re.search(r"""\bcolumn\s*:\s*(?:['"]([^'"]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""", opts)
+    src_col = (m_col.group(1) or m_col.group(2)) if m_col else f"{_singularize(tgt_name)}_id"
+    m_pk = re.search(r"""\bprimary_key\s*:\s*(?:['"]([^'"]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""", opts)
+    tgt_col = (m_pk.group(1) or m_pk.group(2)) if m_pk else "id"
+    m_od = re.search(r"\bon_delete\s*:\s*:([A-Za-z_]+)", opts)
+    m_ou = re.search(r"\bon_update\s*:\s*:([A-Za-z_]+)", opts)
+    m_cname = re.search(r"""\bname\s*:\s*['"]([^'"]+)['"]""", opts)
+
+    src_tbl_obj = out.find_table(make_full_name(src_schema, src_name))
+    if src_tbl_obj is not None:
+        c = src_tbl_obj.get_column(src_col)
+        if c is not None:
+            c.is_fk = True
+
+    _upsert_sql_fk(
+        out,
+        ParsedForeignKey(
+            source_table=make_full_name(src_schema, src_name),
+            source_column=src_col,
+            target_table=make_full_name(tgt_schema, tgt_name),
+            target_column=tgt_col,
+            constraint_name=m_cname.group(1) if m_cname else None,
+            on_delete=_normalize_ruby_action(m_od.group(1) if m_od else None),
+            on_update=_normalize_ruby_action(m_ou.group(1) if m_ou else None),
+            file=rel_path,
+            line=lineno,
+            source="sql",
+        ),
+    )
+
+
 def _extract_schema_rb(lines: list[str], rel_path: str | None, out: DbSchemaExtraction) -> None:
     """Trích xuất `create_table`, `add_foreign_key`, `add_index` từ `db/schema.rb` / migration (`source='sql'`)."""
     block_stack: list[str] = []
     cur_table: ParsedTable | None = None
     cur_var: str = "t"
     cur_table_depth: int = -1
+    down_depth: int = -1
 
     for lineno, line in enumerate(lines, 1):
         stripped = line.strip()
@@ -342,6 +428,8 @@ def _extract_schema_rb(lines: list[str], rel_path: str | None, out: DbSchemaExtr
 
         if _END_LINE_RE.match(line):
             if block_stack:
+                if len(block_stack) == down_depth:
+                    down_depth = -1
                 if len(block_stack) == cur_table_depth and cur_table is not None:
                     cur_table.line_end = max(cur_table.line_start or lineno, lineno)
                     cur_table = None
@@ -349,44 +437,20 @@ def _extract_schema_rb(lines: list[str], rel_path: str | None, out: DbSchemaExtr
                 block_stack.pop()
             continue
 
+        if down_depth != -1:
+            if _opens_block(line):
+                block_stack.append("down_inner")
+            continue
+
+        if re.match(r"^\s*def\s+(?:self\.)?down\b", line):
+            block_stack.append("down")
+            down_depth = len(block_stack)
+            continue
+
         m_ct = _CREATE_TABLE_RE.match(line)
         if m_ct:
-            raw_name = m_ct.group(1) or m_ct.group(2)
-            opts = m_ct.group(3)
-            cur_var = m_ct.group(4)
-            schema, tbl_name = split_schema_table(raw_name, "public")
-            existing = out.tables.get(make_full_name(schema, tbl_name).lower())
-            if existing is not None and existing.source == "sql":
-                table = existing
-            else:
-                table = ParsedTable(
-                    schema=schema,
-                    name=tbl_name,
-                    kind="table",
-                    source="sql",
-                    file=rel_path,
-                    line_start=lineno,
-                    line_end=lineno,
-                    model_name=existing.model_name if existing is not None else None,
-                )
-                out.add_table(table)
-            if not re.search(r"\bid\s*:\s*false\b", opts):
-                m_pk = re.search(r"""\bprimary_key\s*:\s*(?:['"]([^'"]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""", opts)
-                pk_col = (m_pk.group(1) or m_pk.group(2)) if m_pk else "id"
-                m_id_type = re.search(r"\bid\s*:\s*:([A-Za-z_]+)", opts)
-                pk_type = _RUBY_TYPE_MAP.get((m_id_type.group(1) if m_id_type else "bigint").lower(), "bigint")
-                table.upsert_column(
-                    ParsedColumn(
-                        name=pk_col,
-                        data_type=pk_type,
-                        is_pk=True,
-                        is_nullable=False,
-                        default_value="generated",
-                        default_origin="db",
-                    )
-                )
+            cur_table, cur_var = _open_schema_create_table(m_ct, lineno, rel_path, out)
             block_stack.append("create_table")
-            cur_table = table
             cur_table_depth = len(block_stack)
             continue
 
@@ -398,40 +462,7 @@ def _extract_schema_rb(lines: list[str], rel_path: str | None, out: DbSchemaExtr
 
         m_fk = _ADD_FK_RE.match(line)
         if m_fk:
-            src_raw = m_fk.group(1) or m_fk.group(2)
-            tgt_raw = m_fk.group(3) or m_fk.group(4)
-            opts = m_fk.group(5)
-            src_schema, src_name = split_schema_table(src_raw, "public")
-            tgt_schema, tgt_name = split_schema_table(tgt_raw, src_schema)
-            m_col = re.search(r"""\bcolumn\s*:\s*(?:['"]([^'"]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""", opts)
-            src_col = (m_col.group(1) or m_col.group(2)) if m_col else f"{_singularize(tgt_name)}_id"
-            m_pk = re.search(r"""\bprimary_key\s*:\s*(?:['"]([^'"]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""", opts)
-            tgt_col = (m_pk.group(1) or m_pk.group(2)) if m_pk else "id"
-            m_od = re.search(r"\bon_delete\s*:\s*:([A-Za-z_]+)", opts)
-            m_ou = re.search(r"\bon_update\s*:\s*:([A-Za-z_]+)", opts)
-            m_cname = re.search(r"""\bname\s*:\s*['"]([^'"]+)['"]""", opts)
-
-            src_tbl_obj = out.find_table(make_full_name(src_schema, src_name))
-            if src_tbl_obj is not None:
-                c = src_tbl_obj.get_column(src_col)
-                if c is not None:
-                    c.is_fk = True
-
-            _upsert_sql_fk(
-                out,
-                ParsedForeignKey(
-                    source_table=make_full_name(src_schema, src_name),
-                    source_column=src_col,
-                    target_table=make_full_name(tgt_schema, tgt_name),
-                    target_column=tgt_col,
-                    constraint_name=m_cname.group(1) if m_cname else None,
-                    on_delete=_normalize_ruby_action(m_od.group(1) if m_od else None),
-                    on_update=_normalize_ruby_action(m_ou.group(1) if m_ou else None),
-                    file=rel_path,
-                    line=lineno,
-                    source="sql",
-                ),
-            )
+            _apply_schema_add_fk(m_fk, lineno, rel_path, out)
             continue
 
         m_idx = _ADD_INDEX_RE.match(line)

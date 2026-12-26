@@ -152,7 +152,14 @@ class DbStore:
         col_pk_lower: dict[tuple[str, str], int] = {}
         inserted_tables = 0
 
+        seen_tables: set[str] = set()
         for table in tables:
+            schema_clean = (table.schema or "").strip()[:128] or "public"
+            name_clean = (table.name or "").strip()[:255]
+            full_clean = (table.full_name or "").strip()[:384] or f"{schema_clean}.{name_clean}"[:384]
+            if not name_clean or full_clean in seen_tables:
+                continue
+            seen_tables.add(full_clean)
             conflicts_json: str | None = None
             if table.conflicts:
                 conflicts_json = json.dumps(
@@ -177,9 +184,9 @@ class DbStore:
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     self._node_pk(table.node_id, node_cache),
-                    table.schema[:128],
-                    table.name[:255],
-                    table.full_name[:384],
+                    schema_clean,
+                    name_clean,
+                    full_clean,
                     table.kind,
                     table.source,
                     table.description,
@@ -195,16 +202,17 @@ class DbStore:
 
             seen_cols: set[str] = set()
             for idx_order, col in enumerate(table.columns):
-                if not col.name.strip() or col.name in seen_cols:
+                col_name = (col.name or "").strip()[:255]
+                if not col_name or col_name in seen_cols:
                     continue
-                seen_cols.add(col.name)
+                seen_cols.add(col_name)
                 col_cur = self.conn.execute(
                     "INSERT INTO db_cot (ma_bang, ten_cot, kieu_du_lieu, is_pk, is_fk, is_unique,"
                     " is_nullable, mac_dinh, thu_tu, mo_ta, ten_enum, nguon_mac_dinh)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         table_pk,
-                        col.name[:255],
+                        col_name,
                         col.data_type or "unknown",
                         int(bool(col.is_pk)),
                         int(bool(col.is_fk)),
@@ -220,16 +228,19 @@ class DbStore:
                 assert col_cur.lastrowid is not None
                 cpk = int(col_cur.lastrowid)
                 col_pk_map[(table.full_name, col.name)] = cpk
+                col_pk_map[(full_clean, col_name)] = cpk
                 col_pk_lower[(table.full_name.lower(), col.name.lower())] = cpk
+                col_pk_lower[(full_clean.lower(), col_name.lower())] = cpk
 
             for idx in table.indexes:
-                if not idx.name.strip():
+                idx_name = (idx.name or "").strip()[:255]
+                if not idx_name:
                     continue
                 self.conn.execute(
                     "INSERT INTO db_chi_muc (ma_bang, ten_chi_muc, is_unique, cot_json) VALUES (?, ?, ?, ?)",
                     (
                         table_pk,
-                        idx.name[:255],
+                        idx_name,
                         int(bool(idx.is_unique)),
                         json.dumps(list(idx.columns), ensure_ascii=False),
                     ),
@@ -237,15 +248,17 @@ class DbStore:
 
         seen_enums: set[tuple[str, str]] = set()
         for enum in enums:
-            key = (enum.schema[:128].lower(), enum.name[:255].lower())
-            if not enum.name.strip() or key in seen_enums:
+            enum_schema = (enum.schema or "").strip()[:128] or "public"
+            enum_name = (enum.name or "").strip()[:255]
+            key = (enum_schema.lower(), enum_name.lower())
+            if not enum_name or key in seen_enums:
                 continue
             seen_enums.add(key)
             self.conn.execute(
                 "INSERT INTO db_enum (schema_ten, ten, gia_tri_json, ma_tep, dong_bat_dau) VALUES (?, ?, ?, ?, ?)",
                 (
-                    enum.schema[:128] or "public",
-                    enum.name[:255],
+                    enum_schema,
+                    enum_name,
                     json.dumps(list(enum.values), ensure_ascii=False),
                     self._file_pk(enum.file, file_cache),
                     enum.line if enum.line and enum.line >= 1 else None,
@@ -296,8 +309,23 @@ class DbStore:
             " LEFT JOIN nut n ON n.ma_nut = b.ma_nut"
             " ORDER BY b.schema_ten, b.ten_bang"
         ).fetchall()
+        enums: list[DbEnumRecord] = []
+        for r in self.conn.execute(
+            "SELECT e.*, t.duong_dan_tuong_doi AS tep_path FROM db_enum e"
+            " LEFT JOIN tep t ON t.ma_tep = e.ma_tep ORDER BY e.schema_ten, e.ten"
+        ).fetchall():
+            raw_vals = json.loads(r["gia_tri_json"]) if r["gia_tri_json"] else []
+            enums.append(
+                DbEnumRecord(
+                    schema=r["schema_ten"],
+                    name=r["ten"],
+                    values=tuple(str(v) for v in raw_vals if isinstance(v, str)),
+                    file=r["tep_path"],
+                    line=r["dong_bat_dau"],
+                )
+            )
         if not table_rows:
-            return DbSchemaSnapshot()
+            return DbSchemaSnapshot(enums=enums)
 
         cols_by_table: dict[int, list[DbColumnRecord]] = {}
         for r in self.conn.execute(
@@ -390,19 +418,4 @@ class DbStore:
             )
             for r in fk_rows
         ]
-        enums: list[DbEnumRecord] = []
-        for r in self.conn.execute(
-            "SELECT e.*, t.duong_dan_tuong_doi AS tep_path FROM db_enum e"
-            " LEFT JOIN tep t ON t.ma_tep = e.ma_tep ORDER BY e.schema_ten, e.ten"
-        ).fetchall():
-            raw_vals = json.loads(r["gia_tri_json"]) if r["gia_tri_json"] else []
-            enums.append(
-                DbEnumRecord(
-                    schema=r["schema_ten"],
-                    name=r["ten"],
-                    values=tuple(str(v) for v in raw_vals if isinstance(v, str)),
-                    file=r["tep_path"],
-                    line=r["dong_bat_dau"],
-                )
-            )
         return DbSchemaSnapshot(tables=tables, foreign_keys=foreign_keys, enums=enums)

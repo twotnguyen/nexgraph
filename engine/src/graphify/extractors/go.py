@@ -1,8 +1,10 @@
 """Go extractor. Moved verbatim from graphify/extract.py."""
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
 
 
 import hashlib
+import os
 from pathlib import Path
 from graphify.ids import DeclIdRegistry
 from graphify.extractors.base import (
@@ -11,8 +13,9 @@ from graphify.extractors.base import (
     _make_id,
     _read_source_bytes,
     _read_text,
+    active_scan_root,
 )
-from graphify.extractors.resolution import _go_import_path_for_file
+from graphify.extractors.resolution import _go_import_path_for_file, _go_module_info
 
 
 _GO_PREDECLARED_TYPES = frozenset({
@@ -357,8 +360,9 @@ def extract_go(path: Path) -> dict:
 
     def add_edge(src: str, tgt: str, relation: str, line: int,
                  confidence: str = "EXTRACTED", weight: float = 1.0,
-                 context: str | None = None) -> None:
-        edge = {
+                 context: str | None = None,
+                 metadata: dict | None = None) -> None:
+        edge: dict = {
             "source": src,
             "target": tgt,
             "relation": relation,
@@ -369,6 +373,8 @@ def extract_go(path: Path) -> dict:
         }
         if context:
             edge["context"] = context
+        if metadata:
+            edge["metadata"] = dict(metadata)
         edges.append(edge)
 
     file_nid = _make_id(str(path))
@@ -773,32 +779,71 @@ def extract_go(path: Path) -> dict:
             return
 
         if t == "import_declaration":
+            mod_info = _go_module_info(path.absolute())
+            scan_root = active_scan_root()
+
+            def _record_go_import(spec_node) -> None:
+                path_node = spec_node.child_by_field_name("path")
+                if not path_node:
+                    return
+                raw = _read_text(path_node, source).strip('"')
+                if not raw:
+                    return
+                meta: dict[str, str] = {"raw_import": raw, "go_import_path": raw}
+                tgt_nid: str | None = None
+                if mod_info is not None:
+                    mod_dir, mod_path = mod_info
+                    if raw == mod_path or raw.startswith(mod_path + "/"):
+                        sub = raw[len(mod_path):].lstrip("/")
+                        pkg_dir = (mod_dir / sub) if sub else mod_dir
+                        rel_pkg: str | None = None
+                        if scan_root is not None:
+                            try:
+                                rel_pkg = pkg_dir.resolve().relative_to(scan_root.resolve()).as_posix()
+                            except (ValueError, OSError, RuntimeError):
+                                rel_pkg = None
+                        if not rel_pkg:
+                            rel_pkg = sub or "."
+                        # Preserve normalized `/` and `-` path segments under `go_pkg_`
+                        # so resolvers can locate internal Go packages unambiguously.
+                        tgt_nid = f"go_pkg_{rel_pkg}"
+                        meta["go_internal_package"] = rel_pkg
+                if tgt_nid is None and raw.startswith(("./", "../")):
+                    rel_dir = Path(os.path.normpath(path.parent / raw))
+                    rel_pkg = None
+                    if scan_root is not None:
+                        try:
+                            rel_pkg = rel_dir.resolve().relative_to(scan_root.resolve()).as_posix()
+                        except (ValueError, OSError, RuntimeError):
+                            rel_pkg = None
+                    rel_pkg = rel_pkg or raw.lstrip("./") or "."
+                    tgt_nid = f"go_pkg_{rel_pkg}"
+                    meta["go_internal_package"] = rel_pkg
+                if tgt_nid is None:
+                    # Prefix with go_pkg_ so stdlib/external names (e.g. "context")
+                    # don't collide with local files and match tech-stack tokens.
+                    tgt_nid = _make_id("go", "pkg", raw)
+                add_edge(
+                    file_nid,
+                    tgt_nid,
+                    "imports_from",
+                    spec_node.start_point[0] + 1,
+                    context="import",
+                    metadata=meta,
+                )
+                # Track local name (alias or last path segment)
+                alias = spec_node.child_by_field_name("name")
+                local_name = _read_text(alias, source) if alias else raw.split("/")[-1]
+                if local_name and local_name != "_" and local_name != ".":
+                    go_imported_pkgs[local_name] = raw
+
             for child in node.children:
                 if child.type == "import_spec_list":
                     for spec in child.children:
                         if spec.type == "import_spec":
-                            path_node = spec.child_by_field_name("path")
-                            if path_node:
-                                raw = _read_text(path_node, source).strip('"')
-                                # Prefix with go_pkg_ so stdlib names (e.g. "context")
-                                # don't collide with local files of the same basename.
-                                tgt_nid = _make_id("go", "pkg", raw)
-                                add_edge(file_nid, tgt_nid, "imports_from", spec.start_point[0] + 1, context="import")
-                                # Track local name (alias or last path segment)
-                                alias = spec.child_by_field_name("name")
-                                local_name = _read_text(alias, source) if alias else raw.split("/")[-1]
-                                if local_name and local_name != "_" and local_name != ".":
-                                    go_imported_pkgs[local_name] = raw
+                            _record_go_import(spec)
                 elif child.type == "import_spec":
-                    path_node = child.child_by_field_name("path")
-                    if path_node:
-                        raw = _read_text(path_node, source).strip('"')
-                        tgt_nid = _make_id("go", "pkg", raw)
-                        add_edge(file_nid, tgt_nid, "imports_from", child.start_point[0] + 1, context="import")
-                        alias = child.child_by_field_name("name")
-                        local_name = _read_text(alias, source) if alias else raw.split("/")[-1]
-                        if local_name and local_name != "_" and local_name != ".":
-                            go_imported_pkgs[local_name] = raw
+                    _record_go_import(child)
             return
 
         for child in node.children:

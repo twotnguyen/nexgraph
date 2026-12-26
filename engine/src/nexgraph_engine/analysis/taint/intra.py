@@ -582,6 +582,21 @@ class _IntraAnalyzer:
             sanitizer_marker=(call.full_name, san_step),
         )
 
+    _TAINT_PRESERVING_METHODS = frozenset({
+        "trim", "trimStart", "trimEnd", "trimLeft", "trimRight",
+        "strip", "lstrip", "rstrip",
+        "lower", "upper", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase",
+        "title", "capitalize", "casefold", "swapcase",
+        "replace", "replaceAll", "slice", "substring", "substr",
+        "split", "rsplit", "splitlines", "partition", "rpartition",
+        "join", "concat", "append", "extend",
+        "padStart", "padEnd", "ljust", "rjust", "center", "zfill",
+        "format", "format_map", "encode", "decode",
+        "removeprefix", "removesuffix",
+        "normalize", "repeat", "charAt", "at",
+        "toString", "valueOf",
+    })
+
     def eval_call(self, call: CallExpr, env: dict[str, BindingTaint], branch_ctx: str | None) -> BindingTaint:
         arg_states = [self.eval_expr(a, env, branch_ctx) for a in call.args]
         arg_types = tuple(_infer_expr_type(a, self.unit) for a in call.args)
@@ -600,16 +615,26 @@ class _IntraAnalyzer:
                 whole_origins=(TaintOrigin(self.unit.file, call.line, call.full_name, (step,), branch_reason=branch_ctx),)
             )
 
+        recv_taint = BindingTaint()
+        recv_expr: ExprNode | None = None
+        if call.receiver is not None:
+            recv_expr = ExprNode(
+                kind="var",
+                line=call.receiver.line,
+                col=call.receiver.col,
+                end_col=call.receiver.end_col,
+                var=call.receiver,
+            )
+            recv_taint = self.eval_expr(recv_expr, env, branch_ctx)
+        elif call.receiver_expr is not None:
+            recv_expr = call.receiver_expr
+            recv_taint = self.eval_expr(call.receiver_expr, env, branch_ctx)
+
         if _matches_target(call.callee_name, call.full_name, self.unit.file, call.line, self.spec.sinks, self.spec.sink_locations):
             for arg_expr, arg_taint in zip(call.args, arg_states, strict=True):
                 self._record_sink_flow(call, arg_expr, arg_taint, env, branch_ctx)
-            if call.receiver is not None:
-                recv_taint, _ = env.get(call.receiver.binding_id, BindingTaint()).read_path(
-                    call.receiver.property_path, call.receiver.name,
-                )
-                if recv_taint.is_any_tainted:
-                    recv_expr = ExprNode(kind="var", line=call.receiver.line, col=call.receiver.col, end_col=call.receiver.end_col, var=call.receiver)
-                    self._record_sink_flow(call, recv_expr, recv_taint, env, branch_ctx)
+            if recv_taint.is_any_tainted and recv_expr is not None:
+                self._record_sink_flow(call, recv_expr, recv_taint, env, branch_ctx)
             return BindingTaint()
 
         matched_what_if = self.what_if_callback(call, arg_types, self.unit) if self.what_if_callback is not None else None
@@ -624,13 +649,21 @@ class _IntraAnalyzer:
             if resolved is not None and resolved[1]:
                 return resolved[0]
 
-        if is_builtin_safe_callee(call.callee_name) or is_builtin_safe_callee(call.full_name):
-            merged = BindingTaint()
+        if (
+            call.callee_name in self._TAINT_PRESERVING_METHODS
+            or is_builtin_safe_callee(call.callee_name)
+            or is_builtin_safe_callee(call.full_name)
+        ):
+            merged = recv_taint
             for a_st in arg_states:
                 merged = join_binding_taint(merged, a_st)
             return merged
 
-        if any(a.is_any_tainted or a.unknown_gaps for a in arg_states):
+        if (
+            recv_taint.is_any_tainted
+            or recv_taint.unknown_gaps
+            or any(a.is_any_tainted or a.unknown_gaps for a in arg_states)
+        ):
             gap = {
                 "kind": "out_of_model_call",
                 "file": self.unit.file,

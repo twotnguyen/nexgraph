@@ -5,6 +5,7 @@ import logging
 import sqlite3
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -282,15 +283,26 @@ class ProjectRegistry:
         return pid
 
     def _create_storage(self, root: Path, project_id: str, in_project_db: Path) -> tuple[Path, str]:
+        created_dir = False
+        nexgraph_dir: Path | None = None
         try:
             nexgraph_dir = ensure_safe_nexgraph_path(root)
+            existed = nexgraph_dir.exists()
             nexgraph_dir.mkdir(exist_ok=True)
+            created_dir = not existed
             ignore = ensure_safe_nexgraph_path(root, ".gitignore")
             if not ignore.exists():
                 ignore.write_text("*\n", encoding="utf-8")
             open_graph_db(in_project_db).close()
             return in_project_db, "in_project"
         except (OSError, sqlite3.OperationalError):
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                with suppress(OSError):
+                    in_project_db.with_name(in_project_db.name + suffix).unlink(missing_ok=True)
+            if created_dir and nexgraph_dir is not None:
+                with suppress(OSError):
+                    (nexgraph_dir / ".gitignore").unlink(missing_ok=True)
+                    nexgraph_dir.rmdir()
             return self._app_dir_db(project_id), "app_dir"
 
     def _remember(self, project_id: str, root: Path, storage: str, graph_db: Path, is_git: bool) -> ProjectInfo:

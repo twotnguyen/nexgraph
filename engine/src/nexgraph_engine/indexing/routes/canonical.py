@@ -17,8 +17,9 @@ LOCAL_FILE_EXTS = frozenset({
     ".woff", ".woff2", ".ttf", ".eot", ".map", ".wasm", ".csv",
 })
 
-_SCHEME_HOST_RE = re.compile(r"^https?://[^/?#]+", re.IGNORECASE)
-_LEAD_TEMPLATE_VAR_RE = re.compile(r"^(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_.]*)(?=/)")
+_SCHEME_HOST_RE = re.compile(r"^https?://([^/?#]+)", re.IGNORECASE)
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"})
+_LEAD_TEMPLATE_VAR_RE = re.compile(r"^(?:\$\{[^}]+\}|\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_.]*|%s)(?=/)")
 _DISALLOWED_SCHEME_RE = re.compile(r"^(?:mailto|tel|data|javascript|file|ws|wss|ftp):", re.IGNORECASE)
 _PARAM_SEGMENT_RE = re.compile(
     r"^(?:"
@@ -49,6 +50,25 @@ def _normalize_segment(seg: str) -> str:
         # Nếu cả đoạn biến thành placeholder sau khi thay (vd `prefix-{id}` hay `{id}`), giữ dạng gọn
         return "{}" if replaced == "{}" else replaced
     return seg
+
+
+def is_external_http_url(raw: str) -> bool:
+    """True nếu `raw` là URL HTTP/HTTPS trỏ tới host ngoài (không phải localhost / placeholder)."""
+    if not raw or not isinstance(raw, str):
+        return False
+    text = raw.strip().strip("'\"`")
+    m = _SCHEME_HOST_RE.match(text)
+    if not m:
+        return False
+    host_port = m.group(1).strip().lower()
+    if any(tok in host_port for tok in ("{", "}", "$", "%s")):
+        return False
+    host = host_port.split("@")[-1]
+    if host.startswith("["):
+        host = host.split("]", 1)[0] + "]"
+    else:
+        host = host.split(":", 1)[0]
+    return host not in _LOCAL_HOSTS
 
 
 def canonicalize_path(raw: str) -> str | None:

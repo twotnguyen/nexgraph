@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from nexgraph_engine.core.schema.enums import Confidence, NodeKind
-from nexgraph_engine.indexing.cross_layer.ui_nav.common import _CompIntent, _NavIntent, _SymbolIndex, _UiCollector, _balanced_block, _line_of
+from nexgraph_engine.indexing.cross_layer.ui_nav.common import _CompIntent, _NavIntent, _SymbolIndex, _UiCollector, _balanced_block, _join_routes, _line_of
 
 
 # --- Flutter patterns ---
@@ -88,33 +88,48 @@ def _builder_return_widget(head: str) -> str | None:
     return names[-1] if names else None
 
 
-def _extract_flutter_routes(collector: _UiCollector, rel: str, text: str) -> None:
+def _parse_goroute_tree(
+    collector: _UiCollector,
+    rel: str,
+    full_text: str,
+    chunk: str,
+    base_offset: int,
+    parent_path: str,
+) -> None:
+    """Duyệt đệ quy cây `GoRoute(path: ..., routes: [GoRoute(...)])` để nối prefix cha cho route lồng nhau."""
     sym_idx = collector.sym_index
-    if "GoRoute" in text:
-        for m in _FLUTTER_GOROUTE_RE.finditer(text):
-            blk = _balanced_block(text, m.end() - 1, "(", ")", limit=4000)
-            if blk is None:
-                continue
-            body = blk[0]
-            routes_pos = body.find("routes:")
-            head = body[:routes_pos] if routes_pos != -1 else body
-            pm = _FLUTTER_PATH_PROP_RE.search(head)
-            nm = _FLUTTER_NAME_PROP_RE.search(head)
-            bm = _FLUTTER_BUILDER_TARGET_RE.search(head)
-            widget_name = _pick_flutter_widget(bm.group(1)) if bm else None
-            if not widget_name:
-                widget_name = _builder_return_widget(head)
-            if not widget_name:
-                cm = re.search(r"\bchild\s*:\s*(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(", head)
-                if cm and cm.group(1) not in _FLUTTER_SKIP_WIDGETS:
-                    widget_name = cm.group(1)
-            if not widget_name:
-                continue
+    pos = 0
+    while True:
+        m = _FLUTTER_GOROUTE_RE.search(chunk, pos)
+        if m is None:
+            break
+        blk = _balanced_block(chunk, m.end() - 1, "(", ")", limit=8000)
+        if blk is None:
+            pos = m.end()
+            continue
+        body, close_idx = blk
+        pos = close_idx + 1
+        routes_m = re.search(r"\broutes\s*:\s*\[", body)
+        head = body[: routes_m.start()] if routes_m else body
+        pm = _FLUTTER_PATH_PROP_RE.search(head)
+        nm = _FLUTTER_NAME_PROP_RE.search(head)
+        raw_path = pm.group(2) if pm else None
+        full_path = _join_routes(parent_path, raw_path) if raw_path is not None else (parent_path or None)
+        bm = _FLUTTER_BUILDER_TARGET_RE.search(head)
+        widget_name = _pick_flutter_widget(bm.group(1)) if bm else None
+        if not widget_name:
+            widget_name = _builder_return_widget(head)
+        if not widget_name:
+            cm = re.search(r"\bchild\s*:\s*(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(", head)
+            if cm and cm.group(1) not in _FLUTTER_SKIP_WIDGETS:
+                widget_name = cm.group(1)
+        if widget_name:
+            abs_off = base_offset + m.start()
             t_rel, ls, le, b_nid = collector.resolve_screen_target(widget_name, rel)
             collector.register_screen(
                 rel=t_rel,
                 name=widget_name,
-                route_path=pm.group(2) if pm else None,
+                route_path=full_path,
                 route_name=nm.group(2) if nm else None,
                 framework="flutter",
                 line_start=ls,
@@ -124,14 +139,24 @@ def _extract_flutter_routes(collector: _UiCollector, rel: str, text: str) -> Non
             collector.comp_intents.append(
                 _CompIntent(
                     src_rel=rel,
-                    line=_line_of(text, m.start()),
-                    src_hint=_flutter_enclosing_class(text, m.start(), sym_idx, rel),
+                    line=_line_of(full_text, abs_off),
+                    src_hint=_flutter_enclosing_class(full_text, abs_off, sym_idx, rel),
                     target_name=widget_name,
                     subtype="ui.flutter.goroute",
                     framework="flutter",
                     target_is_screen=True,
                 )
             )
+        if routes_m:
+            child_blk = _balanced_block(body, routes_m.end() - 1, "[", "]", limit=8000)
+            if child_blk is not None:
+                child_base = base_offset + m.end() + routes_m.end()
+                _parse_goroute_tree(collector, rel, full_text, child_blk[0], child_base, full_path or parent_path)
+
+
+def _extract_flutter_routes(collector: _UiCollector, rel: str, text: str) -> None:
+    if "GoRoute" in text:
+        _parse_goroute_tree(collector, rel, text, text, 0, "")
 
     if ":" in text and ("=>" in text or "return" in text):
         for m in _FLUTTER_MAT_ROUTE_ENTRY_RE.finditer(text):

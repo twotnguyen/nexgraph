@@ -57,7 +57,12 @@ _TAILWIND_CONFIG_NAMES = frozenset({
     "tailwind.config.cjs",
 })
 
-_ROOT_SCOPES = frozenset({":root", "html", "*", "global"})
+_ROOT_SCOPES = frozenset({":root", "html", "*", "global", "@theme", "@theme inline"})
+
+
+def _is_root_scope(scope: str) -> bool:
+    low = scope.strip().lower()
+    return low in _ROOT_SCOPES or low == "tailwind:theme" or low.startswith("@theme ")
 
 _EXTERNAL_OR_DANGEROUS_IMPORT_RE = re.compile(
     r"^(?:https?:|ftp:|file:|data:|javascript:|vbscript:|//)",
@@ -747,13 +752,28 @@ def _scan_tailwind_usages(text: str, rel: str, tailwind_token_names: list[str], 
     suffix_to_tokens: dict[str, list[str]] = defaultdict(list)
     prefix_map = {
         "colors": ("bg", "text", "border", "ring", "fill", "stroke", "from", "to"),
+        "color": ("bg", "text", "border", "ring", "fill", "stroke", "from", "to"),
         "fontFamily": ("font",),
+        "font": ("font",),
         "fontSize": ("text",),
+        "text": ("text",),
         "letterSpacing": ("tracking",),
+        "tracking": ("tracking",),
         "borderRadius": ("rounded",),
+        "radius": ("rounded",),
         "boxShadow": ("shadow",),
+        "shadow": ("shadow",),
     }
     for tname in tailwind_token_names:
+        if tname.startswith("--"):
+            # Tailwind v4 `@theme` CSS variable: `--color-brand` -> `bg-brand`, `text-brand`, ...
+            body = tname[2:]
+            sec, sep, slug = body.partition("-")
+            if not sep or len(slug) < 2:
+                continue
+            for pref in prefix_map.get(sec, ()):
+                suffix_to_tokens[f"{pref}-{slug}"].append(tname)
+            continue
         parts = tname.split(".")
         if len(parts) < 2:
             continue
@@ -1013,13 +1033,16 @@ def _find_target_decl(
     exact = idx.by_name_scope.get((target_name, cur_scope))
     if exact is not None:
         return exact, "exact"
-    for root_sc in (":root", "html", "*", "global"):
+    for root_sc in (":root", "@theme", "@theme inline", "html", "*", "global"):
         root_d = idx.by_name_scope.get((target_name, root_sc))
         if root_d is not None:
             return root_d, "root"
     cands = idx.by_name.get(target_name, [])
     if len(cands) == 1:
         return cands[0], "root"
+    root_cands = [c for c in cands if _is_root_scope(c.scope_selector)]
+    if len(root_cands) == 1:
+        return root_cands[0], "root"
     if len(cands) > 1:
         return None, "ambiguous"
     if source_kind == "flutter":
@@ -1201,7 +1224,7 @@ def _discover_candidate_files(
     candidates: list[str] = []
 
     def maybe_add(rel: str) -> None:
-        if not rel or rel == EXTERNAL_FILE or rel in seen:
+        if not rel or rel == EXTERNAL_FILE or "://" in rel or rel in seen:
             return
         base = posixpath.basename(rel)
         ext = posixpath.splitext(base)[1].lower()
@@ -1212,10 +1235,15 @@ def _discover_candidate_files(
         seen.add(rel)
         candidates.append(rel)
 
+    indexed_count = 0
     if store is not None:
         for r in store.conn.execute("SELECT duong_dan_tuong_doi FROM tep ORDER BY duong_dan_tuong_doi"):
+            indexed_count += 1
             maybe_add(str(r["duong_dan_tuong_doi"]))
 
+    # Khi đồ thị đã lập chỉ mục tệp mã nguồn, chỉ cần quét đĩa bổ sung cho CSS/HTML/Tailwind config
+    # (không phải ngôn ngữ code mặc định) thay vì duyệt lại toàn bộ cây TS/JS/Dart hàng nghìn tệp.
+    disk_only_exts = (_CSS_EXTS | {".html"}) if indexed_count > 0 else (_USAGE_EXTS | {".dart"})
     canonical_root = root.resolve()
     scanned = 0
     for dirpath, dirnames, filenames in os.walk(canonical_root, followlinks=False):
@@ -1230,7 +1258,7 @@ def _discover_candidate_files(
             rel = fname if rel_dir == "." else f"{rel_dir}/{fname}"
             base = posixpath.basename(rel)
             ext = posixpath.splitext(base)[1].lower()
-            if ext in _USAGE_EXTS or ext == ".dart" or base in _TAILWIND_CONFIG_NAMES:
+            if ext in disk_only_exts or base in _TAILWIND_CONFIG_NAMES:
                 scanned += 1
                 maybe_add(rel)
         if scanned >= _MAX_FILES_SCANNED:
@@ -1263,8 +1291,8 @@ def _compute_overridden_scopes(decl_entries: list[dict[str, Any]]) -> list[str]:
             scopes_order.append(sc)
     if len(scopes_order) <= 1:
         return []
-    if any(sc in _ROOT_SCOPES or sc == "tailwind:theme" for sc in scopes_order):
-        return [sc for sc in scopes_order if sc not in _ROOT_SCOPES and sc != "tailwind:theme"]
+    if any(_is_root_scope(sc) for sc in scopes_order):
+        return [sc for sc in scopes_order if not _is_root_scope(sc)]
     return scopes_order[1:]
 
 
@@ -1302,7 +1330,7 @@ def _assemble_token_entries(
     for name, decl_entries in resolved_by_name.items():
         decl_entries.sort(key=lambda item: (item["file"], item["line"], item["scope_selector"]))
         primary = next(
-            (d for d in decl_entries if d["scope_selector"] in _ROOT_SCOPES or d["scope_selector"] == "tailwind:theme"),
+            (d for d in decl_entries if _is_root_scope(str(d["scope_selector"]))),
             decl_entries[0],
         )
         kind = _classify_token_kind(name, primary["resolved_value"] or primary["raw_value"], hint_by_name.get(name))
@@ -1370,7 +1398,12 @@ def extract_design_tokens(
         elif ext in (".tsx", ".jsx", ".ts", ".js", ".html"):
             _scan_var_usages_in_code(text, rel, usages)
 
-    tailwind_names = [d.name for d in decls if d.source_kind == "tailwind"]
+    tailwind_names = [
+        d.name
+        for d in decls
+        if d.source_kind == "tailwind"
+        or (d.source_kind == "css" and d.scope_selector.strip().lower().startswith("@theme"))
+    ]
     flutter_names = [d.name for d in decls if d.source_kind == "flutter"]
     for rel, text in file_texts.items():
         ext = posixpath.splitext(rel)[1].lower()

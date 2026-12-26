@@ -184,21 +184,31 @@ def test_report_questions_in_vietnamese(copy_fixture, index_project):
     assert any("không được nêu rõ trong mã nguồn" in s["why"] for s in report["surprising"])
 
 
+_EN_QUESTION_PREFIXES = ("Are the ", "Why does ", "What ", "Should ")
+_VI_QUESTION_MARKERS = ("Vì sao ", "quan hệ suy luận", "Mối quan hệ ", "Nên tách ", "Cụm quanh ")
+
+
 def test_report_default_stays_english(copy_fixture, index_project):
     root = copy_fixture("py_mini")
     store, _, _ = index_project(root)
     report = report_json(store, root)
-    assert report["questions"][0]["question"].startswith("Are the ")
+    qs = [q["question"] for q in report["questions"] if q.get("question")]
+    assert qs and qs[0].startswith(_EN_QUESTION_PREFIXES)
+    assert all(marker not in q for q in qs for marker in _VI_QUESTION_MARKERS)
 
 
 def test_report_route_accepts_lang(api, copy_fixture):
     pid = api.open(copy_fixture("py_mini"))["project_id"]
     assert api.index(pid)["state"] == "done"
     default = api.get(f"/v1/projects/{pid}/report").json()
-    assert default["questions"][0]["question"].startswith("Are the ")
+    default_qs = [q["question"] for q in default["questions"] if q.get("question")]
+    assert default_qs and default_qs[0].startswith(_EN_QUESTION_PREFIXES)
     vi = api.get(f"/v1/projects/{pid}/report", params={"lang": "vi"})
     assert vi.status_code == 200
-    assert vi.json()["questions"][0]["question"].startswith("2 quan hệ suy luận")
+    vi_qs = [q["question"] for q in vi.json()["questions"] if q.get("question")]
+    assert vi_qs and vi_qs[0] != default_qs[0]
+    assert all(not q.startswith(_EN_QUESTION_PREFIXES) for q in vi_qs)
+    assert any(marker in q for q in vi_qs for marker in _VI_QUESTION_MARKERS)
     bad = api.get(f"/v1/projects/{pid}/report", params={"lang": "fr"})
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_param"
 

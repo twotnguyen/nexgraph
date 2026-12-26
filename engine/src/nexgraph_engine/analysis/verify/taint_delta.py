@@ -33,7 +33,9 @@ _MAX_SCAN_FILES = 200
 
 
 def _norm_rel(path: str) -> str:
-    cleaned = (path or "").strip().replace("\\", "/").lstrip("./")
+    cleaned = (path or "").strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
     if not cleaned or cleaned.startswith("/") or "\0" in cleaned or ".." in cleaned.split("/"):
         raise ValueError(f"Đường dẫn tệp không hợp lệ: {path!r}")
     return cleaned

@@ -1,4 +1,5 @@
 """resolution — moved verbatim from graphify/extract.py."""
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
 
 from typing import Any, Callable
@@ -15,6 +16,7 @@ from graphify.extractors.base import (  # noqa: F401
 from graphify.extractors.python_scope import _python_param_shadow_checker
 from graphify.ids import normalize_id
 from graphify.rcfile import effective_suffix, get_language_overrides
+import contextlib
 import functools
 import hashlib
 import json
@@ -28,16 +30,15 @@ _TSCONFIG_ALIAS_CACHE: dict[str, dict[str, list[str]]] = {}
 # compilerOptions.baseUrl per config path, as an absolute dir (#2153).
 _TSCONFIG_BASEURL_CACHE: "dict[str, Path | None]" = {}
 
-_WORKSPACE_MANIFEST_NAMES = ("pnpm-workspace.yaml", "package.json")
+_WORKSPACE_MANIFEST_NAMES = ("pnpm-workspace.yaml", "package.json", "lerna.json")
 
 # Nearest package.json `imports` map (Node subpath imports), keyed by the
-# resolved start directory. Same lifetime rule as _TSCONFIG_ALIAS_CACHE: no
-# mtime component, so extract() clears it per run.
-_PACKAGE_IMPORTS_CACHE: "dict[str, tuple[Path, dict] | None]" = {}
+# resolved start directory + manifest mtime so edits are never stale.
+_PACKAGE_IMPORTS_CACHE: dict[str, tuple[Path | None, int, tuple[Path, dict] | None]] = {}
 
-_JS_RESOLVE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".svelte", ".ejs", ".js", ".jsx", ".mjs", ".cjs")
+_JS_RESOLVE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".svelte", ".ejs", ".js", ".jsx", ".mjs", ".cjs", ".d.ts", ".d.mts", ".d.cts")
 
-_JS_INDEX_FILES = ("index.ts", "index.tsx", "index.svelte", "index.ejs", "index.js", "index.jsx", "index.mjs")
+_JS_INDEX_FILES = ("index.ts", "index.tsx", "index.mts", "index.svelte", "index.ejs", "index.js", "index.jsx", "index.mjs", "index.d.ts", "index.d.mts")
 
 def _declared_language_suffixes(target_exts: tuple[str, ...]) -> tuple[str, ...]:
     """Return declared literal suffixes for these languages in deterministic order."""
@@ -51,7 +52,7 @@ def _declared_language_suffixes(target_exts: tuple[str, ...]) -> tuple[str, ...]
     return tuple(sorted(suffixes))
 
 
-def _resolve_js_import_path(candidate: Path) -> Path:
+def _resolve_js_import_path(candidate: Path, *, _allow_dist_fallback: bool = True) -> Path:
     """Resolve a JS/TS/Svelte import target to a local file when it exists."""
     candidate = Path(os.path.normpath(candidate))
     try:
@@ -60,18 +61,19 @@ def _resolve_js_import_path(candidate: Path) -> Path:
     except OSError:
         return candidate
 
-    # TS ESM convention: imports often spell .js/.jsx while source is .ts/.tsx.
-    if candidate.suffix == ".js":
-        for ts_candidate in (
-            candidate.with_suffix(".ts"),
-            candidate.with_suffix(".tsx"),
-        ):
-            if ts_candidate.is_file() and effective_suffix(ts_candidate) in _JS_CACHE_BYPASS_SUFFIXES:
-                return ts_candidate
-    elif candidate.suffix == ".jsx":
-        tsx_candidate = candidate.with_suffix(".tsx")
-        if tsx_candidate.is_file() and effective_suffix(tsx_candidate) in _JS_CACHE_BYPASS_SUFFIXES:
-            return tsx_candidate
+    # TS ESM convention: imports often spell .js/.jsx/.mjs/.cjs while source/types
+    # live at .ts/.tsx/.mts/.cts/.d.ts/.d.mts/.d.cts.
+    suffix_remaps: dict[str, tuple[str, ...]] = {
+        ".js": (".ts", ".tsx", ".d.ts"),
+        ".jsx": (".tsx", ".d.ts"),
+        ".mjs": (".mts", ".ts", ".d.mts", ".d.ts"),
+        ".cjs": (".cts", ".ts", ".d.cts", ".d.ts"),
+    }
+    if candidate.suffix in suffix_remaps:
+        for alt_ext in suffix_remaps[candidate.suffix]:
+            alt_candidate = candidate.parent / f"{candidate.stem}{alt_ext}"
+            if alt_candidate.is_file() and effective_suffix(alt_candidate) in _JS_CACHE_BYPASS_SUFFIXES:
+                return alt_candidate
 
     declared_exts = _declared_language_suffixes(_JS_RESOLVE_EXTS)
 
@@ -94,6 +96,21 @@ def _resolve_js_import_path(candidate: Path) -> Path:
             index_candidate = candidate / f"index{ext}"
             if index_candidate.is_file():
                 return index_candidate
+
+    # Build-output fallback (`dist/` / `build/` -> `src/` or `src/lib/`) for
+    # relative/alias imports pointing at unbuilt dist targets.
+    if _allow_dist_fallback:
+        parts = candidate.parts
+        for idx in range(len(parts) - 2, -1, -1):
+            if parts[idx] in ("dist", "build"):
+                prefix = Path(*parts[:idx]) if idx > 0 else Path(".")
+                tail = Path(*parts[idx + 1:])
+                for src_sub in (("src",), ("src", "lib")):
+                    twin = prefix.joinpath(*src_sub, tail)
+                    resolved_twin = _resolve_js_import_path(twin, _allow_dist_fallback=False)
+                    if resolved_twin.is_file():
+                        return resolved_twin
+                break
 
     return candidate
 
@@ -285,7 +302,11 @@ def _load_tsconfig_aliases(start_dir: Path) -> dict[str, list[str]]:
     if found is None:
         return {}
     config, candidate = found
-    key = str(config)
+    try:
+        mtime_ns = config.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+    key = f"{config}\0{mtime_ns}"
     if key not in _TSCONFIG_ALIAS_CACHE:
         _TSCONFIG_ALIAS_CACHE[key] = _read_tsconfig_aliases(config, candidate, seen=set())
     return _TSCONFIG_ALIAS_CACHE[key]
@@ -297,14 +318,17 @@ def _load_tsconfig_base_url(start_dir: Path) -> "Path | None":
     so a config declaring baseUrl and NO paths yielded an empty alias map and
     every non-relative import went unresolved (#2153). Exposed separately so it
     can act as a resolution root of last resort, after all declared aliases miss.
-    Returns None when no config declares baseUrl. Cached by config path with no
-    mtime component, so extract() clears it per run (#2917).
+    Returns None when no config declares baseUrl. Keyed by config path and mtime.
     """
     found = _find_js_config(start_dir)
     if found is None:
         return None
     config, candidate = found
-    key = str(config)
+    try:
+        mtime_ns = config.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+    key = f"{config}\0{mtime_ns}"
     if key not in _TSCONFIG_BASEURL_CACHE:
         base_url = None
         data = _read_json_config(config)
@@ -403,6 +427,8 @@ def _find_workspace_root(start_dir: Path) -> Path | None:
     for candidate in [current, *current.parents]:
         if (candidate / "pnpm-workspace.yaml").exists():
             return candidate
+        if (candidate / "lerna.json").is_file():
+            return candidate
         package_json = candidate / "package.json"
         if package_json.is_file():
             try:
@@ -446,52 +472,143 @@ def _workspace_globs(root: Path) -> list[str]:
     if pnpm_workspace.exists():
         return _pnpm_workspace_globs(pnpm_workspace)
 
+    globs: list[str] = []
     package_json = root / "package.json"
-    try:
-        data = json.loads(package_json.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    if package_json.is_file():
+        try:
+            data = json.loads(package_json.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            workspaces = data.get("workspaces")
+            if isinstance(workspaces, list):
+                globs.extend(item for item in workspaces if isinstance(item, str) and not item.startswith("!"))
+            elif isinstance(workspaces, dict):
+                packages = workspaces.get("packages")
+                if isinstance(packages, list):
+                    globs.extend(item for item in packages if isinstance(item, str) and not item.startswith("!"))
 
-    workspaces = data.get("workspaces")
-    if isinstance(workspaces, list):
-        return [item for item in workspaces if isinstance(item, str) and not item.startswith("!")]
-    if isinstance(workspaces, dict):
-        packages = workspaces.get("packages")
-        if isinstance(packages, list):
-            return [item for item in packages if isinstance(item, str) and not item.startswith("!")]
-    return []
+    lerna_json = root / "lerna.json"
+    if not globs and lerna_json.is_file():
+        try:
+            ldata = json.loads(lerna_json.read_text(encoding="utf-8"))
+        except Exception:
+            ldata = {}
+        lerna_pkgs = ldata.get("packages") if isinstance(ldata, dict) else None
+        if isinstance(lerna_pkgs, list):
+            globs.extend(item for item in lerna_pkgs if isinstance(item, str) and not item.startswith("!"))
+        else:
+            globs.append("packages/*")
+    return globs
+
+
+def _collect_file_dep_packages(manifest: Path, packages: dict[str, Path]) -> None:
+    """Register local `file:../...` and `file:src/*` dependencies declared in a package.json."""
+    if not manifest.is_file():
+        return
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    base_dir = manifest.parent
+    for section in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        deps = data.get(section)
+        if not isinstance(deps, dict):
+            continue
+        for dep_name, spec in deps.items():
+            if not isinstance(dep_name, str) or not isinstance(spec, str):
+                continue
+            if not spec.startswith("file:"):
+                continue
+            rel = spec[5:].strip()
+            if not rel:
+                continue
+            if "*" in rel:
+                try:
+                    matches = sorted(base_dir.glob(rel))
+                except (ValueError, NotImplementedError, OSError):
+                    continue
+                for match in matches:
+                    if not match.is_dir():
+                        continue
+                    sub_manifest = match / "package.json"
+                    if sub_manifest.is_file():
+                        try:
+                            sub_data = json.loads(sub_manifest.read_text(encoding="utf-8"))
+                            sub_name = sub_data.get("name")
+                            if isinstance(sub_name, str) and sub_name:
+                                packages.setdefault(sub_name, match)
+                                continue
+                        except Exception:
+                            pass
+                    packages.setdefault(dep_name, match)
+            else:
+                target_dir = Path(os.path.normpath(base_dir / rel))
+                try:
+                    if target_dir.is_dir():
+                        packages.setdefault(dep_name, target_dir)
+                except OSError:
+                    continue
+
+
+def _find_nearest_package_json(start_dir: Path) -> Path | None:
+    current = _resolve_cached(start_dir)
+    for candidate in [current, *current.parents]:
+        manifest = candidate / "package.json"
+        if manifest.is_file():
+            return manifest
+    return None
+
 
 def _load_workspace_packages(start_dir: Path) -> dict[str, Path]:
     root = _find_workspace_root(start_dir)
-    if root is None:
+    nearest_pkg = _find_nearest_package_json(start_dir)
+    if root is None and nearest_pkg is None:
         return {}
-    manifest_mtimes = tuple(
-        (name, (root / name).stat().st_mtime_ns)
-        for name in _WORKSPACE_MANIFEST_NAMES
-        if (root / name).is_file()
-    )
-    key = str((root, manifest_mtimes))
+    manifest_mtimes: list[tuple[str, int]] = []
+    if root is not None:
+        for name in _WORKSPACE_MANIFEST_NAMES:
+            p = root / name
+            if p.is_file():
+                with contextlib.suppress(OSError):
+                    manifest_mtimes.append((str(p), p.stat().st_mtime_ns))
+    if nearest_pkg is not None:
+        with contextlib.suppress(OSError):
+            nearest_entry = (str(nearest_pkg), nearest_pkg.stat().st_mtime_ns)
+            if nearest_entry not in manifest_mtimes:
+                manifest_mtimes.append(nearest_entry)
+    key = str((root, nearest_pkg, tuple(manifest_mtimes)))
     if key in _WORKSPACE_PACKAGE_CACHE:
         return _WORKSPACE_PACKAGE_CACHE[key]
 
     packages: dict[str, Path] = {}
-    for pattern in _workspace_globs(root):
-        try:
-            package_dirs: list[Path] = [root] if pattern in (".", "./") else list(root.glob(pattern))
-        except (ValueError, NotImplementedError) as e:
-            print(f"  warning: skipped workspace glob {pattern!r} ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
-            continue
-        for package_dir in package_dirs:
-            manifest = package_dir / "package.json"
-            if not manifest.is_file():
-                continue
+    member_manifests: list[Path] = []
+    if root is not None:
+        for pattern in _workspace_globs(root):
             try:
-                data = json.loads(manifest.read_text(encoding="utf-8"))
-            except Exception:
+                package_dirs: list[Path] = [root] if pattern in (".", "./") else list(root.glob(pattern))
+            except (ValueError, NotImplementedError) as e:
+                print(f"  warning: skipped workspace glob {pattern!r} ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
                 continue
-            name = data.get("name")
-            if isinstance(name, str) and name:
-                packages[name] = package_dir
+            for package_dir in package_dirs:
+                manifest = package_dir / "package.json"
+                if not manifest.is_file():
+                    continue
+                member_manifests.append(manifest)
+                try:
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                name = data.get("name")
+                if isinstance(name, str) and name:
+                    packages[name] = package_dir
+        _collect_file_dep_packages(root / "package.json", packages)
+    if nearest_pkg is not None:
+        _collect_file_dep_packages(nearest_pkg, packages)
+    for manifest in member_manifests:
+        _collect_file_dep_packages(manifest, packages)
     _WORKSPACE_PACKAGE_CACHE[key] = packages
     return packages
 
@@ -502,7 +619,7 @@ def _load_workspace_packages(start_dir: Path) -> dict[str, Path]:
 # specified when the exports map was added; the tuple had `types` ahead of
 # `require`/`default` instead.
 _EXPORT_CONDITION_PRIORITY = (
-    "source", "import", "module", "svelte", "require", "default", "types",
+    "source", "bun", "solid", "import", "module", "svelte", "require", "default", "types",
 )
 
 # Conditions a bundler opts into per platform. `react-native` is a custom
@@ -564,8 +681,21 @@ def _resolve_export_targets(value: Any, platform: str | None = None) -> list[str
         return [value]
     if isinstance(value, dict):
         targets: list[str] = []
-        for cond in (*_PLATFORM_EXPORT_CONDITIONS.get(platform or "", ()),
-                     *_EXPORT_CONDITION_PRIORITY):
+        custom_source_conds = tuple(
+            sorted(
+                k for k in value
+                if isinstance(k, str) and k.endswith("-source") and k not in _EXPORT_CONDITION_PRIORITY
+            )
+        )
+        seen_conds: set[str] = set()
+        for cond in (
+            *_PLATFORM_EXPORT_CONDITIONS.get(platform or "", ()),
+            *custom_source_conds,
+            *_EXPORT_CONDITION_PRIORITY,
+        ):
+            if cond in seen_conds:
+                continue
+            seen_conds.add(cond)
             v = value.get(cond)
             if isinstance(v, (str, dict)):
                 targets.extend(_resolve_export_targets(v, platform))
@@ -635,8 +765,9 @@ def _with_source_twins(
                 name = name[: -len(suffix)]
                 break
         extra.append(package_dir / "src" / Path(*rel.parts[1:-1]) / name)
+        extra.append(package_dir / "src" / "lib" / Path(*rel.parts[1:-1]) / name)
     if root_entry:
-        extra += [package_dir / "src/index", package_dir / "index"]
+        extra += [package_dir / "src/index", package_dir / "src/lib/index", package_dir / "index"]
     return candidates + [path for path in dict.fromkeys(extra) if path not in candidates]
 
 def _package_entry_candidates(
@@ -685,7 +816,11 @@ def _package_entry_candidates(
                                 )
                                 if candidates:
                                     return _with_source_twins(package_dir, candidates)
-        return [package_dir / subpath]
+        return [
+            package_dir / subpath,
+            package_dir / "src" / subpath,
+            package_dir / "src" / "lib" / subpath,
+        ]
 
     exports = manifest_data.get("exports")
     if isinstance(exports, str):
@@ -705,8 +840,9 @@ def _package_entry_candidates(
         if isinstance(value, str):
             candidates.append(package_dir / value)
     candidates.append(package_dir / "src/index")
+    candidates.append(package_dir / "src/lib/index")
     candidates.append(package_dir / "index")
-    return candidates
+    return _with_source_twins(package_dir, candidates, root_entry=True)
 
 _BUILD_OUTPUT_DIRS = frozenset({"dist", "build", "target", "out", "dist-protected"})
 
@@ -784,18 +920,36 @@ def _load_package_imports(start_dir: Path) -> "tuple[Path, dict] | None":
     """
     current = _resolve_cached(start_dir)
     key = str(current)
-    if key in _PACKAGE_IMPORTS_CACHE:
-        return _PACKAGE_IMPORTS_CACHE[key]
-    result: "tuple[Path, dict] | None" = None
+    cached_entry = _PACKAGE_IMPORTS_CACHE.get(key)
+    if cached_entry is not None:
+        cached_manifest, cached_mtime, cached_result = cached_entry
+        if cached_manifest is not None:
+            try:
+                if cached_manifest.is_file() and cached_manifest.stat().st_mtime_ns == cached_mtime:
+                    return cached_result
+            except OSError:
+                pass
+        else:
+            # Verify no package.json appeared since caching None
+            if _find_nearest_package_json(current) is None:
+                return cached_result
+    result: tuple[Path, dict] | None = None
+    found_manifest: Path | None = None
+    found_mtime = 0
     for candidate in [current, *current.parents]:
         manifest = candidate / "package.json"
         if manifest.is_file():
+            found_manifest = manifest
+            try:
+                found_mtime = manifest.stat().st_mtime_ns
+            except OSError:
+                found_mtime = 0
             data = _read_json_config(manifest)
             imports = data.get("imports") if isinstance(data, dict) else None
             if isinstance(imports, dict) and imports:
                 result = (candidate, imports)
             break
-    _PACKAGE_IMPORTS_CACHE[key] = result
+    _PACKAGE_IMPORTS_CACHE[key] = (found_manifest, found_mtime, result)
     return result
 
 def _match_subpath_import(raw: str, pattern: str) -> "tuple[int, str, bool] | None":
@@ -4599,29 +4753,25 @@ def _java_import_rows(root_node, source: bytes) -> list[tuple[str, str, int]]:
     return rows
 
 
-def _go_import_path_for_file(
+def _go_module_info(
     source_file: str | Path,
-    root: Path,
+    root: Path | None = None,
     module_cache: dict[Path, str | None] | None = None,
-) -> str | None:
-    """Return the canonical Go import path for a source file inside a module."""
+) -> tuple[Path, str] | None:
+    """Return `(module_dir, module_path)` from the nearest enclosing `go.mod`."""
     cache = module_cache if module_cache is not None else {}
     path = Path(source_file)
-    if not path.is_absolute():
+    if not path.is_absolute() and root is not None:
         path = root / path
     try:
         directory = _resolve_cached(path).parent
     except OSError:
         directory = path.absolute().parent
 
-    module_dir: Path | None = None
-    module_path: str | None = None
     for candidate in (directory, *directory.parents):
         if candidate in cache:
             cached = cache[candidate]
-            if cached:
-                module_dir, module_path = candidate, cached
-            break
+            return (candidate, cached) if cached else None
         go_mod = candidate / "go.mod"
         if not go_mod.is_file():
             continue
@@ -4632,13 +4782,29 @@ def _go_import_path_for_file(
             )
         except (OSError, UnicodeError):
             match = None
-        module_dir = candidate
         module_path = match.group(1) if match else None
         cache[candidate] = module_path
-        break
+        return (candidate, module_path) if module_path else None
+    return None
 
-    if not module_dir or not module_path:
+
+def _go_import_path_for_file(
+    source_file: str | Path,
+    root: Path,
+    module_cache: dict[Path, str | None] | None = None,
+) -> str | None:
+    """Return the canonical Go import path for a source file inside a module."""
+    info = _go_module_info(source_file, root, module_cache)
+    if info is None:
         return None
+    module_dir, module_path = info
+    path = Path(source_file)
+    if not path.is_absolute():
+        path = root / path
+    try:
+        directory = _resolve_cached(path).parent
+    except OSError:
+        directory = path.absolute().parent
     try:
         relative_dir = directory.relative_to(module_dir)
     except ValueError:

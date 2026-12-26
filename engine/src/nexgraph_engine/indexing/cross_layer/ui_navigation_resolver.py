@@ -28,7 +28,20 @@ from nexgraph_engine.core.text.sanitize import escape_display_identifier
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node
-from nexgraph_engine.indexing.cross_layer.ui_nav.common import _CompIntent, _NavIntent, _SKIP_DIR_NAMES, _ScreenDecl, _SymbolIndex, _UI_SCAN_LANGS, _UiCollector, _normalize_rel, _normalize_route, _read_text_safe
+from nexgraph_engine.indexing.cross_layer.ui_nav.common import (
+    _CompIntent,
+    _NavIntent,
+    _SKIP_DIR_NAMES,
+    _ScreenDecl,
+    _SymbolIndex,
+    _UI_SCAN_LANGS,
+    _UiCollector,
+    _lang_family,
+    _normalize_rel,
+    _normalize_route,
+    _read_text_safe,
+)
+from nexgraph_engine.indexing.index.discovery import is_test_path
 from nexgraph_engine.indexing.cross_layer.ui_nav.web import _extract_react_and_next, _extract_vue_router_and_sfc, _is_nextjs_repo
 from nexgraph_engine.indexing.cross_layer.ui_nav.flutter import _extract_flutter_ui
 from nexgraph_engine.indexing.cross_layer.ui_nav.android import _COMPOSE_FUN_RE, _extract_android_code, _extract_android_nav_xml
@@ -202,23 +215,56 @@ def _emit_declared_nodes(
     return screen_ids, widget_ids
 
 
+def _dir_distance(src_rel: str, dst_rel: str) -> tuple[int, str]:
+    src_parts = posixpath.dirname(src_rel).split("/") if "/" in src_rel else []
+    dst_parts = posixpath.dirname(dst_rel).split("/") if "/" in dst_rel else []
+    common = 0
+    for a, b in zip(src_parts, dst_parts, strict=False):
+        if a == b:
+            common += 1
+        else:
+            break
+    return ((len(src_parts) - common) + (len(dst_parts) - common), dst_rel)
+
+
 def _resolve_comp_target(
     collector: _UiCollector,
     comp: _CompIntent,
     screen_ids: dict[tuple[str, str], str],
     widget_ids: dict[tuple[str, str], str],
 ) -> str | None:
+    src_fam = _lang_family(comp.src_rel)
+    imports = collector.js_imports.get(comp.src_rel, {})
+    imp_rel = imports.get(comp.target_name)
+
     if comp.target_is_screen:
-        cands = collector.screen_by_name.get(comp.target_name, [])
+        cands = [
+            k for k in collector.screen_by_name.get(comp.target_name, [])
+            if src_fam is None or _lang_family(k[0]) == src_fam
+        ]
         if cands:
-            return screen_ids.get(cands[0])
-    chosen: str | None = None
-    for key, wid in widget_ids.items():
-        if key[1] == comp.target_name:
-            chosen = wid
-            if key[0] == comp.src_rel:
+            for k in cands:
+                if k[0] == comp.src_rel or (imp_rel and k[0] == imp_rel):
+                    return screen_ids.get(k)
+            best = min(cands, key=lambda k: _dir_distance(comp.src_rel, k[0]))
+            return screen_ids.get(best)
+
+    matching_widgets = [
+        (key, wid)
+        for key, wid in widget_ids.items()
+        if key[1] == comp.target_name and (src_fam is None or _lang_family(key[0]) == src_fam)
+    ]
+    if not matching_widgets:
+        return None
+    for key, wid in matching_widgets:
+        if key[0] == comp.src_rel:
+            return wid
+    if imp_rel:
+        for key, wid in matching_widgets:
+            if key[0] == imp_rel:
                 return wid
-    return chosen
+    best_key, best_wid = min(matching_widgets, key=lambda item: _dir_distance(comp.src_rel, item[0][0]))
+    return best_wid
 
 
 _SVELTE_PAGE_RE = re.compile(r"(?:^|/)(?:src/)?routes(?P<subpath>(?:/[^/]+)*)/\+page\.svelte$")
@@ -518,8 +564,13 @@ def _collect_target_files(
     scan_langs = _UI_SCAN_LANGS | {"svelte"}
     tep_rows = {
         str(r[0]): str(r[1])
-        for r in store.conn.execute("SELECT duong_dan_tuong_doi, ngon_ngu FROM tep ORDER BY duong_dan_tuong_doi")
-        if "://" not in str(r[0]) and str(r[0]) != "<external>" and (keep_file is None or keep_file(str(r[0])))
+        for r in store.conn.execute(
+            "SELECT duong_dan_tuong_doi, ngon_ngu FROM tep WHERE la_kiem_thu = 0 ORDER BY duong_dan_tuong_doi"
+        )
+        if "://" not in str(r[0])
+        and str(r[0]) != "<external>"
+        and not is_test_path(str(r[0]))
+        and (keep_file is None or keep_file(str(r[0])))
     }
     if isinstance(files_by_lang, Mapping):
         selected: dict[str, str] = {}
@@ -574,8 +625,10 @@ def _dispatch_extractors(
     collector: _UiCollector,
     files: list[tuple[str, str]],
     texts: dict[str, str],
+    *,
+    root: Path | None = None,
 ) -> list[tuple[str, int, str, str]]:
-    is_nextjs_project = _is_nextjs_repo(texts)
+    is_nextjs_project = _is_nextjs_repo(texts, root=root)
     composable_names: set[str] = set()
     swift_views: set[str] = set()
     dynamic_records: list[tuple[str, int, str, str]] = []
@@ -643,7 +696,7 @@ def resolve_ui_navigation(
 
     sym_index = _SymbolIndex(store)
     collector = _UiCollector(sym_index, files, texts)
-    dynamic_records = _dispatch_extractors(collector, files, texts)
+    dynamic_records = _dispatch_extractors(collector, files, texts, root=root_resolved)
 
     for xrel, xtxt in sorted(extra_nav_xml.items()):
         _extract_android_nav_xml(collector, xrel, xtxt)

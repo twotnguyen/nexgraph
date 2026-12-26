@@ -54,12 +54,24 @@ def introspect_sqlite_file(
             " WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'"
             " ORDER BY name"
         ).fetchall()
+        virtual_bases = {
+            str(r["name"])
+            for r in rows
+            if str(r["type"]) == "table" and str(r["sql"] or "").lstrip().upper().startswith("CREATE VIRTUAL TABLE")
+        }
+        fts_shadows = {
+            f"{base}_{suf}"
+            for base in virtual_bases
+            for suf in ("data", "idx", "docsize", "config", "content")
+        }
         for row in rows:
             obj_type = str(row["type"])
             tbl_name = str(row["name"])
-            # Bỏ qua các bảng phụ trợ nội bộ FTS5 (`*_data`, `*_idx`, `*_docsize`, `*_config`, `*_content`).
+            # Bỏ qua bảng ảo và các bảng phụ trợ nội bộ FTS5 (`*_data`, `*_idx`, `*_docsize`, `*_config`, `*_content`).
             raw_sql = str(row["sql"] or "")
-            if obj_type == "table" and raw_sql.upper().startswith("CREATE VIRTUAL TABLE"):
+            if obj_type == "table" and (
+                raw_sql.lstrip().upper().startswith("CREATE VIRTUAL TABLE") or tbl_name in fts_shadows
+            ):
                 continue
             qname = _quote_sqlite_ident(tbl_name)
             try:

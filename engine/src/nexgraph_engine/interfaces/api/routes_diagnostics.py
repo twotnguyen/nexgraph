@@ -205,6 +205,8 @@ def post_diagnostics_traceback(
                 sarif_reports=req.sarif_reports,
                 include_ast_rules=req.include_ast_rules,
             )
+        except PermissionError as exc:
+            raise protected_source() from exc
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         return model_payload(request, store, info, payload)

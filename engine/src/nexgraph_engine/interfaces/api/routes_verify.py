@@ -290,6 +290,129 @@ def _filter_taint_delta(td: dict[str, Any], source: SourcePolicy) -> dict[str, A
     return out
 
 
+def _filter_structural_delta_block(
+    sd: dict[str, Any],
+    source: SourcePolicy,
+    model: ModelGraph,
+) -> dict[str, Any]:
+    data = dict(sd["data"])
+    data["touched_files"] = [f for f in data.get("touched_files") or [] if source.allows(str(f))]
+    data["suppressed_files"] = [f for f in data.get("suppressed_files") or [] if source.allows(str(f))]
+    if "pure_deletions" in data:
+        data["pure_deletions"] = [f for f in data.get("pure_deletions") or [] if source.allows(str(f))]
+    data["removed_symbols"] = [
+        s for s in data.get("removed_symbols") or []
+        if (not s.get("file") or source.allows(str(s["file"])))
+        and (not s.get("node_id") or model.allows_node(str(s["node_id"])))
+    ]
+    data["renamed_symbols"] = [
+        s for s in data.get("renamed_symbols") or []
+        if (not s.get("file") or source.allows(str(s["file"])))
+        and (not s.get("old_node_id") or model.allows_node(str(s["old_node_id"])))
+        and (not s.get("new_node_id") or model.allows_node(str(s["new_node_id"])))
+    ]
+    data["new_import_cycles"] = [
+        c for c in data.get("new_import_cycles") or []
+        if all(source.allows(str(f)) for f in c.get("files") or [])
+    ]
+    data["dangling_callers"] = [
+        item for item in data.get("dangling_callers") or []
+        if (not item.get("caller_file") or source.allows(str(item["caller_file"])))
+        and (not item.get("target_file") or source.allows(str(item["target_file"])))
+        and (not item.get("caller_id") or model.allows_node(str(item["caller_id"])))
+        and (not item.get("target_id") or model.allows_node(str(item["target_id"])))
+    ]
+    data["dangling_importers"] = [
+        item for item in data.get("dangling_importers") or []
+        if (not item.get("importer_file") or source.allows(str(item["importer_file"])))
+        and (not item.get("target_file") or source.allows(str(item["target_file"])))
+    ]
+    data["signature_changes"] = [
+        s for s in data.get("signature_changes") or []
+        if (not s.get("file") or source.allows(str(s["file"])))
+        and (not s.get("node_id") or model.allows_node(str(s["node_id"])))
+    ]
+    data["parse_errors"] = [
+        e for e in data.get("parse_errors") or []
+        if not e.get("file") or source.allows(str(e["file"]))
+    ]
+    if "hunks" in data:
+        data["hunks"] = [
+            h for h in data.get("hunks") or []
+            if not isinstance(h, dict) or not h.get("file") or source.allows(str(h["file"]))
+        ]
+    if "caller_snapshots" in data:
+        data["caller_snapshots"] = [
+            c for c in data.get("caller_snapshots") or []
+            if _caller_snapshot_allowed(c, source, model)
+        ]
+    if "signature_diff" in data:
+        data["signature_diff"] = _filter_signature_diff_items(
+            list(data.get("signature_diff") or []), source, model,
+        )
+    if "uncertain_contracts" in data:
+        data["uncertain_contracts"] = [
+            u for u in data.get("uncertain_contracts") or []
+            if not isinstance(u, dict) or not u.get("file") or source.allows(str(u["file"]))
+        ]
+    breaking_sigs = [
+        item for item in (data.get("signature_diff") or [])
+        if item.get("breaking_kind") in ("arity_required_added", "keyword_changed", "async_changed", "removed")
+        and not item.get("fail_closed")
+    ]
+    uncertain_cnt = len(data.get("uncertain_contracts") or []) + sum(
+        1 for item in (data.get("signature_diff") or []) if item.get("fail_closed")
+    )
+    hard_cnt = (
+        len(data["parse_errors"])
+        + len(data["dangling_callers"])
+        + len(data["dangling_importers"])
+        + len(data["new_import_cycles"])
+        + len(breaking_sigs)
+    )
+    soft_cnt = len(data["signature_changes"]) + len(data["removed_symbols"]) + uncertain_cnt
+    return {**sd, "issue_count": hard_cnt + soft_cnt, "data": data}
+
+
+def _arch_link_allowed(link: Any, source: SourcePolicy, model: ModelGraph) -> bool:
+    if not isinstance(link, dict):
+        return True
+    for key in ("from", "to", "from_file", "to_file"):
+        val = link.get(key)
+        if isinstance(val, str) and val:
+            if val.startswith(("file:", "dir:", "com:", "pkg:")):
+                if not model._allows_block(val):
+                    return False
+            elif not source.allows(val):
+                return False
+    return True
+
+
+def _filter_arch_rules_block(
+    arch: dict[str, Any],
+    source: SourcePolicy,
+    model: ModelGraph,
+) -> dict[str, Any]:
+    new_cycles = [
+        c for c in (arch.get("new_cycles") or [])
+        if all(source.allows(str(p)) for p in (c.get("files") or []))
+    ]
+    new_rev = [lk for lk in (arch.get("new_reverse_links") or []) if _arch_link_allowed(lk, source, model)]
+    new_cyc_links = [lk for lk in (arch.get("new_cycle_links") or []) if _arch_link_allowed(lk, source, model)]
+    arch_out: dict[str, Any] = {**arch, "new_cycles": new_cycles}
+    if "new_reverse_links" in arch:
+        arch_out["new_reverse_links"] = new_rev
+    if "new_cycle_links" in arch:
+        arch_out["new_cycle_links"] = new_cyc_links
+    if isinstance(arch.get("violations"), list):
+        arch_out["violations"] = [v for v in arch["violations"] if _arch_link_allowed(v, source, model)]
+    arch_fail = bool(new_cycles or new_cyc_links)
+    arch_warn = bool(new_rev)
+    if "status" in arch_out:
+        arch_out["status"] = "fail" if arch_fail else ("warn" if arch_warn else "pass")
+    return arch_out
+
+
 def _filter_verify_payload(
     payload: dict[str, Any],
     source: SourcePolicy,
@@ -298,99 +421,39 @@ def _filter_verify_payload(
     out = dict(payload)
     sd = out.get("structural_delta")
     if isinstance(sd, dict) and isinstance(sd.get("data"), dict):
-        data = dict(sd["data"])
-        data["touched_files"] = [f for f in data.get("touched_files") or [] if source.allows(str(f))]
-        data["suppressed_files"] = [f for f in data.get("suppressed_files") or [] if source.allows(str(f))]
-        if "pure_deletions" in data:
-            data["pure_deletions"] = [f for f in data.get("pure_deletions") or [] if source.allows(str(f))]
-        data["removed_symbols"] = [
-            s for s in data.get("removed_symbols") or []
-            if (not s.get("file") or source.allows(str(s["file"])))
-            and (not s.get("node_id") or model.allows_node(str(s["node_id"])))
-        ]
-        data["renamed_symbols"] = [
-            s for s in data.get("renamed_symbols") or []
-            if (not s.get("file") or source.allows(str(s["file"])))
-            and (not s.get("old_node_id") or model.allows_node(str(s["old_node_id"])))
-            and (not s.get("new_node_id") or model.allows_node(str(s["new_node_id"])))
-        ]
-        data["new_import_cycles"] = [
-            c for c in data.get("new_import_cycles") or []
-            if all(source.allows(str(f)) for f in c.get("files") or [])
-        ]
-        data["dangling_callers"] = [
-            item for item in data.get("dangling_callers") or []
-            if (not item.get("caller_file") or source.allows(str(item["caller_file"])))
-            and (not item.get("target_file") or source.allows(str(item["target_file"])))
-            and (not item.get("caller_id") or model.allows_node(str(item["caller_id"])))
-            and (not item.get("target_id") or model.allows_node(str(item["target_id"])))
-        ]
-        data["dangling_importers"] = [
-            item for item in data.get("dangling_importers") or []
-            if (not item.get("importer_file") or source.allows(str(item["importer_file"])))
-            and (not item.get("target_file") or source.allows(str(item["target_file"])))
-        ]
-        data["signature_changes"] = [
-            s for s in data.get("signature_changes") or []
-            if (not s.get("file") or source.allows(str(s["file"])))
-            and (not s.get("node_id") or model.allows_node(str(s["node_id"])))
-        ]
-        data["parse_errors"] = [
-            e for e in data.get("parse_errors") or []
-            if not e.get("file") or source.allows(str(e["file"]))
-        ]
-        if "hunks" in data:
-            data["hunks"] = [
-                h for h in data.get("hunks") or []
-                if not isinstance(h, dict) or not h.get("file") or source.allows(str(h["file"]))
-            ]
-        if "caller_snapshots" in data:
-            data["caller_snapshots"] = [
-                c for c in data.get("caller_snapshots") or []
-                if _caller_snapshot_allowed(c, source, model)
-            ]
-        if "signature_diff" in data:
-            data["signature_diff"] = _filter_signature_diff_items(
-                list(data.get("signature_diff") or []), source, model,
-            )
-        if "uncertain_contracts" in data:
-            data["uncertain_contracts"] = [
-                u for u in data.get("uncertain_contracts") or []
-                if not isinstance(u, dict) or not u.get("file") or source.allows(str(u["file"]))
-            ]
-        breaking_sigs = [
-            item for item in (data.get("signature_diff") or [])
-            if item.get("breaking_kind") in ("arity_required_added", "keyword_changed", "async_changed", "removed")
-            and not item.get("fail_closed")
-        ]
-        uncertain_cnt = len(data.get("uncertain_contracts") or []) + sum(
-            1 for item in (data.get("signature_diff") or []) if item.get("fail_closed")
-        )
-        hard_cnt = (
-            len(data["parse_errors"])
-            + len(data["dangling_callers"])
-            + len(data["dangling_importers"])
-            + len(data["new_import_cycles"])
-            + len(breaking_sigs)
-        )
-        soft_cnt = len(data["signature_changes"]) + len(data["removed_symbols"]) + uncertain_cnt
-        out["structural_delta"] = {**sd, "issue_count": hard_cnt + soft_cnt, "data": data}
+        out["structural_delta"] = _filter_structural_delta_block(sd, source, model)
 
-    lsp = out["lsp_diagnostics"]
-    filtered_lsp = [it for it in lsp["items"] if not it["file"] or source.allows(it["file"])]
-    out["lsp_diagnostics"] = {
-        **lsp,
-        "items": filtered_lsp,
-        "error_count": sum(1 for it in filtered_lsp if it["severity"] == "error"),
-        "warning_count": sum(1 for it in filtered_lsp if it["severity"] == "warning"),
-    }
-    out["architecture_rules"] = {
-        **out["architecture_rules"],
-        "new_cycles": [
-            c for c in out["architecture_rules"]["new_cycles"]
-            if all(source.allows(p) for p in c.get("files", []))
-        ],
-    }
+    lsp = out.get("lsp_diagnostics")
+    if isinstance(lsp, dict):
+        filtered_lsp = [it for it in (lsp.get("items") or []) if not it.get("file") or source.allows(str(it["file"]))]
+        lsp_err = sum(1 for it in filtered_lsp if it.get("severity") == "error")
+        lsp_warn = sum(1 for it in filtered_lsp if it.get("severity") == "warning")
+        out["lsp_diagnostics"] = {
+            **lsp,
+            "items": filtered_lsp,
+            "error_count": lsp_err,
+            "warning_count": lsp_warn,
+            "status": "fail" if lsp_err > 0 else ("warn" if lsp_warn > 0 else "pass"),
+        }
+
+    arch = out.get("architecture_rules")
+    if isinstance(arch, dict):
+        out["architecture_rules"] = _filter_arch_rules_block(arch, source, model)
+
+    if isinstance(out.get("targeted_tests"), dict):
+        tt = out["targeted_tests"]
+        tt_files = [str(f) for f in (tt.get("files") or []) if source.allows(str(f))]
+        out["targeted_tests"] = {**tt, "files": tt_files, "count": len(tt_files)}
+
+    if isinstance(out.get("risk_summary"), dict):
+        rs = dict(out["risk_summary"])
+        if isinstance(rs.get("top_impacted"), list):
+            rs["top_impacted"] = [
+                it for it in rs["top_impacted"]
+                if not isinstance(it, dict) or not it.get("file") or source.allows(str(it["file"]))
+            ]
+        out["risk_summary"] = rs
+
     if isinstance(out.get("hunks"), list):
         out["hunks"] = [
             h for h in out["hunks"]
@@ -406,6 +469,23 @@ def _filter_verify_payload(
         out["taint_delta"] = _filter_taint_delta(out["taint_delta"], source)
     if isinstance(out.get("doc_drift"), dict):
         out["doc_drift"] = _filter_doc_drift_payload(out["doc_drift"], source)
+
+    # Tính lại status/ok cấp đầu từ các phần đã lọc để không lộ tín hiệu lỗi của tệp bị chặn.
+    sub_statuses = [
+        str(out[k].get("status"))
+        for k in ("structural_delta", "lsp_diagnostics", "architecture_rules", "taint_delta", "doc_drift")
+        if isinstance(out.get(k), dict) and out[k].get("status")
+    ]
+    if sub_statuses:
+        if any(s == "fail" for s in sub_statuses):
+            out["status"] = "fail"
+            out["ok"] = False
+        elif any(s == "warn" for s in sub_statuses):
+            out["status"] = "warn"
+            out["ok"] = True
+        else:
+            out["status"] = "pass"
+            out["ok"] = True
     return out
 
 
@@ -585,15 +665,18 @@ def get_doc_drift(
             assert norm_scope is not None
             eff_files = [f for f in eff_files if _matches_scope(f, norm_scope)]
 
-        report = analyze_doc_drift(
-            store,
-            info.path,
-            files=eff_files,
-            base_ref=norm_base,
-            head_ref=norm_head,
-            source=source,
-            include_ok=include_ok,
-        )
+        try:
+            report = analyze_doc_drift(
+                store,
+                info.path,
+                files=eff_files,
+                base_ref=norm_base,
+                head_ref=norm_head,
+                source=source,
+                include_ok=include_ok,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
         if path_scoped and norm_scope is not None:
             scoped_items = [
                 it for it in report.get("items") or []

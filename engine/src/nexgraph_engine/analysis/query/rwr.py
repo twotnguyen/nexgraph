@@ -12,8 +12,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-import numpy as np
-
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 DEFAULT_ALPHA = 0.25
@@ -233,6 +231,8 @@ def rwr_scores(
     n = len(nodes)
     if n == 0:
         return {}
+    import numpy as np
+
     alpha = max(0.0, min(1.0, float(alpha)))
     idx_of = {pk: i for i, pk in enumerate(nodes)}
 

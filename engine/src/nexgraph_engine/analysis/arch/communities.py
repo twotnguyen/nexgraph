@@ -20,13 +20,19 @@ _SEED = 42  # cố định để cùng đầu vào luôn ra cùng phân hoạch
 
 
 def file_graph(conn: sqlite3.Connection) -> nx.Graph:
-    """Nút là rel_path của tệp; trọng số cạnh = số cạnh IMPORTS + CALLS giữa hai tệp (hai chiều cộng lại)."""
+    """Nút là rel_path của tệp sản xuất; trọng số cạnh = số cạnh IMPORTS + CALLS giữa hai tệp (hai chiều cộng lại)."""
     g = nx.Graph()
     rows = conn.execute(
         "SELECT ts.duong_dan_tuong_doi AS a, td.duong_dan_tuong_doi AS b, count(*) AS w"
         " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
         " JOIN tep ts ON ts.ma_tep = ns.ma_tep JOIN tep td ON td.ma_tep = nd.ma_tep"
-        " WHERE c.loai_canh IN ('IMPORTS', 'CALLS') AND ns.ma_tep <> nd.ma_tep GROUP BY a, b").fetchall()
+        " WHERE c.loai_canh IN ('IMPORTS', 'CALLS') AND ns.ma_tep <> nd.ma_tep"
+        " AND ts.duong_dan_tuong_doi <> ? AND td.duong_dan_tuong_doi <> ?"
+        " AND ts.duong_dan_tuong_doi NOT LIKE '%://%' AND td.duong_dan_tuong_doi NOT LIKE '%://%'"
+        " AND coalesce(ts.la_kiem_thu, 0) = 0 AND coalesce(td.la_kiem_thu, 0) = 0"
+        " GROUP BY a, b",
+        (EXTERNAL_FILE, EXTERNAL_FILE),
+    ).fetchall()
     for r in rows:
         prev = g.get_edge_data(r["a"], r["b"], default={"weight": 0})["weight"]
         g.add_edge(r["a"], r["b"], weight=prev + r["w"])
@@ -48,6 +54,12 @@ def _name(files: list[str], g: nx.Graph, dir_counts: Counter[str]) -> str:
     dirs = {posixpath.dirname(f) for f in files}
     prefix = posixpath.commonpath(sorted(dirs)) if dirs else ""
     only_part_of_a_dir = len(dirs) == 1 and dir_counts[next(iter(dirs))] > len(files)
+    if prefix and not only_part_of_a_dir and prefix not in dirs:
+        under_prefix = sum(
+            cnt for d, cnt in dir_counts.items() if d == prefix or d.startswith(prefix + "/")
+        )
+        if under_prefix > len(files):
+            only_part_of_a_dir = True
     if prefix and not only_part_of_a_dir:
         return prefix.rsplit("/", 1)[-1]
     return "Cụm quanh " + posixpath.basename(max(files, key=lambda f: (g.degree(f, weight="weight"), f)))

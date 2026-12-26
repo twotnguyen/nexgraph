@@ -51,7 +51,9 @@ class Guard:
     """ASGI thuần (không dùng BaseHTTPMiddleware để SSE không bị chặn): kiểm Host rồi token."""
 
     def __init__(self, app, token: str, allowed_hosts: set[str]) -> None:
-        self.app, self.expected, self.allowed_hosts = app, token.encode("utf-8"), allowed_hosts
+        self.app = app
+        self.expected = token.encode("utf-8")
+        self.allowed_hosts = {h.lower() for h in allowed_hosts}
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -61,7 +63,7 @@ class Guard:
             await self.app(scope, receive, send)
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
-        if headers.get("host", "") not in self.allowed_hosts:
+        if headers.get("host", "").lower() not in self.allowed_hosts:
             logger.warning("Từ chối yêu cầu: forbidden_host")  # không ghi header/token
             response = error_response(403, "forbidden_host", "Host không được phép")
         else:

@@ -1254,6 +1254,8 @@ def diff_snapshots(
         before_sets = {frozenset(c.get("files", [])) for c in before_cycles}
         for cyc in after_cycles:
             files = list(cyc.get("files", []))
+            if source is not None and not all(source.allows(str(f)) for f in files):
+                continue
             if files and frozenset(files) not in before_sets:
                 delta.new_import_cycles.append({"files": files, "size": int(cyc.get("size", len(files)))})
 
@@ -1261,10 +1263,15 @@ def diff_snapshots(
     return delta
 
 
-def fallback_live_delta(conn: sqlite3.Connection, changes: Iterable[FileChange]) -> StructuralDelta:
+def fallback_live_delta(
+    conn: sqlite3.Connection,
+    changes: Iterable[FileChange],
+    *,
+    source: SourcePolicy | None = None,
+) -> StructuralDelta:
     """Build a read-only StructuralDelta from current DB error/unresolved/cycle state when no pre-refresh snapshot exists."""
     t0 = time.perf_counter()
-    ranges = {f.path: f.ranges for f in changes if f.path}
+    ranges = {f.path: f.ranges for f in changes if f.path and (source is None or source.allows(f.path))}
     touched = sorted(ranges)
     delta = StructuralDelta(touched_files=touched)
     if not touched:
@@ -1309,6 +1316,8 @@ def fallback_live_delta(conn: sqlite3.Connection, changes: Iterable[FileChange])
     touched_set = set(touched)
     for cyc in import_cycles(conn)["cycles"]:
         files = list(cyc.get("files", []))
+        if source is not None and not all(source.allows(str(f)) for f in files):
+            continue
         if touched_set & set(files):
             delta.new_import_cycles.append({"files": files, "size": int(cyc.get("size", len(files)))})
 

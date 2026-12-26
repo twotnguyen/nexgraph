@@ -1,6 +1,7 @@
 """Chép lời audio/video trên máy bằng faster-whisper (INT8, mặc định `small`) và dò công cụ ngoài."""
 from __future__ import annotations
 
+import inspect
 import os
 import shutil
 import sys
@@ -26,6 +27,7 @@ SUPPORTED_WHISPER_MODELS: tuple[str, ...] = ("tiny", "base", "small", "medium", 
 WHISPER_MODEL_ENV = "GRAPHIFY_WHISPER_MODEL"
 WHISPER_PROMPT_ENV = "GRAPHIFY_WHISPER_PROMPT"
 WHISPER_MODELS_DIR_ENV = "NEXGRAPH_WHISPER_MODELS_DIR"
+WHISPER_ALLOW_DOWNLOAD_ENV = "NEXGRAPH_WHISPER_ALLOW_DOWNLOAD"
 # Thư mục model đóng sẵn do launcher Electron truyền vào (<resources>/models/whisper); đứng sau
 # các thư mục người dùng tải để model người dùng luôn thắng bản đóng sẵn.
 WHISPER_DIR_ENV = "NEXGRAPH_WHISPER_DIR"
@@ -217,6 +219,15 @@ def tools_available() -> dict[str, bool]:
             "psycopg": find_spec("psycopg") is not None or find_spec("pg8000") is not None}  # nguồn PostgreSQL (W11/1D)
 
 
+def _accepts_kwarg(target: object, name: str) -> bool:
+    """Kiểm tra lớp hoặc phương thức có nhận tham số từ khóa `name` (hoặc `**kwargs`) không."""
+    try:
+        params = inspect.signature(target).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def transcript_for(
     path: Path,
     sha: str,
@@ -226,16 +237,33 @@ def transcript_for(
     whisper_model: str | None = None,
     god_nodes: Sequence[str | dict] | None = None,
     model_dirs: Sequence[Path] | None = None,
+    allow_download: bool = False,
 ) -> str:
     """Bản chép lời lưu theo mã băm tệp trong thư mục dữ liệu app (không ghi vào project, không trùng tên giữa thư mục)."""
+    if cancel is not None and cancel.is_set():
+        raise TranscriptCancelled(str(path))
     cached = _transcript_path(out_dir, sha)
     if cached.is_file():
         return cached.read_text(encoding="utf-8")
     # Không gọi gt.transcribe(): nó cache theo tên tệp và print ra stdout.
     model_ref = resolve_whisper_model(whisper_model, model_dirs=model_dirs)
+    if cancel is not None and cancel.is_set():
+        raise TranscriptCancelled(str(path))
     initial_prompt = build_god_nodes_prompt(god_nodes)
-    model = gt._get_whisper()(model_ref, device="cpu", compute_type="int8")
-    segments, _ = model.transcribe(str(path), beam_size=5, initial_prompt=initial_prompt)
+    eff_allow_download = allow_download or (
+        os.environ.get(WHISPER_ALLOW_DOWNLOAD_ENV, "").strip().lower() in ("1", "true", "yes")
+    )
+    whisper_cls = gt._get_whisper()
+    kwargs: dict[str, object] = {"device": "cpu", "compute_type": "int8"}
+    if _accepts_kwarg(whisper_cls, "local_files_only"):
+        kwargs["local_files_only"] = not eff_allow_download
+    model = whisper_cls(model_ref, **kwargs)
+    if cancel is not None and cancel.is_set():
+        raise TranscriptCancelled(str(path))
+    transcribe_kwargs: dict[str, object] = {"beam_size": 5, "initial_prompt": initial_prompt}
+    if _accepts_kwarg(model.transcribe, "vad_filter") and find_spec("onnxruntime") is not None:
+        transcribe_kwargs["vad_filter"] = True
+    segments, _ = model.transcribe(str(path), **transcribe_kwargs)
     lines: list[str] = []
     for seg in segments:  # segments là generator: chép lời diễn ra trong vòng lặp này, nên kiểm tra huỷ ở đây
         if cancel is not None and cancel.is_set():

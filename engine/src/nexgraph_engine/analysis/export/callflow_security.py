@@ -14,6 +14,13 @@ import re
 from html import escape as html_escape
 
 MERMAID_SCRIPT_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"
+LOCAL_MERMAID_SCRIPT_SRC = "/_libs/mermaid-11.min.js"
+
+_EXTERNAL_MERMAID_SRC_RE = re.compile(
+    r"""\bsrc\s*=\s*(["'])https?://(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)/[^"']*mermaid[^"']*\1""",
+    re.I,
+)
+_SCRIPT_INTEGRITY_CORS_RE = re.compile(r"""\s+\b(?:integrity|crossorigin)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
 
 _HTML_COMMENT_OR_RAW_TAG = re.compile(
     r"<!--([\s\S]*?)-->|<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>",
@@ -24,9 +31,21 @@ _MERMAID_DIV = re.compile(
     re.I,
 )
 _MERMAID_INIT = re.compile(r"%%\{\s*init\s*:\s*(\{[\s\S]*?\})\s*\}%%")
-_DISALLOWED_MERMAID_TAG = re.compile(r"<(?!/?(?:br\s*/?>|small>))([a-zA-Z!/][^>]*)>", re.I)
+_MERMAID_SMALL_TAG = re.compile(r"</?small\s*>", re.I)
+_DISALLOWED_MERMAID_TAG = re.compile(r"<(?!/?br\s*/?>)([a-zA-Z!/][^>]*)>", re.I)
 _SCRIPT_BLOCK = re.compile(r"(<script\b([^>]*)>)([\s\S]*?)(</script>)", re.I)
 _SCRIPT_SRC_ATTR = re.compile(r"\bsrc\s*=", re.I)
+_COMMENT_OR_HEAD_CLOSE = re.compile(r"<!--[\s\S]*?(?:-->|$)|(</head>)", re.I)
+_DARK_SCROLLBAR_STYLE = (
+    '<style id="nx-callflow-scrollbar">'
+    ":root{color-scheme:dark;}"
+    "html,body,.mermaid,pre{scrollbar-width:thin;scrollbar-color:rgba(148,163,184,0.35) transparent;}"
+    "::-webkit-scrollbar{width:8px;height:8px;}"
+    "::-webkit-scrollbar-track{background:transparent;}"
+    "::-webkit-scrollbar-thumb{background:rgba(148,163,184,0.3);border-radius:999px;}"
+    "::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,0.5);}"
+    "</style>"
+)
 
 _SECURITY_LEVEL_RE = re.compile(r"""(["']?)securityLevel\1\s*:\s*(["'])[^"']*\2""")
 _HTML_LABELS_TRUE_RE = re.compile(r"""(["']?)htmlLabels\1\s*:\s*true\b""")
@@ -91,6 +110,9 @@ def _harden_mermaid_init_directive(match: re.Match[str]) -> str:
 def _harden_mermaid_block(match: re.Match[str]) -> str:
     opening, body, closing = match.group(1), match.group(2), match.group(3)
     body = _MERMAID_INIT.sub(_harden_mermaid_init_directive, body)
+    # Khi htmlLabels=false (H-05), Mermaid v11 giữ nguyên `<small>...</small>` thành chữ đen thô trong SVG;
+    # gỡ thẻ `<small>` vô hại này (giữ `<br/>` ngắt dòng mà Mermaid vẫn hỗ trợ ở chế độ plain-text).
+    body = _MERMAID_SMALL_TAG.sub("", body)
     # Trình duyệt giải mã `&lt;` → `<` trong `<div class="mermaid">` trước khi Mermaid đọc textContent:
     # thoát lần hai để nhãn nút chứa `<img ...>` / `</script><script>` không bao giờ trở lại thành thẻ HTML sống.
     body = body.replace("&lt;", "&amp;lt;").replace("&gt;", "&amp;gt;")
@@ -139,8 +161,8 @@ def _script_sha256_token(body: str) -> str:
 
 
 def build_callflow_csp(script_hashes: list[str]) -> str:
-    """Chính sách CSP chặt cho trang callflow độc lập: không `'unsafe-inline'`, chặn event handler inline."""
-    script_sources = ["'self'", *script_hashes, MERMAID_SCRIPT_URL]
+    """Chính sách CSP chặt cho trang callflow độc lập: không `'unsafe-inline'`, không CDN ngoài, chặn event handler inline."""
+    script_sources = ["'self'", *script_hashes]
     return "; ".join([
         "default-src 'none'",
         f"script-src {' '.join(script_sources)}",
@@ -174,8 +196,18 @@ def _inject_csp_meta(html: str, csp: str) -> str:
     return f"{meta}\n{cleaned}"
 
 
-def harden_callflow_html(html: str) -> str:
-    """Làm cứng HTML callflow chống Stored XSS (idempotent)."""
+def _inject_dark_scrollbar_style(html: str) -> str:
+    """Bổ sung `color-scheme: dark` và thanh cuộn tối cho trang callflow (idempotent, bỏ qua chú thích HTML)."""
+    if 'id="nx-callflow-scrollbar"' in html:
+        return html
+    for match in _COMMENT_OR_HEAD_CLOSE.finditer(html):
+        if match.group(1) is not None:
+            return f"{html[:match.start()]}{_DARK_SCROLLBAR_STYLE}\n{html[match.start():]}"
+    return html
+
+
+def harden_callflow_html(html: str, *, local_script_src: str = LOCAL_MERMAID_SCRIPT_SRC) -> str:
+    """Làm cứng HTML callflow chống Stored XSS và loại bỏ mọi thẻ CDN ngoài (idempotent)."""
     html = _sanitize_html_comments(html)
     html = _MERMAID_DIV.sub(_harden_mermaid_block, html)
 
@@ -184,6 +216,13 @@ def harden_callflow_html(html: str) -> str:
     def _patch_script(match: re.Match[str]) -> str:
         opening, attrs, body, closing = match.group(1), match.group(2), match.group(3), match.group(4)
         if _SCRIPT_SRC_ATTR.search(attrs):
+            if _EXTERNAL_MERMAID_SRC_RE.search(attrs):
+                new_attrs = _EXTERNAL_MERMAID_SRC_RE.sub(
+                    lambda m: f'src={m.group(1)}{local_script_src}{m.group(1)}',
+                    attrs,
+                )
+                new_attrs = _SCRIPT_INTEGRITY_CORS_RE.sub("", new_attrs)
+                return f"<script{new_attrs}>{body}{closing}"
             return match.group(0)
         if "mermaid.initialize" not in body:
             # Không bao giờ cấp hash CSP cho khối <script> lạ không phải mã khởi tạo Mermaid của trang.
@@ -195,4 +234,5 @@ def harden_callflow_html(html: str) -> str:
         return f"{opening}{patched}{closing}"
 
     html = _SCRIPT_BLOCK.sub(_patch_script, html)
+    html = _inject_dark_scrollbar_style(html)
     return _inject_csp_meta(html, build_callflow_csp(hashes))

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.core.schema.db import (
     UnsafeDatabasePathError,
     connect_sqlite,
@@ -206,8 +207,8 @@ def graph_writer(path: Path) -> Iterator[Path]:
     validate_db_path(path)
     path = path.resolve()
     lock_path = path.with_name(f".{path.name}.writer-lock")
-    if lock_path.is_symlink():
-        raise UnsafeDatabasePathError(f"Từ chối tệp khoá symlink không an toàn: {lock_path}")
+    if is_reparse_or_symlink(lock_path):
+        raise UnsafeDatabasePathError(f"Từ chối tệp khoá symlink/junction không an toàn: {lock_path}")
     with lock_path.open("a+b") as handle:
         try:
             if sys.platform == "win32":
@@ -265,8 +266,8 @@ def stage_graph(path: Path) -> Iterator[tuple[Path, sqlite3.Connection]]:
         scratch = (stage_path, *(stage_path.with_name(stage_path.name + suffix)
                                  for suffix in ("-wal", "-shm", "-journal")))
         for file in scratch:
-            if file.is_symlink():
-                raise UnsafeDatabasePathError(f"Từ chối tệp staging symlink không an toàn: {file}")
+            if is_reparse_or_symlink(file):
+                raise UnsafeDatabasePathError(f"Từ chối tệp staging symlink/junction không an toàn: {file}")
             file.unlink(missing_ok=True)  # dọn phần còn lại nếu engine trước bị dừng
         try:
             validate_db_path(live_path)

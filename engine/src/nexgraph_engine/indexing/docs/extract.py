@@ -22,7 +22,67 @@ MIN_MENTION = 3  # `id`, `db`… quá chung, nối vào symbol chỉ ra cạnh s
 
 _PAGE_MARKER_RE = re.compile(r"^(?:<!--\s*page\s+(\d+)\s*-->|\[page\s+(\d+)\]|##?\s+page\s+(\d+)\b)", re.IGNORECASE)
 _IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)")
+_MD_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+[^)\n]*)?\)")
+_MD_REF_DEF_RE = re.compile(r"^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(<[^>\n]+>|[^\s]+)")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_DOC_LINK_EXTS = frozenset({
+    ".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc", ".html", ".htm", ".pdf", ".docx", ".xlsx",
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".cs",
+    ".dart", ".rb", ".php", ".swift", ".c", ".cpp", ".h", ".hpp", ".sql", ".prisma", ".json",
+    ".yaml", ".yml", ".toml", ".proto", ".graphql", ".gql", ".vue", ".svelte",
+})
 _TABLE_SEP_RE = re.compile(r"^[ \t]*\|[ \t:|-]+\|[ \t]*$")
+
+
+def _normalize_md_link_target(raw: str) -> str | None:
+    """Chuẩn hoá đích liên kết tương đối trong Markdown; bỏ URL ngoài, anchor thuần và đường dẫn không hợp lệ."""
+    target = raw.strip()
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1].strip()
+    target = target.split("#", 1)[0].split("?", 1)[0].strip()
+    if not target or target.startswith("/") or _URL_SCHEME_RE.match(target):
+        return None
+    target = target.replace("\\", "/")
+    if target.startswith(("./", "../")):
+        cleaned = target
+    else:
+        ext = Path(target).suffix.lower()
+        if ext not in _DOC_LINK_EXTS and "/" not in target:
+            return None
+        cleaned = target
+    if not cleaned or len(cleaned) > 480:
+        return None
+    return cleaned
+
+
+def _extract_markdown_link_refs(text: str, *, file_id: str) -> list[UnresolvedRef]:
+    """Trích liên kết tương đối Markdown (`[label](target.md)`, `[label]: ./target.md`) bỏ qua khối code."""
+    refs: list[UnresolvedRef] = []
+    seen: set[tuple[str, int]] = set()
+    in_fence = False
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m_ref = _MD_REF_DEF_RE.match(raw_line)
+        if m_ref:
+            target = _normalize_md_link_target(m_ref.group(1))
+            if target and (target, line_no) not in seen:
+                seen.add((target, line_no))
+                refs.append(UnresolvedRef(source=file_id, name=target, type=EdgeType.REFERENCES, line=line_no, col=m_ref.start(1)))
+            continue
+        # Xoá nội dung bên trong inline code span nhưng giữ độ dài để giữ nguyên cột gần đúng
+        masked = _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), raw_line)
+        for m in _MD_LINK_RE.finditer(masked):
+            target = _normalize_md_link_target(m.group(1))
+            if target and (target, line_no) not in seen:
+                seen.add((target, line_no))
+                refs.append(UnresolvedRef(source=file_id, name=target, type=EdgeType.REFERENCES, line=line_no, col=m.start(1)))
+    return refs
 
 
 @dataclass(frozen=True)
@@ -261,4 +321,5 @@ def extract_document(rel_path: str, text: str, *, file_id: str, fallback_label: 
             continue
         refs.append(UnresolvedRef(source=source, name=name, type=EdgeType.DOCUMENTS,
                                   line=_line(rc.get("source_location")), col=0))
+    refs.extend(_extract_markdown_link_refs(text, file_id=file_id))
     return FileExtraction(nodes=nodes, edges=edges, refs=refs)

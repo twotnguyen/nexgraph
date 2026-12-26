@@ -47,8 +47,8 @@ from nexgraph_engine.indexing.index.batch_calls import batch_cross_file_calls
 from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.indexing.index.generic import reset_cache_root
 from nexgraph_engine.indexing.index.resolver import _package_name, resolve_references
-from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, compute_resolution_inputs_digest
-from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, ZERO_SHA, _git_head, compute_resolution_inputs_digest
+from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node, RunState, UnresolvedRef
 
@@ -290,6 +290,22 @@ class Indexer:
         """Đường dẫn tương đối của thư mục/tệp không đọc được khi quét, không trùng, theo thứ tự gặp."""
         return list(dict.fromkeys(self._unreadable))
 
+    def _run_cross_layer_linkers(self, store: GraphStore) -> None:
+        for linker_name, linker_fn in (
+            ("framework", lambda: link_framework_patterns(store, self.root)),
+            ("http_routes", lambda: link_http_routes_in_store(store, self.root)),
+            ("config_orm", lambda: link_config_and_orm(store, self.root)),
+            ("channels", lambda: _link_cross_service_channels_in_store(store, self.root)),
+        ):
+            try:
+                linker_fn()
+                store.commit()
+            except sqlite3.Error:
+                raise
+            except Exception as exc:
+                store.conn.rollback()
+                logger.warning("Liên kết xuyên tầng (%s) gặp lỗi: %s", linker_name, exc, exc_info=True)
+
     def run(self) -> RunResult:
         t0 = time.time()
         store = self.store
@@ -305,6 +321,7 @@ class Indexer:
                                   unreadable=self._unreadable,
                                   skip_stats=self._skip_stats, include_images=self.include_images,
                                   include_globs=self.include_globs or None))
+            store.set_include_globs(self.include_globs)
             if self.force:
                 reset_cache_root()
             total = len(files)
@@ -329,8 +346,12 @@ class Indexer:
             self.on_progress(ProgressEvent("resolve", total, total))
             if self.cancel.is_set():
                 return self._finish(run_id, "huy", t0, ProgressEvent("cancelled", total, total))
-            add_batch_calls(store, self.root, [(f.rel_path, f.language) for f in files if is_batch_language(f.language)],
-                            cancel=self.cancel)
+            add_batch_calls(
+                store,
+                self.root,
+                [(f.rel_path, f.language) for f in files if is_batch_language(f.language) and not f.oversized],
+                cancel=self.cancel,
+            )
             with suppress(Exception):
                 enrich_di_bindings(store, self.root)
             pubspec = self.root / "pubspec.yaml"
@@ -362,16 +383,7 @@ class Indexer:
             except Exception as exc:
                 store.conn.rollback()
                 self.on_progress(ProgressEvent("resolve", total, total, f"Không phân tích được lược đồ CSDL: {exc}"))
-            try:
-                link_http_routes_in_store(store, self.root)
-                link_config_and_orm(store, self.root)
-                link_framework_patterns(store, self.root)
-                store.commit()
-            except sqlite3.Error:
-                raise
-            except Exception as exc:
-                store.conn.rollback()
-                logger.warning("Liên kết xuyên tầng HTTP/Config/ORM gặp lỗi: %s", exc, exc_info=True)
+            self._run_cross_layer_linkers(store)
             try:
                 rebuild_flows(store, self.root)
             except sqlite3.Error:
@@ -644,6 +656,7 @@ class Indexer:
 
     def _run_serial_files(
         self,
+        run_id: int,
         files: list[DiscoveredFile],
         todo: list[int],
         workers: int,
@@ -678,10 +691,17 @@ class Indexer:
                         serial_executor, isolated = None, False
                     elif status == "timeout":
                         serial_executor = None
+                        now = time.time()
+                        mtime = f.mtime if abs(now - f.mtime) >= RACY_SECONDS else 0
+                        rec = FileRec(f.rel_path, f.language, f.size, mtime, ZERO_SHA, f.is_test)
+                        detail = f"trích xuất quá {FILE_EXTRACT_TIMEOUT_SECONDS:g} giây"
+                        self.store.add_file(run_id, rec)
+                        self.store.add_file_error(f.rel_path, "extract", detail)
+                        self._file_errors.append((f.rel_path, "extract", detail))
                         consumed_box[0] += 1
                         self.on_progress(ProgressEvent(
                             "structure", consumed_box[0], total,
-                            f"Bỏ qua {f.rel_path}: trích xuất quá {FILE_EXTRACT_TIMEOUT_SECONDS:g} giây"))
+                            f"Bỏ qua {f.rel_path}: {detail}"))
                         continue
                 if x is None:
                     god_nodes = media.top_god_node_labels(self.store, limit=10) if f.language == "media" else None
@@ -760,7 +780,7 @@ class Indexer:
                 self.on_progress(ProgressEvent("structure", consumed_box[0], total,
                                                "Bộ trích xuất song song gián đoạn. Đang đọc tiếp các tệp còn lại."))
 
-        cancelled, serial_files = self._run_serial_files(files, todo, workers, _consume, consumed_box, total)
+        cancelled, serial_files = self._run_serial_files(run_id, files, todo, workers, _consume, consumed_box, total)
         if cancelled:
             return False
 
@@ -799,3 +819,44 @@ def add_batch_calls(store: GraphStore, root: Path, files: list[tuple[str, str]],
             logger.warning("Bỏ lô lời gọi liên tệp của %s", rels[0].rsplit("/", 1)[0] if rels else "?", exc_info=True)
             continue
     return added
+
+
+def _link_cross_service_channels_in_store(store: GraphStore, root: Path) -> int:
+    """Chuyển các kênh giao tiếp IPC/GraphQL/gRPC/Queue/WebSocket đã khớp thành cạnh `CALLS` trong `canh`."""
+    from nexgraph_engine.indexing.cross_layer.channel_linker import extract_cross_service_channels
+
+    data = extract_cross_service_channels(store, root)
+    edges: list[Edge] = []
+    seen: set[tuple[str, str, int, str]] = set()
+    for ch in data.get("channels") or ():
+        ctype = str(ch.get("channel_type") or "channel")
+        subtype = f"channel.{ctype}"[:50]
+        senders = ch.get("senders") or ()
+        receivers = ch.get("receivers") or ()
+        for s in senders:
+            src_id = s.get("symbol_id") or (file_node_id(s["file"]) if s.get("file") else None)
+            if not src_id or store.get_node(src_id) is None:
+                continue
+            line = max(1, int(s.get("line") or 1))
+            for r in receivers:
+                dst_id = r.get("symbol_id") or (file_node_id(r["file"]) if r.get("file") else None)
+                if not dst_id or dst_id == src_id or store.get_node(dst_id) is None:
+                    continue
+                key = (src_id, dst_id, line, subtype)
+                if key in seen:
+                    continue
+                seen.add(key)
+                edges.append(
+                    Edge(
+                        source=src_id,
+                        target=dst_id,
+                        type=EdgeType.CALLS,
+                        subtype=subtype,
+                        origin=Origin.RESOLVER,
+                        confidence=Confidence.EXTRACTED,
+                        confidence_score=0.9,
+                        line=line,
+                        col=0,
+                    )
+                )
+    return len(store.insert_edges(edges)) if edges else 0

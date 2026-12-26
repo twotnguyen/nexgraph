@@ -35,16 +35,42 @@ from nexgraph_engine.analysis.policy import MAX_MODEL_SOURCE_BYTES, SourcePolicy
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.paths import UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
-from nexgraph_engine.indexing.index.discovery import SKIP_DIRS
+from nexgraph_engine.indexing.index.discovery import SKIP_DIRS, is_test_path
 from nexgraph_engine.indexing.index.spans import bytes_spans
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 _DOC_EXTS = frozenset({".md", ".markdown"})
 _CFG_EXTS = frozenset({".yaml", ".yml", ".json"})
-_DIAGRAM_EXTS = frozenset({".mmd", ".drawio", ".excalidraw", ".svg"})
+# Không coi biểu tượng `.svg` giao diện là sơ đồ kiến trúc.
+_DIAGRAM_EXTS = frozenset({".mmd", ".drawio", ".excalidraw"})
 _CODE_EXTS = frozenset({".py", ".pyi", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".cs", ".dart"})
-_IGNORED_CFG_NAMES = frozenset({"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "tsconfig.json"})
+_IGNORED_CFG_NAMES = frozenset({
+    "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "tsconfig.json",
+    "jsconfig.json", "secret.yaml", "secret.yml", "secrets.yaml", "secrets.yml",
+})
+_NON_CODE_DOC_EXTS = frozenset({
+    ".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc", ".org",
+    ".yaml", ".yml", ".json", ".jsonc", ".toml", ".ini", ".cfg", ".conf",
+    ".html", ".htm", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf",
+    ".example", ".sample", ".template", ".lock", ".csv", ".tsv",
+})
+_MINIFIED_SUFFIXES = (".min.js", ".min.mjs", ".min.cjs", ".min.css", ".bundle.js", ".chunk.js")
+_FIXTURE_OR_EVAL_RE = re.compile(
+    r"(?:^|/)(?:__fixtures__|fixtures|testdata|__snapshots__|snapshots|evals?|conformance|goldens?)/",
+    re.IGNORECASE,
+)
+_HELM_TEMPLATE_PATH_RE = re.compile(
+    r"(?:^|/)(?:(?:charts|helm)/.*/)?templates/[^/]+\.ya?ml$",
+    re.IGNORECASE,
+)
+_HELM_GO_TEMPLATE_RE = re.compile(
+    r"\{\{-?\s*(?:\.|if\b|range\b|with\b|include\b|define\b|template\b|end\b|else\b|tpl\b)"
+)
+_JSONC_TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
+_ROUTE_PARAM_RE = re.compile(r"(?:\{[^/}]+\}|:[A-Za-z_][A-Za-z0-9_]*|<[^>]+>)")
+_STORED_ROUTE_LABEL_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/\S*)$", re.IGNORECASE)
 _MAX_SCAN_FILES = 300
+_MAX_CODE_SCAN_FILES = 600
 
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 _HEADING_RE = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
@@ -131,6 +157,7 @@ def parse_markdown_safely(text: str) -> _ParsedDoc:
     fence_start_line = 0
     fence_buf: list[str] = []
     in_comment = False
+    heading_counts: dict[str, int] = {}
 
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         if fence_char is not None:
@@ -162,8 +189,11 @@ def parse_markdown_safely(text: str) -> _ParsedDoc:
 
         m_head = _HEADING_RE.match(stripped_line)
         if m_head:
-            slug = _slugify_heading(m_head.group(2))
-            if slug and slug not in headings:
+            base_slug = _slugify_heading(m_head.group(2))
+            if base_slug:
+                cnt = heading_counts.get(base_slug, 0)
+                heading_counts[base_slug] = cnt + 1
+                slug = base_slug if cnt == 0 else f"{base_slug}-{cnt}"
                 headings[slug] = line_no
 
         for m_link in _MD_LINK_RE.finditer(stripped_line):
@@ -223,21 +253,99 @@ def _flatten_key_paths(data: Any, prefix: str = "") -> dict[str, str]:
     return out
 
 
+class _TagTolerantSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader bỏ qua custom tag (vd `!ENV`, `tag:yaml.org,...` trong `mkdocs.yml`) nhưng vẫn báo lỗi cú pháp."""
+
+
+_TagTolerantSafeLoader.add_multi_constructor("", lambda loader, suffix, node: None)
+
+
+def _strip_jsonc(content: str) -> str:
+    """Loại chú thích `//`, `/* ... */` và dấu phẩy thừa cho tệp JSONC/tsconfig."""
+    out: list[str] = []
+    i = 0
+    n = len(content)
+    in_str = False
+    while i < n:
+        ch = content[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(content[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and content[i + 1] == "/":
+            i += 2
+            while i < n and content[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and content[i + 1] == "*":
+            end = content.find("*/", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return _JSONC_TRAILING_COMMA_RE.sub(r"\1", "".join(out))
+
+
+def _is_helm_or_secret_cfg(rel_path: str, content: str) -> bool:
+    name_low = PurePosixPath(rel_path).name.lower()
+    if name_low in _IGNORED_CFG_NAMES or (name_low.startswith(("tsconfig.", "jsconfig.")) and name_low.endswith(".json")):
+        return True
+    ext = Path(rel_path).suffix.lower()
+    return bool(
+        ext in (".yaml", ".yml")
+        and (_HELM_TEMPLATE_PATH_RE.search(rel_path) or _HELM_GO_TEMPLATE_RE.search(content))
+    )
+
+
+def _is_skipped_drift_path(rel_path: str) -> bool:
+    low = rel_path.lower()
+    if low.endswith(_MINIFIED_SUFFIXES):
+        return True
+    if _FIXTURE_OR_EVAL_RE.search(rel_path):
+        return True
+    ext = Path(rel_path).suffix.lower()
+    if ext in _CFG_EXTS:
+        name_low = PurePosixPath(rel_path).name.lower()
+        if name_low in _IGNORED_CFG_NAMES or _HELM_TEMPLATE_PATH_RE.search(rel_path):
+            return True
+    return bool(ext in _CODE_EXTS and is_test_path(rel_path))
+
+
 def parse_config_key_paths(rel_path: str, content: str) -> dict[str, str] | None:
     """Phân tích tĩnh YAML/JSON trả `{key_path: type_tag}` (0 giá trị cấu hình/bí mật)."""
     ext = Path(rel_path).suffix.lower()
+    if _is_helm_or_secret_cfg(rel_path, content):
+        return {}
     try:
         if ext == ".json":
-            parsed = json.loads(content)
-        elif ext in (".yaml", ".yml"):
-            parsed = yaml.safe_load(content)
-        else:
-            return None
+            try:
+                parsed = json.loads(content)
+            except json.JSONDecodeError:
+                parsed = json.loads(_strip_jsonc(content))
+            if not isinstance(parsed, dict):
+                return {}
+            return _flatten_key_paths(parsed)
+        if ext in (".yaml", ".yml"):
+            merged: dict[str, str] = {}
+            docs = list(yaml.load_all(content, Loader=_TagTolerantSafeLoader))
+            for doc in docs:
+                if isinstance(doc, dict):
+                    merged.update(_flatten_key_paths(doc))
+            return merged
+        return None
     except (json.JSONDecodeError, yaml.YAMLError):
         return None
-    if not isinstance(parsed, dict):
-        return {}
-    return _flatten_key_paths(parsed)
 
 
 def _git_show_text(root: Path, ref: str, rel_path: str) -> str | None:
@@ -383,29 +491,45 @@ def _read_disk_text(root: Path, rel_path: str, source: SourcePolicy | None) -> s
     return text
 
 
-def _file_exists_on_disk(root: Path, rel_path: str, source: SourcePolicy | None) -> bool:
+def _target_exists_on_disk(root: Path, rel_path: str, source: SourcePolicy | None) -> tuple[bool, bool]:
+    """Trả `(exists, is_dir)` cho tệp hoặc thư mục nằm an toàn trong gốc dự án."""
     try:
         norm = _norm_rel(rel_path)
     except ValueError:
-        return False
+        return False, False
     if source is not None:
-        if not source.allows(norm):
-            return False
         try:
-            return source.resolve(norm).is_file()
+            resolved = source.resolve(norm)
+            return resolved.exists(), resolved.is_dir()
         except (ApiError, OSError):
-            return False
+            return False, False
     try:
         target = safe_project_path(root, norm)
-        return not target.is_symlink() and target.is_file()
+        if target.is_symlink():
+            return False, False
+        return target.exists(), target.is_dir()
     except (ApiError, OSError):
-        return False
+        return False, False
 
 
-def _walk_project_files(root: Path, exts: frozenset[str], source: SourcePolicy | None) -> list[str]:
+def _file_exists_on_disk(root: Path, rel_path: str, source: SourcePolicy | None) -> bool:
+    exists, _is_dir = _target_exists_on_disk(root, rel_path, source)
+    return exists
+
+
+def _walk_project_files(
+    root: Path,
+    exts: frozenset[str],
+    source: SourcePolicy | None,
+    *,
+    max_files: int = _MAX_SCAN_FILES,
+) -> list[str]:
     if not root.is_dir():
         return []
-    found: set[str] = set()
+    doc_cfg_diag_exts = exts & (_DOC_EXTS | _CFG_EXTS | _DIAGRAM_EXTS)
+    code_only_exts = exts - doc_cfg_diag_exts
+    doc_found: list[str] = []
+    code_found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(str(root), followlinks=False):
         cur_dir = Path(dirpath)
         dirnames[:] = sorted(
@@ -413,7 +537,8 @@ def _walk_project_files(root: Path, exts: frozenset[str], source: SourcePolicy |
             if d not in SKIP_DIRS and not (cur_dir / d).is_symlink()
         )
         for fname in sorted(filenames):
-            if Path(fname).suffix.lower() not in exts:
+            ext = Path(fname).suffix.lower()
+            if ext not in exts:
                 continue
             fpath = cur_dir / fname
             if fpath.is_symlink():
@@ -422,12 +547,18 @@ def _walk_project_files(root: Path, exts: frozenset[str], source: SourcePolicy |
                 rel = fpath.relative_to(root).as_posix()
             except ValueError:
                 continue
+            if _is_skipped_drift_path(rel):
+                continue
             if source is not None and not source.allows(rel):
                 continue
-            found.add(rel)
-            if len(found) >= _MAX_SCAN_FILES:
-                return sorted(found)
-    return sorted(found)
+            if ext in doc_cfg_diag_exts:
+                if len(doc_found) < max_files:
+                    doc_found.append(rel)
+            elif ext in code_only_exts and len(code_found) < max(max_files, _MAX_CODE_SCAN_FILES):
+                code_found.append(rel)
+            if len(doc_found) >= max_files and (not code_only_exts or len(code_found) >= max(max_files, _MAX_CODE_SCAN_FILES)):
+                return sorted(set(doc_found) | set(code_found))
+    return sorted(set(doc_found) | set(code_found))
 
 
 def _item_id(kind: str, doc_file: str, line: int | None, target: str) -> str:
@@ -467,6 +598,30 @@ def _make_item(
     }
 
 
+def _canonicalize_route_path(rpath: str) -> str:
+    clean = (rpath or "").split("?", 1)[0].strip()
+    if not clean.startswith("/"):
+        clean = "/" + clean
+    clean = _ROUTE_PARAM_RE.sub("{}", clean)
+    if len(clean) > 1 and clean.endswith("/"):
+        clean = clean.rstrip("/")
+    return clean
+
+
+def _register_route(
+    head_routes: dict[str, list[tuple[str, str, int | None]]],
+    rpath: str,
+    method: str,
+    rel: str,
+    line_no: int | None,
+) -> None:
+    entry = (method.upper(), rel, line_no)
+    for key in {rpath, _canonicalize_route_path(rpath)}:
+        bucket = head_routes.setdefault(key, [])
+        if entry not in bucket:
+            bucket.append(entry)
+
+
 def _collect_symbol_index(
     store: GraphStore | None,
     root: Path,
@@ -491,10 +646,15 @@ def _collect_symbol_index(
                 rel = str(r[5])
                 if source is not None and not source.allows(rel):
                     continue
+                kind_s = str(r[2])
+                if kind_s == "route":
+                    m_rt = _STORED_ROUTE_LABEL_RE.match(str(r[0]).strip())
+                    if m_rt:
+                        _register_route(head_routes, m_rt.group(2), m_rt.group(1), rel, r[3])
                 rec = {
                     "name": str(r[0]),
                     "qname": str(r[1]),
-                    "kind": str(r[2]),
+                    "kind": kind_s,
                     "line": r[3],
                     "signature": r[4],
                     "file": rel,
@@ -528,10 +688,10 @@ def _collect_symbol_index(
                 head_syms.setdefault(sp.name, []).append(rec)
         for line_no, ln in enumerate(text.splitlines(), start=1):
             for rm in _ROUTE_DECORATOR_RE.finditer(ln):
-                head_routes.setdefault(rm.group(2), []).append((rm.group(1).upper(), rel, line_no))
+                _register_route(head_routes, rm.group(2), rm.group(1), rel, line_no)
             for nm in _NEST_ROUTE_RE.finditer(ln):
                 rpath = "/" + (nm.group(2) or "").lstrip("/")
-                head_routes.setdefault(rpath, []).append((nm.group(1).upper(), rel, line_no))
+                _register_route(head_routes, rpath, nm.group(1), rel, line_no)
 
     for rel, text in base_code_texts.items():
         if rel in head_spans_by_file and head_code_texts.get(rel) == text:
@@ -678,6 +838,37 @@ def _resolve_doc_target_path(doc_file: str, raw_target: str) -> str | None:
     return cand
 
 
+def _should_suppress_unindexed(resolved: str, *, is_dir: bool, docs_indexed: bool) -> bool:
+    if is_dir:
+        return True
+    ext = Path(resolved).suffix.lower()
+    if ext in _DOC_EXTS:
+        return not docs_indexed
+    return bool(ext in _NON_CODE_DOC_EXTS or not ext)
+
+
+def _resolve_doc_target_with_fallback(
+    root: Path,
+    resolved: str,
+    head_texts: dict[str, str],
+    source: SourcePolicy | None,
+) -> tuple[str, bool, bool]:
+    """Kiểm tra tồn tại đích (tệp, thư mục, hoặc liên kết Jekyll/MkDocs bỏ đuôi `.md`)."""
+    if resolved in head_texts:
+        return resolved, True, False
+    exists, is_dir = _target_exists_on_disk(root, resolved, source)
+    if exists:
+        return resolved, True, is_dir
+    if not Path(resolved).suffix:
+        for alt in (f"{resolved}.md", f"{resolved}/README.md", f"{resolved}/index.md"):
+            if alt in head_texts:
+                return alt, True, False
+            alt_exists, alt_dir = _target_exists_on_disk(root, alt, source)
+            if alt_exists:
+                return alt, True, alt_dir
+    return resolved, False, False
+
+
 def _check_markdown_links(
     doc_file: str,
     parsed_doc: _ParsedDoc,
@@ -686,6 +877,7 @@ def _check_markdown_links(
     head_doc_headings: dict[str, dict[str, int]],
     head_texts: dict[str, str],
     indexed_files: set[str],
+    docs_indexed: bool = False,
     renames: dict[str, str],
     base_sha: str | None,
     head_sha: str | None,
@@ -728,7 +920,7 @@ def _check_markdown_links(
         if source is not None and not source.allows(resolved):
             continue
 
-        exists_head = resolved in head_texts or _file_exists_on_disk(root, resolved, source)
+        resolved, exists_head, is_dir = _resolve_doc_target_with_fallback(root, resolved, head_texts, source)
         if not exists_head:
             if resolved in renames:
                 items.append(_make_item(
@@ -745,7 +937,11 @@ def _check_markdown_links(
                 ))
             continue
 
-        if indexed_files and resolved not in indexed_files:
+        if (
+            indexed_files
+            and resolved not in indexed_files
+            and not _should_suppress_unindexed(resolved, is_dir=is_dir, docs_indexed=docs_indexed)
+        ):
             items.append(_make_item(
                 kind="markdown_link", status="unindexed", doc_file=doc_file, doc_line=line_no,
                 target_ref=raw_target, code_file=resolved, base_sha=base_sha, head_sha=head_sha,
@@ -812,7 +1008,7 @@ def _eval_route_ref(
     head_sha: str | None,
     include_ok: bool,
 ) -> tuple[dict[str, Any] | None, int]:
-    r_hits = head_routes.get(rpath)
+    r_hits = head_routes.get(rpath) or head_routes.get(_canonicalize_route_path(rpath))
     if r_hits:
         if any(hm == method for hm, _, _ in r_hits):
             if include_ok:
@@ -842,7 +1038,7 @@ def _eval_call_ref(
     doc_file: str,
     line_no: int,
     tok: str,
-    fn_name: str,
+    raw_callee: str,
     raw_args: str,
     *,
     head_syms: dict[str, list[dict[str, Any]]],
@@ -852,29 +1048,45 @@ def _eval_call_ref(
     base_sha: str | None,
     head_sha: str | None,
 ) -> tuple[dict[str, Any] | None, int]:
+    fn_name = raw_callee.rsplit(".", 1)[-1]
     doc_argc = len([a for a in raw_args.split(",") if a.strip()]) if raw_args else 0
-    matches = head_syms.get(fn_name, [])
+    matches = head_syms.get(raw_callee) or head_syms.get(fn_name, [])
+    if "." in raw_callee and matches:
+        qual_suffix = f".{raw_callee}"
+        narrowed = [
+            m for m in matches
+            if m["qname"] == raw_callee or m["qname"].endswith(qual_suffix)
+        ]
+        if narrowed:
+            matches = narrowed
     if matches:
-        m0 = matches[0]
-        if not m0["indexed"]:
+        indexed_matches = [m for m in matches if m["indexed"]]
+        if not indexed_matches:
+            m0 = matches[0]
             return _make_item(
                 kind="symbol_ref", status="unindexed", doc_file=doc_file, doc_line=line_no,
                 target_ref=tok, code_file=m0["file"], code_line=m0["line"],
                 base_sha=base_sha, head_sha=head_sha,
                 reason=f"Hàm `{fn_name}` có trên đĩa tại `{m0['file']}` nhưng chưa index vào đồ thị.",
             ), 0
-        contract = _parse_contract_signature(m0.get("signature"), rel_path=m0["file"], node_kind=m0["kind"])
-        if (
-            raw_args
-            and not contract.unparseable
-            and (doc_argc < contract.required_pos_count or (contract.max_pos_count is not None and doc_argc > contract.max_pos_count))
-        ):
-            return _make_item(
-                kind="symbol_ref", status="conflict", doc_file=doc_file, doc_line=line_no,
-                target_ref=tok, code_file=m0["file"], code_line=m0["line"],
-                base_sha=base_sha, head_sha=head_sha,
-                reason=f"Tài liệu gọi `{tok}` ({doc_argc} đối số) mâu thuẫn với chữ ký `{m0.get('signature')}`.",
-            ), 0
+        if raw_args:
+            checked_contracts = [
+                (m, _parse_contract_signature(m.get("signature"), rel_path=m["file"], node_kind=m["kind"]))
+                for m in indexed_matches
+            ]
+            any_compatible = any(
+                c.unparseable
+                or (doc_argc >= c.required_pos_count and (c.max_pos_count is None or doc_argc <= c.max_pos_count))
+                for _, c in checked_contracts
+            )
+            if not any_compatible:
+                m0, _contract = checked_contracts[0]
+                return _make_item(
+                    kind="symbol_ref", status="conflict", doc_file=doc_file, doc_line=line_no,
+                    target_ref=tok, code_file=m0["file"], code_line=m0["line"],
+                    base_sha=base_sha, head_sha=head_sha,
+                    reason=f"Tài liệu gọi `{tok}` ({doc_argc} đối số) mâu thuẫn với chữ ký `{m0.get('signature')}`.",
+                ), 0
         return None, 1
     renamed_to = _find_renamed_symbol(fn_name, base_syms, head_syms, symbol_renames)
     if renamed_to:
@@ -903,6 +1115,9 @@ def _eval_file_or_ident_ref(
     base_syms: dict[str, list[dict[str, Any]]],
     head_texts: dict[str, str],
     indexed_files: set[str],
+    docs_indexed: bool = False,
+    indexed_basenames: set[str] | None = None,
+    head_basenames: set[str] | None = None,
     renames: dict[str, str],
     symbol_renames: dict[str, str],
     all_head_cfg_flat: dict[str, str],
@@ -937,13 +1152,23 @@ def _eval_file_or_ident_ref(
         cand = m_fp.group(1)
         if source is not None and not source.allows(cand):
             return None, 0
-        if cand in head_texts or _file_exists_on_disk(root, cand, source):
-            if indexed_files and cand not in indexed_files:
+        exists, is_dir = _target_exists_on_disk(root, cand, source)
+        if cand in head_texts or exists:
+            if (
+                indexed_files
+                and cand not in indexed_files
+                and not _should_suppress_unindexed(cand, is_dir=is_dir, docs_indexed=docs_indexed)
+            ):
                 return _make_item(
                     kind="symbol_ref", status="unindexed", doc_file=doc_file, doc_line=line_no,
                     target_ref=tok, code_file=cand, base_sha=base_sha, head_sha=head_sha,
                     reason=f"Tệp `{cand}` tồn tại trên đĩa nhưng chưa index vào đồ thị.",
                 ), 0
+            return None, 1
+        if "/" not in cand and (
+            (indexed_basenames is not None and cand in indexed_basenames)
+            or (head_basenames is not None and cand in head_basenames)
+        ):
             return None, 1
         if cand in renames:
             return _make_item(
@@ -1011,6 +1236,9 @@ def _check_code_refs_in_doc(
     head_routes: dict[str, list[tuple[str, str, int | None]]],
     head_texts: dict[str, str],
     indexed_files: set[str],
+    docs_indexed: bool = False,
+    indexed_basenames: set[str] | None = None,
+    head_basenames: set[str] | None = None,
     renames: dict[str, str],
     symbol_renames: dict[str, str],
     head_cfg_keys: dict[str, dict[str, str]],
@@ -1040,14 +1268,15 @@ def _check_code_refs_in_doc(
             m_call = _CALL_BACKTICK_RE.match(tok)
             if m_call:
                 it, inc = _eval_call_ref(
-                    doc_file, line_no, tok, m_call.group(1).rsplit(".", 1)[-1], m_call.group(2).strip(),
+                    doc_file, line_no, tok, m_call.group(1), m_call.group(2).strip(),
                     head_syms=head_syms, base_syms=base_syms, indexed_files=indexed_files,
                     symbol_renames=symbol_renames, base_sha=base_sha, head_sha=head_sha,
                 )
             else:
                 it, inc = _eval_file_or_ident_ref(
                     doc_file, line_no, tok, root=root, head_syms=head_syms, base_syms=base_syms,
-                    head_texts=head_texts, indexed_files=indexed_files, renames=renames,
+                    head_texts=head_texts, indexed_files=indexed_files, docs_indexed=docs_indexed,
+                    indexed_basenames=indexed_basenames, head_basenames=head_basenames, renames=renames,
                     symbol_renames=symbol_renames, all_head_cfg_flat=all_head_cfg_flat,
                     all_base_cfg_flat=all_base_cfg_flat, base_sha=base_sha, head_sha=head_sha, source=source,
                 )
@@ -1106,7 +1335,15 @@ def _check_diagram_source(
             target_ref=doc_file, base_sha=base_sha, head_sha=head_sha, reason=msg,
         ))
         return items
-    for row in diff.get("items") or []:
+    diff_rows = diff.get("items") or []
+    summary = diff.get("summary") or {}
+    matched_count = int(summary.get("matched", 0) or 0) + sum(
+        1 for r in diff_rows if r.get("status") in ("matched", "reversed")
+    )
+    # Sơ đồ Mermaid thuần khái niệm (0 nút khớp với bất kỳ tệp/ký hiệu nào của kho) không nên tạo chuỗi `missing_target` giả.
+    is_conceptual_mermaid = diagram_format == "mermaid" and matched_count == 0
+
+    for row in diff_rows:
         st = row.get("status")
         if st == "reversed":
             src = row.get("diagram_source") or ""
@@ -1118,8 +1355,12 @@ def _check_diagram_source(
                 reason=str(row.get("note") or f"Chiều cạnh `{src} -> {dst}` ngược với đồ thị."),
             ))
         elif st in ("extra_in_diagram", "unmapped_node"):
+            if is_conceptual_mermaid:
+                continue
             target = str(row.get("label") or row.get("diagram_source") or row.get("diagram_id") or "")
             if target:
+                if diagram_format == "mermaid" and len(target.split()) >= 3 and "/" not in target and "." not in target:
+                    continue
                 items.append(_make_item(
                     kind="diagram_ref", status="missing_target", doc_file=doc_file, doc_line=start_line,
                     target_ref=target, base_sha=base_sha, head_sha=head_sha,
@@ -1154,6 +1395,34 @@ def _resolve_doc_drift_shas(
     return base_sha, head_sha, None
 
 
+def _git_changed_paths(root_path: Path, base_sha: str, head_sha: str | None) -> set[str] | None:
+    """Lấy tập đường dẫn thay đổi/xóa/đổi tên giữa `base_sha` và `head_sha` (hoặc working tree)."""
+    if not is_safe_git_ref(base_sha):
+        return None
+    if head_sha is not None and not is_safe_git_ref(head_sha):
+        return None
+    cmd = (
+        safe_git_cmd("diff", "--name-only", "-M", base_sha, head_sha, "--")
+        if head_sha is not None
+        else safe_git_cmd("diff", "--name-only", "-M", base_sha, "--")
+    )
+    try:
+        out = run_captured(cmd, cwd=root_path, env=safe_git_env(), timeout=15)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if out.returncode != 0:
+        return None
+    changed: set[str] = set()
+    for line in out.stdout.decode("utf-8", "replace").splitlines():
+        raw = line.strip()
+        if raw:
+            try:
+                changed.add(_norm_rel(raw))
+            except ValueError:
+                continue
+    return changed
+
+
 def _load_side_texts(
     root_path: Path,
     sha: str | None,
@@ -1161,6 +1430,7 @@ def _load_side_texts(
     source: SourcePolicy | None,
     *,
     allow_disk: bool,
+    allowed_paths: set[str] | None = None,
 ) -> tuple[dict[str, str], list[str], list[dict[str, Any]]]:
     out: dict[str, str] = {}
     warnings: list[str] = []
@@ -1181,8 +1451,15 @@ def _load_side_texts(
             return out, warnings, parse_errors
         wanted = [
             p for p in tree
-            if Path(p).suffix.lower() in all_exts and (source is None or source.allows(p))
+            if Path(p).suffix.lower() in all_exts
+            and not _is_skipped_drift_path(p)
+            and (allowed_paths is None or p in allowed_paths)
+            and (source is None or source.allows(p))
         ]
+        if allowed_paths is None and len(wanted) > _MAX_SCAN_FILES + _MAX_CODE_SCAN_FILES:
+            doc_cfg_diag = [p for p in wanted if Path(p).suffix.lower() in (_DOC_EXTS | _CFG_EXTS | _DIAGRAM_EXTS)][:_MAX_SCAN_FILES]
+            code_only = [p for p in wanted if Path(p).suffix.lower() in _CODE_EXTS][:_MAX_CODE_SCAN_FILES]
+            wanted = sorted(set(doc_cfg_diag) | set(code_only))
         out.update(_git_show_texts_batch(root_path, sha, wanted))
         return out, warnings, parse_errors
     if allow_disk:
@@ -1221,12 +1498,11 @@ def _partition_side_texts(
     cfg_error_items: list[dict[str, Any]] = []
     for rel, txt in texts.items():
         ext = Path(rel).suffix.lower()
-        name_low = PurePosixPath(rel).name.lower()
         if parse_docs and ext in _DOC_EXTS:
             parsed = parse_markdown_safely(txt)
             docs[rel] = parsed
             headings[rel] = parsed.headings
-        elif ext in _CFG_EXTS and name_low not in _IGNORED_CFG_NAMES:
+        elif ext in _CFG_EXTS and not _is_helm_or_secret_cfg(rel, txt):
             km = parse_config_key_paths(rel, txt)
             if km is None:
                 msg = f"Lỗi cú pháp cấu hình YAML/JSON ({side_label}) tại `{rel}` (giá trị đã ẩn)."
@@ -1284,10 +1560,19 @@ def analyze_doc_drift(
         return _doc_drift_incomparable(base_sha, head_sha, sha_err, [sha_err], [])
 
     eff_head_texts, h_warn, h_perr = _load_side_texts(root_path, head_sha, head_texts, source, allow_disk=True)
-    eff_base_texts, b_warn, b_perr = _load_side_texts(root_path, base_sha, base_texts, source, allow_disk=False)
+    # Ràng buộc đối xứng base vs head: chỉ tải ở phía base những tệp có mặt ở head hoặc thực sự đổi/xóa/đổi tên
+    # so với base, tránh tình trạng 300 tệp đĩa bị đối chiếu với hàng nghìn tệp `git ls-tree` trên HEAD sạch.
+    base_allowed_paths: set[str] | None = None
+    renames = _git_renames(root_path, base_sha, head_sha) if base_sha is not None else {}
+    if base_sha is not None and base_texts is None:
+        changed_paths = _git_changed_paths(root_path, base_sha, head_sha)
+        if changed_paths is not None:
+            base_allowed_paths = set(eff_head_texts.keys()) | changed_paths | set(renames.keys())
+    eff_base_texts, b_warn, b_perr = _load_side_texts(
+        root_path, base_sha, base_texts, source, allow_disk=False, allowed_paths=base_allowed_paths,
+    )
     warnings: list[str] = [*h_warn, *b_warn]
     parse_errors: list[dict[str, Any]] = [*h_perr, *b_perr]
-    renames = _git_renames(root_path, base_sha, head_sha) if base_sha is not None else {}
     symbol_renames = {
         str(r["old_label"]): str(r["new_label"])
         for r in (renamed_symbols or [])
@@ -1295,14 +1580,19 @@ def analyze_doc_drift(
     }
 
     indexed_files: set[str] = set()
+    docs_indexed = False
     if store is not None:
         try:
             indexed_files = {str(r[0]) for r in store.conn.execute("SELECT duong_dan_tuong_doi FROM tep")}
+            docs_indexed = any(Path(p).suffix.lower() in _DOC_EXTS for p in indexed_files)
         except sqlite3.Error as exc:
             err_msg = f"graph_db_unavailable: Lỗi truy vấn bảng tep ({type(exc).__name__}); không thể xác định trạng thái index."
             warnings.append(err_msg)
             parse_errors.append({"file": "graph.db", "line": None, "kind": "graph_db_unavailable", "message": err_msg})
             return _doc_drift_incomparable(base_sha, head_sha, err_msg, warnings, parse_errors)
+
+    indexed_basenames = {posixpath.basename(p) for p in indexed_files}
+    head_basenames = {posixpath.basename(p) for p in eff_head_texts}
 
     selected_set = (
         {_norm_rel(f) for f in files if source is None or source.allows(_norm_rel(f))}
@@ -1337,12 +1627,13 @@ def analyze_doc_drift(
             continue
         link_items, link_ok = _check_markdown_links(
             doc_file, parsed_doc, root=root_path, head_doc_headings=head_doc_headings,
-            head_texts=eff_head_texts, indexed_files=indexed_files, renames=renames,
-            base_sha=base_sha, head_sha=head_sha, source=source, include_ok=include_ok,
+            head_texts=eff_head_texts, indexed_files=indexed_files, docs_indexed=docs_indexed,
+            renames=renames, base_sha=base_sha, head_sha=head_sha, source=source, include_ok=include_ok,
         )
         ref_items, ref_ok = _check_code_refs_in_doc(
             doc_file, parsed_doc, root=root_path, head_syms=head_syms, base_syms=base_syms,
             head_routes=head_routes, head_texts=eff_head_texts, indexed_files=indexed_files,
+            docs_indexed=docs_indexed, indexed_basenames=indexed_basenames, head_basenames=head_basenames,
             renames=renames, symbol_renames=symbol_renames, head_cfg_keys=head_cfg_keys,
             base_cfg_keys=base_cfg_keys, base_sha=base_sha, head_sha=head_sha,
             source=source, include_ok=include_ok,

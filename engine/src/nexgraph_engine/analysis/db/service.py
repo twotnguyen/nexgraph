@@ -25,14 +25,23 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 
 _SOURCE_ORDER = ("sql", "prisma", "orm", "sqlite", "postgres")
 _SKIP_SCAN_DIRS = frozenset({
-    ".git", ".nexgraph", "node_modules", "dist", "build", "__pycache__", ".venv", "venv", "vendor", ".dart_tool",
+    ".git", ".nexgraph", "node_modules", "dist", "build", "__pycache__", ".venv", "venv", "vendor", "vendored",
+    ".dart_tool", "tests", "__tests__", "test", "fixtures", "eval", "evals", "snapshots", "__snapshots__",
+    "conformance", "target", "out", "coverage",
 })
+_MAX_CASCADE_DFS_STEPS = 4096
+_MAX_CASCADE_DEPTH = 32
 _ORM_SCAN_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".py", ".cs", ".dart"})
 _ORM_HINT_RE = re.compile(
     r"@Entity\s*\(|@ViewEntity\s*\(|@Schema\s*\(|\b(?:pgTable|mysqlTable|sqliteTable)\s*\(|"
     r"\b__tablename__\b|\bmodels\.Model\b|\bextends\s+Table\b|\bDbSet<|\bCREATE\s+TABLE\b",
     re.IGNORECASE,
 )
+_EXPLICIT_SQL_DDL_RE = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:TABLE|VIEW)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_PRISMA_MODEL_RE = re.compile(r"^\s*(?:model|view)\s+[A-Za-z_][A-Za-z0-9_]*\s*\{", re.MULTILINE)
 
 
 class ProtectedTableError(PermissionError):
@@ -160,13 +169,25 @@ def _serialize_relation(fk: DbForeignKeyRecord, seen_ids: dict[str, int]) -> dic
     }
 
 
+def _schema_file_has_explicit_ddl(root_path: Path, rel: str, ext: str) -> bool:
+    try:
+        _, text = read_contained_text(root_path, rel, max_bytes=65_536)
+    except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
+        return False
+    if ext == ".prisma":
+        return bool(_EXPLICIT_PRISMA_MODEL_RE.search(text))
+    return bool(_EXPLICIT_SQL_DDL_RE.search(text))
+
+
 def _has_unindexed_db_sources(
     store: GraphStore,
     root: Path,
     *,
     keep_file: Callable[[str], bool] | None,
+    current_revision_indexed: bool = False,
 ) -> bool:
     """Phát hiện dự án đã lập chỉ mục (VD bản v8 cũ) có tệp `.sql`/`.prisma`/ORM nhưng chưa trích `db_bang`."""
+    root_path = Path(root)
     rows = store.conn.execute("SELECT duong_dan_tuong_doi, ngon_ngu FROM tep").fetchall()
     orm_candidates: list[str] = []
     for r in rows:
@@ -175,12 +196,12 @@ def _has_unindexed_db_sources(
             continue
         ext = os.path.splitext(rel)[1].lower()
         if lang in ("sql", "prisma") or ext in (".sql", ".prisma"):
-            return True
-        if ext in _ORM_SCAN_EXTS:
+            if not current_revision_indexed or _schema_file_has_explicit_ddl(root_path, rel, ext or f".{lang}"):
+                return True
+        elif not current_revision_indexed and ext in _ORM_SCAN_EXTS:
             orm_candidates.append(rel)
 
     # Kiểm tra nhanh đĩa cho `.sql`/`.prisma` (kể cả trên dự án v8 cũ chưa phát hiện `.prisma`).
-    root_path = Path(root)
     if root_path.is_dir():
         scanned_dirs = 0
         stack: list[tuple[Path, str]] = [(root_path, "")]
@@ -204,8 +225,15 @@ def _has_unindexed_db_sources(
                         stack.append((Path(entry.path), rel))
                 else:
                     ext = os.path.splitext(entry.name)[1].lower()
-                    if ext in (".sql", ".prisma") and (keep_file is None or keep_file(rel)):
+                    if (
+                        ext in (".sql", ".prisma")
+                        and (keep_file is None or keep_file(rel))
+                        and (not current_revision_indexed or _schema_file_has_explicit_ddl(root_path, rel, ext))
+                    ):
                         return True
+
+    if current_revision_indexed:
+        return False
 
     # Kiểm tra nhanh dấu hiệu ORM trong tối đa 150 tệp mã nguồn.
     for rel in orm_candidates[:150]:
@@ -229,10 +257,16 @@ def get_db_schema(
     snap = db_store.load_snapshot()
     raw_count = len(snap.tables)
     tables, fks = _filter_snapshot(snap, keep_file)
+    built = db_store.analyzer_revision()
 
     if tables:
         status = "ready"
-    elif raw_count == 0 and _has_unindexed_db_sources(store, root, keep_file=keep_file):
+    elif raw_count == 0 and _has_unindexed_db_sources(
+        store,
+        root,
+        keep_file=keep_file,
+        current_revision_indexed=(built is not None and built >= DB_ANALYZER_REVISION),
+    ):
         status = "needs_reindex"
     else:
         status = "empty"
@@ -246,7 +280,6 @@ def get_db_schema(
     schema_set = {t.schema for t in tables}
     schemas = (["public"] if "public" in schema_set else []) + sorted(s for s in schema_set if s != "public")
     sources = [s for s in _SOURCE_ORDER if any(t.source == s for t in tables)]
-    built = db_store.analyzer_revision()
 
     return {
         "status": status,
@@ -520,16 +553,22 @@ def _fk_column_indexed(table: DbTableRecord, col_name: str) -> bool:
 
 
 def _deepest_cascade_path(root: str, cascade_children: dict[str, list[str]]) -> list[str]:
-    """Đường `ON DELETE CASCADE` dài nhất xuất phát từ `root` (không lặp đỉnh)."""
+    """Đường `ON DELETE CASCADE` dài nhất xuất phát từ `root` (không lặp đỉnh, giới hạn chống O(n!))."""
     best: list[str] = [root]
+    steps = 0
 
     def dfs(node: str, path: list[str], seen: set[str]) -> None:
-        nonlocal best
+        nonlocal best, steps
         if len(path) > len(best):
             best = list(path)
+        if len(path) >= _MAX_CASCADE_DEPTH or steps >= _MAX_CASCADE_DFS_STEPS:
+            return
         for nxt in sorted(cascade_children.get(node, ())):
+            if steps >= _MAX_CASCADE_DFS_STEPS:
+                return
             if nxt in seen:
                 continue
+            steps += 1
             seen.add(nxt)
             path.append(nxt)
             dfs(nxt, path, seen)

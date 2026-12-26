@@ -30,17 +30,23 @@ _MAX_SAMPLE_PATHS = 5
 _MAX_EVIDENCE = 6
 
 _DOC_OR_ASSET_LANGS = frozenset({
-    "markdown", "docx", "pdf", "xlsx", "html", "media", "image", "external", "google_workspace",
+    "markdown", "docx", "pdf", "xlsx", "html", "media", "image", "external", "google_workspace", "config", "text",
 })
 _DOC_OR_ASSET_EXTS = frozenset({
     ".md", ".markdown", ".rst", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp",
     ".svg", ".ico", ".pdf", ".docx", ".xlsx", ".mp3", ".mp4", ".wav",
 })
-_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs", "e2e", "integration_test"})
+_TEST_DIRS = frozenset({
+    "test", "tests", "__tests__", "spec", "specs", "e2e", "integration_test",
+    "fixtures", "__fixtures__", "testdata", "evals", "conformance", "benchmarks", "snapshots",
+})
+_IGNORED_DOC_EXAMPLE_DIRS = frozenset({"doc", "docs", "recipes", "worked", "examples", "example", "fuzz"})
 _TEST_FILE_RE = re.compile(
-    r"(^test_.*\.py$|_test\.(py|go|dart|rb|rs)$|\.(test|spec)\.[^.]+$|Tests?\.(java|cs|kt|php)$)",
+    r"(^test[_-].*\.(?:py|ts|tsx|js|jsx|mjs)$|_tests?\.(?:py|go|dart|rb|rs)$|^(?:tests?|spec)\.(?:rs|js|ts)$|\.(?:test|spec)\.[^.]+$|Tests?\.(?:java|cs|kt|php)$)",
     re.IGNORECASE,
 )
+_UI_CODE_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro", ".dart", ".kt", ".kts", ".swift"})
+_UI_CODE_LANGS = frozenset({"typescript", "javascript", "vue", "svelte", "astro", "dart", "kotlin", "swift"})
 _FEATURE_SLICE_RE = re.compile(r"(?:^|/)(features|modules|domains|slices)/([^/]+)/", re.IGNORECASE)
 _SEG_SPLIT_RE = re.compile(r"[._-]+")
 _WORKSPACE_TOP_DIRS = frozenset({"packages", "apps", "crates", "libs", "services"})
@@ -356,26 +362,47 @@ def _apply_manifest_dependency(sig: _ManifestSignals, eco: str, name: str) -> No
         _add_unique(sig.state_libs, "MVVM")
 
 
+def _is_ignored_manifest_path(rel: str) -> bool:
+    parts = [p.lower() for p in rel.split("/")[:-1]]
+    return any(p in _TEST_DIRS or p in _IGNORED_DOC_EXAMPLE_DIRS for p in parts)
+
+
 def _scan_manifests(root: Path, keep_file: Callable[[str], bool] | None) -> _ManifestSignals:
     """Quét manifest qua `indexing/sources/manifests.py` (hỗ trợ cả pom/gradle/go/composer/Gemfile/Cargo/Package.swift)."""
     sig = _ManifestSignals()
     scan = scan_manifests(root, keep_file=keep_file)
 
-    has_pub_flutter = any(d.ecosystem == "pub" and d.name.lower() == "flutter" for d in scan.dependencies)
-    for m in scan.manifests:
+    valid_manifests = [m for m in scan.manifests if not _is_ignored_manifest_path(m.path)]
+    valid_manifest_paths = {m.path for m in valid_manifests}
+    root_manifests = [m for m in valid_manifests if "/" not in m.path]
+    has_pub_flutter = any(
+        d.ecosystem == "pub" and d.name.lower() == "flutter" and d.manifest_file in valid_manifest_paths
+        for d in scan.dependencies
+    )
+    for m in valid_manifests:
         if m.is_monorepo:
             sig.has_monorepo = True
         if m.has_cli:
             sig.has_cli = True
         sig.evidence_paths.append((m.path, m.kind))
         if m.ecosystem == "pub" and not has_pub_flutter:
-            _add_unique(sig.frameworks, "Dart")
+            # Không gán framework `Dart` cho dự án Python/Rust chỉ vì một sub-tool lồng sâu có `pubspec.yaml`
+            if "/" not in m.path or not root_manifests:
+                _add_unique(sig.frameworks, "Dart")
         elif m.kind == "csproj":
             text = safe_read_repo_text(root, m.path, max_bytes=MAX_MANIFEST_BYTES, keep_file=keep_file)
             if text and ("microsoft.net.sdk.web" in text.lower() or "microsoft.aspnetcore" in text.lower()):
                 _add_unique(sig.frameworks, "ASP.NET Core")
 
     for dep in scan.dependencies:
+        if dep.manifest_file not in valid_manifest_paths:
+            continue
+        # Không suy diễn UI framework / state lib từ devDependencies (vd `svelte` chỉ để test trong CLI repo)
+        if dep.is_dev and dep.name.strip().lower() in {
+            "react", "next", "vue", "nuxt", "svelte", "@sveltejs/kit", "@angular/core",
+            "solid-js", "astro", "redux", "@reduxjs/toolkit", "zustand", "mobx",
+        }:
+            continue
         _apply_manifest_dependency(sig, dep.ecosystem, dep.name)
 
     return sig
@@ -406,25 +433,42 @@ def _extract_feature_slice(rel: str) -> str | None:
     return f"{prefix}/{container}/{name}" if prefix else f"{container}/{name}"
 
 
-def _classify_segment(seg: str, *, prefer_state_store: bool) -> str | None:
+_UI_ONLY_STATE_DIRS = frozenset({"providers", "provider", "stores", "state", "states", "hooks", "composables"})
+_LOCKING_INFRA_DIRS = frozenset({"adapters", "adapter", "infrastructure", "infra", "gateways", "gateway"})
+
+
+def _is_ui_code_file(rel: str) -> bool:
+    return posixpath.splitext(rel)[1].lower() in _UI_CODE_EXTS
+
+
+def _classify_segment(seg: str, *, prefer_state_store: bool, is_ui_file: bool = True) -> str | None:
     low = seg.lower()
     if low == "store":
-        return "state" if prefer_state_store else "data"
+        return "state" if (prefer_state_store and is_ui_file) else "data"
+    if not is_ui_file and low in _UI_ONLY_STATE_DIRS:
+        if low in ("providers", "provider"):
+            return "infrastructure"
+        if low == "stores":
+            return "data"
+        return None
     for role, names in _ROLE_DIRS.items():
         if low in names:
             return role
     tokens = [tok for tok in _SEG_SPLIT_RE.split(low) if tok]
     if len(tokens) > 1:
         for tok in reversed(tokens):
+            if not is_ui_file and tok in _UI_ONLY_STATE_DIRS:
+                continue
             mapped = _COMPOUND_TOKENS.get(tok)
             if mapped:
                 return mapped
     return None
 
 
-def _classify_filename(filename: str, *, prefer_state_store: bool) -> tuple[str | None, list[str]]:
+def _classify_filename(filename: str, *, prefer_state_store: bool, is_ui_file: bool = True) -> tuple[str | None, list[str]]:
     low = filename.lower()
     stem, ext = posixpath.splitext(low)
+    stem_tokens = frozenset(tok for tok in _SEG_SPLIT_RE.split(stem) if tok)
     tags: list[str] = []
     if ext in (".sql", ".prisma"):
         return "data", ["has_data_files"]
@@ -440,20 +484,30 @@ def _classify_filename(filename: str, *, prefer_state_store: bool) -> tuple[str 
         return "shared", ["has_django_entry"]
     if low in ("main.go", "main.dart", "program.cs"):
         return "presentation", ["has_entry"]
+    # So khớp theo token nguyên vẹn (hoặc hậu tố dài >= 6 ký tự) — không bao giờ khớp substring `_repo` trong `structure_report`!
     suffix_roles: tuple[tuple[tuple[str, ...], str, str], ...] = (
-        (("viewmodel", "_vm", ".vm", "bloc", "cubit", "provider", "notifier", "presenter", "reducer"), "state", "has_state_files"),
+        (("viewmodel", "vm", "bloc", "cubit", "provider", "notifier", "presenter", "reducer"), "state", "has_state_files"),
         (("controller", "router", "route", "handler", "endpoint", "screen", "widget", "view", "page", "component"), "presentation", "has_pres_files"),
         (("usecase", "use_case", "interactor", "service", "workflow", "pipeline"), "application", "has_app_files"),
-        (("repository", "repo", "_dao", ".dao", "_dal", "dbcontext", "datasource"), "data", "has_data_files"),
+        (("repository", "repo", "dao", "dal", "dbcontext", "datasource"), "data", "has_data_files"),
         (("adapter", "gateway", "client", "driver"), "infrastructure", "has_infra_files"),
         (("entity", "aggregate", "model", "schema", "port", "dto"), "domain", "has_domain_files"),
     )
     for needles, role, tag in suffix_roles:
-        if any(stem.endswith(n) or f"_{n}" in stem or f".{n}" in stem for n in needles):
+        if role == "state" and not is_ui_file:
+            continue
+        if any(
+            (n in stem_tokens)
+            or (len(n) >= 6 and stem.endswith(n))
+            or (n == "use_case" and stem.endswith("use_case"))
+            for n in needles
+        ):
             tags.append(tag)
             return role, tags
-    if prefer_state_store and (stem.endswith("store") or stem.endswith("state")):
+    if is_ui_file and prefer_state_store and (stem.endswith("store") or stem.endswith("state") or "store" in stem_tokens):
         return "state", ["has_state_files"]
+    if not is_ui_file and ("store" in stem_tokens or stem.endswith("_store")):
+        return "data", ["has_data_files"]
     return None, tags
 
 
@@ -503,18 +557,24 @@ def _classify_file_role(
 ) -> str:
     dirs = normalized.split("/")[:-1]
     all_dirs = rel.split("/")[:-1]
+    is_ui = _is_ui_code_file(rel)
     _record_dir_subtags(all_dirs, subtags)
     # Ưu tiên phân đoạn chuyên biệt gần tệp nhất; bỏ qua vỏ `src`/`lib`/`app`.
     fname = posixpath.basename(rel)
-    file_role, file_tags = _classify_filename(fname, prefer_state_store=prefer_state_store)
+    file_role, file_tags = _classify_filename(fname, prefer_state_store=prefer_state_store, is_ui_file=is_ui)
     for tag in file_tags:
         subtags[tag] += 1
+
+    # Nếu tệp nằm dưới `adapters/`/`infrastructure/`/`gateways/`, giữ vai trò `infrastructure`
+    # để thư mục con như `adapters/llm_api/` không bị lật ngược sang `presentation`.
+    if any(seg.lower() in _LOCKING_INFRA_DIRS for seg in dirs):
+        return "infrastructure"
 
     dir_role: str | None = None
     for seg in reversed(dirs):
         if seg.lower() in _SOURCE_WRAPPERS:
             continue
-        mapped = _classify_segment(seg, prefer_state_store=prefer_state_store)
+        mapped = _classify_segment(seg, prefer_state_store=prefer_state_store, is_ui_file=is_ui)
         if mapped:
             dir_role = mapped
             break
@@ -542,13 +602,16 @@ def _load_allowed_files(
     languages: Counter[str] = Counter()
     for row in rows:
         path = row[1]
-        if path == EXTERNAL_FILE or (keep_file is not None and not keep_file(path)):
+        if path == EXTERNAL_FILE or "://" in path or (keep_file is not None and not keep_file(path)):
             continue
         allowed_ids[row[0]] = path
         allowed_files.append(path)
         if _is_test_file(path, row[3]):
             test_files.append(path)
         elif not _is_doc_or_asset(path, row[2]):
+            top_parts = [p.lower() for p in path.split("/")[:-1]]
+            if any(p in _IGNORED_DOC_EXAMPLE_DIRS for p in top_parts):
+                continue
             prod_files.append(path)
             languages[row[2]] += 1
     return allowed_ids, allowed_files, prod_files, test_files, languages
@@ -792,6 +855,12 @@ def _score_mvc(sig: _GraphSignals, manifests: _ManifestSignals) -> float:
 
 
 def _score_mvvm(sig: _GraphSignals, manifests: _ManifestSignals) -> float:
+    total_prod = len(sig.prod_files)
+    ui_prod = sum(1 for f in sig.prod_files if _is_ui_code_file(f))
+    if total_prod > 0 and (ui_prod / total_prod) < 0.25:
+        # Repo chủ yếu là backend/systems (>75% tệp không phải UI) không phải kiến trúc MVVM toàn dự án.
+        return 0.0
+    role_counts = Counter(sig.arch_role[f] for f in sig.prod_files)
     has_ui = (
         sig.subtags["has_views_dir"] > 0
         or sig.node_kinds[NodeKind.SCREEN.value] > 0
@@ -799,7 +868,7 @@ def _score_mvvm(sig: _GraphSignals, manifests: _ManifestSignals) -> float:
         or bool(set(manifests.frameworks) & _UI_FRAMEWORKS)
     )
     has_state = (
-        sig.subtags["has_state_dir"] > 0
+        role_counts["state"] > 0
         or sig.subtags["has_state_files"] > 0
         or sig.symbol_hits["viewmodel"] > 0
         or bool(manifests.state_libs)
@@ -807,7 +876,7 @@ def _score_mvvm(sig: _GraphSignals, manifests: _ManifestSignals) -> float:
     if not (has_ui and has_state):
         return 0.0
     score = 0.44
-    if sig.subtags["has_state_dir"] > 0:
+    if role_counts["state"] > 0:
         score += 0.14
     if sig.symbol_hits["viewmodel"] >= 2 or manifests.state_libs:
         score += 0.12
@@ -872,7 +941,12 @@ def _select_pattern(sig: _GraphSignals, manifests: _ManifestSignals) -> tuple[st
         has_subdirs = any("/" in f for f in sig.prod_files)
         fallback = "modular_flat" if (has_subdirs or total >= 5) else "script_or_library"
         return fallback, round(max(0.15, best_score), 2), "low"
-    if best_score >= 0.78 or (best_score >= 0.68 and best_score - runner_score >= 0.08):
+    # Nếu >80% tệp sản xuất đều nằm ở tầng `general` trên repo >= 20 tệp, không thể gắn độ tin cậy `high`.
+    classified_non_general = sum(1 for f in sig.prod_files if sig.arch_role.get(f) not in ("general", "shared", "tests"))
+    sparse_layers = total >= 20 and (classified_non_general / total) < 0.20
+    if sparse_layers:
+        best_score = min(best_score, 0.52)
+    if not sparse_layers and (best_score >= 0.78 or (best_score >= 0.68 and best_score - runner_score >= 0.08)):
         confidence = "high"
     elif best_score >= 0.45:
         confidence = "medium"

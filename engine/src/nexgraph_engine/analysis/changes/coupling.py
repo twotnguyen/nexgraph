@@ -10,12 +10,13 @@ from __future__ import annotations
 import re
 import subprocess
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 from typing import Any
 
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, GENERATED_SUFFIXES, SKIP_DIRS, language_of
 
@@ -189,6 +190,9 @@ def _parse_commits_with_meta(
     log_output: str,
     max_files_per_commit: int,
     scope_prefixes: tuple[str, ...] | None = None,
+    *,
+    source: SourcePolicy | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> tuple[list[_ParsedCommit], int]:
     """Parse git log output; returns `(filtered_commits, raw_non_empty_commit_count)`."""
     commits: list[_ParsedCommit] = []
@@ -196,13 +200,18 @@ def _parse_commits_with_meta(
     current_files: set[str] = set()
     cur_meta: tuple[str, str, str, str] | None = None
 
+    def _allowed(rel: str) -> bool:
+        if source is not None and not source.allows(rel):
+            return False
+        return keep_file is None or keep_file(rel)
+
     def _flush() -> None:
         nonlocal raw_commit_count
         if cur_meta is None:
             return
         if 0 < len(current_files) <= max_files_per_commit:
             raw_commit_count += 1
-            scoped = sorted(f for f in current_files if _matches_scope(f, scope_prefixes))
+            scoped = sorted(f for f in current_files if _matches_scope(f, scope_prefixes) and _allowed(f))
             if scoped:
                 sha, ts, author, subject = cur_meta
                 commits.append(_ParsedCommit(sha=sha, timestamp=ts, author=author, subject=subject, files=scoped))
@@ -383,6 +392,8 @@ def analyze_git_coupling(
     min_co_changes: int = DEFAULT_MIN_CO_CHANGES,
     min_coupling: float = DEFAULT_MIN_COUPLING,
     limit: int = 50,
+    source: SourcePolicy | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> CouplingResult:
     """Compute evolutionary co-change coupling pairs over Git history without writing to `.git`."""
     root = Path(root)
@@ -470,6 +481,8 @@ def analyze_git_coupling(
         proc.stdout.decode("utf-8", "replace"),
         max_files_per_commit,
         scope_prefixes=scope_prefixes,
+        source=source,
+        keep_file=keep_file,
     )
     window_meta["commit_count"] = len(commits)
     capped = raw_commit_count >= max(1, max_commits)
@@ -489,9 +502,17 @@ def analyze_git_coupling(
             min_coupling=min_coupling,
         )
 
+    safe_targets = (
+        [
+            f for f in target_files
+            if f and (source is None or source.allows(f)) and (keep_file is None or keep_file(f))
+        ]
+        if target_files is not None
+        else None
+    )
     capped_pairs, missing_partners = _compute_pairs_and_missing(
         commits,
-        target_files=target_files,
+        target_files=safe_targets,
         min_co_changes=min_co_changes,
         min_coupling=min_coupling,
         limit=limit,
@@ -522,9 +543,11 @@ def git_coupling_json(
     *,
     target_files: Iterable[str] | None = None,
     limit: int = 30,
+    source: SourcePolicy | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> list[dict[str, object]]:
     """Serialize coupled pairs for `/changes` and reports; returns `[]` cleanly when Git is unavailable."""
-    res = analyze_git_coupling(root, target_files=target_files, limit=limit)
+    res = analyze_git_coupling(root, target_files=target_files, limit=limit, source=source, keep_file=keep_file)
     return [p.to_dict() for p in res.pairs]
 
 
@@ -539,6 +562,8 @@ def git_coupling_report(
     min_co_changes: int = DEFAULT_MIN_CO_CHANGES,
     min_coupling: float = DEFAULT_MIN_COUPLING,
     limit: int = 50,
+    source: SourcePolicy | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Return full `CochangeResult` dictionary including `missing_partners`, `status`, and `window`."""
     return analyze_git_coupling(
@@ -551,4 +576,6 @@ def git_coupling_report(
         min_co_changes=min_co_changes,
         min_coupling=min_coupling,
         limit=limit,
+        source=source,
+        keep_file=keep_file,
     ).to_dict()

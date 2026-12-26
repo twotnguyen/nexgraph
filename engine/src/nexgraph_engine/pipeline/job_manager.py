@@ -21,6 +21,7 @@ from nexgraph_engine.indexing.sources import sources_root
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.projects import ProjectInfo, ProjectRegistry
 from nexgraph_engine.storage.store.publication import publish_stage, stage_graph
+from nexgraph_engine.core.schema.db import connect_sqlite
 from nexgraph_engine.core.tasks import TaskCancelled, TaskContext
 
 ACTIVE = ("queued", "structure", "resolve", "running", "waiting_llm")  # waiting_llm: job semantic đường A chờ main (W9)
@@ -128,9 +129,11 @@ class JobManager:
                                                                  graphify_compat, whisper_model, precision_mode,
                                                                  norm_globs or None), daemon=True,
                                       name=f"index-{job_id[:8]}")
-            self._threads.append(thread)
         self._bus.publish({"type": "job_progress", **self._jobs[job_id]})
         thread.start()
+        with self._lock:
+            self._threads = [t for t in self._threads if t.is_alive()]
+            self._threads.append(thread)
         return job_id
 
     def start_task(self, project_id: str | None, kind: str, work: Callable[[TaskContext], dict]) -> str:
@@ -155,9 +158,11 @@ class JobManager:
             cancel = self._cancels[job_id] = threading.Event()
             thread = threading.Thread(target=self._run_task, args=(job_id, project_id, work, cancel), daemon=True,
                                       name=f"{kind}-{job_id[:8]}")
-            self._threads.append(thread)
         self._bus.publish({"type": "job_progress", **self._jobs[job_id]})
         thread.start()
+        with self._lock:
+            self._threads = [t for t in self._threads if t.is_alive()]
+            self._threads.append(thread)
         return job_id
 
     def get_phase_timings(self, job_id: str) -> dict[str, dict[str, Any]] | None:
@@ -370,8 +375,10 @@ class JobManager:
             for ev in self._cancels.values():
                 ev.set()
             threads = list(self._threads)
+            self._threads = [t for t in self._threads if t.is_alive()]
         for t in threads:
-            t.join(timeout=10)
+            if t.ident is not None and t.is_alive():
+                t.join(timeout=10)
 
     # ------------------------------------------------------------------------------------------------
     def _update(self, job_id: str, e: ProgressEvent, *, result: dict | None = None) -> None:
@@ -713,20 +720,36 @@ class JobManager:
                     self._publishing.add(job_id)
                 publish_stage(stage, live_path)
                 published = True
+                try:
+                    live_store = GraphStore(connect_sqlite(f"{live_path.as_uri()}?mode=rw", uri=True))
+                    try:
+                        live_store.set_include_globs(include_globs)
+                    finally:
+                        live_store.conn.close()
+                except Exception:
+                    logger.debug("Không đồng bộ được include-globs.json cho %s", info.project_id, exc_info=True)
                 self._finalize_published(
                     store, info, index_result,
                     compat_marker=compat_marker, storage_dir=storage_dir,
                     pipeline_stage_dir=pipeline_stage_dir, pipeline_out_dir=pipeline_out_dir,
                 )
-        except Exception as exc:
+        except BaseException as exc:
             logger.exception("Lập chỉ mục thất bại (job %s, dự án %s, đã công bố: %s)",
                              job_id, info.project_id, published)
             if not published:
                 terminal_event = ProgressEvent("error", 0, 0, f"{type(exc).__name__}: {exc}")
+            if not isinstance(exc, Exception):
+                raise
         finally:
             if pipeline_stage_dir is not None:
                 shutil.rmtree(pipeline_stage_dir, ignore_errors=True)
             if lock is not None:
                 lock.release()
+            if terminal_event is None and not published:
+                terminal_event = (
+                    ProgressEvent("cancelled", 0, 0)
+                    if cancel.is_set()
+                    else ProgressEvent("error", 0, 0, "Lập chỉ mục dừng bất thường")
+                )
             if terminal_event is not None:
                 self._update(job_id, terminal_event, result=index_result)

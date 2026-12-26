@@ -8,9 +8,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-import networkx as nx
+if TYPE_CHECKING:
+    import networkx as nx
 
 from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE
 from nexgraph_engine.indexing.index.discovery import (DOC_LANGUAGE_BY_EXT, DOC_LANGUAGES, GOOGLE_WORKSPACE_EXTS,
@@ -166,6 +167,8 @@ def build_nx(store: GraphStore, scope: Scope | None = None,
     """
     if scope is None:
         scope = Scope()
+    import networkx as nx
+
     conn = store.conn
     pks = _candidate_pks(store, scope)
     truncated = len(pks) > scope.limit

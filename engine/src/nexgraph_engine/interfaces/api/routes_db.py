@@ -198,8 +198,10 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
             matrix = get_crud_matrix(store, info.path, keep_file=keep, group=body.group)
             try:
                 return export_crud_csv(matrix, info.name, out_dir=out_dir, lang=body.lang)
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
             except Exception as exc:
-                raise ApiError(500, "export_failed", f"Xuất ma trận CRUD (csv) thất bại: {type(exc).__name__}: {exc}") from exc
+                raise ApiError(500, "export_failed", f"Xuất ma trận CRUD (csv) thất bại: {type(exc).__name__}") from exc
         if body.format in ("mermaid-seq", "mermaid-dfd"):
             variant = ""
             if body.format == "mermaid-seq":
@@ -224,8 +226,10 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
                 return export_flow_mermaid(
                     content, info.name, kind=body.format, tables=tables, flow_id=body.flow_id, out_dir=out_dir, variant=variant
                 )
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
             except Exception as exc:
-                raise ApiError(500, "export_failed", f"Xuất {body.format} thất bại: {type(exc).__name__}: {exc}") from exc
+                raise ApiError(500, "export_failed", f"Xuất {body.format} thất bại: {type(exc).__name__}") from exc
         schema = get_db_schema(store, info.path, keep_file=keep)
         if body.format in ("markdown", "docx") and keep is None:
             # Tài liệu xuất cho người dùng dùng mô tả họ đã tự nhập.
@@ -236,9 +240,13 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
             try:
                 diagnostics = get_db_diagnostics(store, info.path, keep_file=keep)
                 return export_db_docx(schema, diagnostics, info.name, out_dir=out_dir, lang=body.lang)
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
             except Exception as exc:
-                raise ApiError(500, "export_failed", f"Xuất tài liệu CSDL (docx) thất bại: {type(exc).__name__}: {exc}") from exc
+                raise ApiError(500, "export_failed", f"Xuất tài liệu CSDL (docx) thất bại: {type(exc).__name__}") from exc
         try:
             return export_db_schema(schema, info.name, fmt=body.format, theme=body.theme, out_dir=out_dir, lang=body.lang)
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
         except Exception as exc:
-            raise ApiError(500, "export_failed", f"Xuất sơ đồ DB ({body.format}) thất bại: {type(exc).__name__}: {exc}") from exc
+            raise ApiError(500, "export_failed", f"Xuất sơ đồ DB ({body.format}) thất bại: {type(exc).__name__}") from exc

@@ -26,15 +26,25 @@ logger = logging.getLogger(__name__)
 # `.git`/`.nexgraph` không bao giờ lập chỉ mục; các mục còn lại (và thư mục ẩn nói chung) chỉ bị bỏ mặc định —
 # người dùng chọn rõ một package trong đó (monorepo) thì vẫn đi vào.
 ALWAYS_SKIP_DIRS = frozenset({".git", ".nexgraph"})
-SKIP_DIRS = frozenset({"build", ".dart_tool", "node_modules", "dist", "__pycache__", ".venv", "venv",
-                       "vendor", "third_party"})
+SKIP_DIRS = frozenset({
+    "build", ".dart_tool", "node_modules", "dist", "__pycache__", ".venv", "venv",
+    "vendor", "vendored", "third_party", "target", "coverage", "htmlcov", "__snapshots__",
+    "Pods", "DerivedData", "storybook-static", "_build", "obj", "zig-out",
+})
+# Các thư mục hay trùng tên với thư mục mã nguồn/tài liệu thật (vd. `src/build/`, `src/dist/`, `docs/.../build/`):
+# chỉ bỏ ở cấp gốc hoặc ngoài cây mã nguồn/tài liệu (`_SOURCE_OR_DOC_ANCESTORS`).
+_CONTEXT_SENSITIVE_SKIP_DIRS = frozenset({"build", "dist", "out", "vendor", "obj"})
+_SOURCE_OR_DOC_ANCESTORS = frozenset({"src", "lib", "pkg", "internal", "docs", "doc", "content", "pages"})
 # Thư mục runner nền tảng sinh mặc định bởi `flutter create`: chỉ bỏ ở gốc dự án Flutter
 # (khi `is_flutter_project(root)` đúng), không bỏ nếu người dùng chọn `subdir` bên trong hoặc dự án không phải Flutter.
 FLUTTER_NATIVE_DIRS = frozenset({"android", "ios", "macos", "linux", "windows", "web"})
 _FLUTTER_PUBSPEC_RE = re.compile(r"(?m)^\s*(?:sdk:\s*flutter\b|flutter\s*:)")
 _PUBSPEC_HEAD_BYTES = 64 * 1024
-GENERATED_SUFFIXES = (".g.dart", ".freezed.dart", ".gr.dart", ".config.dart", ".mocks.dart",
-                      "_generated.dart", ".pb.dart")
+GENERATED_SUFFIXES = (
+    ".g.dart", ".freezed.dart", ".gr.dart", ".config.dart", ".mocks.dart",
+    "_generated.dart", ".pb.dart",
+    ".pb.go", "_pb2.py", ".pb.cc", ".pb.h", ".generated.ts",
+)
 # Tệp đã rút gọn/nhúng: không có cấu trúc đọc được, chỉ làm phình đồ thị (spec §5.5).
 MINIFIED_SUFFIXES = (".min.js", ".min.mjs", ".min.cjs", ".min.css", ".bundle.js", ".bundle.mjs",
                      ".bundle.css", "-min.js", "-min.css")
@@ -96,11 +106,25 @@ _CONFIG_JSON_PREFIXES = ("tsconfig", "jsconfig")
 # Tệp cấu hình chỉ vào graph khi bật "Tệp cấu hình" trong Tuỳ chọn index (W2), để index mặc định giữ nguyên kết quả.
 CONFIG_LANGUAGES = frozenset({"json", "yaml", "package_manifest", "mcp_config"})
 MAX_MEDIA_BYTES = 500_000_000
-_TEST_DIRS = frozenset({"test", "tests", "__tests__", "integration_test"})
-_TEST_SUFFIXES = ("_test.dart", "_test.py", ".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx",
-                  ".test.mts", ".spec.mts", ".test.js", ".spec.js", ".test.jsx", ".spec.jsx",
-                  "_test.go", "Test.java", "Tests.java", "Test.cs", "Tests.cs",
-                  "_spec.rb", "_test.rb", "Test.kt", "Tests.kt", "_test.rs", "Test.php", "Tests.swift")
+_TEST_DIRS = frozenset({
+    "test", "tests", "__tests__", "integration_test",
+    "spec", "specs", "e2e", "snapshots", "__snapshots__",
+    "eval", "evals", "conformance", "fixtures", "__fixtures__", "__mocks__",
+})
+_TEST_EXACT_NAMES = frozenset({
+    "test.js", "test.ts", "test.mjs", "test.cjs", "test.py", "test.rs", "tests.rs", "tests.py",
+})
+_TEST_SUFFIXES = (
+    "_test.dart", "_test.py", ".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx",
+    ".test.mts", ".spec.mts", ".test.mjs", ".spec.mjs", ".test.cjs", ".spec.cjs",
+    ".test.js", ".spec.js", ".test.jsx", ".spec.jsx",
+    ".stories.tsx", ".stories.ts", ".stories.jsx", ".stories.js",
+    "_test.go", "Test.java", "Tests.java", "Test.cs", "Tests.cs",
+    "_spec.rb", "_test.rb", "Test.kt", "Tests.kt", "_test.rs", "_tests.rs",
+    "Test.php", "Tests.swift",
+)
+_C_LIKE_INC_RE = re.compile(rb"(?m)^\s*#\s*(?:include|define|ifdef|ifndef|if|endif|pragma)\b|/\*|\b(?:static|extern|typedef|struct|const|inline)\s+")
+_PASCAL_INC_RE = re.compile(rb"(?i)\b(?:unit|program|interface|implementation|procedure|function|begin|end\.)\b|\{\$\w+")
 
 
 @dataclass(frozen=True)
@@ -117,11 +141,50 @@ class DiscoveredFile:
         return Path(self.path) if self.path else Path(root) / self.rel_path
 
 
+def _classify_inc_language(rel_path: str, root: Path | None) -> str:
+    """Phân biệt `.inc`: trong cây C/C++ (hoặc có chỉ thị tiền xử lý `#include`/`#define`) là C/C++, không phải Pascal."""
+    if root is None:
+        return "pascal"
+    path = Path(root) / rel_path
+    try:
+        head = path.read_bytes()[:4096]
+    except OSError:
+        head = b""
+    if head and _PASCAL_INC_RE.search(head) and not _C_LIKE_INC_RE.search(head):
+        return "pascal"
+    has_c_syntax = bool(head and _C_LIKE_INC_RE.search(head))
+    parent = path.parent
+    has_c_sib = has_cpp_sib = has_pas_sib = False
+    try:
+        with os.scandir(parent) as it:
+            for i, entry in enumerate(it):
+                if i >= 64:
+                    break
+                low = entry.name.lower()
+                if low.endswith((".pas", ".pp", ".dpr", ".dpk", ".lpr")):
+                    has_pas_sib = True
+                elif low.endswith((".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")):
+                    has_cpp_sib = True
+                elif low.endswith((".c", ".h")):
+                    has_c_sib = True
+    except OSError:
+        pass
+    if has_pas_sib and not has_c_syntax:
+        return "pascal"
+    if has_cpp_sib:
+        return "cpp"
+    if has_c_sib or has_c_syntax:
+        return "c"
+    return "pascal"
+
+
 def language_of(rel_path: str, root: Path | None = None, language_map: dict[str, str] | None = None) -> str | None:
-    """Ngôn ngữ code của tệp, None nếu không phải code. `root` cho phép graphify đọc đầu tệp để phân biệt (.h, .m)."""
+    """Ngôn ngữ code của tệp, None nếu không phải code. `root` cho phép graphify đọc đầu tệp để phân biệt (.h, .m, .inc)."""
     ext = os.path.splitext(rel_path)[1].lower()
     if language_map and ext in language_map:
         return language_map[ext]
+    if ext == ".inc":
+        return _classify_inc_language(rel_path, root)
     if ext in LANGUAGE_BY_EXT:
         return LANGUAGE_BY_EXT[ext]
     if ext in SCHEMA_LANGUAGE_BY_EXT:
@@ -149,8 +212,16 @@ def _is_config_json_name(name: str) -> bool:
 def is_test_path(rel_path: str) -> bool:
     parts = rel_path.split("/")
     name = parts[-1]
-    return (bool(_TEST_DIRS & set(parts[:-1])) or name.endswith(_TEST_SUFFIXES)
-            or (name.startswith("test_") and name.endswith((".py", ".sh"))))
+    low_name = name.lower()
+    if _TEST_DIRS & {p.lower() for p in parts[:-1]}:
+        return True
+    if low_name in _TEST_EXACT_NAMES:
+        return True
+    if name.endswith(_TEST_SUFFIXES):
+        return True
+    return low_name.startswith(("test_", "test-")) and low_name.endswith(
+        (".py", ".sh", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+    )
 
 
 def is_dart_project(root: Path) -> bool:
@@ -407,13 +478,18 @@ Rule = tuple[str, pathspec.PathSpec, "re.Pattern | None"]  # (thư mục chứa 
 
 
 def _ignored(rel: str, rules: list[Rule]) -> bool:
+    """Đánh giá đầy đủ mọi tầng `.gitignore`/`.graphifyignore` từ ngoài vào trong để hỗ trợ `!negation` ở thư mục con."""
+    ignored = False
     for base, spec, quick in rules:
         sub = rel[len(base) + 1:] if base else rel
         if quick is not None and not quick.search(sub):
             continue
-        if spec.match_file(sub):
-            return True
-    return False
+        res = spec.check_file(sub)
+        if res.include is True:
+            ignored = True
+        elif res.include is False:
+            ignored = False
+    return ignored
 
 
 def _language(root: Path, rel: str, include_docs: bool, include_media: bool,
@@ -444,6 +520,17 @@ def _on_path_to_subdir(rel_dir: str, subdir: str | None) -> bool:
     return subdir is not None and subdir.startswith(rel_dir + "/")
 
 
+def _is_default_skipped_dir(name: str, rel_dir: str) -> bool:
+    if name in _CONTEXT_SENSITIVE_SKIP_DIRS:
+        # Cho phép thư mục mã nguồn/tài liệu thật nằm bên trong `src/build/`, `src/dist/`, `docs/.../build/`.
+        if rel_dir:
+            ancestors = {p.lower() for p in rel_dir.split("/") if p}
+            if ancestors & _SOURCE_OR_DOC_ANCESTORS:
+                return False
+        return True
+    return name in SKIP_DIRS or name.startswith(".")
+
+
 def _should_enter_dir(
     name: str,
     rel: str,
@@ -456,7 +543,7 @@ def _should_enter_dir(
     selected = subdir is not None and (_inside_subdir(rel, subdir) or _on_path_to_subdir(rel, subdir))
     if name in ALWAYS_SKIP_DIRS:
         return False
-    if not selected and (name in SKIP_DIRS or name.startswith(".")):
+    if not selected and _is_default_skipped_dir(name, rel_dir):
         return False
     if not selected and flutter_root and rel_dir == "" and name in FLUTTER_NATIVE_DIRS:
         return False
@@ -583,6 +670,23 @@ def _discover_file_entry(
     return DiscoveredFile(rel, language, st.st_size, int(st.st_mtime), not doc and is_test_path(rel), st.st_size > cap)
 
 
+def _entry_is_link_or_junction(entry: os.DirEntry[str]) -> bool:
+    """Kiểm tra symlink/NTFS junction không tốn thêm syscall `CreateFileW` (tận dụng `WIN32_FIND_DATA` của `os.scandir`)."""
+    try:
+        if entry.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junc = getattr(entry, "is_junction", None)
+    if callable(is_junc):
+        try:
+            if is_junc():
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None = None,
              exclude: list[str] | None = None, include_docs: bool = False,
              include_media: bool = False, language_map: dict[str, str] | None = None,
@@ -609,9 +713,7 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
     `skip_stats`: nếu truyền dict thì cộng dồn số tệp bị bỏ theo lý do (`bundle`, `dense`, `sensitive`) —
     kết quả job dùng để báo cho người dùng biết đã bỏ bao nhiêu tệp sinh tự động/nhạy cảm.
     """
-    walk_root = Path(root)
-    canonical_root = walk_root.resolve()
-    root = walk_root
+    root = Path(root)
     found: list[DiscoveredFile] = []
     # Đọc đủ 5 khoá `.graphifyrc` và đồng bộ `language.<ext>` sang vendor extract().
     rc_cfg = load_graphifyrc_config(root)
@@ -638,7 +740,6 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
         base_rules.append(("", user_spec, _any_pattern(user_spec)))
 
     def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
-        canonical_dir = directory.resolve()
         spec = _load_ignore(directory, no_gitignore=no_gitignore)
         if spec is not None:
             rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
@@ -649,20 +750,15 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
                 unreadable.append(rel_dir)
             return
         for entry in entries:
-            if entry.is_symlink() or "\\" in entry.name:
-                continue  # không theo symlink (tránh vòng lặp và đọc ngoài project); tên có \ vi phạm RB3
+            if _entry_is_link_or_junction(entry) or "\\" in entry.name:
+                continue  # không theo symlink/junction (tránh vòng lặp và đọc ngoài project); tên có \ vi phạm RB3
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = not is_dir and entry.is_file(follow_symlinks=False)
-                resolved_entry = Path(entry.path).resolve()
             except OSError:
                 if unreadable is not None:
                     unreadable.append(rel)
-                continue
-            if not resolved_entry.is_relative_to(canonical_root):
-                continue
-            if is_dir and resolved_entry != canonical_dir / entry.name:
                 continue
             if is_dir:
                 if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):
@@ -765,7 +861,6 @@ def discover_sqlite_files(
 ) -> list[str]:
     """Liệt kê tệp `.sqlite`/`.sqlite3`/`.db` thật (kiểm magic bytes) trong dự án, bỏ `.nexgraph/` và symlink."""
     root = Path(root)
-    canonical_root = root.resolve()
     flutter_root = is_flutter_project(root)
     case_insensitive = _is_case_insensitive_platform()
     include_spec = compile_include_spec(include_globs, case_insensitive=case_insensitive)
@@ -776,7 +871,6 @@ def discover_sqlite_files(
     found: list[str] = []
 
     def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
-        canonical_dir = directory.resolve()
         spec = _load_ignore(directory)
         if spec is not None:
             rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
@@ -785,18 +879,13 @@ def discover_sqlite_files(
         except OSError:
             return
         for entry in entries:
-            if entry.is_symlink() or "\\" in entry.name:
+            if _entry_is_link_or_junction(entry) or "\\" in entry.name:
                 continue
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = not is_dir and entry.is_file(follow_symlinks=False)
-                resolved_entry = Path(entry.path).resolve()
             except OSError:
-                continue
-            if not resolved_entry.is_relative_to(canonical_root):
-                continue
-            if is_dir and resolved_entry != canonical_dir / entry.name:
                 continue
             if is_dir:
                 if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):

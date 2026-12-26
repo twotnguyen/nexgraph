@@ -44,6 +44,11 @@ _CREATE_INDEX_RE = re.compile(
     rf"(?:USING\s+\w+\s*)?\((?P<cols>[^)]+)\)",
     re.IGNORECASE | re.DOTALL,
 )
+_DROP_TABLE_RE = re.compile(
+    r"^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?P<names>.+?)\s*(?:CASCADE|RESTRICT)?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_DOWN_SQL_RE = re.compile(r"(?:\.down\.sql|(?:^|/)down\.sql|(?:^|/)rollback[^/]*\.sql)$", re.IGNORECASE)
 _CREATE_VIEW_RE = re.compile(
     rf"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:MATERIALIZED\s+)?VIEW\s+"
     rf"(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>{_QUAL_IDENT})\s*(?:\((?P<cols>[^)]+)\))?\s+AS\s+(?P<query>.+)$",
@@ -415,6 +420,22 @@ def _consume_sql_type(rest: str) -> tuple[str, str]:
     return raw_type, s[end:]
 
 
+_SQL_COL_TYPES_AFTER_KEY = frozenset({
+    "text", "varchar", "char", "character", "nvarchar", "nchar", "citext", "clob",
+    "int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "bigserial", "smallserial",
+    "numeric", "decimal", "real", "float", "double", "money",
+    "bool", "boolean", "uuid", "guid", "blob", "bytea", "binary", "varbinary",
+    "json", "jsonb", "xml", "date", "time", "timestamp", "timestamptz", "datetime", "interval",
+})
+_UNQUOTED_KEY_COL_RE = re.compile(r"^\s*key\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.IGNORECASE)
+
+
+def _is_unquoted_key_column(item: str) -> bool:
+    """Cho phép cột không ngoặc tên `key` khi theo sau trực tiếp bởi kiểu dữ liệu SQL (vd `key TEXT PRIMARY KEY`)."""
+    m = _UNQUOTED_KEY_COL_RE.match(item)
+    return bool(m and m.group(1).lower() in _SQL_COL_TYPES_AFTER_KEY)
+
+
 def _parse_column_def(
     item: str,
     table: ParsedTable,
@@ -427,9 +448,19 @@ def _parse_column_def(
     m_name = re.match(rf"^(?P<col>{_IDENT})\s+(?P<rest>.+)$", item.strip(), re.DOTALL)
     if not m_name:
         return None, None
-    col_name = strip_ident(m_name.group("col"))
-    if col_name.lower() in ("constraint", "primary", "foreign", "unique", "check", "exclude", "index", "key"):
+    raw_col = m_name.group("col").strip()
+    is_quoted_col = len(raw_col) >= 2 and (
+        (raw_col[0] == '"' and raw_col[-1] == '"')
+        or (raw_col[0] == "`" and raw_col[-1] == "`")
+        or (raw_col[0] == "[" and raw_col[-1] == "]")
+    )
+    if (
+        not is_quoted_col
+        and raw_col.lower() in ("constraint", "primary", "foreign", "unique", "check", "exclude", "index", "key")
+        and not _is_unquoted_key_column(item)
+    ):
         return None, None
+    col_name = strip_ident(raw_col)
     data_type, tail = _consume_sql_type(m_name.group("rest"))
     upper_tail = tail.upper()
     is_pk = bool(re.search(r"\bPRIMARY\s+KEY\b", upper_tail))
@@ -576,7 +607,7 @@ def _handle_create_table(
     pending_constraints: list[tuple[str, int]] = []
     for item, off in _split_top_level_commas(body):
         item_line = body_line_start + off
-        if _TABLE_CONSTRAINT_START_RE.match(item):
+        if _TABLE_CONSTRAINT_START_RE.match(item) and not _is_unquoted_key_column(item):
             pending_constraints.append((item, item_line))
             continue
         col, fk = _parse_column_def(
@@ -595,6 +626,83 @@ def _handle_create_table(
         )
 
 
+def _handle_drop_table(stmt: _SqlStatement, extraction: DbSchemaExtraction, *, default_schema: str) -> None:
+    m = _DROP_TABLE_RE.match(stmt.text)
+    if not m:
+        return
+    for part, _ in _split_top_level_commas(m.group("names")):
+        raw = part.strip()
+        if not raw:
+            continue
+        schema, name = split_schema_table(raw, default_schema)
+        key = make_full_name(schema, name).lower()
+        tbl = extraction.tables.pop(key, None)
+        if tbl is None:
+            found = extraction.find_table(name, default_schema)
+            if found is not None:
+                key = found.full_name.lower()
+                extraction.tables.pop(key, None)
+        extraction.foreign_keys = [
+            fk for fk in extraction.foreign_keys
+            if fk.source_table.lower() != key and fk.target_table.lower() != key
+        ]
+
+
+def _apply_alter_rename_table(
+    table: ParsedTable,
+    new_raw: str,
+    extraction: DbSchemaExtraction,
+) -> None:
+    old_key = table.full_name.lower()
+    new_schema, new_name = split_schema_table(new_raw, table.schema)
+    extraction.tables.pop(old_key, None)
+    table.schema = new_schema
+    table.name = new_name
+    extraction.add_table(table)
+    for fk in extraction.foreign_keys:
+        if fk.source_table.lower() == old_key:
+            fk.source_table = table.full_name
+        if fk.target_table.lower() == old_key:
+            fk.target_table = table.full_name
+
+
+def _apply_alter_rename_column(
+    table: ParsedTable,
+    old_raw: str,
+    new_raw: str,
+    extraction: DbSchemaExtraction,
+) -> None:
+    old_c = strip_ident(old_raw)
+    new_c = strip_ident(new_raw)
+    col_obj = table.get_column(old_c)
+    if col_obj is not None:
+        col_obj.name = new_c
+    for idx_obj in table.indexes:
+        idx_obj.columns = [new_c if c.lower() == old_c.lower() else c for c in idx_obj.columns]
+    tbl_low = table.full_name.lower()
+    for fk in extraction.foreign_keys:
+        if fk.source_table.lower() == tbl_low and fk.source_column.lower() == old_c.lower():
+            fk.source_column = new_c
+        if fk.target_table.lower() == tbl_low and (fk.target_column or "").lower() == old_c.lower():
+            fk.target_column = new_c
+
+
+def _apply_alter_column_op(table: ParsedTable, col_raw: str, op_raw: str) -> None:
+    col = table.get_column(strip_ident(col_raw))
+    if col is None:
+        return
+    op = op_raw.strip()
+    if re.match(r"SET\s+NOT\s+NULL\b", op, re.IGNORECASE):
+        col.is_nullable = False
+    elif re.match(r"DROP\s+NOT\s+NULL\b", op, re.IGNORECASE):
+        col.is_nullable = True
+    elif re.match(r"(?:SET\s+DATA\s+)?TYPE\s+", op, re.IGNORECASE):
+        type_part = re.sub(r"^(?:SET\s+DATA\s+)?TYPE\s+", "", op, flags=re.IGNORECASE)
+        new_type, _ = _consume_sql_type(type_part)
+        if new_type != "unknown":
+            col.data_type = new_type
+
+
 def _handle_alter_table(
     stmt: _SqlStatement,
     extraction: DbSchemaExtraction,
@@ -602,18 +710,30 @@ def _handle_alter_table(
     rel_path: str | None,
     source: DbSourceKind,
     default_schema: str,
-) -> None:
+) -> bool:
     m = _ALTER_TABLE_RE.match(stmt.text)
     if not m:
-        return
+        return True
     schema, name = split_schema_table(m.group("name"), default_schema)
     table = extraction.find_table(make_full_name(schema, name), default_schema)
     if table is None:
-        return
+        return False
     body = m.group("body")
     body_start_line = stmt.start_line + stmt.text[:m.start("body")].count("\n")
     for action, off in _split_top_level_commas(body):
         action_line = body_start_line + off
+        ren_tbl = re.match(rf"^\s*RENAME\s+TO\s+(?P<new>{_QUAL_IDENT})\s*$", action, re.IGNORECASE)
+        if ren_tbl:
+            _apply_alter_rename_table(table, ren_tbl.group("new"), extraction)
+            continue
+        ren_col = re.match(
+            rf"^\s*RENAME\s+(?:COLUMN\s+)?(?P<old>{_IDENT})\s+TO\s+(?P<new>{_IDENT})\s*$",
+            action,
+            re.IGNORECASE,
+        )
+        if ren_col:
+            _apply_alter_rename_column(table, ren_col.group("old"), ren_col.group("new"), extraction)
+            continue
         add_constraint = re.match(
             r"^\s*ADD\s+(?P<rest>(?:CONSTRAINT\s+" + _IDENT + r"\s+)?(?:PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE)\b.+)$",
             action,
@@ -637,7 +757,7 @@ def _handle_alter_table(
             re.IGNORECASE | re.DOTALL,
         )
         if add_col:
-            col, fk = _parse_column_def(
+            col, col_fk = _parse_column_def(
                 add_col.group("coldef"),
                 table,
                 rel_path=rel_path,
@@ -647,8 +767,8 @@ def _handle_alter_table(
             )
             if col is not None:
                 table.upsert_column(col)
-            if fk is not None:
-                extraction.foreign_keys.append(fk)
+            if col_fk is not None:
+                extraction.foreign_keys.append(col_fk)
             continue
         drop_col = re.match(rf"^\s*DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?P<col>{_IDENT})", action, re.IGNORECASE)
         if drop_col:
@@ -659,18 +779,8 @@ def _handle_alter_table(
             rf"^\s*ALTER\s+(?:COLUMN\s+)?(?P<col>{_IDENT})\s+(?P<op>.+)$", action, re.IGNORECASE | re.DOTALL
         )
         if alter_col:
-            col = table.get_column(strip_ident(alter_col.group("col")))
-            if col is not None:
-                op = alter_col.group("op").strip()
-                if re.match(r"SET\s+NOT\s+NULL\b", op, re.IGNORECASE):
-                    col.is_nullable = False
-                elif re.match(r"DROP\s+NOT\s+NULL\b", op, re.IGNORECASE):
-                    col.is_nullable = True
-                elif re.match(r"(?:SET\s+DATA\s+)?TYPE\s+", op, re.IGNORECASE):
-                    type_part = re.sub(r"^(?:SET\s+DATA\s+)?TYPE\s+", "", op, flags=re.IGNORECASE)
-                    new_type, _ = _consume_sql_type(type_part)
-                    if new_type != "unknown":
-                        col.data_type = new_type
+            _apply_alter_column_op(table, alter_col.group("col"), alter_col.group("op"))
+    return True
 
 
 def _handle_create_index(stmt: _SqlStatement, extraction: DbSchemaExtraction, *, default_schema: str) -> None:
@@ -896,19 +1006,25 @@ def parse_sql_text(
 ) -> DbSchemaExtraction:
     """Phân tích một văn bản SQL DDL và cộng dồn kết quả vào `extraction`."""
     target = extraction if extraction is not None else DbSchemaExtraction()
+    deferred_alters: list[_SqlStatement] = []
     for raw_stmt in _split_sql_statements(sql):
         stmt = _SqlStatement(raw_stmt.text, raw_stmt.start_line + line_offset, raw_stmt.end_line + line_offset)
         head = stmt.text[:80].upper()
         if "CREATE" in head and "TABLE" in head and _CREATE_TABLE_RE.match(stmt.text):
             _handle_create_table(stmt, target, rel_path=rel_path, source=source, default_schema=default_schema)
+        elif "DROP" in head and "TABLE" in head and _DROP_TABLE_RE.match(stmt.text):
+            _handle_drop_table(stmt, target, default_schema=default_schema)
         elif "ALTER" in head and "TABLE" in head and _ALTER_TABLE_RE.match(stmt.text):
-            _handle_alter_table(stmt, target, rel_path=rel_path, source=source, default_schema=default_schema)
+            if not _handle_alter_table(stmt, target, rel_path=rel_path, source=source, default_schema=default_schema):
+                deferred_alters.append(stmt)
         elif "CREATE" in head and "INDEX" in head and _CREATE_INDEX_RE.match(stmt.text):
             _handle_create_index(stmt, target, default_schema=default_schema)
         elif "CREATE" in head and "VIEW" in head and _CREATE_VIEW_RE.match(stmt.text):
             _handle_create_view(stmt, target, rel_path=rel_path, source=source, default_schema=default_schema)
         else:
             _dispatch_extra(stmt, head, target, rel_path=rel_path, default_schema=default_schema)
+    for stmt in deferred_alters:
+        _handle_alter_table(stmt, target, rel_path=rel_path, source=source, default_schema=default_schema)
     normalize_enum_columns(target, default_schema=default_schema)
     return target
 
@@ -922,7 +1038,7 @@ def extract_sql_files(
 ) -> DbSchemaExtraction:
     """Đọc tập tệp `.sql` theo thứ tự migration tất định (`CREATE TABLE` → `ALTER TABLE` → `CREATE INDEX` → `CREATE VIEW`)."""
     extraction = DbSchemaExtraction()
-    ordered = sort_sql_files(rel_paths)
+    ordered = [rel for rel in sort_sql_files(rel_paths) if not _DOWN_SQL_RE.search(rel)]
     # Đọc nội dung tệp an toàn qua `core/paths.py` (chặn symlink & quá cỡ).
     loaded: list[tuple[str, list[_SqlStatement]]] = []
     for rel in ordered:
@@ -933,13 +1049,17 @@ def extract_sql_files(
         loaded.append((rel, _split_sql_statements(text)))
 
     # Pha 1: chạy tuần tự theo thứ tự tệp để migration áp đúng trình tự (CREATE → ALTER → INDEX → VIEW).
+    deferred_alters: list[tuple[str, _SqlStatement]] = []
     for rel, stmts in loaded:
         for stmt in stmts:
             head = stmt.text[:80].upper()
             if "CREATE" in head and "TABLE" in head and _CREATE_TABLE_RE.match(stmt.text):
                 _handle_create_table(stmt, extraction, rel_path=rel, source="sql", default_schema=default_schema)
+            elif "DROP" in head and "TABLE" in head and _DROP_TABLE_RE.match(stmt.text):
+                _handle_drop_table(stmt, extraction, default_schema=default_schema)
             elif "ALTER" in head and "TABLE" in head and _ALTER_TABLE_RE.match(stmt.text):
-                _handle_alter_table(stmt, extraction, rel_path=rel, source="sql", default_schema=default_schema)
+                if not _handle_alter_table(stmt, extraction, rel_path=rel, source="sql", default_schema=default_schema):
+                    deferred_alters.append((rel, stmt))
             elif "CREATE" in head and "INDEX" in head and _CREATE_INDEX_RE.match(stmt.text):
                 _handle_create_index(stmt, extraction, default_schema=default_schema)
             elif "CREATE" in head and "VIEW" in head and _CREATE_VIEW_RE.match(stmt.text):
@@ -948,6 +1068,8 @@ def extract_sql_files(
                 _dispatch_extra(stmt, head, extraction, rel_path=rel, default_schema=default_schema)
 
     # Pha 2: áp lại các ALTER/INDEX từng chạy trước bảng đích (khi tệp không đánh số thứ tự rõ ràng).
+    for rel, stmt in deferred_alters:
+        _handle_alter_table(stmt, extraction, rel_path=rel, source="sql", default_schema=default_schema)
     for _rel, stmts in loaded:
         for stmt in stmts:
             head = stmt.text[:80].upper()

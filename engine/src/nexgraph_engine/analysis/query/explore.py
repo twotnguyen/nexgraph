@@ -147,12 +147,19 @@ def _record_delivered(skey: str, rel_file: str, start: int, end: int) -> None:
         files.setdefault(rel_file, set()).add((start, end))
 
 
+def _strip_dot_slash(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
 def extract_line_anchors(query: str) -> list[tuple[str, int]]:
     """Tách mọi line anchor `(rel_path, line)` từ câu truy vấn."""
     anchors: list[tuple[str, int]] = []
     seen: set[tuple[str, int]] = set()
     for match in _ANCHOR_RE.finditer(query or ""):
-        rel = match.group(1).replace("\\", "/").lstrip("./")
+        rel = _strip_dot_slash(match.group(1))
         line = int(match.group(2))
         if line < 1 or not rel:
             continue
@@ -219,7 +226,7 @@ def _resolve_file_ui_anchor(
     raw_file = anchor.get("file")
     if not isinstance(raw_file, str) or not raw_file.strip():
         return None
-    rel = raw_file.strip().replace("\\", "/").lstrip("./")
+    rel = _strip_dot_slash(raw_file)
     if not rel or not source.allows(rel) or store.file_record(rel) is None:
         return None
 

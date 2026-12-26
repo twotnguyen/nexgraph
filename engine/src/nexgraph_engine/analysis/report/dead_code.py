@@ -35,6 +35,12 @@ _ENTRYPOINT_NAMES = frozenset({
     "ngOnInit", "ngOnDestroy", "ngOnChanges", "initState", "didUpdateWidget",
     "didChangeDependencies", "createState", "componentDidMount", "componentWillUnmount",
     "render", "default", "handler", "lambda_handler", "middleware", "register",
+    # Pydantic v2 & Next.js lifecycle/metadata hooks
+    "settings_customise_sources", "model_post_init", "__pydantic_init_subclass__",
+    "__get_pydantic_core_schema__", "__get_pydantic_json_schema__",
+    "generateStaticParams", "generateMetadata", "generateViewport",
+    "generateImageMetadata", "generateSitemaps", "getStaticProps",
+    "getStaticPaths", "getServerSideProps", "onRequestError",
 })
 
 _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "constructor", "new", "__post_init__"})
@@ -48,11 +54,42 @@ _BUILTIN_OR_CALLBACK_NAMES = frozenset({
     "__aenter__", "__aexit__", "__aiter__", "__anext__",
 })
 
+_RUST_STD_TRAIT_METHODS = frozenset({
+    "fmt", "default", "from", "try_from", "into", "try_into", "drop",
+    "deref", "deref_mut", "as_ref", "as_mut", "borrow", "borrow_mut",
+    "index", "index_mut", "eq", "ne", "cmp", "partial_cmp", "hash",
+    "clone", "clone_from", "serialize", "deserialize", "poll", "next",
+    "size_hint", "into_iter", "from_iter", "from_str", "extend",
+    "write_str", "write_char", "add", "sub", "mul", "div", "rem", "neg",
+    "not", "bitand", "bitor", "bitxor", "shl", "shr", "read", "write",
+    "flush", "seek", "source", "description", "cause", "provide",
+    "call", "call_mut", "call_once", "visit_str", "visit_map", "visit_seq",
+    "expecting", "deserialize_any",
+})
+
+_NEXT_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_NEXT_ROUTE_BASENAMES = frozenset({"route.ts", "route.tsx", "route.js", "route.jsx", "route.mjs", "route.cjs"})
+_NEXT_SPECIAL_STEMS = frozenset({
+    "layout", "page", "loading", "error", "global-error", "not-found",
+    "template", "default", "middleware", "instrumentation", "opengraph-image",
+    "twitter-image", "icon", "apple-icon", "sitemap", "robots", "manifest",
+})
+_MIGRATION_PATH_RE = re.compile(r"(?:^|/)(?:alembic|migrations?)/", re.IGNORECASE)
+_DTS_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
+_NON_CODE_SCAN_EXTS = frozenset({
+    ".md", ".mdx", ".txt", ".rst", ".json", ".jsonc", ".yaml", ".yml", ".toml",
+    ".ini", ".cfg", ".xml", ".svg", ".html", ".htm", ".css", ".scss", ".less",
+    ".sql", ".lock", ".csv", ".tsv", ".env",
+})
+
 _ROUTE_OR_FRAMEWORK_RE = re.compile(
-    r"@(?:app\.|router\.|bp\.|blueprint\.|Get|Post|Put|Delete|Patch|Options|Head|All|"
+    r"@(?:app\.|router\.|bp\.|blueprint\.|cli\.|click\.|typer\.|"
+    r"Get|Post|Put|Delete|Patch|Options|Head|All|"
     r"Controller|Injectable|Module|Guard|UseGuards|Interceptor|Pipe|Filter|EventListener|"
     r"OnEvent|Cron|Scheduled|Subscribe|Bean|Service|Component|Repository|RestController|"
-    r"RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\b"
+    r"RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|"
+    r"field_validator|model_validator|field_serializer|model_serializer|"
+    r"validator|root_validator|computed_field|field_wrap_validator)\b"
     r"|#\[(?:actix_web|get|post|put|delete)\b",
     re.IGNORECASE,
 )
@@ -60,11 +97,14 @@ _ROUTE_OR_FRAMEWORK_RE = re.compile(
 _TEST_DECORATOR_RE = re.compile(r"@pytest\.|@fixture\b|#\[test\b", re.IGNORECASE)
 
 _DECORATOR_RE = re.compile(
-    r"@(?:app\.|router\.|bp\.|blueprint\.|Get|Post|Put|Delete|Patch|Options|Head|All|"
+    r"@(?:app\.|router\.|bp\.|blueprint\.|cli\.|click\.|typer\.|"
+    r"Get|Post|Put|Delete|Patch|Options|Head|All|"
     r"Controller|Injectable|Module|Guard|UseGuards|Interceptor|Pipe|Filter|EventListener|"
     r"OnEvent|Cron|Scheduled|Subscribe|pytest\.|fixture|property|staticmethod|classmethod|"
     r"abstractmethod|override|Override|Bean|Service|Component|Repository|RestController|"
-    r"RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\b"
+    r"RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|"
+    r"field_validator|model_validator|field_serializer|model_serializer|"
+    r"validator|root_validator|computed_field|field_wrap_validator)\b"
     r"|#\[(?:test|tokio::main|actix_web|get|post|put|delete)\b",
     re.IGNORECASE,
 )
@@ -101,8 +141,47 @@ _REFLECTION_CALL_RE = re.compile(
     r"""(?:getattr|hasattr|setattr|getMethod|GetMethod|getDeclaredMethod|__import__)\s*\([^)]*?['"]([A-Za-z_][A-Za-z0-9_]*)['"]"""
     r"""|(?:globals|locals|window|globalThis)\s*(?:\(\))?\s*\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]"""
 )
-_ALL_EXPORT_RE = re.compile(r"__all__\s*=\s*[\[(]([^\])\n]+)[\])]")
+_ALL_EXPORT_RE = re.compile(r"__all__\s*(?:[+:]?=\s*|\.extend\(\s*)[\[(]([^\])]+)[\])]", re.DOTALL)
 _STRING_IDENT_RE = re.compile(r"""['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
+_DECL_LINE_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?"
+    r"(?:(?:public|private|protected|internal|open|final|abstract|override|virtual|"
+    r"static|inline|extern|unsafe|const|async|suspend|pub(?:\([^)]*\))?)\s+)*"
+    r"(?:def|function\*?|func|fn|class|interface|type|struct|enum|trait|protocol)\s+"
+)
+_JS_FN_VAR_DECL_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*"
+    r"(?:async\s+)?(?:function\b|(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>)"
+)
+_CLASS_METHOD_DECL_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*"
+    r"(#?[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^{;]+)?\{"
+)
+_PRIVATE_CALLBACK_REF_RE = re.compile(
+    r"(?:[=:,(\[]\s*|lambda\b[^:]*:\s*)(_[A-Za-z0-9_]{2,})\b"
+)
+_ES_PRIVATE_REF_RE = re.compile(r"(?<=\.)(#[A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+def _is_virtual_path(rel_path: str) -> bool:
+    return rel_path == EXTERNAL_FILE or "://" in rel_path
+
+
+def _is_declaration_file(rel_path: str) -> bool:
+    return rel_path.lower().endswith(_DTS_SUFFIXES)
+
+
+def _is_nextjs_convention(label: str, rel_path: str) -> bool:
+    base = posixpath.basename(rel_path).lower()
+    if base in _NEXT_ROUTE_BASENAMES and label in _NEXT_HTTP_METHODS:
+        return True
+    stem, ext = posixpath.splitext(base)
+    if ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs") and stem in _NEXT_SPECIAL_STEMS:
+        # Next.js App/Pages Router convention files (`app/**/layout.tsx`, `app/**/page.tsx`, `middleware.ts`, etc.)
+        norm = f"/{rel_path.lower()}"
+        if stem in ("middleware", "instrumentation") or "/app/" in norm or "/pages/" in norm or "/src/app/" in norm:
+            return True
+    return False
 
 
 def _is_test_path(rel_path: str) -> bool:
@@ -204,29 +283,76 @@ def _read_scan_file_text(
         )
 
 
+def _extract_callback_refs_from_text(
+    rel: str,
+    text: str,
+    referenced_locs: dict[str, set[tuple[str, int]]],
+    private_callback_locs: dict[str, set[tuple[str, int]]],
+) -> None:
+    """Thu thập vị trí tham chiếu callback/giá trị và `#private` trên từng dòng không phải khai báo."""
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//", "/*", "*")):
+            continue
+        if _DECL_LINE_RE.match(stripped):
+            continue
+        skip_self_name: str | None = None
+        m_var = _JS_FN_VAR_DECL_RE.match(stripped)
+        if m_var is not None:
+            skip_self_name = m_var.group(1)
+        else:
+            m_meth = _CLASS_METHOD_DECL_RE.match(stripped)
+            if m_meth is not None:
+                skip_self_name = m_meth.group(1)
+
+        if any(ch in stripped for ch in ("(", "[", "{", "=", ":")):
+            for ident in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b", stripped):
+                if ident != skip_self_name:
+                    referenced_locs.setdefault(ident, set()).add((rel, lineno))
+            for m_priv in _PRIVATE_CALLBACK_REF_RE.finditer(stripped):
+                pname = m_priv.group(1)
+                if pname != skip_self_name:
+                    private_callback_locs.setdefault(pname, set()).add((rel, lineno))
+        if ".#" in stripped:
+            for priv_ident in _ES_PRIVATE_REF_RE.findall(stripped):
+                if priv_ident != skip_self_name:
+                    referenced_locs.setdefault(priv_ident, set()).add((rel, lineno))
+
+
 def _scan_disk_dynamic_symbols(
     root: Path | None,
     files: set[str],
     source: SourcePolicy | None,
     keep_file: Callable[[str], bool] | None,
-) -> tuple[set[str], set[str], set[str], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Quét an toàn trên đĩa để phát hiện reflection (`getattr`/string lookup), `__all__` và callback ref."""
+) -> tuple[
+    set[str],
+    set[str],
+    dict[str, set[tuple[str, int]]],
+    dict[str, set[tuple[str, int]]],
+    dict[str, list[str]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Quét an toàn trên đĩa để phát hiện reflection (`getattr`/string lookup), `__all__`, decorator và callback ref."""
     if root is None or not files:
-        return set(), set(), set(), [], []
+        return set(), set(), {}, {}, {}, [], []
     resolved_root = Path(root).resolve()
     reflection_names: set[str] = set()
     all_exported_names: set[str] = set()
-    referenced_names: set[str] = set()
+    referenced_locs: dict[str, set[tuple[str, int]]] = {}
+    private_callback_locs: dict[str, set[tuple[str, int]]] = {}
+    file_lines: dict[str, list[str]] = {}
     warnings: list[dict[str, Any]] = []
     skipped_files: list[dict[str, Any]] = []
 
-    file_texts: list[tuple[str, str]] = []
     for rel in sorted(files):
-        if rel == EXTERNAL_FILE:
-            continue
-        if source is not None and not source.allows(rel):
-            continue
-        if keep_file is not None and not keep_file(rel):
+        if (
+            _is_virtual_path(rel)
+            or _is_test_path(rel)
+            or posixpath.splitext(rel)[1].lower() in _NON_CODE_SCAN_EXTS
+            or (source is not None and not source.allows(rel))
+            or (keep_file is not None and not keep_file(rel))
+        ):
             continue
         text, skip_info, warn_info = _read_scan_file_text(resolved_root, rel, source)
         if text is None:
@@ -235,7 +361,7 @@ def _scan_disk_dynamic_symbols(
             if warn_info is not None:
                 warnings.append(warn_info)
             continue
-        file_texts.append((rel, text))
+        file_lines[rel] = text.splitlines()
         for m in _REFLECTION_CALL_RE.finditer(text):
             name = m.group(1) or m.group(2)
             if name:
@@ -243,22 +369,58 @@ def _scan_disk_dynamic_symbols(
         for m in _ALL_EXPORT_RE.finditer(text):
             for s in _STRING_IDENT_RE.findall(m.group(1)):
                 all_exported_names.add(s)
+        _extract_callback_refs_from_text(rel, text, referenced_locs, private_callback_locs)
 
-    # Phát hiện hàm được gán làm giá trị/tham số (không phải dòng `def`/`function` khai báo chính nó)
-    def_line_re = re.compile(r"^\s*(?:async\s+)?(?:def|function|func|fn|pub\s+fn)\s+")
-    for _rel, text in file_texts:
-        for line in text.splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith(("#", "//", "/*", "*")):
-                continue
-            if def_line_re.match(stripped):
-                continue
-            # Kiểm tra dạng callback hoặc bảng dispatch: `register(fn)`, `{"k": fn}`, `= fn`, `[fn]`
-            if any(ch in stripped for ch in ("(", "[", "{", "=", ":")):
-                for ident in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b", stripped):
-                    referenced_names.add(ident)
+    return (
+        reflection_names,
+        all_exported_names,
+        referenced_locs,
+        private_callback_locs,
+        file_lines,
+        warnings,
+        skipped_files,
+    )
 
-    return reflection_names, all_exported_names, referenced_names, warnings, skipped_files
+
+def _leading_decorators(file_lines: dict[str, list[str]], rel_path: str, ls: int | None) -> str:
+    """Đọc các dòng decorator `@...` / `#[...]` ngay phía trên `ls` khi `chu_ky` đã bỏ decorator."""
+    if not ls or ls <= 1:
+        return ""
+    lines = file_lines.get(rel_path)
+    if not lines:
+        return ""
+    collected: list[str] = []
+    idx = min(ls - 2, len(lines) - 1)
+    steps = 0
+    while idx >= 0 and steps < 8:
+        cur = lines[idx].strip()
+        if not cur:
+            break
+        if cur.startswith(("@", "#[")):
+            collected.append(cur)
+        elif collected or cur.startswith((")", "]", '"', "'")):
+            # Decorator đa dòng (vd `@field_validator(\n "x",\n mode="before"\n)`)
+            collected.append(cur)
+        else:
+            break
+        idx -= 1
+        steps += 1
+    return "\n".join(reversed(collected))
+
+
+def _has_external_disk_ref(
+    locs: set[tuple[str, int]] | None,
+    rel_path: str,
+    ls: int | None,
+) -> bool:
+    if not locs:
+        return False
+    for r, ln in locs:
+        if r != rel_path:
+            return True
+        if ls is None or ln != ls:
+            return True
+    return False
 
 
 def _make_exempted_item(
@@ -298,20 +460,29 @@ def _classify_pass2_exemption(
     is_test: bool,
     is_handled: bool,
     is_flow_entry: bool,
+    decorator_s: str = "",
 ) -> tuple[str, str] | None:
     if is_test or _is_test_path(rel_path) or label.startswith(("test_", "Test")) or label.endswith("Test"):
         return "test", "Ký hiệu hoặc tệp kiểm thử"
-    if _TEST_DECORATOR_RE.search(sig_s) or _TEST_DECORATOR_RE.search(doc_s):
+    if _TEST_DECORATOR_RE.search(sig_s) or _TEST_DECORATOR_RE.search(doc_s) or _TEST_DECORATOR_RE.search(decorator_s):
         return "test", "Decorator kiểm thử"
-    if _is_generated(rel_path, sig_s, doc_s):
-        return "generated", "Mã sinh tự động"
-    if is_handled or _ROUTE_OR_FRAMEWORK_RE.search(sig_s) or _ROUTE_OR_FRAMEWORK_RE.search(doc_s):
+    if label == "<module_exports>" or _is_declaration_file(rel_path) or _is_generated(rel_path, sig_s, doc_s):
+        return "generated", "Mã sinh tự động hoặc tệp khai báo kiểu"
+    if (
+        is_handled
+        or _ROUTE_OR_FRAMEWORK_RE.search(sig_s)
+        or _ROUTE_OR_FRAMEWORK_RE.search(doc_s)
+        or _ROUTE_OR_FRAMEWORK_RE.search(decorator_s)
+        or _is_nextjs_convention(label, rel_path)
+    ):
         return "framework_route", "Route hoặc handler của framework"
+    if label in ("upgrade", "downgrade") and _MIGRATION_PATH_RE.search(rel_path):
+        return "entrypoint", "Hook migration cơ sở dữ liệu (Alembic/migration)"
     if is_flow_entry:
         return "entrypoint", "Điểm vào luồng thực thi (luong)"
     if label in _ENTRYPOINT_NAMES or label in _CONSTRUCTOR_NAMES or (owner_label and label == owner_label):
         return "entrypoint", "Entry point, constructor hoặc lifecycle hook"
-    if _DECORATOR_RE.search(sig_s) or _DECORATOR_RE.search(doc_s):
+    if _DECORATOR_RE.search(sig_s) or _DECORATOR_RE.search(doc_s) or _DECORATOR_RE.search(decorator_s):
         return "entrypoint", "Decorator framework/lifecycle"
     return None
 
@@ -322,6 +493,7 @@ def _classify_pass3_exemption(
     label: str,
     kind: str,
     rel_path: str,
+    ls: int | None,
     sig_s: str,
     doc_s: str,
     cross_ref_pks: set[int],
@@ -329,7 +501,8 @@ def _classify_pass3_exemption(
     unresolved_ref_names: set[str],
     reflection_names: set[str],
     all_exported_names: set[str],
-    disk_ref_names: set[str],
+    disk_ref_locs: dict[str, set[tuple[str, int]]],
+    private_callback_locs: dict[str, set[tuple[str, int]]],
 ) -> tuple[str, str] | None:
     if label in reflection_names or _REFLECTION_MARKER_RE.search(sig_s) or _REFLECTION_MARKER_RE.search(doc_s):
         return "reflection", "Được truy cập qua reflection hoặc tên động"
@@ -341,7 +514,15 @@ def _classify_pass3_exemption(
         return "public_api", "Được xuất công khai qua __all__"
     if _is_exported(label, kind, rel_path, sig_s, pk in cross_ref_pks):
         return "public_api", "API công khai, export hoặc có tham chiếu liên tệp"
-    if pk in any_ref_pks or (label in disk_ref_names and not label.startswith("_")):
+    if pk in any_ref_pks:
+        return "callback", "Được truyền làm callback hoặc tham chiếu giá trị"
+    if label.startswith("#"):
+        if _has_external_disk_ref(disk_ref_locs.get(label), rel_path, ls):
+            return "callback", "Thuộc tính/phương thức #private được tham chiếu trong lớp"
+    elif label.startswith("_"):
+        if _has_external_disk_ref(private_callback_locs.get(label), rel_path, ls):
+            return "callback", "Hàm nội bộ được truyền làm callback/factory"
+    elif _has_external_disk_ref(disk_ref_locs.get(label), rel_path, ls):
         return "callback", "Được truyền làm callback hoặc tham chiếu giá trị"
     return None
 
@@ -431,7 +612,11 @@ def _load_dead_code_graph_context(conn: sqlite3.Connection) -> dict[str, Any]:
     }
     project_files = {
         str(r[0])
-        for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep WHERE duong_dan_tuong_doi <> ?", (EXTERNAL_FILE,))
+        for r in conn.execute(
+            "SELECT duong_dan_tuong_doi FROM tep"
+            " WHERE duong_dan_tuong_doi <> ? AND duong_dan_tuong_doi NOT LIKE '%://%'",
+            (EXTERNAL_FILE,),
+        )
     }
     return {
         "called_pks": called_pks,
@@ -503,7 +688,7 @@ def detect_dead_code(
             " n.la_kiem_thu, n.chu_ky, n.tai_lieu"
             " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
             " WHERE n.loai_nut IN ('function', 'method')"
-            " AND t.duong_dan_tuong_doi <> ?"
+            " AND t.duong_dan_tuong_doi <> ? AND t.duong_dan_tuong_doi NOT LIKE '%://%'"
             " ORDER BY t.duong_dan_tuong_doi, n.dong_bat_dau, n.id_nut",
             (EXTERNAL_FILE,),
         ).fetchall()
@@ -544,10 +729,16 @@ def detect_dead_code(
     type_methods: dict[int, set[str]] = ctx["type_methods"]
     external_type_pks: set[int] = ctx["external_type_pks"]
 
-    reflection_names, all_exported_names, disk_ref_names, disk_warnings, disk_skipped = (
-        _scan_disk_dynamic_symbols(
-            root, ctx["project_files"], source, effective_keep,
-        )
+    (
+        reflection_names,
+        all_exported_names,
+        disk_ref_locs,
+        private_callback_locs,
+        file_lines,
+        disk_warnings,
+        disk_skipped,
+    ) = _scan_disk_dynamic_symbols(
+        root, ctx["project_files"], source, effective_keep,
     )
 
     items: list[dict[str, Any]] = []
@@ -560,6 +751,7 @@ def detect_dead_code(
 
         sig_s = sig or ""
         doc_s = doc or ""
+        decorator_s = _leading_decorators(file_lines, rel_path, ls)
         owner_info = method_owner.get(pk)
         owner_pk = owner_info[0] if owner_info else None
         owner_label = owner_info[1] if owner_info else None
@@ -573,6 +765,7 @@ def detect_dead_code(
             is_test=bool(is_test),
             is_handled=pk in handled_pks,
             is_flow_entry=pk in flow_entry_pks,
+            decorator_s=decorator_s,
         )
         if p2 is not None:
             filtered["tests_and_entrypoints"] += 1
@@ -590,6 +783,7 @@ def detect_dead_code(
             label=label,
             kind=kind,
             rel_path=rel_path,
+            ls=ls,
             sig_s=sig_s,
             doc_s=doc_s,
             cross_ref_pks=cross_ref_pks,
@@ -597,7 +791,8 @@ def detect_dead_code(
             unresolved_ref_names=unresolved_ref_names,
             reflection_names=reflection_names,
             all_exported_names=all_exported_names,
-            disk_ref_names=disk_ref_names,
+            disk_ref_locs=disk_ref_locs,
+            private_callback_locs=private_callback_locs,
         )
         if p3 is not None:
             filtered["exported"] += 1
@@ -628,9 +823,13 @@ def detect_dead_code(
             continue
 
         is_protocol = bool(re.search(r"\bProtocol\b|\babstractmethod\b", sig_s + " " + doc_s))
+        is_rust_std_trait = rel_path.endswith(".rs") and label in _RUST_STD_TRAIT_METHODS
         is_implements = (
-            owner_pk is not None
-            and _matches_ancestor(owner_pk, label, implements_map, type_methods, external_type_pks)
+            is_rust_std_trait
+            or (
+                owner_pk is not None
+                and _matches_ancestor(owner_pk, label, implements_map, type_methods, external_type_pks)
+            )
         )
         if _is_builtin_or_callback(label) or is_implements or is_protocol:
             filtered["implements_and_builtins"] += 1
@@ -639,7 +838,11 @@ def detect_dead_code(
                 ex_detail = (
                     "Phương thức giao thức (Protocol)"
                     if is_protocol
-                    else ("Triển khai giao diện (IMPLEMENTS)" if is_implements else "Callback chuẩn hoặc dunder method")
+                    else (
+                        "Phương thức trait chuẩn Rust"
+                        if is_rust_std_trait
+                        else ("Triển khai giao diện (IMPLEMENTS)" if is_implements else "Callback chuẩn hoặc dunder method")
+                    )
                 )
                 exempted_items.append(
                     _make_exempted_item(

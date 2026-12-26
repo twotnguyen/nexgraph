@@ -25,6 +25,7 @@ from nexgraph_engine.adapters.graphify.ingest import ingest_scip_json
 from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
 from nexgraph_engine.indexing.index.discovery import discover
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node
@@ -145,14 +146,53 @@ class _UnsafeSourcePath(ValueError):
     """Đường dẫn nguồn bổ sung thoát ra ngoài thư mục dự án hoặc đi qua symlink (H-07)."""
 
 
+def _reject_source_reparse_walk(
+    base: Path,
+    rel_parts: tuple[str, ...],
+    raw_label: str,
+    *,
+    check_lstat: bool = False,
+) -> None:
+    cursor = base
+    for part in rel_parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cursor = cursor.parent
+            continue
+        cursor = cursor / part
+        if is_reparse_or_symlink(cursor):
+            raise _UnsafeSourcePath(f"Không cho phép đọc nguồn qua symlink/junction: {raw_label}")
+        if check_lstat:
+            try:
+                st = cursor.lstat()
+            except OSError as exc:
+                raise _UnsafeSourcePath(f"Không kiểm tra được thành phần đường dẫn: {raw_label}") from exc
+            if stat.S_ISLNK(st.st_mode):
+                raise _UnsafeSourcePath(f"Không cho phép đọc nguồn qua symlink: {raw_label}")
+
+
 def _resolve_contained(root: Path, p: str) -> Path:
     """Phân giải đường dẫn nằm chặt trong `root` (nhận cả tương đối lẫn tuyệt đối bên trong dự án),
-    từ chối mọi đường dẫn thoát biên dự án (`..`, ngoài gốc) và mọi thành phần symlink."""
+    từ chối mọi đường dẫn thoát biên dự án (`..`, ngoài gốc) và mọi thành phần symlink/junction."""
     canonical_root = root.resolve()
     raw = Path(p).expanduser()
-    candidate = raw if raw.is_absolute() else canonical_root / raw
+    if not raw.is_absolute():
+        _reject_source_reparse_walk(canonical_root, raw.parts, p)
+        candidate = canonical_root / raw
+    else:
+        candidate = raw
+        for base in (canonical_root, Path(root)):
+            try:
+                raw_rel = candidate.relative_to(base)
+            except ValueError:
+                continue
+            _reject_source_reparse_walk(base, raw_rel.parts, p)
+            break
 
-    # Kiểm tra trước bằng lstat: nếu đích là symlink (kể cả symlink chỉ vào trong dự án), chặn ngay.
+    # Kiểm tra trước bằng lstat: nếu đích là symlink/junction (kể cả trỏ vào trong dự án), chặn ngay.
+    if is_reparse_or_symlink(candidate):
+        raise _UnsafeSourcePath(f"Không cho phép đọc nguồn qua symlink/junction: {p}")
     try:
         raw_stat = candidate.lstat()
     except FileNotFoundError:
@@ -172,19 +212,11 @@ def _resolve_contained(root: Path, p: str) -> Path:
     if not resolved.is_relative_to(canonical_root):
         raise _UnsafeSourcePath(f"Tệp nằm ngoài thư mục dự án: {p}")
 
-    # Kiểm tra từng thành phần từ gốc dự án xuống đích để chặn thư mục cha là symlink.
+    # Kiểm tra từng thành phần từ gốc dự án xuống đích để chặn thư mục cha là symlink/junction.
     rel_parts = resolved.relative_to(canonical_root).parts
     if not rel_parts:
         raise _UnsafeSourcePath(f"Không phải tệp thường: {p}")
-    cursor = canonical_root
-    for part in rel_parts:
-        cursor = cursor / part
-        try:
-            st = cursor.lstat()
-        except OSError as exc:
-            raise _UnsafeSourcePath(f"Không kiểm tra được thành phần đường dẫn: {p}") from exc
-        if stat.S_ISLNK(st.st_mode):
-            raise _UnsafeSourcePath(f"Không cho phép đọc nguồn qua symlink: {p}")
+    _reject_source_reparse_walk(canonical_root, rel_parts, p, check_lstat=True)
     return resolved
 
 

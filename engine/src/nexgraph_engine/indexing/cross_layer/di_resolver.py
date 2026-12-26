@@ -34,12 +34,20 @@ def _ts_parser(tsx: bool):
 
 
 def _clean_type_name(raw_type: str) -> str | None:
-    """Rút tên kiểu thực từ chú thích TS (`: Readonly<UsersService>` / `: Repository<User>` / `: UsersService | null`)."""
+    """Rút tên kiểu thực từ chú thích TS (`: Readonly<UsersService>` / `: Repository<User>` / `: null | UsersService`)."""
     text = raw_type.strip().lstrip(":").strip()
     if not text:
         return None
-    # Bỏ union `| null` / `| undefined`
-    first = text.split("|", 1)[0].split("&", 1)[0].strip()
+    # Chọn nhánh đầu tiên trong union `|` / intersection `&` không phải kiểu nguyên thuỷ (`null | UsersService` -> `UsersService`).
+    candidates = [p.strip() for p in re.split(r"[|&]", text) if p.strip()]
+    first = ""
+    for cand in candidates:
+        base_cand = cand.split("<", 1)[0].strip().rsplit(".", 1)[-1]
+        if base_cand and base_cand.lower() not in _PRIMITIVES:
+            first = cand
+            break
+    if not first:
+        return None
     # Nếu là `Readonly<X>`, `Partial<X>`, `Required<X>` → bóc lớp bọc tiện ích
     m_wrap = re.match(r"^(?:Readonly|Partial|Required|NonNullable|Promise)<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>$", first)
     if m_wrap:

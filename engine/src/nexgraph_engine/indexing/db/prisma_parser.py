@@ -24,8 +24,9 @@ _PRISMA_SCALARS = frozenset({
 })
 _BLOCK_HEADER_RE = re.compile(r"^\s*(?P<kind>model|view|enum|datasource)\s+(?P<name>[A-Za-z_]\w*)\s*\{")
 _FIELD_RE = re.compile(
-    r"^\s*(?P<name>[A-Za-z_]\w*)\s+(?P<type>[A-Za-z_]\w*)(?P<mod>\[\]|\?)?(?P<attrs>.*)$"
+    r'^\s*(?P<name>[A-Za-z_]\w*)\s+(?P<type>Unsupported\s*\(\s*"[^"]*"\s*\)|[A-Za-z_]\w*)(?P<mod>\[\]|\?)?(?P<attrs>.*)$'
 )
+_UNSUPPORTED_TYPE_RE = re.compile(r'^Unsupported\s*\(\s*"([^"]*)"\s*\)$')
 _MAP_ATTR_RE = re.compile(r'@map\(\s*"([^"]+)"\s*\)')
 _DB_TYPE_RE = re.compile(r"@db\.([A-Za-z_]\w*(?:\([^)]*\))?)")
 _DEFAULT_ATTR_RE = re.compile(r"@default\((.+)\)")
@@ -268,13 +269,15 @@ def _parse_model_body(
                     )
                 )
             continue
-        # Bỏ qua trường quan hệ ngược (kiểu không phải scalar và mảng quan hệ không có @db.*).
-        if ftype not in _PRISMA_SCALARS and fmod == "[]" and "@db." not in attrs:
-            continue
+        # Giữ lại cả trường dạng `Type[]` cho tới `_finalize_prisma_drafts` để phân biệt mảng enum (`Role[]`) với quan hệ ngược (`Post[]`).
+        m_unsup = _UNSUPPORTED_TYPE_RE.match(ftype)
         map_m = _MAP_ATTR_RE.search(attrs)
         col_name = map_m.group(1) if map_m else fname
         db_m = _DB_TYPE_RE.search(attrs)
-        if db_m:
+        if m_unsup:
+            inner_t = m_unsup.group(1).strip() or "unsupported"
+            data_type = f"{inner_t}[]" if fmod == "[]" else inner_t
+        elif db_m:
             data_type = db_m.group(1).lower()
         else:
             data_type = f"{ftype.lower()}[]" if fmod == "[]" else ftype.lower()
@@ -340,11 +343,24 @@ def _finalize_prisma_drafts(enum_list: list[ParsedEnum], drafts: list[_PrismaMod
     by_model: dict[str, tuple[_PrismaModelDraft, ParsedTable]] = {}
 
     for draft in drafts:
-        # Loại bỏ các trường quan hệ 1-1 không có `@relation(...)` trỏ tới model khác.
+        # Loại bỏ các trường quan hệ 1-1 hoặc mảng quan hệ ngược trỏ tới model khác (giữ nguyên scalar, enum[] và Unsupported).
+        scalar_lowers = {s.lower() for s in _PRISMA_SCALARS}
+        model_lowers = {m.lower() for m in model_names}
+        enum_lowers = {e.lower() for e in enums}
         kept_cols: list[ParsedColumn] = []
         for col in draft.columns:
-            base_type = col.data_type.rstrip("[]")
-            if base_type in {m.lower() for m in model_names} and base_type not in {e.lower() for e in enums}:
+            is_arr = col.data_type.endswith("[]")
+            base_type = col.data_type[:-2] if is_arr else col.data_type
+            if base_type in model_lowers and base_type not in enum_lowers:
+                continue
+            if (
+                is_arr
+                and col.enum_name is not None
+                and col.enum_name not in enum_by_type
+                and base_type not in scalar_lowers
+                and (base_type in model_lowers or col.enum_name in model_names)
+            ):
+                # Mảng tham chiếu tới kiểu không phải scalar hay enum đã khai báo -> quan hệ ngược
                 continue
             if col.enum_name is not None:
                 parsed_enum = enum_by_type.get(col.enum_name)

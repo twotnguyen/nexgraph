@@ -10,8 +10,11 @@ Cờ nguồn của trường: nút đọc được span mang `nguon_goc = 'ast'`
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from nexgraph_engine.indexing.index.source_state import RACY_SECONDS
 
 from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE
 from nexgraph_engine.indexing.graphify_import.paths import resolve_inside_root, root_realpath
@@ -136,7 +139,9 @@ def enrich_missing_fields(store: GraphStore, root: Path, rel_paths: list[str] | 
         except OSError:
             stat, digest = None, None
         if digest is not None and stat is not None:
-            store.update_file_stat(rel_path, size=stat.st_size, mtime=int(stat.st_mtime), sha256=digest)
+            raw_mtime = int(stat.st_mtime)
+            safe_mtime = raw_mtime if abs(time.time() - raw_mtime) >= RACY_SECONDS else 0
+            store.update_file_stat(rel_path, size=stat.st_size, mtime=safe_mtime, sha256=digest)
             files_refreshed += 1
         spans = file_spans(path) if digest is not None else None
         if spans is not None:

@@ -18,6 +18,7 @@ from nexgraph_engine.analysis.global_graph.view import (
     graph_global,
     search_global,
 )
+from nexgraph_engine.analysis.policy import protected_source
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -40,6 +41,12 @@ def _filter_graph(payload: dict, models: dict[str, ModelGraph]) -> dict:
     filtered_he = []
     for he in payload.get("hyperedges") or []:
         he_nodes = he.get("nodes") or []
+        he_pid = he.get("project_id")
+        he_file = he.get("file")
+        if he_pid and he_file:
+            model = models.get(str(he_pid))
+            if model is not None and not model.source.allows(str(he_file)):
+                continue
         if he_nodes and all(nid in keep for nid in he_nodes):
             filtered_he.append(he)
     return {**payload, "nodes": nodes,
@@ -74,6 +81,8 @@ def list_members(request: Request) -> list[dict]:
 
 @router.post("/projects", status_code=202)
 def add_member(body: MemberBody, request: Request) -> dict:
+    if for_model(request):
+        raise protected_source()
     services = request.app.state.services
     if services.registry.get(body.project_id) is None:
         raise ApiError(404, "unknown_project", f"Không có dự án {body.project_id}")
@@ -83,6 +92,8 @@ def add_member(body: MemberBody, request: Request) -> dict:
 
 @router.delete("/projects/{project_id}")
 def remove_member(project_id: str, request: Request) -> dict:
+    if for_model(request):
+        raise protected_source()
     services = request.app.state.services
     if not GlobalStore(services.data_dir).remove(project_id):  # cạnh của dự án mất ngay (ON DELETE CASCADE)
         raise ApiError(404, "not_member", f"Dự án {project_id} không nằm trong graph chung")
@@ -93,9 +104,10 @@ def remove_member(project_id: str, request: Request) -> dict:
 def global_search(request: Request, q: str = Query(...), limit: int = Query(20, ge=1, le=100),
                   projects: str | None = None) -> list[dict]:
     services = request.app.state.services
+    is_model = for_model(request)
     with open_members(services.data_dir, services.registry, _ids(projects)) as (members, _):
-        hits = search_global(members, q, limit)
-        if not for_model(request):
+        hits = search_global(members, q, limit, for_model=is_model)
+        if not is_model:
             return hits
         models = _models(members)
         return [hit for hit in hits if models[hit["project_id"]].allows_node(hit["node"]["id"])]
@@ -108,14 +120,17 @@ def global_graph(
     limit: Annotated[int, Query(ge=0, le=50000)] = 5000,
 ) -> dict:
     services = request.app.state.services
+    is_model = for_model(request)
     with open_members(services.data_dir, services.registry, _ids(projects)) as (members, skipped):
         cross = GlobalStore(services.data_dir).edges([m.project_id for m in members])
-        payload = {**graph_global(members, cross, limit), "skipped": skipped}
-        return _filter_graph(payload, _models(members)) if for_model(request) else payload
+        payload = {**graph_global(members, cross, limit, for_model=is_model), "skipped": skipped}
+        return _filter_graph(payload, _models(members)) if is_model else payload
 
 
 @router.post("/export")
 def global_export(body: GlobalExportBody, request: Request) -> dict:
+    if for_model(request):
+        raise protected_source()
     services = request.app.state.services
     out_dir = _writable_dir(body.out_dir)
     with open_members(services.data_dir, services.registry, body.projects) as (members, skipped):

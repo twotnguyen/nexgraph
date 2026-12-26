@@ -305,15 +305,15 @@ def _exit_when_stdin_closes(server: uvicorn.Server) -> None:
 
 
 def _serve(data_dir: Path, port: int, exit_on_stdin_close: bool) -> int:
+    token = os.environ.get("NEXGRAPH_TOKEN", "")
+    if len(token) < MIN_TOKEN_LEN:
+        print("NEXGRAPH_TOKEN is required (>=32 chars)", file=sys.stderr)
+        return 2
     import uvicorn
 
     from nexgraph_engine.interfaces.api.app import create_app
     from nexgraph_engine.indexing.index.extract_cache import sweep_orphan_caches
 
-    token = os.environ.get("NEXGRAPH_TOKEN", "")
-    if len(token) < MIN_TOKEN_LEN:
-        print("NEXGRAPH_TOKEN is required (>=32 chars)", file=sys.stderr)
-        return 2
     data_dir.mkdir(parents=True, exist_ok=True)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -366,17 +366,18 @@ def main(argv: list[str] | None = None) -> int:
         out = args.out if args.out is not None else args.root / ".nexgraph"
         return run_vendor(args.root, out, list(args.vendor_args))
     if args.command == "mcp":
-        from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, run_http, run_stdio
-        logger.info("MCP %s: dự án %s", "HTTP" if args.http else "stdio", args.project)
+        key = ""
         if args.http:
             key = os.environ.get("NEXGRAPH_MCP_KEY", "")
             if len(key) < MIN_TOKEN_LEN:
                 print("NEXGRAPH_MCP_KEY is required (>=32 chars)", file=sys.stderr)
                 return 2
+        from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, run_http, run_stdio
+        logger.info("MCP %s: dự án %s", "HTTP" if args.http else "stdio", args.project)
         try:
             if args.http:
                 return run_http(args.project, args.data_dir, args.port, key, args.global_graph,
-                                compact_tools=args.compact_tools)
+                                args.file_guard, compact_tools=args.compact_tools)
             return run_stdio(args.project, args.data_dir, args.global_graph, args.file_guard,
                              compact_tools=args.compact_tools)
         except ProjectNotIndexed as exc:
@@ -525,7 +526,10 @@ def _thin_index(args: argparse.Namespace) -> int:
         db_path = ensure_safe_nexgraph_path(root, "graph.db")
         out_dir = None
 
-    with closing(open_graph_db(db_path)) as conn:
+    from nexgraph_engine.storage.store.publication import graph_writer
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with graph_writer(db_path), closing(open_graph_db(db_path)) as conn:
         store = GraphStore(conn)
         store.init_project(root.name, (root / ".git").exists())
         indexer = Indexer(
@@ -847,20 +851,20 @@ def _thin_shared_pack(args: argparse.Namespace) -> int:
 
 
 def _thin_mcp(args: argparse.Namespace) -> int:
-    from nexgraph_engine.core.logging_setup import configure_logging
-    from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, run_http, run_stdio
-
-    configure_logging()
     key = ""
     if args.http:
         key = os.environ.get("NEXGRAPH_MCP_KEY", "")
         if len(key) < MIN_TOKEN_LEN:
             print("NEXGRAPH_MCP_KEY is required (>=32 chars)", file=sys.stderr)
             return 2
+    from nexgraph_engine.core.logging_setup import configure_logging
+    from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, run_http, run_stdio
+
+    configure_logging()
     try:
         if args.http:
             return run_http(args.project, args.data_dir, args.port, key, args.global_graph,
-                            compact_tools=args.compact_tools)
+                            args.file_guard, compact_tools=args.compact_tools)
         return run_stdio(args.project, args.data_dir, args.global_graph, args.file_guard,
                          compact_tools=args.compact_tools)
     except ProjectNotIndexed as exc:

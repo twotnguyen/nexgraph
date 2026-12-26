@@ -86,6 +86,9 @@ def _open_prefs(
 def get_tab_prefs(project_id: str, request: Request) -> dict[str, Any]:
     if for_model(request):
         raise protected_source()
+    app_db_path = _resolve_app_db(request, project_id, allow_default=True)
+    if not app_db_path.exists():
+        return {"items": []}
     try:
         with _open_prefs(request, project_id, allow_default=True, read_only=True) as store:
             return {"items": store.get_tab_prefs(project_id)}
@@ -109,6 +112,9 @@ def put_tab_prefs(project_id: str, body: TabPrefsPutBody, request: Request) -> d
 def list_pinned_reports(project_id: str, request: Request) -> dict[str, Any]:
     if for_model(request):
         raise protected_source()
+    app_db_path = _resolve_app_db(request, project_id)
+    if not app_db_path.exists():
+        return {"items": []}
     try:
         with _open_prefs(request, project_id, read_only=True) as store:
             return {"items": store.list_pins(project_id)}

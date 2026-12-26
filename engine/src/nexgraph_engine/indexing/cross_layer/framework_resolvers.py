@@ -44,7 +44,7 @@ _SCAN_LANGS = frozenset({
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 
 # --- NestJS ---
-_NEST_MODULE_RE = re.compile(r"@Module\s*\(\s*\{(?P<body>[\s\S]*?)\}\s*\)", re.MULTILINE)
+_NEST_MODULE_HEAD_RE = re.compile(r"@Module\s*\(\s*\{")
 _NEST_MODULE_LIST_RE = re.compile(
     r"\b(?:imports|controllers|providers|exports)\s*:\s*\[(?P<items>[\s\S]*?)\]",
     re.MULTILINE,
@@ -76,7 +76,7 @@ _NEXT_HTTP_EXPORT_RE = re.compile(
 _NEXT_DEFAULT_EXPORT_RE = re.compile(
     r"\bexport\s+default\s+(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)?"
 )
-_USE_SERVER_RE = re.compile(r"""^\s*['"]use server['"]\s*;?""", re.MULTILINE)
+_USE_SERVER_RE = re.compile(r"""^[ \t]*['"]use server['"][ \t]*;?""", re.MULTILINE)
 _NEXT_SERVER_ACTION_RE = re.compile(
     r"\bexport\s+async\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\("
 )
@@ -248,6 +248,87 @@ def _clear_previous_framework_links(store: GraphStore) -> None:
     store.conn.execute("DELETE FROM nut WHERE loai_nut = 'route' AND ten_day_du LIKE '__fw_route__%'")
 
 
+def _balanced_brace_body(text: str, open_idx: int, limit: int = 8000) -> tuple[str, int] | None:
+    """Đọc nội dung bên trong `{ ... }` cân bằng (bỏ qua chuỗi & chú thích), tránh cắt cụt tại `}` lồng nhau."""
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    n = min(len(text), open_idx + limit)
+    i = open_idx
+    while i < n:
+        ch = text[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if quote is not None:
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i], i
+        i += 1
+    return None
+
+
+def _is_nextjs_project_root(root: Path, files: list[tuple[str, str]]) -> bool:
+    """Xác định kho có phải dự án Next.js thật không (tránh SolidJS/SvelteKit/Astro tạo route Next.js giả)."""
+    for cfg in ("next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"):
+        if (root / cfg).is_file():
+            return True
+    saw_pkg_json = False
+    pkg_candidates: list[Path] = [root / "package.json"]
+    for sub in ("apps", "packages", "web", "frontend"):
+        d = root / sub
+        if d.is_dir() and not d.is_symlink():
+            if (d / "package.json").is_file():
+                pkg_candidates.append(d / "package.json")
+            try:
+                for child in sorted(d.iterdir()):
+                    if child.is_dir() and not child.is_symlink() and (child / "package.json").is_file():
+                        pkg_candidates.append(child / "package.json")
+            except OSError:
+                pass
+    import json as _json
+
+    for pkg_path in pkg_candidates:
+        if not pkg_path.is_file() or pkg_path.is_symlink():
+            continue
+        saw_pkg_json = True
+        try:
+            data = _json.loads(pkg_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for sec in ("dependencies", "devDependencies", "peerDependencies"):
+            deps = data.get(sec)
+            if isinstance(deps, dict) and "next" in deps:
+                return True
+    # Nếu có `package.json` nhưng hoàn toàn không khai báo `"next"` (vd SolidJS/Astro/Vite SPA) -> không phải Next.js.
+    if saw_pkg_json:
+        return False
+    # Fixture tối giản không có `package.json`: cho phép khi có tệp cấu trúc Next.js App Router.
+    return any(_NEXT_ROUTE_FILE_RE.search(rel) or _NEXT_PAGE_FILE_RE.search(rel) for rel, _ in files)
+
+
 def _extract_nestjs(
     rel: str,
     text: str,
@@ -256,14 +337,17 @@ def _extract_nestjs(
     edges: list[Edge],
 ) -> None:
     if "@Module" in text:
-        for m in _NEST_MODULE_RE.finditer(text):
-            mod_line = _line_of_offset(text, m.end())
+        for m in _NEST_MODULE_HEAD_RE.finditer(text):
+            blk = _balanced_brace_body(text, m.end() - 1)
+            if blk is None:
+                continue
+            body, close_idx = blk
+            mod_line = _line_of_offset(text, close_idx + 1)
             src_id, ev_line = _enclosing_symbol(
                 file_entry, mod_line, preferred_kinds=(NodeKind.CLASS.value,)
             )
             if src_id is None:
                 continue
-            body = m.group("body")
             for lm in _NEST_MODULE_LIST_RE.finditer(body):
                 for ident in _IDENT_RE.findall(lm.group("items")):
                     target_id = _resolve_target(ident, rel, by_name, prefer_kinds=(NodeKind.CLASS.value,))
@@ -723,6 +807,7 @@ def link_framework_patterns(
         new_nodes: list[Node] = []
         edges: list[Edge] = []
 
+        is_nextjs_repo = _is_nextjs_project_root(root, files)
         for rel, lang in files:
             text = _read_text_safe(root, rel)
             if not text:
@@ -731,7 +816,8 @@ def link_framework_patterns(
             if lang in ("typescript", "javascript"):
                 _extract_nestjs(rel, text, file_entry, by_name, edges)
                 _extract_express(rel, text, file_entry, by_name, edges)
-                _extract_nextjs(rel, text, file_entry, new_nodes, existing_route_ids, edges)
+                if is_nextjs_repo and "solid-js" not in text and "@solidjs/" not in text:
+                    _extract_nextjs(rel, text, file_entry, new_nodes, existing_route_ids, edges)
             elif lang == "python":
                 _extract_fastapi(rel, text, file_entry, by_name, edges)
             elif lang == "dart":

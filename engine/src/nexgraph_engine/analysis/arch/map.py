@@ -91,6 +91,31 @@ def _file_communities(conn: sqlite3.Connection, base_comm: dict[str, int]) -> di
     return comm
 
 
+def _strip_dot_slash(raw: str) -> str | None:
+    """Bỏ tiền tố `./` lặp lại một cách an toàn mà không cắt dấu chấm đầu tên tệp ẩn (`.env`, `.github/...`) hoặc `../`."""
+    cleaned = str(raw).strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if not cleaned or cleaned.startswith("/") or ".." in cleaned.split("/"):
+        return None
+    return cleaned
+
+
+def _project_hyperedge_node_id(raw_nid: str, projection: str) -> str:
+    """Chiếu `id_nut` dạng symbol (`src/a.ts::fn#function` / `src/a.ts#file`) sang ID nút Bản đồ (`file:` / `dir:`)."""
+    if raw_nid.startswith(("file:", "dir:", "com:")):
+        return raw_nid
+    rel = raw_nid.split("::", 1)[0].split("#", 1)[0]
+    if not rel or "://" in rel:
+        return raw_nid
+    if projection == "module":
+        parent = posixpath.dirname(rel)
+        return f"dir:{parent}" if parent else f"file:{rel}"
+    if projection == "file":
+        return f"file:{rel}"
+    return raw_nid
+
+
 def build_hyperedge_layer(
     conn: sqlite3.Connection,
     *,
@@ -107,15 +132,17 @@ def build_hyperedge_layer(
         keep_file=keep_file,
     )
     hyperedges = raw["hyperedges"]
-    hulls = [
-        {
+    hulls: list[dict[str, Any]] = []
+    for he in hyperedges:
+        raw_nodes = list(he["nodes"])
+        projected = list(dict.fromkeys(_project_hyperedge_node_id(nid, projection) for nid in raw_nodes))
+        hulls.append({
             "hyperedge_id": he["id"],
             "label": he["label"],
-            "node_ids": list(he["nodes"]),
-            "render_mode": "hull" if len(he["nodes"]) >= 3 else "table",
-        }
-        for he in hyperedges
-    ]
+            "node_ids": raw_nodes,
+            "projected_node_ids": projected,
+            "render_mode": "hull" if len(projected) >= 3 else "table",
+        })
     return {
         "projection": projection,
         "total_before_filter": raw["total_before_filter"],
@@ -137,7 +164,12 @@ def build_map(
     if parent and kind != "dir":
         raise UnknownBlock(parent)
     snap = get_snapshot_cache(conn)
-    all_files = [f for f in snap.files if keep_file is None or f == EXTERNAL_FILE or keep_file(f)]
+    all_files = [
+        f
+        for f in snap.files
+        if (f == EXTERNAL_FILE or "://" not in f)
+        and (keep_file is None or f == EXTERNAL_FILE or keep_file(f))
+    ]
     files = [f for f in all_files if f.startswith(base + "/")] if parent else all_files
     if parent and not files:
         raise UnknownBlock(parent)
@@ -784,11 +816,12 @@ def build_community_guide(
 
     normalized_changed: set[str] = set()
     if changed_files is not None:
-        normalized_changed = {
-            str(p).replace("\\", "/").lstrip("./")
-            for p in changed_files
-            if p and (keep_file is None or keep_file(str(p).replace("\\", "/").lstrip("./")))
-        }
+        for p in changed_files:
+            if not p:
+                continue
+            norm = _strip_dot_slash(str(p))
+            if norm is not None and (keep_file is None or keep_file(norm)):
+                normalized_changed.add(norm)
     elif root is not None:
         normalized_changed = _detect_changed_files_from_disk(conn, root, set(depends_on_files))
 

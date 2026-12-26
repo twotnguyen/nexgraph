@@ -192,6 +192,8 @@ def _populate_role_nodes(
             (EXTERNAL_FILE,),
         ):
             rel_s = str(rel)
+            if "://" in rel_s:
+                continue
             if keep is not None and not keep(rel_s):
                 continue
             if projection_unit == "file":
@@ -222,7 +224,9 @@ def _populate_role_nodes(
         ).fetchall()
     for r in rows:
         rel_path = str(r[3]) if r[3] is not None else None
-        if rel_path == EXTERNAL_FILE or (rel_path is not None and keep is not None and not keep(rel_path)):
+        if rel_path == EXTERNAL_FILE or (rel_path is not None and "://" in rel_path):
+            continue
+        if rel_path is not None and keep is not None and not keep(rel_path):
             continue
         _ensure_node(str(r[0]), str(r[1]), str(r[2]), rel_path)
     return node_meta, {}
@@ -238,6 +242,8 @@ def _resolve_role_edge_endpoints(
     src_file = str(r["src_file"]) if r["src_file"] is not None else None
     dst_file = str(r["dst_file"]) if r["dst_file"] is not None else None
     if src_file == EXTERNAL_FILE or dst_file == EXTERNAL_FILE:
+        return None
+    if (src_file is not None and "://" in src_file) or (dst_file is not None and "://" in dst_file):
         return None
     if keep is not None and ((src_file is not None and not keep(src_file)) or (dst_file is not None and not keep(dst_file))):
         return None
@@ -660,7 +666,7 @@ def _compute_disparity(
         alpha_val = round(min(alphas), 6) if alphas else 1.0
         rels = pg.undir_relations.get(pair, Counter())
         top_rel = max(rels.items(), key=lambda kv_item: (kv_item[1], kv_item[0]))[0] if rels else None
-        is_br = pair in raw_bridges and (pg.undir_mult[pair] <= 1)
+        is_br = pair in raw_bridges
         out.append({
             "source": a,
             "target": b,
@@ -1037,8 +1043,15 @@ def compute_role_metrics(
     for rank_idx, nid in enumerate(ordered_ids, start=1):
         meta_n = pg.node_meta[nid]
         pct = round(((n_total - rank_idx) / (n_total - 1)) * 100.0, 2) if n_total > 1 else 100.0
+        if unit == "file":
+            map_nid = f"file:{nid}"
+        elif unit == "module":
+            map_nid = f"dir:{nid}"
+        else:
+            map_nid = nid
         items.append({
             "node_id": nid,
+            "map_node_id": map_nid,
             "label": meta_n["label"],
             "kind": meta_n["kind"],
             "file": meta_n["file"],
@@ -1156,7 +1169,16 @@ def simulate_hide_node(
 
     unit: RoleProjectionUnit = scope  # type: ignore[assignment]
     raw_ids = [node_ids] if isinstance(node_ids, str) else list(node_ids)
-    requested = [str(x).strip() for x in raw_ids if str(x).strip()]
+    requested: list[str] = []
+    for x in raw_ids:
+        item = str(x).strip()
+        if not item:
+            continue
+        if unit == "file" and item.startswith("file:"):
+            item = item[len("file:"):]
+        elif unit == "module" and item.startswith("dir:"):
+            item = item[len("dir:"):]
+        requested.append(item)
     _assert_hide_allowed(conn, requested, unit=unit, source=source)
 
     keep = _scope_keep_with_parent(conn, parent, _resolve_keep_fn(source, keep_file))

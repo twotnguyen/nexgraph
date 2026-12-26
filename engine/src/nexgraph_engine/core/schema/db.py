@@ -6,6 +6,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
+from nexgraph_engine.core.paths import is_reparse_or_symlink
+
 GRAPH_SCHEMA_VERSION = 14
 APP_SCHEMA_VERSION = 9
 GLOBAL_SCHEMA_VERSION = 2  # <data_dir>/global.db (W8 + W2.6 HTTP_CALLS)
@@ -32,12 +34,12 @@ _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 
 
 def _reject_if_symlink(path: Path, label: str | None = None) -> None:
-    if path.is_symlink():
-        raise UnsafeDatabasePathError(f"Từ chối đường dẫn symlink không an toàn: {label or path}")
+    if is_reparse_or_symlink(path):
+        raise UnsafeDatabasePathError(f"Từ chối đường dẫn symlink/junction không an toàn: {label or path}")
 
 
 def validate_db_path(path: Path) -> None:
-    """Chặn mở CSDL qua symlink trực tiếp, tệp phụ SQLite (-wal/-shm/-journal), hoặc thư mục `.nexgraph` là symlink."""
+    """Chặn mở CSDL qua symlink/junction trực tiếp, tệp phụ SQLite (-wal/-shm/-journal), hoặc `.nexgraph` là symlink/junction."""
     db_path = Path(path)
     _reject_if_symlink(db_path)
     for suffix in _SQLITE_SIDECARS:
@@ -45,6 +47,10 @@ def validate_db_path(path: Path) -> None:
     for parent in db_path.parents:
         if parent.name == ".nexgraph":
             _reject_if_symlink(parent, ".nexgraph")
+            if parent.exists():
+                parent_root = parent.parent.resolve()
+                if not parent.resolve().is_relative_to(parent_root):
+                    raise UnsafeDatabasePathError(f"Thư mục .nexgraph thoát ra ngoài dự án: {parent}")
             # Kiểm tra mọi thành phần đường dẫn bên trong `.nexgraph/` tới tệp CSDL.
             cur = parent
             for part in db_path.relative_to(parent).parts:
@@ -54,12 +60,15 @@ def validate_db_path(path: Path) -> None:
 
 
 def ensure_safe_nexgraph_path(root: Path, *parts: str) -> Path:
-    """Trả `<root_resolved>/.nexgraph[/parts...]` sau khi xác nhận không có symlink hay thoát biên dự án (H-04)."""
+    """Trả `<root_resolved>/.nexgraph[/parts...]` sau khi xác nhận không có symlink/junction hay thoát biên dự án (H-04)."""
     resolved_root = Path(root).resolve()
     nexgraph_dir = resolved_root / ".nexgraph"
     _reject_if_symlink(nexgraph_dir, ".nexgraph")
-    if nexgraph_dir.exists() and not nexgraph_dir.is_dir():
-        raise UnsafeDatabasePathError(f"Đường dẫn .nexgraph không phải thư mục hợp lệ: {nexgraph_dir}")
+    if nexgraph_dir.exists():
+        if not nexgraph_dir.is_dir():
+            raise UnsafeDatabasePathError(f"Đường dẫn .nexgraph không phải thư mục hợp lệ: {nexgraph_dir}")
+        if not nexgraph_dir.resolve().is_relative_to(resolved_root):
+            raise UnsafeDatabasePathError(f"Đường dẫn .nexgraph thoát ra ngoài dự án: {nexgraph_dir}")
     current = nexgraph_dir
     for part in parts:
         if not part or part in (".", "..") or "/" in part or "\\" in part or "\x00" in part:
@@ -69,7 +78,7 @@ def ensure_safe_nexgraph_path(root: Path, *parts: str) -> Path:
     if current.exists():
         real_target = current.resolve()
         real_base = nexgraph_dir.resolve() if nexgraph_dir.exists() else nexgraph_dir
-        if not real_target.is_relative_to(real_base):
+        if not real_target.is_relative_to(real_base) or not real_target.is_relative_to(resolved_root):
             raise UnsafeDatabasePathError(f"Đường dẫn thoát ra ngoài .nexgraph: {current}")
     return current
 

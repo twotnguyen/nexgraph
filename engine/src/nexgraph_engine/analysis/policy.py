@@ -16,7 +16,10 @@ from nexgraph_engine.core.errors import ApiError
 
 MAX_MODEL_SOURCE_BYTES = 5 * 1024 * 1024
 MAX_IGNORE_BYTES = 1024 * 1024
-_BLOCKED = {".git", ".nexgraph", ".npmrc", ".netrc", ".kube", ".dart_tool", "node_modules", "build"}
+_BLOCKED = {
+    ".git", ".nexgraph", ".npmrc", ".netrc", ".kube", ".dart_tool",
+    "node_modules", "build", ".opencode", ".ssh", ".aws",
+}
 _PREFIXES = (".env", "credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")
 _SUFFIXES = (".pem", ".key")
 # Khoá cluster/cloud: `graphify.detect._is_sensitive` bỏ qua slug nhiều từ (`service-account-prod.json`) và không
@@ -155,9 +158,11 @@ class SourcePolicy:
         # Tiêu chí tệp bí mật của công cụ tham chiếu (W9 dùng khi chọn tệp gửi model). Đường dẫn tuyệt đối để đọc được
         # shebang của tệp không có đuôi; nhưng nếu chính thư mục chứa dự án mang tên như `secrets/`, `.aws/` thì xét
         # đường dẫn tương đối, kẻo mọi tệp bị chặn (tệp không đuôi khi đó mất bước đọc shebang, nghiêng về chặn).
-        if parts and not directory and _is_sensitive(
-                Path(*parts) if self._root_sensitive else self.root.joinpath(*parts)):
-            return True
+        if parts:
+            if directory and any(p.lower() in (_CREDENTIAL_STORE_DIRS | _AMBIGUOUS_SENSITIVE_DIRS) for p in parts):
+                return True
+            if _is_sensitive(Path(*parts) if self._root_sensitive else self.root.joinpath(*parts)):
+                return True
         match_parts = tuple(p.lower() for p in parts) if self._case_insensitive else parts
         # Git không đi vào thư mục đã ẩn, kể cả khi tệp con có mẫu phủ định.
         for end in range(1, len(parts) + 1):

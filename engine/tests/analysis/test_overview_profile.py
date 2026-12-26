@@ -180,7 +180,7 @@ def test_build_overview_ignores_client_only_http_calls_in_routes_metric_and_proj
         (
             "import httpx\n\n"
             "def main():\n"
-            "    return httpx.get('https://api.example.com/v1/status')\n"
+            "    return httpx.get('http://localhost:8000/v1/status')\n"
         ),
     )
 

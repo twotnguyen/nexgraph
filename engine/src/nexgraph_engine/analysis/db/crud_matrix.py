@@ -409,13 +409,30 @@ def _lazy_sql_parser():
 
 _VALID_DDL_PREFIX_RE = re.compile(
     r"^\s*(?:"
-    r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?|UNLOGGED\s+)?"
-    r"(?:UNIQUE\s+)?(?:MATERIALIZED\s+)?(?:TABLE|VIEW|INDEX|TYPE|SCHEMA|EXTENSION|SEQUENCE|FUNCTION|PROCEDURE|TRIGGER)\b"
-    r"|ALTER\s+(?:TABLE|TYPE|VIEW|INDEX|SCHEMA|SEQUENCE)\b"
-    r"|DROP\s+(?:TABLE|TYPE|VIEW|INDEX|SCHEMA|SEQUENCE|FUNCTION|TRIGGER)\b"
-    r"|COMMENT\s+ON\s+(?:TABLE|COLUMN|INDEX|TYPE)\b"
-    r"|BEGIN\b|COMMIT\b|SET\b|PRAGMA\b|INSERT\b|UPDATE\b|DELETE\b|SELECT\b|DO\b|GRANT\b|REVOKE\b"
+    r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?"
+    r"(?:UNIQUE\s+)?(?:MATERIALIZED\s+)?(?:FOREIGN\s+)?"
+    r"(?:TABLE|VIEW|INDEX|TYPE|SCHEMA|EXTENSION|SEQUENCE|FUNCTION|PROCEDURE|TRIGGER|POLICY|RULE|DOMAIN|COLLATION|AGGREGATE|PUBLICATION|SUBSCRIPTION|EVENT\s+TRIGGER)\b"
+    r"|ALTER\s+(?:TABLE|TYPE|VIEW|MATERIALIZED\s+VIEW|INDEX|SCHEMA|SEQUENCE|DATABASE|ROLE|USER|POLICY|FUNCTION|TRIGGER|DEFAULT\s+PRIVILEGES)\b"
+    r"|DROP\s+(?:TABLE|TYPE|VIEW|MATERIALIZED\s+VIEW|INDEX|SCHEMA|SEQUENCE|FUNCTION|PROCEDURE|TRIGGER|POLICY|EXTENSION|RULE|DOMAIN)\b"
+    r"|COMMENT\s+ON\s+(?:TABLE|COLUMN|INDEX|TYPE|SCHEMA|EXTENSION|FUNCTION|TRIGGER|POLICY|VIEW|MATERIALIZED\s+VIEW)\b"
+    r"|REFRESH\s+MATERIALIZED\s+VIEW\b"
+    r"|BEGIN\b|COMMIT\b|END\b|ROLLBACK\b|SAVEPOINT\b|RELEASE\b|SET\b|RESET\b|SHOW\b|PRAGMA\b"
+    r"|INSERT\b|UPDATE\b|DELETE\b|SELECT\b|WITH\b|VALUES\b|TRUNCATE\b|COPY\b|DO\b|GRANT\b|REVOKE\b"
+    r"|VACUUM\b|ANALYZE\b|REINDEX\b|CLUSTER\b|LOCK\b|EXPLAIN\b|ATTACH\b|DETACH\b|LISTEN\b|NOTIFY\b"
     r")",
+    re.IGNORECASE,
+)
+
+# Cú pháp PostgreSQL / SQLite hợp lệ nhưng `tree-sitter-sql` phiên bản cũ thường gắn nhầm `ERROR`.
+_PG_SQLITE_BENIGN_LINE_RE = re.compile(
+    r"\b(?:"
+    r"DO\s+\$|LANGUAGE\s+plpgsql|ENABLE\s+ROW\s+LEVEL\s+SECURITY|FORCE\s+ROW\s+LEVEL\s+SECURITY"
+    r"|CREATE\s+(?:OR\s+REPLACE\s+)?(?:POLICY|EXTENSION|FUNCTION|TRIGGER|RULE|DOMAIN|PUBLICATION)"
+    r"|EXECUTE\s+(?:FUNCTION|PROCEDURE)|GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS"
+    r"|ON\s+CONFLICT|USING\s+(?:gin|gist|btree|hash|brin|spgist)\b|CONCURRENTLY\b"
+    r"|EXCLUDE\s+USING|PARTITION\s+BY|WITHOUT\s+ROWID|WITHOUT\s+OIDS|AUTOINCREMENT\b"
+    r"|IF\s+NOT\s+EXISTS|IF\s+EXISTS|RETURNING\b|TIMESTAMPTZ\b|JSONB\b|UUID\b|SERIAL\b|BIGSERIAL\b"
+    r")|\$\$",
     re.IGNORECASE,
 )
 
@@ -450,6 +467,7 @@ def _scan_sql_file_warnings(rel_path: str, text: str, *, partial_recovered: bool
     warnings: list[dict[str, Any]] = []
     seen_lines: set[int | None] = set()
     parser = _lazy_sql_parser()
+    raw_lines = text.splitlines()
     if parser is not None:
         try:
             tree = parser.parse(text.encode("utf-8", errors="replace"))
@@ -460,8 +478,13 @@ def _scan_sql_file_warnings(rel_path: str, text: str, *, partial_recovered: bool
                     if node.type == "ERROR" or node.is_missing:
                         line = int(node.start_point[0]) + 1
                         if line not in seen_lines:
+                            raw_line = raw_lines[line - 1] if 0 < line <= len(raw_lines) else ""
+                            ctx_window = "\n".join(raw_lines[max(0, line - 3) : min(len(raw_lines), line + 2)])
+                            balanced = raw_line.count("(") == raw_line.count(")")
+                            if balanced and _PG_SQLITE_BENIGN_LINE_RE.search(ctx_window):
+                                continue
                             seen_lines.add(line)
-                            snippet = " ".join(text.splitlines()[line - 1].strip().split())[:100]
+                            snippet = " ".join(raw_line.strip().split())[:100]
                             warnings.append({
                                 "file": rel_path,
                                 "line": line,

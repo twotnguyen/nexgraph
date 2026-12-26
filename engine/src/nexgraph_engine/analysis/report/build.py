@@ -36,37 +36,102 @@ _ISOLATED = ("FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
              " LEFT JOIN (SELECT ma_nut_nguon AS a, ma_nut_dich AS b, loai_canh AS t FROM canh"
              " UNION ALL SELECT ma_nut_dich, ma_nut_nguon, loai_canh FROM canh) nb ON nb.a = n.ma_nut"
              " WHERE n.loai_nut NOT IN ('file', 'directory', 'repository') AND n.la_kiem_thu = 0"
-             " AND ifnull(t.duong_dan_tuong_doi, '') <> ?"
+             " AND ifnull(t.duong_dan_tuong_doi, '') <> ? AND ifnull(t.duong_dan_tuong_doi, '') NOT LIKE '%://%'"
              " GROUP BY n.ma_nut HAVING count(DISTINCT nb.b) = 0"
              " OR (count(DISTINCT nb.b) = 1 AND sum(nb.t NOT IN ('CONTAINS', 'DEFINES')) > 0)")
 
+_NON_STRUCTURAL_RELATIONS = frozenset({"contains", "tested_by"})
 
-def _gaps(store: GraphStore) -> dict:
+
+def _gaps(store: GraphStore, source: SourcePolicy | None = None) -> dict:
     q = store.conn.execute
-    isolated = [r[0] for r in q(f"SELECT n.ma_nut {_ISOLATED} ORDER BY n.ma_nut", (EXTERNAL_FILE,))]
-    ambiguous = [r[0] for r in q("SELECT ma_canh FROM canh WHERE muc_tin_cay = 'AMBIGUOUS' ORDER BY diem_tin_cay, ma_canh"
-                                 " LIMIT ?", (GAP_ITEMS,))]
+    isolated_rows = q(
+        f"SELECT n.ma_nut, ifnull(t.duong_dan_tuong_doi, '') {_ISOLATED} ORDER BY n.ma_nut",
+        (EXTERNAL_FILE,),
+    ).fetchall()
+    isolated = [
+        r[0]
+        for r in isolated_rows
+        if source is None or not r[1] or source.allows(str(r[1]))
+    ]
+    amb_rows = q(
+        "SELECT c.ma_canh, ifnull(ts.duong_dan_tuong_doi, ''), ifnull(td.duong_dan_tuong_doi, '')"
+        " FROM canh c"
+        " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+        " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE c.muc_tin_cay = 'AMBIGUOUS'"
+        " ORDER BY c.diem_tin_cay, c.ma_canh"
+    ).fetchall()
+    allowed_amb = [
+        r[0]
+        for r in amb_rows
+        if source is None or (
+            (not r[1] or r[1] == EXTERNAL_FILE or source.allows(str(r[1])))
+            and (not r[2] or r[2] == EXTERNAL_FILE or source.allows(str(r[2])))
+        )
+    ]
     return {"isolated": {"total": len(isolated), "nodes": [node_json(n) for n in nodes_by_pk(store, isolated[:GAP_ITEMS])]},
-            "ambiguous_edges": {"total": q("SELECT count(*) FROM canh WHERE muc_tin_cay = 'AMBIGUOUS'").fetchone()[0],
-                                "edges": [edge_json(e) for e in edges_by_id(store, ambiguous)]}}
+            "ambiguous_edges": {"total": len(allowed_amb),
+                                "edges": [edge_json(e) for e in edges_by_id(store, allowed_amb[:GAP_ITEMS])]}}
 
 
-def _god_nodes(store: GraphStore, bg: BridgeGraph) -> list[dict]:
-    from nexgraph_engine.adapters.graphify.analysis import god_nodes
-    out = []
-    for g in god_nodes(bg.G, top_n=GOD_NODES * 5):
-        attrs = bg.G.nodes[g["id"]]
-        if attrs["is_test"] or attrs["kind"] == "file":  # test và tệp làm nhiễu xếp hạng (danh-gia-repo-lon.md)
+def _structural_degree(bg: BridgeGraph, nid: str) -> int:
+    """Đếm bậc cấu trúc (bỏ `contains`/`tested_by` và nút kiểm thử) khớp với `health.py`."""
+    deg = 0
+    for nb, edata in bg.G[nid].items():
+        if bg.G.nodes[nb].get("is_test"):
             continue
-        node = store.get_node(g["id"])
-        if node is not None:
-            out.append({"node": node_json(node), "degree": g["degree"]})
+        if edata.get("relation") in _NON_STRUCTURAL_RELATIONS:
+            continue
+        deg += 1
+    return deg
+
+
+def _god_nodes(store: GraphStore, bg: BridgeGraph, labels: dict[int, str] | None = None) -> list[dict]:
+    from nexgraph_engine.adapters.graphify.analysis import god_nodes
+
+    candidates: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for g in god_nodes(bg.G, top_n=max(GOD_NODES * 5, 50)):
+        nid = g["id"]
+        if nid in seen:
+            continue
+        seen.add(nid)
+        attrs = bg.G.nodes[nid]
+        if attrs.get("is_test") or attrs.get("kind") == "file":  # test và tệp làm nhiễu xếp hạng (danh-gia-repo-lon.md)
+            continue
+        sdeg = _structural_degree(bg, nid)
+        candidates.append((sdeg, int(g["degree"]), nid))
+
+    use_structural = any(sdeg > 0 for sdeg, _, _ in candidates)
+    candidates.sort(key=lambda item: (-(item[0] if use_structural else item[1]), -item[1], item[2]))
+
+    out = []
+    for sdeg, raw_deg, nid in candidates:
+        node = store.get_node(nid)
+        if node is None:
+            continue
+        attrs = bg.G.nodes[nid]
+        cid = attrs.get("community")
+        nd = node_json(node)
+        has_comm = cid is not None and cid != OTHER_COMMUNITY
+        if has_comm and nd.get("community") is None:
+            nd["community"] = cid
+        entry: dict[str, object] = {
+            "node": nd,
+            "degree": sdeg if use_structural else raw_deg,
+            "community": f"com:{cid}" if has_comm else None,
+            "community_label": labels.get(cid) if (has_comm and labels is not None) else None,
+        }
+        out.append(entry)
         if len(out) == GOD_NODES:
             break
     return out
 
 
 def _benchmark(bg: BridgeGraph, warnings: list[str], lang: str) -> dict | None:
+    if bg.G.number_of_nodes() == 0:
+        return None
     from nexgraph_engine.adapters.graphify.analysis import run_benchmark
     with tempfile.TemporaryDirectory(prefix="nexgraph-bench-") as d:
         path = Path(d) / "graph.json"
@@ -133,30 +198,74 @@ def report_json(store: GraphStore, root: Path, source: SourcePolicy | None = Non
                 if ex["source"] in bg.G and ex["target"] in bg.G
             ],
         }
-    return {"god_nodes": _god_nodes(store, bg), "communities": communities, "surprising": surprising,
+    raw_cycles = import_cycles(store.conn)
+    if source is not None:
+        visible_cycles = [
+            c for c in raw_cycles.get("cycles", [])
+            if c.get("files") and all(source.allows(str(f)) for f in c["files"])
+        ]
+        cycles_out = {**raw_cycles, "cycles": visible_cycles, "total": len(visible_cycles)}
+    else:
+        cycles_out = raw_cycles
+    return {"god_nodes": _god_nodes(store, bg, labels), "communities": communities, "surprising": surprising,
             "questions": questions, "benchmark": _benchmark(bg, warnings, lang), "truncated": bg.truncated,
             "warnings": warnings,
-            "cycles": import_cycles(store.conn), "freshness": freshness(store, root, sources_dir, out_dir=out_dir, source=source), "gaps": _gaps(store),
+            "cycles": cycles_out, "freshness": freshness(store, root, sources_dir, out_dir=out_dir, source=source),
+            "gaps": _gaps(store, source=source),
             "diagnostics": diagnostics, "hyperedge_count": len(hyperedges), "hyperedges": hyperedges}
 
 
 AUDIT_FILES = 50
 
 
-def audit_json(store: GraphStore) -> dict:
+def audit_json(store: GraphStore, source: SourcePolicy | None = None) -> dict:
     """Tỉ lệ cạnh EXTRACTED/INFERRED/AMBIGUOUS và lỗi phân tích theo loại (resource `audit`)."""
     q = store.conn.execute
-    counts = dict(q("SELECT muc_tin_cay, count(*) FROM canh GROUP BY muc_tin_cay").fetchall())
+    if source is None:
+        counts = dict(q("SELECT muc_tin_cay, count(*) FROM canh GROUP BY muc_tin_cay").fetchall())
+        by_kind = dict(q("SELECT loai, count(*) FROM loi_phan_tich GROUP BY loai").fetchall())
+        files = [{"file": r[0], "kind": r[1], "detail": r[2]} for r in q(
+            "SELECT t.duong_dan_tuong_doi, l.loai, l.chi_tiet FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+            " ORDER BY t.duong_dan_tuong_doi, l.loai LIMIT ?", (AUDIT_FILES,))]
+    else:
+        counts = {}
+        for conf, s_file, d_file in q(
+            "SELECT c.muc_tin_cay, ifnull(ts.duong_dan_tuong_doi, ''), ifnull(td.duong_dan_tuong_doi, '')"
+            " FROM canh c"
+            " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+            " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        ):
+            if ((s_file and s_file != EXTERNAL_FILE and not source.allows(str(s_file)))
+                    or (d_file and d_file != EXTERNAL_FILE and not source.allows(str(d_file)))):
+                continue
+            counts[conf] = counts.get(conf, 0) + 1
+        by_kind = {}
+        files = []
+        for fpath, kind, detail in q(
+            "SELECT t.duong_dan_tuong_doi, l.loai, l.chi_tiet FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+            " ORDER BY t.duong_dan_tuong_doi, l.loai"
+        ):
+            if not source.allows(str(fpath)):
+                continue
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+            if len(files) < AUDIT_FILES:
+                files.append({"file": fpath, "kind": kind, "detail": detail})
     total = sum(counts.values())
     by_conf = {c: {"count": counts.get(c, 0), "ratio": round(counts.get(c, 0) / total, 4) if total else 0.0}
                for c in ("EXTRACTED", "INFERRED", "AMBIGUOUS")}
-    by_kind = dict(q("SELECT loai, count(*) FROM loi_phan_tich GROUP BY loai").fetchall())
-    files = [{"file": r[0], "kind": r[1], "detail": r[2]} for r in q(
-        "SELECT t.duong_dan_tuong_doi, l.loai, l.chi_tiet FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
-        " ORDER BY t.duong_dan_tuong_doi, l.loai LIMIT ?", (AUDIT_FILES,))]
+    diag = diagnose_store(store, max_examples=5)
+    if source is not None:
+        bg = build_nx(store, keep_file=source.allows)
+        diag = {
+            **diag,
+            "top_examples": [
+                ex for ex in diag["top_examples"]
+                if ex["source"] in bg.G and ex["target"] in bg.G
+            ],
+        }
     return {"edges": total, "by_confidence": by_conf,
             "parse_errors": {"total": sum(by_kind.values()), "by_kind": by_kind, "files": files},
-            "multigraph_diagnostics": diagnose_store(store, max_examples=5)}
+            "multigraph_diagnostics": diag}
 
 
 def lessons_for_report(
@@ -282,10 +391,22 @@ def _render_lessons_markdown(lessons_data: dict | None, lang: str) -> str:
 
 def report_markdown(store: GraphStore, project_name: str, source: SourcePolicy | None = None, *,
                     lang: str = "en") -> str:
+    if source is not None:
+        visible_files = sum(
+            1
+            for r in store.conn.execute(
+                "SELECT duong_dan_tuong_doi FROM tep"
+                " WHERE duong_dan_tuong_doi <> ? AND duong_dan_tuong_doi NOT LIKE '%://%'",
+                (EXTERNAL_FILE,),
+            )
+            if source.allows(str(r[0]))
+        )
+    else:
+        visible_files = store.stats()["files"]
     return render_report_markdown(
         build_nx(store, keep_file=source.allows if source else None),
         project_name,
-        store.stats()["files"],
+        visible_files,
         lang=lang,
         lessons_data=lessons_for_report(store, source=source),
     )
@@ -311,6 +432,21 @@ def render_report_markdown(
     from nexgraph_engine.core.text.rebrand import replace_phrases
 
     lang = check_lang(lang, "en")
+    if bg.G.number_of_nodes() == 0:
+        if lang == "vi":
+            empty = (
+                f"# Báo cáo đồ thị — {project_name}\n\n"
+                f"## Tóm tắt\n- {files} tệp · 0 nút · 0 cạnh\n\n"
+                "Chưa có ký hiệu mã nguồn nào được lập chỉ mục trong đồ thị.\n"
+            )
+        else:
+            empty = (
+                f"# Graph Report — {project_name}\n\n"
+                f"## Summary\n- {files} files · 0 nodes · 0 edges\n\n"
+                "No code symbols have been indexed into the graph yet.\n"
+            )
+        lessons_block = _render_lessons_markdown(lessons_data, lang)
+        return (empty.rstrip("\n") + "\n" + lessons_block + "\n") if lessons_block else empty
     labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
     questions = translate_questions(
         [{key: q[key] for key in ("type", "question", "why") if key in q}

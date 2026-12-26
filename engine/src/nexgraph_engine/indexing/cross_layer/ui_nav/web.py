@@ -4,8 +4,10 @@ Tách từ `ui_navigation_resolver.py`; xem docstring ở đó cho tổng quan.
 """
 from __future__ import annotations
 
+import json
 import posixpath
 import re
+from pathlib import Path
 from nexgraph_engine.core.schema.enums import Confidence
 from nexgraph_engine.indexing.cross_layer.ui_nav.common import _CompIntent, _NavIntent, _UiCollector, _balanced_block, _join_routes, _line_of, _split_top_level_items
 
@@ -102,11 +104,53 @@ _VUE_BUILTIN_TAGS = frozenset({
 })
 
 
+_TS_TYPE_DECL_LINE_RE = re.compile(r"^\s*(?:export\s+)?(?:declare\s+)?(?:interface|type)\s+[A-Za-z_$]")
+_GENERIC_PREV_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.)]")
+
+
+def _is_ts_generic_angle(text: str, lt_pos: int, match_end: int) -> bool:
+    """True nếu `<Ident` là tham số kiểu TS (`useState<User>`, `React.FC<Props>`, `Array<Item>`) thay vì thẻ JSX."""
+    # Kiểm tra ký tự có nghĩa ngay trước `<` (bỏ khoảng trắng ngang)
+    j = lt_pos - 1
+    while j >= 0 and text[j] in (" ", "\t"):
+        j -= 1
+    if j >= 0 and text[j] in _GENERIC_PREV_CHARS:
+        # Cho phép `return <Comp />`, `case X: <Comp />`, `=> <Comp />`
+        word_end = j + 1
+        word_start = word_end
+        while word_start > 0 and (text[word_start - 1].isalnum() or text[word_start - 1] in ("_", "$")):
+            word_start -= 1
+        prev_word = text[word_start:word_end]
+        if prev_word not in ("return", "yield", "await", "else", "in", "of", "typeof"):
+            return True
+    # Nếu dòng là khai báo `interface`/`type` thì mọi `<Foo>` là generic
+    line_start = text.rfind("\n", 0, lt_pos) + 1
+    if _TS_TYPE_DECL_LINE_RE.match(text[line_start:lt_pos]):
+        return True
+    # Kiểm tra đóng `>` đi ngay sau tên kiểu và kế tiếp là `(` (vd `useState<User>()`) hoặc `,`/`=`/`|`/`&`
+    tail = text[match_end - 1 : match_end + 80]
+    if tail.startswith(">"):
+        after_gt = tail[1:].lstrip(" \t")
+        if after_gt.startswith(("(", ",", ";", "|", "&", ")", "]", "}", "=>")):
+            return True
+    return False
+
+
+def _iter_real_jsx_tags(text: str):
+    """Duyệt các thẻ JSX PascalCase thực sự, bỏ qua TS generic `<Type>` và dòng khai báo `interface`/`type`."""
+    for m in _JSX_TAG_RE.finditer(text):
+        if _is_ts_generic_angle(text, m.start(), m.end()):
+            continue
+        yield m
+
+
 def _extract_jsx_screen_names(expr: str) -> list[str]:
-    names = [m.group(1) for m in _JSX_TAG_RE.finditer(expr) if m.group(1) not in _REACT_SKIP_COMPONENTS]
-    if names:
-        return names
-    return [m.group(1) for m in _JSX_TAG_RE.finditer(expr)]
+    """Lấy tên component màn hình từ JSX `element={<Comp />}`; KHÔNG fallback về `<Navigate>`/`<Outlet>`."""
+    return [
+        m.group(1)
+        for m in _iter_real_jsx_tags(expr)
+        if m.group(1) not in _REACT_SKIP_COMPONENTS and not m.group(1).endswith("Props") and m.group(1) != "Props"
+    ]
 
 
 def _parse_js_router_array(
@@ -257,32 +301,93 @@ def _extract_nextjs_page_route(rel: str, *, allow_pages_router: bool) -> str | N
     return None
 
 
-def _is_nextjs_repo(texts: dict[str, str]) -> bool:
-    for rel, txt in texts.items():
-        if _NEXT_APP_PAGE_RE.search(rel):
+def _has_next_dep_in_package_json(root: Path) -> bool | None:
+    """Trả True nếu tìm thấy dep `next`, False nếu có `package.json` nhưng không có `next`, None nếu không có `package.json`."""
+    pkg_paths: list[Path] = [root / "package.json"]
+    for sub in ("apps", "packages", "web", "frontend"):
+        d = root / sub
+        if not d.is_dir() or d.is_symlink():
+            continue
+        if (d / "package.json").is_file():
+            pkg_paths.append(d / "package.json")
+        try:
+            for child in sorted(d.iterdir()):
+                if child.is_dir() and not child.is_symlink() and (child / "package.json").is_file():
+                    pkg_paths.append(child / "package.json")
+        except OSError:
+            pass
+    saw_pkg = False
+    for pkg_path in pkg_paths:
+        if not pkg_path.is_file() or pkg_path.is_symlink():
+            continue
+        saw_pkg = True
+        try:
+            data = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and any(
+            isinstance(data.get(sec), dict) and "next" in data[sec]
+            for sec in ("dependencies", "devDependencies", "peerDependencies")
+        ):
             return True
-        if "next/link" in txt or "next/navigation" in txt or "next/router" in txt:
+    return False if saw_pkg else None
+
+
+def _is_nextjs_repo(texts: dict[str, str], *, root: Path | None = None) -> bool:
+    if root is not None:
+        if any((root / cfg).is_file() for cfg in ("next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs")):
+            return True
+        pkg_res = _has_next_dep_in_package_json(root)
+        if pkg_res is not None:
+            return pkg_res
+    for rel, txt in texts.items():
+        if "solid-js" in txt or "@solidjs/" in txt:
+            continue
+        if _NEXT_APP_PAGE_RE.search(rel) or any(m in txt for m in ("next/link", "next/navigation", "next/router")):
             return True
     return False
+
+
+_JSX_ROUTE_EVENT_RE = re.compile(r"</Route\s*>|<Route(?=[\s>/])")
 
 
 def _extract_react_jsx_routes(collector: _UiCollector, rel: str, text: str) -> None:
     if "<Route" not in text:
         return
     sym_idx = collector.sym_index
-    for offset, attrs, _self_closing in _iter_jsx_route_tags(text):
+    tags_by_offset = {off: (attrs, self_closing) for off, attrs, self_closing in _iter_jsx_route_tags(text)}
+    path_stack: list[str] = []
+    for ev in _JSX_ROUTE_EVENT_RE.finditer(text):
+        if ev.group(0).startswith("</"):
+            if path_stack:
+                path_stack.pop()
+            continue
+        offset = ev.start()
+        tag_info = tags_by_offset.get(offset)
+        if tag_info is None:
+            continue
+        attrs, self_closing = tag_info
         line = _line_of(text, offset)
         pm = re.search(r"""\bpath\s*=\s*(['"`])([^'"`]+)\1""", attrs)
-        if not pm:
+        is_index = bool(re.search(r"\bindex(?:\s*=\s*\{?\s*true\s*\}?)?(?:\s|/|$)", attrs))
+        parent_path = path_stack[-1] if path_stack else ""
+        if pm:
+            full_path = _join_routes(parent_path, pm.group(2))
+        elif is_index and parent_path:
+            full_path = parent_path
+        else:
+            full_path = ""
+        if not self_closing:
+            path_stack.append(full_path or parent_path)
+        if not full_path:
             continue
-        rpath = pm.group(2)
         comp_names: list[str] = []
         em = re.search(r"\belement\s*=\s*\{([\s\S]*?)\}", attrs)
         if em:
             comp_names = _extract_jsx_screen_names(em.group(1))
         if not comp_names:
             cm = re.search(r"\bComponent\s*=\s*\{([A-Z][A-Za-z0-9_]*)\}", attrs)
-            if cm:
+            if cm and cm.group(1) not in _REACT_SKIP_COMPONENTS:
                 comp_names = [cm.group(1)]
         if not comp_names:
             continue
@@ -291,7 +396,7 @@ def _extract_react_jsx_routes(collector: _UiCollector, rel: str, text: str) -> N
         collector.register_screen(
             rel=t_rel,
             name=target_name,
-            route_path=rpath,
+            route_path=full_path,
             route_name=None,
             framework="react_router",
             line_start=ls,
@@ -363,9 +468,9 @@ def _extract_react_jsx_widgets(
     sym_idx = collector.sym_index
     imports = collector.js_imports.get(rel, {})
     route_lines = {_line_of(text, off) for off, _, _ in _iter_jsx_route_tags(text)}
-    for m in _JSX_TAG_RE.finditer(text):
+    for m in _iter_real_jsx_tags(text):
         tag = m.group(1)
-        if tag in _REACT_SKIP_COMPONENTS:
+        if tag in _REACT_SKIP_COMPONENTS or tag == "Props" or tag.endswith("Props"):
             continue
         line = _line_of(text, m.start())
         if line in route_lines:
@@ -393,6 +498,9 @@ def _extract_react_jsx_widgets(
         )
 
 
+_REACT_ROUTER_HINT_RE = re.compile(r"\breact-router(?:-dom)?\b|\bcreateBrowserRouter\b|\bcreateHashRouter\b|\buseNavigate\b|<Routes\b|<Route\b")
+
+
 def _extract_react_and_next(
     collector: _UiCollector,
     rel: str,
@@ -403,9 +511,10 @@ def _extract_react_and_next(
     collector.index_js_imports(rel, text)
     sym_idx = collector.sym_index
 
-    allow_pages = is_nextjs_project or rel.startswith("pages/")
-    next_route = _extract_nextjs_page_route(rel, allow_pages_router=allow_pages)
-    is_next_file = next_route is not None or "next/link" in text or "next/navigation" in text or "next/router" in text
+    next_route = _extract_nextjs_page_route(rel, allow_pages_router=is_nextjs_project) if is_nextjs_project else None
+    is_next_file = next_route is not None or (
+        is_nextjs_project and ("next/link" in text or "next/navigation" in text or "next/router" in text)
+    )
     if next_route is not None:
         dm = _NEXT_DEFAULT_FN_RE.search(text) or _NEXT_DEFAULT_IDENT_RE.search(text)
         page_name = dm.group(1) if dm and dm.group(1) else rel.rsplit("/", 2)[-2].capitalize() + "Page"
@@ -440,7 +549,8 @@ def _extract_react_and_next(
 
     _extract_react_jsx_routes(collector, rel, text)
     _extract_react_nav_calls(collector, rel, text, is_next_file=is_next_file)
-    _extract_react_jsx_widgets(collector, rel, text, fw="nextjs" if is_next_file else "react_router")
+    widget_fw = "nextjs" if is_next_file else ("react_router" if _REACT_ROUTER_HINT_RE.search(text) else "react")
+    _extract_react_jsx_widgets(collector, rel, text, fw=widget_fw)
 
 
 def _kebab_to_pascal(tag: str) -> str:

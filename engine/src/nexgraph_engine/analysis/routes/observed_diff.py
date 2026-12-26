@@ -119,28 +119,10 @@ def _lookup_shape_bucket(
     return {}
 
 
-def _compare_shapes(
-    static_route: dict[str, Any],
-    obs_method: str,
-    obs_path: str,
-    observed_shapes: dict[str, Any] | None,
+def _diff_single_shape(
+    declared_list: list[Any],
+    obs_shape: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    bucket = _lookup_shape_bucket(observed_shapes, obs_method, obs_path, static_route)
-    if not bucket:
-        return []
-    resp_shape_raw = bucket.get("response") or {}
-    req_shape_raw = bucket.get("request") or {}
-    contract = static_route.get("contract") or {}
-
-    if resp_shape_raw:
-        declared_list = contract.get("output_dto_fields") or []
-        obs_shape = resp_shape_raw
-    elif req_shape_raw:
-        declared_list = contract.get("input_dto_fields") or []
-        obs_shape = req_shape_raw
-    else:
-        return []
-
     mismatches: list[dict[str, Any]] = []
     declared_map: dict[str, str | None] = {}
     for item in declared_list:
@@ -198,6 +180,27 @@ def _compare_shapes(
                         "kind": "type_mismatch",
                     }
                 )
+    return mismatches
+
+
+def _compare_shapes(
+    static_route: dict[str, Any],
+    obs_method: str,
+    obs_path: str,
+    observed_shapes: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    bucket = _lookup_shape_bucket(observed_shapes, obs_method, obs_path, static_route)
+    if not bucket:
+        return []
+    resp_shape_raw = bucket.get("response") or {}
+    req_shape_raw = bucket.get("request") or {}
+    contract = static_route.get("contract") or {}
+
+    mismatches: list[dict[str, Any]] = []
+    if resp_shape_raw:
+        mismatches.extend(_diff_single_shape(contract.get("output_dto_fields") or [], resp_shape_raw))
+    if req_shape_raw:
+        mismatches.extend(_diff_single_shape(contract.get("input_dto_fields") or [], req_shape_raw))
 
     return mismatches
 

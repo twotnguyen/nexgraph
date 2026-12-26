@@ -117,7 +117,9 @@ def child_argv(root: Path, out_dir: Path, vendor_args: Sequence[str]) -> list[st
 
 def clean_env() -> dict[str, str]:
     """Bỏ PYTHONPATH: biến của tiến trình cha (Hermes, pytest…) làm CLI cài riêng chết ở import numpy."""
-    return {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    if os.name == "nt":
+        return {key: value for key, value in os.environ.items() if key.upper() not in ("PYTHONPATH", "PYTHONHOME")}
+    return {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONHOME")}
 
 
 def child_env(out_dir: Path) -> dict[str, str]:
@@ -125,6 +127,9 @@ def child_env(out_dir: Path) -> dict[str, str]:
     env = clean_env()
     env["GRAPHIFY_OUT"] = str(Path(out_dir).resolve())
     env.setdefault("GRAPHIFY_BACKEND", "none")
+    env["GRAPHIFY_NO_AUTO_REFRESH"] = "1"
+    env.setdefault("GRAPHIFY_NO_TIPS", "1")
+    env.setdefault("GRAPHIFY_NO_CTA", "1")
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     # Thiếu biến này thì vendor tự chạy lại `[sys.executable, "-m", "graphify", ...]` (graphify/__main__.py
@@ -155,7 +160,12 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         return
     if sys.platform == "win32":
         with suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         with suppress(OSError):
             proc.kill()
         return
@@ -180,6 +190,8 @@ def spawn_and_wait(argv: Sequence[str], *, cwd: Path, env: dict[str, str] | None
     kwargs: dict = {}
     if os.name != "nt":
         kwargs["start_new_session"] = True  # cô lập nhóm tiến trình để kill cả cây
+    else:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(list(argv), cwd=str(cwd), env=env or clean_env(),
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs)

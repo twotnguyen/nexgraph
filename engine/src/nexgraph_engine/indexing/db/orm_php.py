@@ -601,10 +601,32 @@ def _apply_blueprint_statement(
         )
 
 
+_PHP_DOWN_METHOD_RE = re.compile(r"\bfunction\s+down\s*\([^)]*\)\s*(?::\s*[^{]+)?\{", re.IGNORECASE)
+
+
+def _strip_php_down_methods(clean: str) -> str:
+    """Xoá thân hàm `down()` trong migration Laravel để không làm sống lại bảng/cột đã xoá."""
+    spans: list[tuple[int, int]] = []
+    for m in _PHP_DOWN_METHOD_RE.finditer(clean):
+        open_b = m.end() - 1
+        close_b = _find_matching_brace(clean, open_b)
+        if close_b != -1:
+            spans.append((m.start(), close_b + 1))
+    if not spans:
+        return clean
+    chars = list(clean)
+    for start, end in spans:
+        for i in range(start, end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
 def _extract_laravel_migrations(clean: str, rel_path: str | None, out: DbSchemaExtraction) -> None:
     """Trích xuất `Schema::create` / `Schema::table` với `Blueprint` (`source='sql'`)."""
     if "Schema" not in clean:
         return
+    clean = _strip_php_down_methods(clean)
     for sm in _SCHEMA_CALL_RE.finditer(clean):
         raw_table, var_name = sm.group(2), sm.group(3)
         open_b = clean.find("{", sm.end())

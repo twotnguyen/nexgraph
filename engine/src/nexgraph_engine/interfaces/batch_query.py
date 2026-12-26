@@ -1136,7 +1136,10 @@ def execute_batch_query_with_store(
             results_by_id[sid] = res
             break
 
-        resolved_params, ref_err = _resolve_step_reference(step, results_by_id, steps_by_id)
+        try:
+            resolved_params, ref_err = _resolve_step_reference(step, results_by_id, steps_by_id)
+        except ValueError as exc:
+            resolved_params, ref_err = {}, ("bad_param", str(exc))
         if ref_err is not None:
             res = _make_step_shell(
                 sid,

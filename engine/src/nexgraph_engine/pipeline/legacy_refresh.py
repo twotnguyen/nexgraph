@@ -110,7 +110,10 @@ def _diff_disk_vs_known(
             continue
         if f.size == k.size and f.mtime == k.mtime and abs(now - f.mtime) >= RACY_SECONDS:
             continue
-        if _hash(f.location(root)) != k.sha256:
+        h = _hash(f.location(root))
+        if h is None:
+            continue
+        if h != k.sha256:
             modified.append(p)
         elif (f.size, f.mtime) != (k.size, k.mtime):
             touched.append(f)
@@ -281,20 +284,30 @@ def _run_post_change_passes(
     if any(is_db_relevant_file(p) for p in (*added, *removed, *applied_modified)):
         try:
             store.savepoint("db_schema")
-            build_database_schema(store, root, run_id=run_id, subdir=scope, exclude=store.last_exclude())
+            build_database_schema(
+                store,
+                root,
+                run_id=run_id,
+                subdir=scope,
+                exclude=store.last_exclude(),
+                include_globs=store.last_include_globs() or None,
+            )
             store.release("db_schema")
         except Exception as exc:
             store.rollback_to("db_schema")
             warnings.append(f"build_database_schema lỗi ({type(exc).__name__}: {exc}); giữ lược đồ CSDL cũ")
-    try:
-        store.savepoint("cross_layer")
-        link_http_routes_in_store(store, root)
-        link_config_and_orm(store, root, [*added, *applied_modified])
-        link_framework_patterns(store, root)
-        store.release("cross_layer")
-    except Exception as exc:
-        store.rollback_to("cross_layer")
-        warnings.append(f"cross_layer lỗi ({type(exc).__name__}: {exc})")
+    for sp_name, linker_fn in (
+        ("cross_layer_fw", lambda: link_framework_patterns(store, root)),
+        ("cross_layer_http", lambda: link_http_routes_in_store(store, root)),
+        ("cross_layer_cfg", lambda: link_config_and_orm(store, root, [*added, *applied_modified])),
+    ):
+        try:
+            store.savepoint(sp_name)
+            linker_fn()
+            store.release(sp_name)
+        except Exception as exc:
+            store.rollback_to(sp_name)
+            warnings.append(f"{sp_name} lỗi ({type(exc).__name__}: {exc})")
     if not (run_global and before_flows is not None):
         return
     try:
@@ -326,10 +339,12 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
     root = Path(root)
     scope = store.last_scope()
     docs, media = store.last_doc_flags()
+    include_globs = store.last_include_globs()
     disk = {f.rel_path: f for f in discover(root, subdir=scope, exclude=store.last_exclude(),
                                             include_docs=docs, include_media=media,
                                             include_config=store.last_config_flag(),
-                                            include_images=store.last_image_flag(), sources_dir=sources_dir)}
+                                            include_images=store.last_image_flag(), sources_dir=sources_dir,
+                                            include_globs=include_globs or None)}
     known = real_file_records(store)
     now = time.time()
     added, removed, modified, touched = _diff_disk_vs_known(root, disk, known, now, keep_sources=keep_sources)
@@ -337,7 +352,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
     def _touch_touched() -> None:
         for f in touched:
             # Băm ngay sau lần ghi (cùng giây) thì chưa chắc là bản cuối: ghi mtime 0 để lần sau băm lại (như git).
-            mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
+            mtime = f.mtime if abs(now - f.mtime) >= RACY_SECONDS else 0
             store.touch_file(known[f.rel_path].__class__(f.rel_path, f.language, f.size, mtime,
                                                          known[f.rel_path].sha256, f.is_test))
     if not (added or removed or modified):
@@ -386,7 +401,8 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                 extracted[p] = extract_file(root, disk[p], transcript_dir=transcript_dir)
 
             _raise_if_cancelled(cancel)
-            before_flows = flows_before(store, [*removed, *applied_modified, *dependents]) if run_global else None
+            touched_for_passes = [*applied_modified, *digest_cache_hits]
+            before_flows = flows_before(store, [*removed, *touched_for_passes, *dependents]) if run_global else None
             fts_updated, fts_skipped = _apply_file_changes(
                 store, run_id, added, removed, applied_modified, dependents, extracted
             )
@@ -421,9 +437,9 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             else:
                 change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
 
-            if added or removed or applied_modified:
+            if added or removed or touched_for_passes:
                 _run_post_change_passes(
-                    store, root, run_id, scope, added, removed, applied_modified, dependents,
+                    store, root, run_id, scope, added, removed, touched_for_passes, dependents,
                     resolved_edges, before_flows, sig_before, change_kind,
                     run_global=run_global, warnings=warnings,
                 )

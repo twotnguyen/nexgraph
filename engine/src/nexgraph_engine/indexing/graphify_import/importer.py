@@ -35,7 +35,7 @@ from nexgraph_engine.indexing.index.discovery import (
     language_of,
     matches_include_spec,
 )
-from nexgraph_engine.indexing.index.source_state import compute_resolution_inputs_digest
+from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, compute_resolution_inputs_digest
 from nexgraph_engine.core.text.keywords import search_keywords
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -353,10 +353,13 @@ def _parse_edges(raw_links: list[dict], nodes: list[NodeRow]) -> tuple[list[Edge
         if line is not None and first is not None and not (first <= line <= (last or first)):
             line = first if edge_type.value in NEEDS_EVIDENCE else None
         if line is None and edge_type.value in NEEDS_EVIDENCE:
-            if first is None:
+            if first is not None:
+                line = first
+            elif src_row.kind == NodeKind.FILE:
+                line = 1
+            else:
                 skipped_edges += 1
                 continue
-            line = first
         confidence = _confidence(link.get("confidence"))
         rationale_raw = link.get("rationale")
         rationale = str(rationale_raw).strip()[:2000] or None if isinstance(rationale_raw, str) else None
@@ -471,6 +474,7 @@ def file_records(root: Path, files: list[str]) -> tuple[dict[str, FileRec], list
     records: dict[str, FileRec] = {}
     missing: list[str] = []
     rejected: list[str] = []
+    now = time.time()
     for rel in files:
         if rel == EXTERNAL_FILE:
             records[rel] = FileRec(rel_path=rel, language="external", size=0, mtime=0, sha256=_ZERO_SHA)
@@ -482,7 +486,8 @@ def file_records(root: Path, files: list[str]) -> tuple[dict[str, FileRec], list
         try:
             stat = path.stat()
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            size, mtime = stat.st_size, int(stat.st_mtime)
+            raw_mtime = int(stat.st_mtime)
+            size, mtime = stat.st_size, (raw_mtime if abs(now - raw_mtime) >= RACY_SECONDS else 0)
         except OSError:
             missing.append(rel)
             size, mtime, digest = 0, 0, _ZERO_SHA
@@ -666,7 +671,7 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
         if store.project_id() is None:
             store.init_project(root.name, has_git=(root / ".git").exists())
         store.clear_graph()
-        run_id = store.begin_run(files_total=len(records), commit_sha=parsed.built_at_commit, kind="day_du",
+        run_id = store.begin_run(files_total=len(records), commit_sha=parsed.built_at_commit or _git_head(root), kind="day_du",
                                  exclude=exclude or None)
 
         file_pk: dict[str, int] = {}

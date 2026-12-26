@@ -60,7 +60,8 @@ def _grounded_context(
     source: SourcePolicy | None,
 ) -> dict[str, Any]:
     conn = store.conn
-    view = build_view(conn, None, root=root)
+    keep_file = source.allows if source is not None else None
+    view = build_view(conn, None, root=root, keep_file=keep_file)
     blocks = [
         {"id": b.id, "label": b.label, "kind": b.kind, "size": b.size, "symbols": b.symbols}
         for b in view.blocks
@@ -110,15 +111,31 @@ def _grounded_context(
         return {"target": target, "blocks": blocks, "flows": flows, "key_nodes": top_nodes[:15]}
 
     if target == "arch_labels":
-        communities = [
-            {"id": f"com:{c['id']}", "current_label": c["name"], "size": len(c["files"]), "cohesion": c["cohesion"]}
-            for c in store.communities()[:20]
-        ]
+        communities = []
+        for c in store.communities():
+            c_files = list(c.get("files") or [])
+            if source is not None and any(not _allows_file(source, str(f)) for f in c_files):
+                continue
+            communities.append({
+                "id": f"com:{c['id']}",
+                "current_label": c["name"],
+                "size": len(c_files),
+                "cohesion": c["cohesion"],
+            })
+            if len(communities) >= 20:
+                break
         return {"target": target, "blocks": blocks, "links": links, "communities": communities}
 
     # overview_narrative
     stats = store.stats()
-    health = compute_health(conn)
+    if source is not None:
+        allowed_files = sum(
+            1 for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep")
+            if _allows_file(source, str(r[0]))
+        )
+    else:
+        allowed_files = stats["files"]
+    health = compute_health(conn, root=root, source=source)
     cycles = [
         c for c in import_cycles(conn, limit=10)["cycles"]
         if all(_allows_file(source, p) for p in c["files"])
@@ -126,7 +143,7 @@ def _grounded_context(
     return {
         "target": target,
         "stats": {
-            "files": stats["files"],
+            "files": allowed_files,
             "nodes": sum(stats["nodes_by_kind"].values()),
             "edges": sum(stats["edges_by_type"].values()),
             "languages": stats["languages"],

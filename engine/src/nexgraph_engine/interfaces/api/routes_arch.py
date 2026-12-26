@@ -95,6 +95,80 @@ def _attach_arch_sections(
     return out
 
 
+def _build_arch_atlas_payload(
+    store: Any,
+    *,
+    parent: str | None,
+    detail: int,
+    source: SourcePolicy | None,
+    keep_file: Any,
+    mode: AtlasMode | None,
+    webgl_available: bool,
+    reduced_motion: bool,
+    selected_id: str | None,
+    scene_id: str | None,
+    community_filter: str | None,
+    relation_filter: str | None,
+    search_query: str | None,
+    evidence_only: bool,
+    lang: Literal["vi", "en"],
+) -> dict[str, Any]:
+    comm_filter = [p.strip() for p in community_filter.split(",") if p.strip()] if community_filter else None
+    rel_filter = [p.strip() for p in relation_filter.split(",") if p.strip()] if relation_filter else None
+    try:
+        return build_atlas(
+            store.conn,
+            parent=parent or None,
+            detail=detail,
+            source=source,
+            keep_file=keep_file,
+            mode=mode,
+            webgl_available=webgl_available,
+            reduced_motion=reduced_motion,
+            selected_id=selected_id,
+            scene_id=scene_id,
+            community_filter=comm_filter,
+            relation_filter=rel_filter,
+            search_query=search_query,
+            evidence_only=evidence_only,
+            locale=lang,
+        )
+    except UnknownBlock as exc:
+        raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+
+def _build_arch_story_payload(
+    store: Any,
+    info: Any,
+    *,
+    project_id: str,
+    parent: str | None,
+    focus: str | None,
+    lang: Literal["vi", "en"],
+    source: SourcePolicy | None,
+) -> dict[str, Any]:
+    if source is not None and focus is not None:
+        model = ModelGraph(store, info.path, source=source)
+        if not model.allows_node(focus) or not model._allows_ref(_focus_to_canonical(focus)):
+            raise protected_source()
+    try:
+        return build_architecture_story(
+            store,
+            project_id=project_id,
+            parent_block=parent or None,
+            focus_node_ids=[focus] if focus else None,
+            lang=lang,
+            source=source,
+            root=info.path,
+        )
+    except UnknownBlock as exc:
+        raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
+
+
 @router.get("/architecture")
 def architecture(
     project_id: str,
@@ -143,7 +217,7 @@ def architecture(
                 parent=parent, scope=scope, source=source,
             )
             return model_payload(request, store, info, dep_view)
-        if view == "c4" and projection is not None:
+        if view == "c4" and (projection is not None or level is not None):
             try:
                 c4_payload = build_c4(
                     store, info.path, keep_file=keep_file, lang=lang, projection=projection, level=level,
@@ -158,38 +232,23 @@ def architecture(
             )
             return model_payload(request, store, info, c4_payload)
         if view == "atlas":
-            comm_filter = (
-                [p.strip() for p in community_filter.split(",") if p.strip()]
-                if community_filter
-                else None
+            atlas_payload = _build_arch_atlas_payload(
+                store,
+                parent=parent,
+                detail=detail,
+                source=source,
+                keep_file=keep_file,
+                mode=mode,
+                webgl_available=webgl_available,
+                reduced_motion=reduced_motion,
+                selected_id=selected_id,
+                scene_id=scene_id,
+                community_filter=community_filter,
+                relation_filter=relation_filter,
+                search_query=search_query,
+                evidence_only=evidence_only,
+                lang=lang,
             )
-            rel_filter = (
-                [p.strip() for p in relation_filter.split(",") if p.strip()]
-                if relation_filter
-                else None
-            )
-            try:
-                atlas_payload = build_atlas(
-                    store.conn,
-                    parent=parent or None,
-                    detail=detail,
-                    source=source,
-                    keep_file=keep_file,
-                    mode=mode,
-                    webgl_available=webgl_available,
-                    reduced_motion=reduced_motion,
-                    selected_id=selected_id,
-                    scene_id=scene_id,
-                    community_filter=comm_filter,
-                    relation_filter=rel_filter,
-                    search_query=search_query,
-                    evidence_only=evidence_only,
-                    locale=lang,
-                )
-            except UnknownBlock as exc:
-                raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
-            except ValueError as exc:
-                raise ApiError(400, "bad_param", str(exc)) from exc
             atlas_payload["snapshots"] = snaps
             atlas_payload = _attach_arch_sections(
                 atlas_payload, sections=req_sections, store=store, root=info.path,
@@ -197,22 +256,9 @@ def architecture(
             )
             return model_payload(request, store, info, atlas_payload)
         if view == "story":
-            if source is not None and focus is not None:
-                model = ModelGraph(store, info.path, source=source)
-                if not model.allows_node(focus) or not model._allows_ref(_focus_to_canonical(focus)):
-                    raise protected_source()
-            try:
-                story = build_architecture_story(
-                    store,
-                    project_id=project_id,
-                    parent_block=parent or None,
-                    focus_node_ids=[focus] if focus else None,
-                    lang=lang,
-                    source=source,
-                    root=info.path,
-                )
-            except ValueError as exc:
-                raise ApiError(400, "bad_param", str(exc)) from exc
+            story = _build_arch_story_payload(
+                store, info, project_id=project_id, parent=parent, focus=focus, lang=lang, source=source,
+            )
             story["snapshots"] = snaps
             story = _attach_arch_sections(
                 story, sections=req_sections, store=store, root=info.path,
@@ -338,6 +384,8 @@ def architecture_story(
                 source=source,
                 root=info.path,
             )
+        except UnknownBlock as exc:
+            raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         return model_payload(request, store, info, payload)
@@ -357,6 +405,10 @@ def project_hyperedges(
     """Đọc lớp phủ siêu cạnh `HyperedgeLayerData` kèm `vai_tro` và `nguon` (`G022 B11`)."""
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if source is not None and parent:
+            model = ModelGraph(store, info.path, source=source)
+            if not model._allows_block(parent):
+                raise protected_source()
         eff_cid = community_id or (parent if parent and parent.startswith("com:") else None)
         payload = build_hyperedge_layer(
             store.conn,
@@ -898,6 +950,10 @@ def architecture_edge_evidence(
 ) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if source is not None:
+            model = ModelGraph(store, info.path, source=source)
+            if not model.allows_node(source_id) or not model.allows_node(target_id):
+                raise protected_source()
         payload = edge_evidence(
             store,
             source_id=source_id,
@@ -1086,6 +1142,10 @@ def _resolve_evidence_edge(request: Request, project_id: str, edge: dict[str, An
         raise ApiError(400, "bad_param", "edge.line phải là số nguyên >= 1")
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if source is not None:
+            model = ModelGraph(store, info.path, source=source)
+            if not model.allows_node(source_id) or not model.allows_node(target_id):
+                raise protected_source()
         payload = edge_evidence(
             store,
             source_id=source_id,

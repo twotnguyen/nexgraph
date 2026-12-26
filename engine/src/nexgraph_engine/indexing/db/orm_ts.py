@@ -123,24 +123,124 @@ _DRIZZLE_IDX_RE = re.compile(
 )
 
 
+def _paren_delta(line: str) -> int:
+    """Chênh lệch dấu `(` trừ `)` ngoài chuỗi ký tự và chú thích dòng trên một dòng TS/JS."""
+    delta = 0
+    quote: str | None = None
+    escaped = False
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if quote is not None:
+            if ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "(":
+            delta += 1
+        elif ch == ")":
+            delta -= 1
+        i += 1
+    return delta
+
+
+def _iter_decorated_members(body: str) -> list[tuple[str, str, int]]:
+    """Gom cụm decorator (kể cả decorator nhiều dòng `@Column({\n  ...\n})`) cùng dòng khai báo thuộc tính kế tiếp."""
+    out: list[tuple[str, str, int]] = []
+    dec_buf: list[str] = []
+    paren_depth = 0
+    in_block_comment = False
+    for offset, raw_line in enumerate(body.splitlines()):
+        s = raw_line.strip()
+        if in_block_comment:
+            if "*/" in s:
+                in_block_comment = False
+            continue
+        if s.startswith("/*"):
+            if "*/" not in s[2:]:
+                in_block_comment = True
+            continue
+        if not s or s.startswith("//"):
+            continue
+        if paren_depth > 0:
+            dec_buf.append(s)
+            paren_depth = max(0, paren_depth + _paren_delta(s))
+            continue
+        if s.startswith("@"):
+            dec_buf.append(s)
+            paren_depth = max(0, paren_depth + _paren_delta(s))
+            continue
+        if dec_buf:
+            out.append((" ".join(dec_buf), s, offset))
+            dec_buf.clear()
+    return out
+
+
+_DRIZZLE_SPREAD_OBJ_RE = re.compile(
+    r"(?:export\s+)?(?:const|let|var)\s+(?P<var>[A-Za-z_]\w*)\s*(?::[^=]+)?=\s*\{",
+    re.MULTILINE,
+)
+_DRIZZLE_PK_FN_RE = re.compile(r"primaryKey\(\s*\{[^}]*columns\s*:\s*\[([^\]]+)\]", re.DOTALL)
+_DRIZZLE_FK_FN_RE = re.compile(
+    r"foreignKey\(\s*\{[^}]*columns\s*:\s*\[([^\]]+)\][^}]*foreignColumns\s*:\s*\[([^\]]+)\]",
+    re.DOTALL,
+)
+
+
+def _collect_drizzle_spread_helpers(text: str) -> dict[str, list[str]]:
+    """Thu thập đối tượng cột dùng lại (`const timestamps = { createdAt: timestamp('created_at'), ... }`) để mở rộng `...timestamps`."""
+    helpers: dict[str, list[str]] = {}
+    for m in _DRIZZLE_SPREAD_OBJ_RE.finditer(text):
+        vname = m.group("var")
+        open_b = m.end() - 1
+        close_b = _find_matching(text, open_b, "{", "}")
+        if close_b == -1 or close_b - open_b > 2000:
+            continue
+        body = text[open_b + 1 : close_b]
+        pieces = [p.strip() for p, _ in _split_top_level(body) if _DRIZZLE_COL_CALL_RE.match(p.strip())]
+        if pieces:
+            helpers[vname] = pieces
+    return helpers
+
+
+_DRIZZLE_IMPORT_RE = re.compile(r"""['"]drizzle-orm(?:/[^'"]*)?['"]""")
+
+
 def extract_drizzle_ts(text: str, rel_path: str | None, out: DbSchemaExtraction) -> None:
     if not any(k in text for k in ("pgTable", "mysqlTable", "sqliteTable", ".table(")):
         return
+    has_drizzle_import = bool(_DRIZZLE_IMPORT_RE.search(text))
     schema_vars = {m.group("var"): m.group("schema") for m in _DRIZZLE_SCHEMA_VAR_RE.finditer(text)}
+    spread_helpers = _collect_drizzle_spread_helpers(text)
     var_to_table: dict[str, ParsedTable] = {}
     var_prop_to_col: dict[tuple[str, str], str] = {}
     pending_fks: list[tuple[str, str, str, str, str, str, int]] = []
 
     for m in _DRIZZLE_TABLE_RE.finditer(text):
+        schema_var = m.group("schema_var")
+        if schema_var is not None and schema_var not in schema_vars and not has_drizzle_import:
+            continue
         var_name = m.group("var")
-        schema = schema_vars.get(m.group("schema_var") or "", "public")
+        schema = schema_vars.get(schema_var or "", "public")
         table_name = m.group("name")
         open_brace = m.end() - 1
         close_brace = _find_matching(text, open_brace, "{", "}")
         if close_brace == -1:
             continue
+        call_open = text.rfind("(", m.start(), open_brace)
+        call_close = _find_matching(text, call_open, "(", ")") if call_open != -1 else -1
         start_line = _line_of(text, m.start())
-        end_line = _line_of(text, close_brace)
+        end_line = _line_of(text, call_close if call_close != -1 else close_brace)
         table = ParsedTable(
             schema=schema,
             name=table_name,
@@ -153,23 +253,31 @@ def extract_drizzle_ts(text: str, rel_path: str | None, out: DbSchemaExtraction)
         )
         body = text[open_brace + 1:close_brace]
         body_start_line = _line_of(text, open_brace + 1)
-        for piece, line_off in _split_top_level(body):
-            cm = _DRIZZLE_COL_CALL_RE.match(piece.strip())
+
+        def _process_col_piece(
+            piece_text: str,
+            line_off: int,
+            *,
+            _var_name: str = var_name,
+            _table: ParsedTable = table,
+            _body_start_line: int = body_start_line,
+        ) -> None:
+            cm = _DRIZZLE_COL_CALL_RE.match(piece_text.strip())
             if not cm:
-                continue
+                return
             prop = cm.group("prop")
             ctype = cm.group("ctype").lower()
             args = cm.group("args").strip()
             chain = cm.group("chain") or ""
             col_name_m = re.match(r"['\"]([^'\"]+)['\"]", args)
             col_name = col_name_m.group(1) if col_name_m else prop
-            var_prop_to_col[(var_name, prop)] = col_name
+            var_prop_to_col[(_var_name, prop)] = col_name
             is_pk = ".primaryKey(" in chain
             is_unique = ".unique(" in chain
             is_not_null = ".notNull(" in chain or is_pk
             def_m = re.search(r"\.default\(([^)]+)\)", chain)
             ref_m = _DRIZZLE_REF_RE.search(chain)
-            table.upsert_column(
+            _table.upsert_column(
                 ParsedColumn(
                     name=col_name,
                     data_type=ctype,
@@ -185,17 +293,26 @@ def extract_drizzle_ts(text: str, rel_path: str | None, out: DbSchemaExtraction)
                 del_m = re.search(r"onDelete\s*:\s*['\"]([^'\"]+)['\"]", opts)
                 upd_m = re.search(r"onUpdate\s*:\s*['\"]([^'\"]+)['\"]", opts)
                 pending_fks.append((
-                    table.full_name,
+                    _table.full_name,
                     col_name,
                     ref_m.group("target_var"),
                     ref_m.group("target_prop"),
                     del_m.group(1) if del_m else "",
                     upd_m.group(1) if upd_m else "",
-                    body_start_line + line_off,
+                    _body_start_line + line_off,
                 ))
 
-        # Đối số thứ 3: callback index `(table) => ({ ... })`
-        after = text[close_brace + 1:close_brace + 900]
+        for piece, line_off in _split_top_level(body):
+            stripped_piece = piece.strip()
+            m_spread = re.match(r"^\.\.\.([A-Za-z_]\w*)$", stripped_piece)
+            if m_spread and m_spread.group(1) in spread_helpers:
+                for sub_piece in spread_helpers[m_spread.group(1)]:
+                    _process_col_piece(sub_piece, line_off)
+                continue
+            _process_col_piece(stripped_piece, line_off)
+
+        # Đối số thứ 3: callback `(t) => ({ ... })` hoặc mảng v0.36+ `(t) => [primaryKey(...), foreignKey(...), index(...)]`
+        after = text[close_brace + 1 : call_close] if call_close > close_brace else text[close_brace + 1 : close_brace + 900]
         for idx_m in _DRIZZLE_IDX_RE.finditer(after):
             raw_cols = re.findall(r"\.([A-Za-z_]\w*)", idx_m.group("cols"))
             mapped_cols = [var_prop_to_col.get((var_name, c), c) for c in raw_cols]
@@ -207,19 +324,33 @@ def extract_drizzle_ts(text: str, rel_path: str | None, out: DbSchemaExtraction)
                         is_unique=idx_m.group("kind") == "uniqueIndex",
                     )
                 )
+        for pk_m in _DRIZZLE_PK_FN_RE.finditer(after):
+            for prop in re.findall(r"\.([A-Za-z_]\w*)", pk_m.group(1)):
+                col = table.get_column(var_prop_to_col.get((var_name, prop), prop))
+                if col is not None:
+                    col.is_pk = True
+                    col.is_nullable = False
+        for fk_m in _DRIZZLE_FK_FN_RE.finditer(after):
+            src_props = re.findall(r"\.([A-Za-z_]\w*)", fk_m.group(1))
+            dst_refs = re.findall(r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)", fk_m.group(2))
+            for sp, (tv, tp) in zip(src_props, dst_refs, strict=False):
+                scol = var_prop_to_col.get((var_name, sp), sp)
+                col_obj = table.get_column(scol)
+                if col_obj is not None:
+                    col_obj.is_fk = True
+                pending_fks.append((table.full_name, scol, tv, tp, "", "", end_line))
         out.add_table(table)
         var_to_table[var_name] = table
 
     for src_full, src_col, t_var, t_prop, on_del, on_upd, lineno in pending_fks:
         target = var_to_table.get(t_var) or out.find_table(t_var)
-        if target is None:
-            continue
+        target_full = target.full_name if target is not None else make_full_name("public", t_var)
         dst_col = var_prop_to_col.get((t_var, t_prop), t_prop)
         out.foreign_keys.append(
             ParsedForeignKey(
                 source_table=src_full,
                 source_column=src_col,
-                target_table=target.full_name,
+                target_table=target_full,
                 target_column=dst_col,
                 on_delete=normalize_action(on_del),
                 on_update=normalize_action(on_upd),
@@ -249,73 +380,62 @@ def _extract_typeorm_class_members(
     rel_path: str | None,
     pending_rels: list[tuple[str, str, str, str | None, str, int]],
 ) -> None:
-    lines = body.splitlines()
-    dec_buf: list[str] = []
-    for offset, raw_line in enumerate(lines):
-        s = raw_line.strip()
-        if not s or s.startswith("//"):
+    for decs, s, offset in _iter_decorated_members(body):
+        prop_m = re.match(r"^(?:public|private|protected|readonly|\s)*(?P<prop>[A-Za-z_]\w*)(?P<opt>\??)!?\s*(?::\s*(?P<ts>[^;=]+))?", s)
+        if not prop_m:
             continue
-        if s.startswith("@"):
-            dec_buf.append(s)
-            continue
-        if dec_buf:
-            decs = " ".join(dec_buf)
-            dec_buf.clear()
-            prop_m = re.match(r"^(?:public|private|protected|readonly|\s)*(?P<prop>[A-Za-z_]\w*)(?P<opt>\??)!?\s*(?::\s*(?P<ts>[^;=]+))?", s)
-            if not prop_m:
-                continue
-            prop = prop_m.group("prop")
-            ts_type = (prop_m.group("ts") or "unknown").strip().split("|")[0].strip()
-            lineno = body_start_line + offset
-            if any(k in decs for k in ("@ManyToOne", "@OneToOne")):
-                rel_m = re.search(r"@(?:ManyToOne|OneToOne)\(\s*\(\s*\)\s*=>\s*([A-Za-z_]\w*)", decs)
-                if rel_m:
-                    target_cls = rel_m.group(1)
-                    join_m = re.search(r"@JoinColumn\(\s*\{([^}]*)\}\s*\)", decs)
-                    col_name = f"{camel_to_snake(prop)}_id"
-                    ref_col: str | None = None
-                    if join_m:
-                        nm = re.search(r"name\s*:\s*['\"]([^'\"]+)['\"]", join_m.group(1))
-                        rm = re.search(r"referencedColumnName\s*:\s*['\"]([^'\"]+)['\"]", join_m.group(1))
-                        if nm:
-                            col_name = nm.group(1)
-                        if rm:
-                            ref_col = rm.group(1)
-                    del_m = re.search(r"onDelete\s*:\s*['\"]([^'\"]+)['\"]", decs)
-                    nullable = bool(re.search(r"nullable\s*:\s*true", decs)) or prop_m.group("opt") == "?"
-                    table.upsert_column(
-                        ParsedColumn(
-                            name=col_name,
-                            data_type="uuid" if "string" in ts_type.lower() else "integer",
-                            is_fk=True,
-                            is_nullable=nullable,
-                        )
-                    )
-                    pending_rels.append((table.full_name, col_name, target_cls, ref_col, del_m.group(1) if del_m else "", lineno))
-                continue
-            if any(k in decs for k in ("@PrimaryGeneratedColumn", "@PrimaryColumn", "@Column", "@CreateDateColumn", "@UpdateDateColumn")):
-                is_pk = "@PrimaryGeneratedColumn" in decs or "@PrimaryColumn" in decs
-                col_name_m = re.search(r"name\s*:\s*['\"]([^'\"]+)['\"]", decs)
-                col_name = col_name_m.group(1) if col_name_m else prop
-                type_m = re.search(r"type\s*:\s*['\"]([^'\"]+)['\"]", decs)
-                if not type_m:
-                    prim_m = re.search(r"@PrimaryGeneratedColumn\(\s*['\"]([^'\"]+)['\"]", decs)
-                    data_type = prim_m.group(1) if prim_m else ("timestamp" if "DateColumn" in decs else ts_type.lower())
-                else:
-                    data_type = type_m.group(1)
-                is_unique = bool(re.search(r"unique\s*:\s*true", decs))
-                is_nullable = (bool(re.search(r"nullable\s*:\s*true", decs)) or prop_m.group("opt") == "?") and not is_pk
+        prop = prop_m.group("prop")
+        ts_type = (prop_m.group("ts") or "unknown").strip().split("|")[0].strip()
+        lineno = body_start_line + offset
+        if any(k in decs for k in ("@ManyToOne", "@OneToOne")):
+            rel_m = re.search(r"@(?:ManyToOne|OneToOne)\(\s*\(\s*\)\s*=>\s*([A-Za-z_]\w*)", decs)
+            if rel_m:
+                target_cls = rel_m.group(1)
+                join_m = re.search(r"@JoinColumn\(\s*\{([^}]*)\}\s*\)", decs)
+                col_name = f"{camel_to_snake(prop)}_id"
+                ref_col: str | None = None
+                if join_m:
+                    nm = re.search(r"name\s*:\s*['\"]([^'\"]+)['\"]", join_m.group(1))
+                    rm = re.search(r"referencedColumnName\s*:\s*['\"]([^'\"]+)['\"]", join_m.group(1))
+                    if nm:
+                        col_name = nm.group(1)
+                    if rm:
+                        ref_col = rm.group(1)
+                del_m = re.search(r"onDelete\s*:\s*['\"]([^'\"]+)['\"]", decs)
+                nullable = bool(re.search(r"nullable\s*:\s*true", decs)) or prop_m.group("opt") == "?"
                 table.upsert_column(
                     ParsedColumn(
                         name=col_name,
-                        data_type=data_type or "unknown",
-                        is_pk=is_pk,
-                        is_unique=is_unique,
-                        is_nullable=is_nullable,
+                        data_type="uuid" if "string" in ts_type.lower() else "integer",
+                        is_fk=True,
+                        is_nullable=nullable,
                     )
                 )
-                if "@Index(" in decs:
-                    table.indexes.append(ParsedIndex(name=f"idx_{table.name}_{col_name}", columns=[col_name], is_unique=is_unique))
+                pending_rels.append((table.full_name, col_name, target_cls, ref_col, del_m.group(1) if del_m else "", lineno))
+            continue
+        if any(k in decs for k in ("@PrimaryGeneratedColumn", "@PrimaryColumn", "@Column", "@CreateDateColumn", "@UpdateDateColumn")):
+            is_pk = "@PrimaryGeneratedColumn" in decs or "@PrimaryColumn" in decs
+            col_name_m = re.search(r"name\s*:\s*['\"]([^'\"]+)['\"]", decs)
+            col_name = col_name_m.group(1) if col_name_m else prop
+            type_m = re.search(r"type\s*:\s*['\"]([^'\"]+)['\"]", decs)
+            if not type_m:
+                prim_m = re.search(r"@PrimaryGeneratedColumn\(\s*['\"]([^'\"]+)['\"]", decs)
+                data_type = prim_m.group(1) if prim_m else ("timestamp" if "DateColumn" in decs else ts_type.lower())
+            else:
+                data_type = type_m.group(1)
+            is_unique = bool(re.search(r"unique\s*:\s*true", decs))
+            is_nullable = (bool(re.search(r"nullable\s*:\s*true", decs)) or prop_m.group("opt") == "?") and not is_pk
+            table.upsert_column(
+                ParsedColumn(
+                    name=col_name,
+                    data_type=data_type or "unknown",
+                    is_pk=is_pk,
+                    is_unique=is_unique,
+                    is_nullable=is_nullable,
+                )
+            )
+            if "@Index(" in decs:
+                table.indexes.append(ParsedIndex(name=f"idx_{table.name}_{col_name}", columns=[col_name], is_unique=is_unique))
 
 
 def extract_typeorm_ts(text: str, rel_path: str | None, out: DbSchemaExtraction) -> None:
@@ -583,18 +703,7 @@ def _extract_mongoose_decorators(
         )
         body = text[open_b + 1:close_b]
         body_line = _line_of(text, open_b + 1)
-        dec_buf: list[str] = []
-        for off, raw_line in enumerate(body.splitlines()):
-            s = raw_line.strip()
-            if not s or s.startswith("//"):
-                continue
-            if s.startswith("@"):
-                dec_buf.append(s)
-                continue
-            if not dec_buf:
-                continue
-            decs = " ".join(dec_buf)
-            dec_buf.clear()
+        for decs, s, off in _iter_decorated_members(body):
             if "@Prop(" not in decs:
                 continue
             pm = re.match(r"^(?:public|private|protected|readonly|\s)*(?P<prop>[A-Za-z_]\w*)(?P<opt>\??)!?\s*(?::\s*(?P<ts>[^;=]+))?", s)
@@ -685,8 +794,13 @@ def _extract_mongoose_classic(
         model_to_coll[model_name] = table
 
 
+_MONGOOSE_IMPORT_HINT_RE = re.compile(r"\bmongoose\b|@nestjs/mongoose|\bSchema\.Types\b|\bmongoose\.model\b|\bSchemaFactory\b")
+
+
 def extract_mongoose_ts(text: str, rel_path: str | None, out: DbSchemaExtraction) -> None:
     if "@Schema(" not in text and "Schema(" not in text:
+        return
+    if "@Schema(" not in text and not _MONGOOSE_IMPORT_HINT_RE.search(text):
         return
     model_to_coll: dict[str, ParsedTable] = {}
     pending_refs: list[tuple[str, str, str, int]] = []
@@ -695,7 +809,7 @@ def extract_mongoose_ts(text: str, rel_path: str | None, out: DbSchemaExtraction
 
     for src_full, src_col, ref_model, lineno in pending_refs:
         target = model_to_coll.get(ref_model) or out.find_table(make_full_name("mongo", f"{camel_to_snake(ref_model)}s"), "mongo")
-        target_full = target.full_name if target is not None else make_full_name("mongo", f"{camel_to_snake(ref_model)}s")
+        target_full = target.full_name if target is not None else make_full_name("mongo", ref_model)
         out.foreign_keys.append(
             ParsedForeignKey(
                 source_table=src_full,
@@ -708,3 +822,26 @@ def extract_mongoose_ts(text: str, rel_path: str | None, out: DbSchemaExtraction
                 source="orm",
             )
         )
+
+
+def resolve_ts_foreign_keys(out: DbSchemaExtraction) -> None:
+    """Pha 2 xuyên tệp cho Drizzle/TypeORM/Mongoose: nối `target_table` theo `model_name` & biến export sang tên bảng thật."""
+    by_model: dict[str, ParsedTable] = {}
+    for tbl in out.tables.values():
+        if tbl.model_name:
+            by_model.setdefault(tbl.model_name.lower(), tbl)
+            by_model.setdefault(camel_to_snake(tbl.model_name).lower(), tbl)
+            by_model.setdefault(f"{camel_to_snake(tbl.model_name).lower()}s", tbl)
+    for fk in out.foreign_keys:
+        if fk.source != "orm":
+            continue
+        if out.find_table(fk.target_table) is not None:
+            continue
+        _, bare = fk.target_table.split(".", 1) if "." in fk.target_table else ("public", fk.target_table)
+        hit = by_model.get(bare.lower()) or by_model.get(camel_to_snake(bare).lower())
+        if hit is not None:
+            fk.target_table = hit.full_name
+            if fk.target_column and hit.get_column(fk.target_column) is None:
+                snake_col = camel_to_snake(fk.target_column)
+                if hit.get_column(snake_col) is not None:
+                    fk.target_column = snake_col

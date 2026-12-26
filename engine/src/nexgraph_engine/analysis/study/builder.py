@@ -830,6 +830,13 @@ def _resequence_lesson_steps(
     return out
 
 
+def _strip_dot_slash(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
 def _collect_goal_lesson_steps(
     store: GraphStore,
     *,
@@ -841,6 +848,7 @@ def _collect_goal_lesson_steps(
     keep_file: Callable[[str], bool] | None,
     locale: str,
     root: Path | None = None,
+    _flow_signals_cache: dict[tuple[int | None, str | None], Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int | None]:
     tour_res = build_feature_tour(
         store,
@@ -851,6 +859,7 @@ def _collect_goal_lesson_steps(
         keep_file=keep_file,
         lang=locale,
         root=root,
+        _flow_signals_cache=_flow_signals_cache,
     )
     raw_steps = list(tour_res.get("steps") or [])
     final_flow_id = tour_res.get("flow_id")
@@ -934,9 +943,11 @@ def _single_feature_lesson(
     keep_file: Callable[[str], bool] | None,
     locale: str,
     root: Path | None = None,
+    _flow_signals_cache: dict[tuple[int | None, str | None], Any] | None = None,
 ) -> dict[str, Any] | None:
     by_goal: dict[str, list[dict[str, Any]]] = {}
     final_flow_id: int | None = resolved_flow_id
+    cache = _flow_signals_cache if _flow_signals_cache is not None else {}
     for g in ("learn", "debug", "modify"):
         g_steps, g_flow_id = _collect_goal_lesson_steps(
             store,
@@ -948,6 +959,7 @@ def _single_feature_lesson(
             keep_file=keep_file,
             locale=locale,
             root=root,
+            _flow_signals_cache=cache,
         )
         if g_flow_id is not None:
             final_flow_id = g_flow_id
@@ -1017,12 +1029,19 @@ def build_feature_lessons(
     overview = build_overview(store, root, keep_file=keep_file, lang=locale)
     feature_groups = list(overview.get("feature_groups") or [])
     lessons: list[dict[str, Any]] = []
+    flow_signals_cache: dict[tuple[int | None, str | None], Any] = {}
 
     if feature_groups:
-        for fg in feature_groups:
+        selected_groups = [
+            fg for fg in feature_groups
+            if feature_id is None or str(fg["id"]) in (feature_id, f"feature:{feature_id}")
+        ]
+        # Sắp nhóm ưu tiên có luồng/nút thực trước và dừng ngay khi đủ top 8 bài học (tránh chạy 24+ × 3 flow_json).
+        max_lessons = 8 if feature_id is None else len(selected_groups)
+        for fg in selected_groups:
+            if len(lessons) >= max_lessons:
+                break
             fid = str(fg["id"])
-            if feature_id is not None and fid != feature_id and fid != f"feature:{feature_id}":
-                continue
             fg_flows = list(fg.get("flow_ids") or [])
             fg_entries = list(fg.get("entry_points") or [])
             lesson = _single_feature_lesson(
@@ -1037,6 +1056,7 @@ def build_feature_lessons(
                 keep_file=keep_file,
                 locale=locale,
                 root=root,
+                _flow_signals_cache=flow_signals_cache,
             )
             if lesson is not None:
                 lessons.append(lesson)
@@ -1064,6 +1084,7 @@ def build_feature_lessons(
             keep_file=keep_file,
             locale=locale,
             root=root,
+            _flow_signals_cache=flow_signals_cache,
         )
         if lesson is not None:
             lessons.append(lesson)
@@ -1090,6 +1111,7 @@ def build_feature_lessons(
                 keep_file=keep_file,
                 locale=locale,
                 root=root,
+                _flow_signals_cache=flow_signals_cache,
             )
             if lesson is not None:
                 lessons.append(lesson)
@@ -1232,7 +1254,7 @@ def mark_stale_wiki_pages(
 ) -> dict[str, Any]:
     """Khi tệp `A` thay đổi, chỉ đánh dấu `stale=True` các trang wiki có `A` trong `depends_on_files`."""
     normalized = {
-        str(p).replace("\\", "/").lstrip("./")
+        _strip_dot_slash(str(p))
         for p in changed_files
         if str(p).strip()
     }
@@ -1832,7 +1854,7 @@ def grade_behavior_challenge(
     candidate_files: list[str] = []
     for raw_rel in (challenge.get("source_file"), challenge.get("answer_file"), answer_node.file):
         if isinstance(raw_rel, str):
-            clean_rel = raw_rel.strip().replace("\\", "/").lstrip("./")
+            clean_rel = _strip_dot_slash(raw_rel)
             if clean_rel and clean_rel != EXTERNAL_FILE and clean_rel not in candidate_files:
                 if not _is_allowed_file(clean_rel, keep_file):
                     return {

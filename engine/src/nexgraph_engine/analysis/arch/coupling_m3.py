@@ -105,11 +105,20 @@ def _load_allowed_communities(
     return allowed_names, file_to_comm
 
 
+_ABSTRACT_TYPE_KINDS = frozenset({"class", "type", "mixin", "enum", "interface", "trait"})
+
+
+def _looks_like_interface_name(label: str) -> bool:
+    """Nhận diện tên giao diện kiểu `IUserService` / `IRepository`, tránh từ viết tắt `IDGenerator` / `IPAddress`."""
+    return len(label) >= 3 and label[0] == "I" and label[1].isupper() and label[2].islower()
+
+
 def _collect_symbol_abstract_stats(
     conn: sqlite3.Connection,
     keep: Callable[[str], bool] | None,
 ) -> tuple[Counter[str], Counter[str], Counter[str], Counter[str]]:
-    file_symbol_counts: Counter[str] = Counter()
+    file_type_counts: Counter[str] = Counter()
+    file_all_counts: Counter[str] = Counter()
     file_abstract_counts: Counter[str] = Counter()
     node_symbol_counts: Counter[str] = Counter()
     node_abstract_counts: Counter[str] = Counter()
@@ -120,23 +129,32 @@ def _collect_symbol_abstract_stats(
         " WHERE n.loai_nut NOT IN ('repository', 'directory', 'file')"
     ):
         rel_s = str(rel_path) if rel_path is not None else None
-        if rel_s == EXTERNAL_FILE:
+        if rel_s == EXTERNAL_FILE or (rel_s is not None and "://" in rel_s):
             continue
         if rel_s is not None and keep is not None and not keep(rel_s):
             continue
+        kind_s = str(kind)
+        lbl_s = str(label) if label else ""
+        is_type_decl = kind_s in _ABSTRACT_TYPE_KINDS
         is_abs = bool(
-            kind == "mixin"
-            or (sig and _ABSTRACT_RE.search(str(sig)))
-            or (label and str(label).startswith("I") and len(str(label)) > 1 and str(label)[1].isupper())
-            or (label and _ABSTRACT_RE.search(str(label)))
+            kind_s in ("mixin", "interface", "trait")
+            or (is_type_decl and sig and _ABSTRACT_RE.search(str(sig)))
+            or (is_type_decl and lbl_s and _looks_like_interface_name(lbl_s))
+            or (is_type_decl and lbl_s and _ABSTRACT_RE.search(lbl_s))
         )
         if rel_s is not None:
-            file_symbol_counts[rel_s] += 1
+            file_all_counts[rel_s] += 1
+            if is_type_decl:
+                file_type_counts[rel_s] += 1
             if is_abs:
                 file_abstract_counts[rel_s] += 1
         node_symbol_counts[str(nid)] += 1
         if is_abs:
             node_abstract_counts[str(nid)] += 1
+    file_symbol_counts: Counter[str] = Counter()
+    for rel_s, total_all in file_all_counts.items():
+        # Abstractness Martin (Na / Nc) chia theo số kiểu/lớp trong tệp; rơi về tổng ký hiệu khi tệp chỉ có hàm.
+        file_symbol_counts[rel_s] = file_type_counts[rel_s] if file_type_counts[rel_s] > 0 else total_all
     return file_symbol_counts, file_abstract_counts, node_symbol_counts, node_abstract_counts
 
 

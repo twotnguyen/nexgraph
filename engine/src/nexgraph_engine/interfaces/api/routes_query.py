@@ -235,7 +235,9 @@ def _sanitize_impact_files(files: list[str] | None, source: SourcePolicy | None)
         return None
     out: list[str] = []
     for raw in files:
-        cleaned = str(raw).strip().replace("\\", "/").lstrip("./")
+        cleaned = str(raw).strip().replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
         if not cleaned or cleaned == "." or cleaned.startswith("/") or "\0" in cleaned or ".." in cleaned.split("/"):
             raise ApiError(400, "bad_param", f"Đường dẫn tệp không hợp lệ: {raw}")
         if source is not None and not source.allows(cleaned):
@@ -266,6 +268,7 @@ def _attach_impact_cochange(
         window=window,
         min_co_changes=min_co_changes,
         min_coupling=min_coupling,
+        source=source,
     )
     filtered = _filter_impact_cochange(raw_co, source)
     return {
@@ -561,6 +564,8 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                 hint_level=body.hint_level,
                 revealed=body.revealed,
             )
+        except SemanticSearchUnavailable as exc:
+            raise ApiError(400, "semantic_disabled", str(exc)) from exc
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         if body.format == "markdown":
@@ -631,6 +636,8 @@ def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
                 hint_level=body.hint_level,
                 revealed=body.revealed,
             )
+        except SemanticSearchUnavailable as exc:
+            raise ApiError(400, "semantic_disabled", str(exc)) from exc
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         if body.format == "markdown":

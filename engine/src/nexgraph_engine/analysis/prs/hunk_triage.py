@@ -288,6 +288,30 @@ def extract_lockfile_package_deltas(file_path: str, hunk: DiffHunk) -> list[dict
     ]
 
 
+def _strip_ws_outside_strings(text: str) -> str:
+    """Loại bỏ khoảng trắng bên ngoài chuỗi nháy đơn/kép/backtick (bảo toàn khoảng trắng trong chuỗi & SQL)."""
+    out: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in text:
+        if quote is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            continue
+        if not ch.isspace():
+            out.append(ch)
+    return "".join(out)
+
+
 def _python_tokens_equivalent(removed: tuple[str, ...], added: tuple[str, ...]) -> bool:
     def _tokenize(lines: tuple[str, ...]) -> list[tuple[int, str]] | None:
         src = textwrap.dedent("\n".join(lines))
@@ -305,21 +329,21 @@ def _python_tokens_equivalent(removed: tuple[str, ...], added: tuple[str, ...]) 
     t_new = _tokenize(added)
     if t_old is not None and t_new is not None:
         return t_old == t_new
-    # Fallback khi snippet bị cắt dở ngoặc: bảo toàn số lượng khoảng trắng thụt lề đầu dòng ở cấp câu lệnh.
+    # Fallback khi snippet bị cắt dở ngoặc: bảo toàn thụt lề đầu dòng và kiểm tra MỌI dòng (không thoát sớm).
     if len(removed) == len(added):
         for o, n in zip(removed, added, strict=True):
-            if o.strip() != n.strip():
-                return bool(re.sub(r"\s+", "", o) == re.sub(r"\s+", "", n))
             o_indent = len(o) - len(o.lstrip(" \t"))
             n_indent = len(n) - len(n.lstrip(" \t"))
-            if o.strip() and o_indent != n_indent:
+            if (o.strip() or n.strip()) and o_indent != n_indent:
+                return False
+            if o.strip() != n.strip() and _strip_ws_outside_strings(o) != _strip_ws_outside_strings(n):
                 return False
         return True
     return False
 
 
 def is_format_only_hunk(hunk: DiffHunk) -> bool:
-    """True nếu hunk chỉ thay đổi dòng trống, khoảng trắng hoặc xuống dòng định dạng mà không đổi token logic."""
+    """True nếu hunk chỉ thay đổi dòng trống, khoảng trắng ngoài chuỗi hoặc xuống dòng định dạng mà không đổi token logic."""
     removed = hunk.removed_lines
     added = hunk.added_lines
     if not removed and not added:
@@ -330,14 +354,14 @@ def is_format_only_hunk(hunk: DiffHunk) -> bool:
     if hunk.file_path.endswith((".py", ".pyi")):
         return _python_tokens_equivalent(removed, added)
 
-    old_compact = re.sub(r"\s+", "", "".join(removed))
-    new_compact = re.sub(r"\s+", "", "".join(added))
+    old_compact = _strip_ws_outside_strings("\n".join(removed))
+    new_compact = _strip_ws_outside_strings("\n".join(added))
     if old_compact == new_compact:
         return True
-    # Hỗ trợ style format phổ biến (thêm/bỏ dấu `;` cuối dòng trong JS/TS/CSS hoặc dấu phẩy cuối dòng).
+    # Hỗ trợ style format phổ biến (thêm/bỏ dấu `;` cuối dòng trong JS/TS/CSS).
     old_semi = re.sub(r";+$", "", "\n".join(l.strip() for l in removed), flags=re.MULTILINE)
     new_semi = re.sub(r";+$", "", "\n".join(l.strip() for l in added), flags=re.MULTILINE)
-    return re.sub(r"\s+", "", old_semi) == re.sub(r"\s+", "", new_semi)
+    return _strip_ws_outside_strings(old_semi) == _strip_ws_outside_strings(new_semi)
 
 
 def _line_looks_like_signature(line: str) -> bool:

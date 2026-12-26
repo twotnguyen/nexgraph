@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.ts_source import analyze_source
+from nexgraph_engine.indexing.routes.ts_source import analyze_source, count_braces_outside_strings
 
 # --- Spring MVC / Boot ---
 _SPRING_CLASS_RE = re.compile(r"\b(?:class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -48,8 +48,8 @@ _KTOR_CLIENT_CALL_RE = re.compile(
 )
 _KTOR_CLIENT_HINT_RE = re.compile(r"\bio\.ktor\.client\b|\bHttpClient\b")
 _KT_CONST_STR_RE = re.compile(
-    r"""^\s*(?:(?:public|private|internal|const|final|static)\s+)*(?:val|var|String)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\??)?\s*=\s*"([^"\n]+)" """,
-    re.MULTILINE | re.VERBOSE,
+    r'''^[ \t]*(?:(?:public|private|internal|const|final|static)[ \t]+)*(?:val|var|String)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[ \t]*String\??)?[ \t]*=[ \t]*"([^"\n]+)"''',
+    re.MULTILINE,
 )
 
 
@@ -259,17 +259,16 @@ def _extract_ktor_server_routes(text: str) -> list[JvmRouteMatch]:
             if canon:
                 out.append(JvmRouteMatch(idx + 1, canon.method, canon.path, canon.key, cur_handler, "ktor"))
 
-        opens = line.count("{")
-        closes = line.count("}")
-        new_depth = brace_depth + opens - closes
+        opens, closes = count_braces_outside_strings(line)
+        new_depth = max(0, brace_depth + opens - closes)
 
         if m_route and opens > closes:
             sub = m_route.group(1) or ""
-            scope_stack.append((brace_depth + opens, join_route_prefix(cur_prefix, sub), True, cur_handler))
+            scope_stack.append((new_depth, join_route_prefix(cur_prefix, sub), True, cur_handler))
         elif m_routing and opens > closes:
-            scope_stack.append((brace_depth + opens, cur_prefix, True, cur_handler))
+            scope_stack.append((new_depth, cur_prefix, True, cur_handler))
         elif m_fun_ext and opens > closes:
-            scope_stack.append((brace_depth + opens, cur_prefix, True, m_fun_ext.group(1)))
+            scope_stack.append((new_depth, cur_prefix, True, m_fun_ext.group(1)))
 
         brace_depth = new_depth
         while scope_stack and brace_depth < scope_stack[-1][0]:
@@ -278,11 +277,82 @@ def _extract_ktor_server_routes(text: str) -> list[JvmRouteMatch]:
     return out
 
 
+_JAXRS_IMPORT_RE = re.compile(r"\b(?:jakarta|javax)\.ws\.rs\b")
+_JAXRS_PATH_RE = re.compile(r"""@Path\s*\(\s*(?:value\s*=\s*)?"([^"\n]*)"\s*\)""")
+_JAXRS_METHOD_RE = re.compile(r"@(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b(?!\s*\()")
+
+
+def _is_jaxrs_source(text: str) -> bool:
+    if _JAXRS_IMPORT_RE.search(text):
+        return True
+    if "retrofit" in text.lower():
+        return False
+    return bool(_JAXRS_PATH_RE.search(text) and _JAXRS_METHOD_RE.search(text))
+
+
+def _extract_jaxrs_routes(text: str, language: str) -> list[JvmRouteMatch]:
+    """Trích route JAX-RS (`@Path` + `@GET`/`@POST`...) trên Java/Kotlin."""
+    if not _is_jaxrs_source(text):
+        return []
+    view = analyze_source(text, "kotlin" if language == "kotlin" else "java")
+    lines = view.clean.splitlines()
+    line_starts: list[int] = []
+    offset = 0
+    for raw in view.clean.splitlines(keepends=True):
+        line_starts.append(offset)
+        offset += len(raw)
+
+    out: list[JvmRouteMatch] = []
+    class_stack: list[tuple[int, str]] = []
+    pending_class_prefix: str | None = None
+    pending_method_path: str | None = None
+    pending_methods: list[tuple[int, str]] = []
+    brace_depth = 0
+
+    for idx, line in enumerate(lines):
+        ls = line_starts[idx] if idx < len(line_starts) else 0
+        m_path = _JAXRS_PATH_RE.search(line)
+        if m_path and not view.in_string(ls + m_path.start()):
+            if _annotation_precedes_class(lines, idx):
+                pending_class_prefix = m_path.group(1)
+            else:
+                pending_method_path = m_path.group(1)
+        for m_meth in _JAXRS_METHOD_RE.finditer(line):
+            if not view.in_string(ls + m_meth.start()):
+                pending_methods.append((idx, m_meth.group(1).upper()))
+
+        if pending_methods and not line.strip().startswith("@") and line.strip():
+            # Gặp dòng khai báo method ngay sau cụm annotation JAX-RS
+            hname, hline = _next_jvm_handler(lines, pending_methods[0][0], language)
+            if hname is not None or "(" in line:
+                base = class_stack[-1][1] if class_stack else ""
+                sub = pending_method_path or ""
+                full = join_route_prefix(base, sub)
+                for _m_idx, meth in pending_methods:
+                    canon = canonicalize_route(meth, full)
+                    if canon:
+                        out.append(JvmRouteMatch(hline, canon.method, canon.path, canon.key, hname, "jaxrs"))
+                pending_methods.clear()
+                pending_method_path = None
+
+        opens, closes = count_braces_outside_strings(line)
+        new_depth = max(0, brace_depth + opens - closes)
+        if _SPRING_CLASS_RE.search(line) and opens > closes:
+            class_stack.append((new_depth, pending_class_prefix or ""))
+            pending_class_prefix = None
+        brace_depth = new_depth
+        while class_stack and brace_depth < class_stack[-1][0]:
+            class_stack.pop()
+
+    return out
+
+
 def extract_jvm_server_routes(text: str, language: str) -> list[JvmRouteMatch]:
-    """Trích route Spring MVC/Boot (Java/Kotlin) và Ktor (Kotlin)."""
+    """Trích route Spring MVC/Boot (Java/Kotlin), JAX-RS và Ktor (Kotlin)."""
     if language not in ("java", "kotlin"):
         return []
     routes = _extract_spring_routes(text, language)
+    routes.extend(_extract_jaxrs_routes(text, language))
     if language == "kotlin":
         routes.extend(_extract_ktor_server_routes(text))
     return routes
@@ -299,7 +369,8 @@ def extract_jvm_client_calls(text: str, language: str) -> list[JvmClientCallMatc
 
     # 1. Retrofit interface annotations (@GET("orders/{id}"), @POST("/api/orders"))
     is_spring = "@RestController" in text or "@Controller" in text
-    if not is_spring and ("retrofit" in text.lower() or "interface " in text):
+    is_jaxrs = _is_jaxrs_source(text)
+    if not is_spring and not is_jaxrs and ("retrofit" in text.lower() or "interface " in text):
         for m in _RETROFIT_ANN_RE.finditer(text):
             meth = m.group(1).upper()
             raw = m.group(2).strip()

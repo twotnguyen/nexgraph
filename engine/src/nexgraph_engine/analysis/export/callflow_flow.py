@@ -64,8 +64,14 @@ def section_edge_weights(bg, sections: list[dict]) -> dict[tuple[str, str], int]
     for src_node, tgt_node, data in bg.G.edges(data=True):
         if not should_include_edge(data):
             continue
-        src_cid = community_of.get(src_node)
-        tgt_cid = community_of.get(tgt_node)
+        if str(data.get("relation") or "").upper() == "TESTED_BY":
+            continue
+        # `bg.G` là đồ thị vô hướng (`nx.Graph`), nên `(src_node, tgt_node)` có thể bị đảo so với hướng thật;
+        # ưu tiên `_src`/`source` → `_tgt`/`target` đã lưu trên thuộc tính cạnh để giữ đúng chiều gọi.
+        real_src = data.get("_src") or data.get("source") or src_node
+        real_tgt = data.get("_tgt") or data.get("target") or tgt_node
+        src_cid = community_of.get(real_src)
+        tgt_cid = community_of.get(real_tgt)
         src = by_community.get(src_cid) if src_cid is not None else None
         tgt = by_community.get(tgt_cid) if tgt_cid is not None else None
         if src is None or tgt is None or src == tgt:

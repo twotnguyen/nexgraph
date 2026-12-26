@@ -77,6 +77,7 @@ class CallExpr:
     line: int
     col: int
     end_col: int
+    receiver_expr: ExprNode | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,8 @@ class ExprNode:
         if self.call is not None:
             if self.call.receiver is not None:
                 out.append(self.call.receiver)
+            elif self.call.receiver_expr is not None:
+                out.extend(self.call.receiver_expr.collect_reads())
             for arg in self.call.args:
                 out.extend(arg.collect_reads())
         for _, val in self.object_fields:
@@ -122,6 +125,8 @@ class ExprNode:
     def collect_calls(self) -> list[CallExpr]:
         out: list[CallExpr] = []
         if self.call is not None:
+            if self.call.receiver_expr is not None:
+                out.extend(self.call.receiver_expr.collect_calls())
             for arg in self.call.args:
                 out.extend(arg.collect_calls())
             out.append(self.call)
@@ -378,6 +383,35 @@ def _extract_member_chain(node: tree_sitter.Node, src: bytes) -> tuple[tree_sitt
     return None
 
 
+def _extract_string_interpolations(
+    node: tree_sitter.Node,
+    src: bytes,
+    resolver: _LexicalScopeResolver,
+) -> list[ExprNode]:
+    """Trích các biểu thức nội suy trong template literal JS/TS (`${expr}`) và f-string Python (`{expr}`)."""
+    out: list[ExprNode] = []
+    for ch in node.named_children:
+        ctype = ch.type
+        if ctype == "template_substitution":
+            for sub in ch.named_children:
+                if sub.type != "comment":
+                    out.append(_expr_from_ast(sub, src, resolver))
+        elif ctype == "interpolation":
+            expr_ch = ch.child_by_field_name("expression")
+            if expr_ch is not None:
+                out.append(_expr_from_ast(expr_ch, src, resolver))
+            else:
+                for sub in ch.named_children:
+                    if sub.type not in ("format_specifier", "type_conversion", "comment"):
+                        out.append(_expr_from_ast(sub, src, resolver))
+            fmt = ch.child_by_field_name("format_specifier")
+            if fmt is not None:
+                out.extend(_extract_string_interpolations(fmt, src, resolver))
+        elif ctype in ("string", "template_string", "concatenated_string", "format_specifier"):
+            out.extend(_extract_string_interpolations(ch, src, resolver))
+    return out
+
+
 def _expr_from_ast(
     node: tree_sitter.Node | None,
     src: bytes,
@@ -394,6 +428,18 @@ def _expr_from_ast(
         inner = next((c for c in node.named_children if c.type not in ("type_annotation", "type")), None)
         if inner is not None:
             return _expr_from_ast(inner, src, resolver)
+
+    if ntype in ("template_string", "string", "concatenated_string"):
+        interpolations = _extract_string_interpolations(node, src, resolver)
+        if interpolations:
+            return ExprNode(
+                kind="composite",
+                line=line,
+                col=col,
+                end_col=end_col,
+                children=tuple(interpolations),
+                type_hint="string",
+            )
 
     if ntype in _LITERAL_NODE_TYPES:
         return ExprNode(
@@ -475,6 +521,7 @@ def _call_from_ast(
     fn_node = node.child_by_field_name("function") or node.child_by_field_name("constructor")
     args_node = node.child_by_field_name("arguments")
     receiver: VarAccess | None = None
+    receiver_expr: ExprNode | None = None
     callee_name = ""
     full_name = ""
 
@@ -499,6 +546,9 @@ def _call_from_ast(
                 callee_name = props[-1]
                 full_name = f"{base_name}.{'.'.join(props)}"
             else:
+                obj_node = fn_node.child_by_field_name("object")
+                if obj_node is not None:
+                    receiver_expr = _expr_from_ast(obj_node, src, resolver)
                 prop = fn_node.child_by_field_name("property") or fn_node.child_by_field_name("attribute")
                 callee_name = _node_text(src, prop).strip() if prop is not None else _node_text(src, fn_node).strip()
                 full_name = _node_text(src, fn_node).strip()
@@ -521,6 +571,7 @@ def _call_from_ast(
         line=node.start_point[0] + 1,
         col=node.start_point[1],
         end_col=node.end_point[1],
+        receiver_expr=receiver_expr,
     )
 
 

@@ -15,11 +15,32 @@ _PRISMA_IDENT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _PRISMA_MIGRATION_RE = re.compile(r"(^|/)prisma/(.*/)?migrations/")
 
 
+_SQLITE_FILE_RE = re.compile(r"(?:^|[/_.-])sqlite(?:3)?(?:$|[/_.-])", re.IGNORECASE)
+_SQLITE_DEFAULT_RE = re.compile(r"\b(?:datetime\s*\(\s*'now'\s*\)|unixepoch\s*\(|strftime\s*\()", re.IGNORECASE)
+
+
+def _looks_like_sqlite_table(table: DbTableRecord) -> bool:
+    if table.source == "sqlite":
+        return True
+    if (table.schema or "").lower() == "main":
+        return True
+    if table.file and _SQLITE_FILE_RE.search(table.file.replace("\\", "/")):
+        return True
+    for c in table.columns:
+        dt = (c.data_type or "").upper()
+        dv = c.default_value or ""
+        if "AUTOINCREMENT" in dt or dt == "BLOB" or _SQLITE_DEFAULT_RE.search(dv):
+            return True
+    return False
+
+
 def _dialect(table: DbTableRecord) -> str | None:
     """'prisma' khi bảng do Prisma quản lý (kể cả khi đọc từ migration Prisma sinh ra: không nên sửa migration đã chạy)."""
     if table.source == "prisma" or _PRISMA_MIGRATION_RE.search((table.file or "").replace("\\", "/")):
         return "prisma"
-    if table.source in ("sql", "postgres", "sqlite"):
+    if table.source == "sqlite" or (table.source == "sql" and _looks_like_sqlite_table(table)):
+        return "sqlite"
+    if table.source in ("sql", "postgres"):
         return table.source
     return None
 
@@ -34,7 +55,7 @@ def _sql_ident(name: str) -> str | None:
 
 def _sql_table(table: DbTableRecord) -> str | None:
     name = _sql_ident(table.name)
-    if name is None or table.source == "sqlite":
+    if name is None or _dialect(table) == "sqlite":
         return name
     schema = _sql_ident(table.schema)
     return f"{schema}.{name}" if schema else None

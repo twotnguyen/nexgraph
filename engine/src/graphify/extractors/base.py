@@ -1,4 +1,5 @@
 # DO NOT import from graphify.extract here — direction is extract.py → extractors/ only.
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
 
 import sys
@@ -97,6 +98,11 @@ _LANGUAGE_BUILTIN_GLOBALS: frozenset[str] = frozenset({
     "NSObject", "NSString", "NSError", "NSLock", "NSAttributedString",
     "DispatchQueue", "DispatchGroup", "OperationQueue", "RunLoop",
     "View", "Color", "Font",
+    # Scala / JVM standard library companion objects & containers (Map/Set above).
+    # Bare constructor/apply calls (`List(x)`, `Try(...)`, `Option(v)`, `Some(v)`)
+    # otherwise hijack unrelated project AST classes of the same name across files.
+    "List", "Try", "Some", "None", "Option", "Seq", "Vector",
+    "Either", "Left", "Right", "Future", "Success", "Failure",
 })
 
 # Python's own builtin namespace, deliberately kept separate from

@@ -9,8 +9,6 @@ import threading
 import zipfile
 from pathlib import Path
 
-import pytest
-
 from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.stack.analyzer import build_tech_stack
 from nexgraph_engine.analysis.stack.release_manifest import (
@@ -18,8 +16,6 @@ from nexgraph_engine.analysis.stack.release_manifest import (
     inspect_asar_file,
     inspect_release_manifests,
 )
-
-_POSECLUB_ROOT = Path(__file__).resolve().parents[4] / "repo-for-testting" / "poseclub-studio-photobooth"
 
 
 def _write(root: Path, rel: str, text: str) -> Path:
@@ -467,17 +463,21 @@ def test_dist_info_wheel_exceeds_limit_sets_status(tmp_path: Path) -> None:
     assert rm["unreadable_count"] == 2
 
 
-@pytest.mark.skipif(not _POSECLUB_ROOT.is_dir(), reason="Thiếu repo thử poseclub-studio-photobooth")
-def test_poseclub_studio_photobooth_smoke() -> None:
-    policy = SourcePolicy(_POSECLUB_ROOT)
-    rm = inspect_release_manifests(_POSECLUB_ROOT, keep_file=policy.allows, source_policy=policy)
+def test_frontend_postcss_and_tailwind_configs_not_treated_as_release_bundles(tmp_path: Path) -> None:
+    root = tmp_path / "frontend_studio_sim"
+    _write(root, "package.json", json.dumps({"name": "studio-web-app", "version": "1.0.0"}))
+    _write(root, "postcss.config.js", "module.exports = { plugins: { tailwindcss: {} } };\n")
+    _write(root, "tailwind.config.js", "module.exports = { content: ['./src/**/*.tsx'] };\n")
+
+    policy = SourcePolicy(root)
+    rm = inspect_release_manifests(root, keep_file=policy.allows, source_policy=policy)
     assert rm["cancelled"] is False
     assert rm["redacted_sources_content"] is True
     assert rm["unreadable_count"] == 0
     assert rm["unmapped_count"] == 0
     by_path = {e["bundle_path"]: e for e in rm["entries"]}
     assert "package.json" in by_path
-    assert by_path["package.json"]["package_name"] == "poseclub-studio-photobooth"
+    assert by_path["package.json"]["package_name"] == "studio-web-app"
     assert by_path["package.json"]["status"] == "declared_only"
     assert "postcss.config.js" not in by_path
     assert "tailwind.config.js" not in by_path

@@ -10,6 +10,7 @@ import posixpath
 import re
 import sys
 import textwrap
+import threading
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
@@ -1444,23 +1445,76 @@ def _import_kotlin(node, source: bytes, file_nid: str, stem: str, edges: list, s
 
 
 def _import_scala(node, source: bytes, file_nid: str, stem: str, edges: list, str_path: str, scope_stack: list[str] | None = None) -> None:
+    """Extract full dotted Scala import paths, expanding `{A, B => C}` selectors."""
+    line = node.start_point[0] + 1
+
+    def _emit_scala_import(full_path: str, alias: str | None = None) -> None:
+        cleaned = ".".join(p.strip() for p in full_path.split(".") if p.strip() and p.strip() not in ("_", "*"))
+        if not cleaned:
+            return
+        meta = sanitize_metadata({k: v for k, v in {"target_fqn": cleaned, "alias": alias}.items() if v})
+        edges.append({
+            "source": file_nid,
+            "target": cleaned,
+            "relation": "imports",
+            "context": "import",
+            "confidence": "EXTRACTED",
+            "source_file": str_path,
+            "source_location": f"L{line}",
+            "weight": 1.0,
+            "metadata": meta,
+        })
+
+    # Scala allows comma-separated import clauses (`import a.B, c.D`).
+    clauses: list[list] = [[]]
     for child in node.children:
-        if child.type in ("stable_id", "identifier"):
-            raw = _read_text(child, source)
-            module_name = raw.split(".")[-1].strip("{} ")
-            if module_name and module_name != "_":
-                tgt_nid = _make_id(module_name)
-                edges.append({
-                    "source": file_nid,
-                    "target": tgt_nid,
-                    "relation": "imports",
-                    "context": "import",
-                    "confidence": "EXTRACTED",
-                    "source_file": str_path,
-                    "source_location": f"L{node.start_point[0] + 1}",
-                    "weight": 1.0,
-                })
-            break
+        if child.type == ",":
+            clauses.append([])
+        elif child.type != "import":
+            clauses[-1].append(child)
+
+    for clause in clauses:
+        prefix_parts: list[str] = []
+        selectors_node = None
+        for child in clause:
+            if child.type in ("identifier", "stable_id", "stable_identifier"):
+                raw = _read_text(child, source).strip()
+                if raw and raw not in ("_", "*"):
+                    prefix_parts.extend(p.strip() for p in raw.split(".") if p.strip())
+            elif child.type == "namespace_selectors":
+                selectors_node = child
+            elif child.type == "namespace_wildcard":
+                continue
+
+        if not prefix_parts:
+            continue
+
+        if selectors_node is not None:
+            emitted_any = False
+            for sel in selectors_node.named_children:
+                if sel.type == "identifier":
+                    name = _read_text(sel, source).strip()
+                    if name and name not in ("_", "*"):
+                        _emit_scala_import(".".join([*prefix_parts, name]))
+                        emitted_any = True
+                elif sel.type in ("arrow_renamed_identifier", "as_renamed_identifier"):
+                    idents = [c for c in sel.named_children if c.type in ("identifier", "wildcard")]
+                    if len(idents) >= 2:
+                        orig = _read_text(idents[0], source).strip()
+                        alias = _read_text(idents[1], source).strip()
+                        if alias == "_":
+                            # Scala exclusion import (`{Foo => _}`) — not an import.
+                            continue
+                        if orig and orig not in ("_", "*"):
+                            _emit_scala_import(".".join([*prefix_parts, orig]), alias=alias or None)
+                            emitted_any = True
+                elif sel.type == "namespace_wildcard":
+                    _emit_scala_import(".".join(prefix_parts))
+                    emitted_any = True
+            if not emitted_any:
+                _emit_scala_import(".".join(prefix_parts))
+        else:
+            _emit_scala_import(".".join(prefix_parts))
 
 
 def _import_php(node, source: bytes, file_nid: str, stem: str, edges: list, str_path: str, scope_stack: list[str] | None = None) -> None:
@@ -1662,7 +1716,7 @@ _GROOVY_CONFIG = LanguageConfig(
 
 _C_CONFIG = LanguageConfig(
     ts_module="tree_sitter_c",
-    class_types=frozenset(),
+    class_types=frozenset({"struct_specifier", "enum_specifier", "union_specifier"}),
     function_types=frozenset({"function_definition"}),
     import_types=frozenset({"preproc_include"}),
     call_types=frozenset({"call_expression"}),
@@ -3469,8 +3523,43 @@ def extract_groovy(path: Path) -> dict:
     return result
 
 
+_C_EXTERN_C_BLOCK_RE = re.compile(
+    rb"^[ \t]*#[ \t]*(?:ifdef[ \t]+__cplusplus|if[ \t]+defined\s*\(\s*__cplusplus\s*\))[ \t]*\r?\n"
+    rb'(?:[ \t]*(?:extern[ \t]+"C"[ \t]*\{|\}|;|//[^\r\n]*)?[ \t]*\r?\n)+'
+    rb"[ \t]*#[ \t]*endif[^\r\n]*",
+    re.MULTILINE,
+)
+
+
+def _strip_c_extern_c_guards(source: bytes) -> bytes:
+    """Blank `#ifdef __cplusplus` `extern \"C\" {` / `}` guards preserving line numbers.
+
+    tree-sitter-c cannot parse `extern \"C\" {` inside a preprocessor guard and emits a
+    parse error that drops structs/typedefs/functions below it. Replacing only those
+    guard lines with spaces preserves byte offsets and line numbers while letting
+    plain C headers parse cleanly as C instead of being misrouted to C++.
+    """
+    if b"__cplusplus" not in source:
+        return source
+
+    def _blank(match: re.Match[bytes]) -> bytes:
+        block = match.group(0)
+        if b'extern "C"' not in block and b"}" not in block:
+            return block
+        return re.sub(rb"[^\r\n]", b" ", block)
+
+    return _C_EXTERN_C_BLOCK_RE.sub(_blank, source)
+
+
 def extract_c(path: Path) -> dict:
-    """Extract functions and includes from a .c/.h file."""
+    """Extract structs, enums, typedefs, functions, and includes from a .c/.h file."""
+    try:
+        raw = _read_source_bytes(path)
+    except Exception:
+        return _extract_generic(path, _C_CONFIG)
+    masked = _strip_c_extern_c_guards(raw)
+    if masked is not raw and masked != raw:
+        return _extract_generic(path, _C_CONFIG, source_override=masked)
     return _extract_generic(path, _C_CONFIG)
 
 
@@ -5932,6 +6021,7 @@ def _resolve_swift_member_calls(
     all_raw_calls: list[dict] = []
     for result in per_file:
         all_raw_calls.extend(result.get("raw_calls", []))
+        all_raw_calls.extend(result.get("python_attr_reads", []))
 
     existing_pairs = {(e.get("source"), e.get("target")) for e in all_edges}
     for rc in all_raw_calls:
@@ -6105,6 +6195,7 @@ def _resolve_python_member_calls(
     all_raw_calls: list[dict] = []
     for result in per_file:
         all_raw_calls.extend(result.get("raw_calls", []))
+        all_raw_calls.extend(result.get("python_attr_reads", []))
 
     # Module-alias arm index (#1883): `module.func()` where `module` is imported.
     # Key on stable node ids, not source_file strings (source_file is relativized
@@ -6647,6 +6738,7 @@ def _resolve_typescript_member_calls(
     all_raw_calls: list[dict] = []
     for result in per_file:
         all_raw_calls.extend(result.get("raw_calls", []))
+        all_raw_calls.extend(result.get("python_attr_reads", []))
 
     existing_pairs = {(e.get("source"), e.get("target")) for e in all_edges}
     for rc in all_raw_calls:
@@ -6988,6 +7080,7 @@ def _resolve_cpp_member_calls(
     all_raw_calls: list[dict] = []
     for result in per_file:
         all_raw_calls.extend(result.get("raw_calls", []))
+        all_raw_calls.extend(result.get("python_attr_reads", []))
 
     existing_pairs = {(e.get("source"), e.get("target")) for e in all_edges}
     for rc in all_raw_calls:
@@ -7480,6 +7573,7 @@ def _resolve_csharp_member_calls(
     all_raw_calls: list[dict] = []
     for result in per_file:
         all_raw_calls.extend(result.get("raw_calls", []))
+        all_raw_calls.extend(result.get("python_attr_reads", []))
 
     existing_pairs = {(e.get("source"), e.get("target")) for e in all_edges}
     for rc in all_raw_calls:
@@ -8678,6 +8772,7 @@ def _resolve_objc_member_calls(
     all_raw_calls: list[dict] = []
     for result in per_file:
         all_raw_calls.extend(result.get("raw_calls", []))
+        all_raw_calls.extend(result.get("python_attr_reads", []))
 
     existing_pairs = {(e.get("source"), e.get("target")) for e in all_edges}
     # A @property declared on a superclass types [self.<field> ...] in the
@@ -11645,14 +11740,12 @@ def _is_objc_header(path: Path, head: bytes | None = None) -> bool:
 # has no class_specifier, so a `class Foo { ... };` header routed to extract_c
 # loses the class and its method prototypes (a junk `foo_foo` node + a sourceless
 # `class` stub); routing to extract_cpp recovers the real type. Kept CONSERVATIVE:
-# a plain C header with none of these stays on extract_c. ObjC sniffing keeps
-# priority (an ObjC header can legitimately contain `::`/`class` inside an inline
-# C++ block when compiled as Objective-C++). `extern "C"` covers the common
-# C-API header guarded by `#ifdef __cplusplus`: the C grammar rejects the
-# linkage block and the whole header extracts zero symbols.
+# a plain C header with none of these stays on extract_c (including standard C-API
+# headers using `#ifdef __cplusplus / extern "C" {`, which extract_c now handles
+# natively without misclassifying C headers as C++).
 _CPP_HEADER_MARKERS = (
     b"class ", b"namespace ", b"template", b"::",
-    b"public:", b"private:", b"protected:", b'extern "C"',
+    b"public:", b"private:", b"protected:",
 )
 
 
@@ -12060,6 +12153,75 @@ def _extract_sequential(
 
 _PARALLEL_THRESHOLD = 20
 
+_EXTRACTION_CACHE_LOCK = threading.Lock()
+_LAST_CACHE_STATE: tuple[Path, tuple[tuple[str, int, int], ...]] | None = None
+_CACHE_MAX_ENTRIES = 4096
+_CACHE_CONFIG_FILES = frozenset({
+    "package.json", "pnpm-workspace.yaml", "lerna.json",
+    "tsconfig.json", "jsconfig.json", ".graphifyrc",
+})
+
+
+def _root_cache_fingerprint(root: Path) -> tuple[tuple[str, int, int], ...]:
+    """Cheap stat fingerprint of top-level workspace/config manifests under root."""
+    entries: list[tuple[str, int, int]] = []
+    for name in (
+        "package.json", "pnpm-workspace.yaml", "lerna.json",
+        "tsconfig.json", "jsconfig.json", ".graphifyrc",
+    ):
+        p = root / name
+        try:
+            st = p.stat()
+            entries.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue
+    return tuple(entries)
+
+
+def _clear_extraction_caches_unlocked() -> None:
+    global _LAST_CACHE_STATE
+    _WORKSPACE_PACKAGE_CACHE.clear()
+    _TSCONFIG_ALIAS_CACHE.clear()
+    _TSCONFIG_BASEURL_CACHE.clear()
+    _PACKAGE_IMPORTS_CACHE.clear()
+    _XAML_CSHARP_CLASS_CACHE.clear()
+    _MD_LINK_INDEX_CACHE.clear()
+    _SCAN_ROOT_NAMESPACE_CACHE.clear()
+    _cached_realpath.cache_clear()
+    _cached_source_key.cache_clear()
+    _LAST_CACHE_STATE = None
+
+
+def clear_extraction_caches() -> None:
+    """Explicitly reset all process-level extraction resolution caches."""
+    with _EXTRACTION_CACHE_LOCK:
+        _clear_extraction_caches_unlocked()
+
+
+def _maybe_refresh_extraction_caches(root: Path, paths: list[Path]) -> None:
+    """Preserve warm resolution caches across single-file extract() calls on the same root.
+
+    Only invalidates when switching repo roots, when a top-level manifest/config changes,
+    when a config file is explicitly re-extracted, or when caches exceed a safe memory bound.
+    """
+    global _LAST_CACHE_STATE
+    fp = _root_cache_fingerprint(root)
+    state = (root, fp)
+    has_config_input = any(p.name in _CACHE_CONFIG_FILES for p in paths)
+    with _EXTRACTION_CACHE_LOCK:
+        oversized = (
+            len(_WORKSPACE_PACKAGE_CACHE) > _CACHE_MAX_ENTRIES
+            or len(_TSCONFIG_ALIAS_CACHE) > _CACHE_MAX_ENTRIES
+            or len(_TSCONFIG_BASEURL_CACHE) > _CACHE_MAX_ENTRIES
+            or len(_PACKAGE_IMPORTS_CACHE) > _CACHE_MAX_ENTRIES
+            or len(_XAML_CSHARP_CLASS_CACHE) > _CACHE_MAX_ENTRIES
+            or len(_MD_LINK_INDEX_CACHE) > _CACHE_MAX_ENTRIES
+            or len(_SCAN_ROOT_NAMESPACE_CACHE) > _CACHE_MAX_ENTRIES
+        )
+        if state != _LAST_CACHE_STATE or has_config_input or oversized:
+            _clear_extraction_caches_unlocked()
+            _LAST_CACHE_STATE = state
+
 
 def extract(
     paths: list[Path],
@@ -12123,27 +12285,6 @@ def extract(
     anchor_root = Path(root) if root is not None else None
     _check_tree_sitter_version()
     _raise_recursion_limit()
-    # Workspace package manifests/globs can change during watch or repeated extraction.
-    _WORKSPACE_PACKAGE_CACHE.clear()
-    # tsconfig/jsconfig compilerOptions are the same kind of state: keyed by
-    # config path with no mtime component, so an edit to `paths` or `baseUrl`
-    # was never observed again for the life of the process. `graphify watch`
-    # and the MCP server both call extract() repeatedly in one process, so
-    # every rebuild after the edit kept resolving through the stale alias map.
-    # Clearing per run, not per file, leaves within-run caching intact.
-    _TSCONFIG_ALIAS_CACHE.clear()
-    _TSCONFIG_BASEURL_CACHE.clear()
-    _PACKAGE_IMPORTS_CACHE.clear()
-    _XAML_CSHARP_CLASS_CACHE.clear()
-    _MD_LINK_INDEX_CACHE.clear()
-    _SCAN_ROOT_NAMESPACE_CACHE.clear()
-    # Path-resolution memoization (#3500) is keyed by path (plus the cwd for a
-    # relative path) with no mtime component, so — like the alias caches above —
-    # a symlink repoint or a path that starts/stops existing between rebuilds in
-    # a long-lived `graphify watch` / MCP process would otherwise replay a stale
-    # result. Clear per run.
-    _cached_realpath.cache_clear()
-    _cached_source_key.cache_clear()
 
     # Infer a common root for cache keys (use first diverging segment, not sum of all matches)
     try:
@@ -12171,6 +12312,9 @@ def extract(
     elif cache_root is not None:
         root = cache_root
     root = root.resolve()
+    # Keep workspace/tsconfig/path caches warm across per-file extract() calls
+    # against the same repo root (invalidating on root/manifest changes or size cap).
+    _maybe_refresh_extraction_caches(root, paths)
     if resolution_context_nodes:
         expanded = _cpp_reconciliation_paths(paths, resolution_context_nodes, root)
         if len(expanded) != len(paths):
@@ -12882,6 +13026,15 @@ def extract(
                 _new_eo = _remapped(rc.get("evidence_owner"), rc.get("source_file"))
                 if _new_eo is not None:
                     rc["evidence_owner"] = _new_eo
+        for result in per_file:
+            for rc in result.get("python_attr_reads", []) or []:
+                _new = _remapped(rc.get("caller_nid"), rc.get("source_file"))
+                if _new is not None:
+                    rc["caller_nid"] = _new
+                if rc.get("evidence_owner"):
+                    _new_eo = _remapped(rc.get("evidence_owner"), rc.get("source_file"))
+                    if _new_eo is not None:
+                        rc["evidence_owner"] = _new_eo
         # swift_extensions[].nid is the same kind of id carrier as caller_nid
         # above (cache.py remaps both), consumed by _merge_swift_extensions far
         # below. Left stale it matches no node, so whether the extension merge
@@ -12966,6 +13119,14 @@ def extract(
                 eo = rc.get("evidence_owner")
                 if eo in sym_remap:
                     rc["evidence_owner"] = sym_remap[eo]
+            for result in per_file:
+                for rc in result.get("python_attr_reads", []) or []:
+                    cn = rc.get("caller_nid")
+                    if cn in sym_remap:
+                        rc["caller_nid"] = sym_remap[cn]
+                    eo = rc.get("evidence_owner")
+                    if eo in sym_remap:
+                        rc["evidence_owner"] = sym_remap[eo]
             # Same for swift_extensions[].nid (see the id_remap pass above).
             for result in per_file:
                 for ext in result.get("swift_extensions", []) or []:
@@ -13959,11 +14120,13 @@ def extract(
         go_pkg_sink_ids = {_make_id("go", "pkg", ip): ip for ip in go_pkg_files}
         rewritten_edges: list[dict] = []
         for e in all_edges:
-            import_path = (
-                go_pkg_sink_ids.get(e.get("target", ""))
-                if e.get("relation") == "imports_from"
-                else None
-            )
+            import_path = None
+            if e.get("relation") == "imports_from":
+                import_path = go_pkg_sink_ids.get(e.get("target", ""))
+                if import_path is None:
+                    meta_ip = (e.get("metadata") or {}).get("go_import_path")
+                    if isinstance(meta_ip, str) and meta_ip in go_pkg_files:
+                        import_path = meta_ip
             if import_path is None:
                 rewritten_edges.append(e)
                 continue

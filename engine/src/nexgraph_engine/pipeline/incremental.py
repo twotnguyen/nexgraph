@@ -267,6 +267,18 @@ def _sha256_json(payload: object) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _ref_digest_name(edge_type: str, raw_name: str | None) -> str:
+    """Chuẩn hoá tên đích của tham chiếu để phát hiện thêm/đổi lời gọi trên cùng dòng."""
+    if edge_type == "IMPORTS" or not raw_name:
+        return ""
+    tail = raw_name.strip().removesuffix("()")
+    if "::" in tail:
+        tail = tail.rsplit("::", 1)[-1]
+    if "." in tail:
+        tail = tail.rsplit(".", 1)[-1]
+    return tail.removesuffix("()")
+
+
 def compute_file_row_digest(
     rel_path: str,
     nodes: Iterable[Node],
@@ -303,7 +315,7 @@ def compute_file_row_digest(
         for e in edges
     )
     ref_rows = sorted(
-        (r.source, r.name, r.type.value, r.line, r.col)
+        (r.source, r.type.value, r.line, r.col, _ref_digest_name(r.type.value, r.name))
         for r in refs
     )
     n_dig = _sha256_json(node_rows)
@@ -369,17 +381,31 @@ def snapshot_db_row_digests(conn: sqlite3.Connection, rel_paths: Iterable[str]) 
                 (rel,),
             )
         )
-        ref_rows = sorted(
-            (str(r[0]), str(r[1]), str(r[2]), r[3], r[4])
+        unresolved_sites = [
+            (str(r[0]), str(r[1]), r[2], r[3], _ref_digest_name(str(r[1]), str(r[4] or "")))
             for r in conn.execute(
-                "SELECT n.id_nut, tc.ten_tham_chieu, tc.loai_tham_chieu, tc.dong, tc.cot"
+                "SELECT n.id_nut, tc.loai_tham_chieu, tc.dong, tc.cot, tc.ten_tham_chieu"
                 " FROM tham_chieu_chua_phan_giai tc"
                 " JOIN nut n ON n.ma_nut = tc.ma_nut_nguon"
                 " JOIN tep t ON t.ma_tep = n.ma_tep"
                 " WHERE t.duong_dan_tuong_doi = ?",
                 (rel,),
             )
-        )
+        ]
+        resolved_sites = [
+            (str(r[0]), str(r[1]), r[2], r[3], _ref_digest_name(str(r[1]), str(r[4] or "")))
+            for r in conn.execute(
+                "SELECT ns.id_nut, c.loai_canh, c.dong_bang_chung, c.cot_bang_chung, nd.nhan"
+                " FROM canh c"
+                " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+                " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+                " JOIN tep t ON t.ma_tep = ns.ma_tep"
+                " WHERE t.duong_dan_tuong_doi = ? AND c.nguon_goc = 'resolver'"
+                " AND c.loai_canh IN ('CALLS', 'IMPORTS', 'INHERITS', 'IMPLEMENTS', 'REFERENCES', 'USES_TYPE')",
+                (rel,),
+            )
+        ]
+        ref_rows = sorted([*unresolved_sites, *resolved_sites])
         n_dig = _sha256_json(node_rows)
         e_dig = _sha256_json(edge_rows)
         r_dig = _sha256_json(ref_rows)
@@ -636,8 +662,9 @@ def python_init_importer_dependents(
         ):
             out.add(str(r[0]))
 
-    # 2) Any indexed Python file importing the package name in source (even if edge wasn't resolved earlier)
-    if pkg_patterns:
+    # 2) Any indexed Python file importing the package name (or sibling `from . import ...`) in source
+    rel_import_re = re.compile(r"(?m)^\s*from\s+\.\s+import\b")
+    if pkg_patterns or pkg_prefixes:
         for rel in sorted(disk_set - changed - out):
             if not rel.endswith((".py", ".pyi")):
                 continue
@@ -648,7 +675,10 @@ def python_init_importer_dependents(
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if any(pat.search(text) for pat in pkg_patterns):
+            if any(pat.search(text) for pat in pkg_patterns) or (
+                any(rel.startswith(prefix) and "/" not in rel[len(prefix):] for prefix in pkg_prefixes)
+                and rel_import_re.search(text)
+            ):
                 out.add(rel)
     return (out & disk_set) - changed
 

@@ -13,11 +13,22 @@ from nexgraph_engine.analysis.screens.builder import (
     state_management,
     user_journeys,
 )
+from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.projects import ProjectInfo
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
+_VALID_SCREEN_SECTIONS = frozenset({"props", "state", "events", "navigation", "design_tokens", "all"})
+
+
+def _validate_screen_sections(sections: str | None) -> None:
+    if sections is None:
+        return
+    parts = [p.strip().lower() for p in sections.split(",") if p.strip()]
+    bad = [p for p in parts if p not in _VALID_SCREEN_SECTIONS]
+    if not parts or bad:
+        raise ApiError(400, "bad_param", f"Mục màn hình không hợp lệ: {', '.join(bad) if bad else sections}")
 
 
 def _keep_file_for_request(
@@ -37,16 +48,20 @@ def project_screens(
     include_events: bool = Query(False),
 ) -> dict[str, Any]:
     """Storyboard các màn hình UI, route path, params, API gọi, state sử dụng và cạnh điều hướng."""
+    _validate_screen_sections(sections)
     with open_store(request, project_id) as (store, info):
         keep = _keep_file_for_request(request, store, info)
-        payload = list_screens(
-            store,
-            info.path,
-            keep_file=keep,
-            lang=lang,
-            sections=sections,
-            include_events=include_events,
-        )
+        try:
+            payload = list_screens(
+                store,
+                info.path,
+                keep_file=keep,
+                lang=lang,
+                sections=sections,
+                include_events=include_events,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
         return model_payload(request, store, info, payload)
 
 

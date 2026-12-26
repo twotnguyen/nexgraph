@@ -8,7 +8,9 @@ from typing import Any
 from nexgraph_engine.analysis.bridge.to_nx import _top_by_degree, build_nx
 from nexgraph_engine.analysis.global_graph.contracts import get_global_contract, list_global_contracts
 from nexgraph_engine.analysis.global_graph.link import Member, gid
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.query.contracts import edge_json, node_json, search_json
+from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.projects import ProjectRegistry
 
@@ -16,11 +18,13 @@ GLOBAL_EXPORT_NAME = "nexgraph-global-graph.json"
 _RELATION = {"member_call": "calls", "import_symbol": "calls", "same_type_as": "same_type_as", "http_route": "http_calls"}
 
 
-def search_global(members: list[Member], q: str, limit: int) -> list[dict]:
+def search_global(members: list[Member], q: str, limit: int, *, for_model: bool = False) -> list[dict]:
     hits = []
     for m in members:  # FTS trên từng CSDL rồi gộp; câu tìm rỗng ném ApiError 400 ở thành viên đầu tiên
+        store = GraphStore(m.conn)
+        source = SourcePolicy(m.info.path, store.last_exclude()) if for_model else None
         hits += [{"project_id": m.project_id, "project_name": m.info.name, **h}
-                 for h in search_json(GraphStore(m.conn), q, None, limit)]
+                 for h in search_json(store, q, None, limit, source=source, root=m.info.path)]
     return sorted(hits, key=lambda h: -h["score"])[:limit]
 
 
@@ -32,7 +36,7 @@ def _cross_edge_json(i: int, e: dict) -> dict:
             if e["dong_bang_chung"] else None}
 
 
-def graph_global(members: list[Member], cross: list[dict], limit: int) -> dict:
+def graph_global(members: list[Member], cross: list[dict], limit: int, *, for_model: bool = False) -> dict:
     """Graph gộp, tối đa `limit` nút (`limit <= 0` = không cắt cho Sigma WebGL): trước hết hai đầu của cạnh liên repo,
     phần còn lại chia đều cho các dự án theo bậc cao nhất.
 
@@ -44,19 +48,23 @@ def graph_global(members: list[Member], cross: list[dict], limit: int) -> dict:
     plan = []
     for m in members:  # nút ép (hai đầu cạnh liên repo) cũng tính vào `limit`
         store = GraphStore(m.conn)
+        source = SourcePolicy(m.info.path, store.last_exclude()) if for_model else None
+        model = ModelGraph(store, m.info.path, source=source) if for_model else None
         forced = [e["id_nut_nguon"] for e in cross if e["du_an_nguon"] == m.project_id]
         forced += [e["id_nut_dich"] for e in cross if e["du_an_dich"] == m.project_id]
         forced_pks = []
         for node_id in dict.fromkeys(forced):
+            if model is not None and not model.allows_node(node_id):
+                continue
             with suppress(KeyError):  # cạnh cũ trỏ tới nút đã mất sau lần index mới: bỏ, lần relink sau sẽ dọn
                 forced_pks.append(store.pk_of(node_id))
         if not uncapped:
             truncated |= len(forced_pks) > budget
             forced_pks = forced_pks[:max(0, budget)]
             budget -= len(forced_pks)
-        plan.append((m, store, forced_pks))
+        plan.append((m, store, forced_pks, source, model))
     per = budget // max(1, len(members)) if not uncapped else 0
-    for m, store, forced_pks in plan:
+    for m, store, forced_pks, source, model in plan:
         candidates = [r[0] for r in m.conn.execute(
             "SELECT ma_nut FROM nut WHERE loai_nut NOT IN ('repository', 'directory')")]
         if uncapped:
@@ -67,16 +75,30 @@ def graph_global(members: list[Member], cross: list[dict], limit: int) -> dict:
             top = [pk for pk in _top_by_degree(store, candidates, per + len(forced_pks)) if pk not in forced_set]
             pks = [*forced_pks, *top[:per]]
         keep = set(pks)
-        nodes += [{**node_json(n), "id": gid(m.project_id, n.id), "project_id": m.project_id}
-                  for n in store.nodes_by_pk(pks)]
+        member_nodes = []
+        for n in store.nodes_by_pk(pks):
+            if model is not None and not model.allows_node(n.id):
+                truncated = True
+                continue
+            nd = node_json(n)
+            if model is not None:
+                nd = model.filter(nd)
+            member_nodes.append({**nd, "id": gid(m.project_id, n.id), "project_id": m.project_id})
+        nodes += member_nodes
+        allowed_local_ids = {n["id"].partition("::")[2] for n in member_nodes}
         for r in store._edge_rows(pks, None, "out") if pks else []:
             if r["ma_nut_dich"] in keep and r["ma_nut_nguon"] != r["ma_nut_dich"]:
                 e = edge_json(store.row_to_edge(r))
+                if e["source"] not in allowed_local_ids or e["target"] not in allowed_local_ids:
+                    continue
                 edges.append({**e, "source": gid(m.project_id, e["source"]), "target": gid(m.project_id, e["target"])})
         if pks:
-            kept_local_ids = {n["id"].partition("::")[2] for n in nodes if n["project_id"] == m.project_id}
             for he in store.list_hyperedges(node_pks=pks):
-                he_nodes = [gid(m.project_id, nid) for nid in he.nodes if nid in kept_local_ids]
+                if source is not None and he.file and not source.allows(he.file):
+                    continue
+                he_nodes = [gid(m.project_id, nid) for nid in he.nodes if nid in allowed_local_ids]
+                if for_model and len(he_nodes) != len(he.nodes):
+                    continue
                 if he_nodes:
                     hyperedges.append({
                         "id": gid(m.project_id, he.id),
@@ -107,7 +129,7 @@ def _tags(members: list[Member]) -> dict[str, str]:
     return out
 
 
-def export_global(members: list[Member], cross: list[dict], out_dir: Path) -> dict:
+def export_global(members: list[Member], cross: list[dict], out_dir: Path, *, enforce_policy: bool = True) -> dict:
     """Ghi `graph.json` gộp theo cách của `graphify merge-graphs`: tiền tố `tag::`, lệch id cộng đồng, cạnh liên repo."""
     import networkx as nx
     from nexgraph_engine.adapters.graphify.serve import prefix_graph_for_global
@@ -120,7 +142,9 @@ def export_global(members: list[Member], cross: list[dict], out_dir: Path) -> di
     merged, offset, truncated = nx.Graph(), 0, False
     all_hyperedges: list[dict] = []
     for m in members:
-        bg = build_nx(GraphStore(m.conn))
+        store = GraphStore(m.conn)
+        keep_file = SourcePolicy(m.info.path, store.last_exclude()).allows if enforce_policy else None
+        bg = build_nx(store, keep_file=keep_file)
         truncated |= bg.truncated
         for _, _, d in bg.G.edges(data=True):
             d["_src"], d["_tgt"] = d.pop("source"), d.pop("target")  # giữ chiều cạnh qua graph vô hướng

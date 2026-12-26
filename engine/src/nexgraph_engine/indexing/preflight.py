@@ -556,6 +556,7 @@ def _audit_excluded_and_generated(
     policy_spec: pathspec.PathSpec | None,
     user_exclude_spec: pathspec.PathSpec | None,
     case_insensitive: bool,
+    accepted_paths: set[str] | None = None,
 ) -> tuple[list[GeneratedDirEntry], dict[str, int], dict[str, tuple[str, ...]]]:
     """Rà nhanh thư mục sinh mã (`generated`) và các lý do loại trừ mà không đọc sâu `node_modules` lớn."""
     reason_counts: Counter[str] = Counter()
@@ -574,7 +575,8 @@ def _audit_excluded_and_generated(
         except OSError:
             continue
         for entry in entries:
-            if entry.is_symlink() or "\\" in entry.name:
+            is_junc = getattr(entry, "is_junction", None)
+            if entry.is_symlink() or (callable(is_junc) and is_junc()) or "\\" in entry.name:
                 continue
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             try:
@@ -589,6 +591,9 @@ def _audit_excluded_and_generated(
                     generated_dirs=generated_dirs, stack=stack,
                 )
             elif is_file:
+                # Tệp đã qua `discover()` và vượt bộ lọc chính sách/nhạy cảm không cần kiểm lại `_is_blocked_sensitive`.
+                if accepted_paths is not None and rel in accepted_paths:
+                    continue
                 _audit_file_entry(
                     entry, rel, rel_dir, subdir=subdir, policy_spec=policy_spec, user_exclude_spec=user_exclude_spec,
                     case_insensitive=case_insensitive, reason_counts=reason_counts, add_sample=add_sample,
@@ -679,6 +684,7 @@ def _merge_disk_exclusion_stats(
     skip_stats: dict[str, int],
     reason_counts: Counter[str],
     sample_paths: dict[str, list[str]],
+    accepted_paths: set[str] | None = None,
 ) -> list[GeneratedDirEntry]:
     generated_dirs, disk_reasons, disk_samples = _audit_excluded_and_generated(
         root,
@@ -686,6 +692,7 @@ def _merge_disk_exclusion_stats(
         policy_spec=policy_spec,
         user_exclude_spec=user_exclude_spec,
         case_insensitive=case_insensitive,
+        accepted_paths=accepted_paths,
     )
     for k, cnt in disk_reasons.items():
         if k in ("policy", "user_exclude") and reason_counts[k] > 0:
@@ -817,6 +824,7 @@ def run_preflight(
         skip_stats=skip_stats,
         reason_counts=reason_counts,
         sample_paths=sample_paths,
+        accepted_paths={f.rel_path for f in files},
     )
     heavy_candidates.sort(key=lambda h: (-h.bytes, h.path))
     long_line_candidates.sort(key=lambda item: (-item.max_line_bytes, -item.bytes, item.path))

@@ -217,7 +217,7 @@ def _extract_ipc_endpoints(
         for m in _TAURI_EMIT_RE.finditer(text):
             emit("ipc_event", m.group(2), "sender", m.start(), one_way=True)
         for m in _TAURI_LISTEN_RE.finditer(text):
-            emit("ipc_event", m.group(1), "receiver", m.start(), one_way=True)
+            emit("ipc_event", m.group(2), "receiver", m.start(), one_way=True)
     for m in _IPC_INVOKE_HANDLE_RE.finditer(text):
         emit("ipc_invoke", m.group(2), "responder", m.start(), one_way=False)
     for m in _IPC_EVENT_SEND_RE.finditer(text):
@@ -229,13 +229,19 @@ def _extract_ipc_endpoints(
 # ── 3. GraphQL (operation_type + field + namespace) ─────────────────────────────────────────────
 
 _GQL_BLOCK_RE = re.compile(r"""(?:gql|graphql)\s*(?:\(\s*)?`([\s\S]*?)`""", re.MULTILINE)
-_GQL_OP_RE = re.compile(r"""\b(query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)?(?:\s*\([^)]*\))?\s*\{\s*([A-Za-z_][A-Za-z0-9_]*)""")
-_GQL_SDL_TYPE_RE = re.compile(r"""\btype\s+(Query|Mutation|Subscription)\s*\{([^}]*)\}""", re.DOTALL)
-_GQL_SDL_FIELD_RE = re.compile(r"""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*:""", re.MULTILINE)
-_GQL_DECORATOR_RE = re.compile(
-    r"""@(Query|Mutation|Subscription)\s*\(([^)\n]*)\)[\s\S]{0,160}?(?:async\s+)?(?:def\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\("""
+_GQL_OP_RE = re.compile(
+    r"""\b(query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)?(?:\s*\([^)]*\))?\s*\{\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?([A-Za-z_][A-Za-z0-9_]*)"""
 )
-_GQL_NS_RE = re.compile(r"""\b(?:endpoint|schemaNamespace|graphqlPath|path)\s*[:=]\s*(['"])([^'"]+)\1""")
+_GQL_SHORTHAND_OP_RE = re.compile(r"""^\s*\{\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?([A-Za-z_][A-Za-z0-9_]*)\b""")
+_GQL_SDL_TYPE_RE = re.compile(r"""\btype\s+(Query|Mutation|Subscription)\s*\{([^}]*)\}""", re.DOTALL)
+_GQL_SDL_FIELD_RE = re.compile(r"""^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\([^)]*\))?[ \t]*:""", re.MULTILINE)
+# Hỗ trợ cả NestJS `@Query(() => [User], { name: 'users' })` (có ngoặc lồng `() => ...`) lẫn `@Query('orders')`.
+_GQL_DECORATOR_RE = re.compile(
+    r"""@(Query|Mutation|Subscription)\s*\(([^;\n]*(?:\n[^;\n]*){0,2}?)\)[\s\S]{0,160}?(?:async\s+)?(?:def\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\("""
+)
+_GQL_HINT_RE = re.compile(r"\b(?:graphql|apollo|mercurius|strawberry|graphene|@nestjs/graphql|urql|relay)\b", re.IGNORECASE)
+_GQL_NS_RE = re.compile(r"""\b(?:endpoint|schemaNamespace|graphqlPath)\s*[:=]\s*(['"])([^'"]+)\1""")
+_GQL_PATH_NS_RE = re.compile(r"""\bpath\s*[:=]\s*(['"])([^'"]+)\1""")
 
 
 def _extract_graphql_endpoints(
@@ -245,6 +251,8 @@ def _extract_graphql_endpoints(
     out: list[_RawEndpoint],
 ) -> None:
     ns_m = _GQL_NS_RE.search(text)
+    if ns_m is None and _GQL_HINT_RE.search(text):
+        ns_m = _GQL_PATH_NS_RE.search(text)
     ns = ns_m.group(2).strip() if ns_m else _file_service_namespace(rel)
     ns_key = ns or ""
 
@@ -286,20 +294,27 @@ def _extract_graphql_endpoints(
 
     for blk in _GQL_BLOCK_RE.finditer(text):
         body = blk.group(1)
+        matched_op = False
         for m_op in _GQL_OP_RE.finditer(body):
+            matched_op = True
             emit(m_op.group(1), m_op.group(2), m_op.group(3), "sender", blk.start(1) + m_op.start())
+        if not matched_op:
+            m_short = _GQL_SHORTHAND_OP_RE.match(body)
+            if m_short:
+                emit("query", None, m_short.group(1), "sender", blk.start(1) + m_short.start())
 
     for dm in _GQL_DECORATOR_RE.finditer(text):
         op_type = dm.group(1).lower()
         args = dm.group(2) or ""
-        name_m = re.search(r"""['"]([A-Za-z_][A-Za-z0-9_]*)['"]""", args)
-        field_name = name_m.group(1) if name_m else dm.group(3)
+        name_opt_m = re.search(r"""\bname\s*:\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""", args)
+        plain_m = re.search(r"""^\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""", args)
+        field_name = (name_opt_m.group(1) if name_opt_m else None) or (plain_m.group(1) if plain_m else dm.group(3))
         emit(op_type, None, field_name, "receiver" if op_type == "subscription" else "responder", dm.start())
 
 
 # ── 4. gRPC (package + service + method) ────────────────────────────────────────────────────────
 
-_PROTO_PKG_RE = re.compile(r"""^\s*package\s+([A-Za-z0-9_.]+)\s*;""", re.MULTILINE)
+_PROTO_PKG_RE = re.compile(r"""^[ \t]*package[ \t]+([A-Za-z0-9_.]+)[ \t]*;""", re.MULTILINE)
 _PROTO_SVC_RE = re.compile(r"""\bservice\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]*)\}""", re.DOTALL)
 _PROTO_RPC_RE = re.compile(r"""\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(?:stream\s+)?([A-Za-z0-9_.]+)\s*\)\s+returns\s*\(\s*(?:stream\s+)?([A-Za-z0-9_.]+)\s*\)""")
 _GRPC_METHOD_DEC_RE = re.compile(
@@ -472,7 +487,7 @@ _NATS_REDIS_PUB_RE = re.compile(r"""\b(?:nc|nats|redis|pubsub)\s*\.\s*publish\s*
 _NATS_REDIS_SUB_RE = re.compile(r"""\b(?:nc|nats|redis|pubsub)\s*\.\s*subscribe\s*\(\s*(['"])([^'"]+)\1""")
 
 
-def _infer_queue_system(text: str, default: str = "kafka") -> str:
+def _infer_queue_system(text: str, default: str | None = "kafka") -> str | None:
     low = text.lower()
     if "bullmq" in low or "@nestjs/bull" in low:
         return "bullmq"
@@ -482,7 +497,7 @@ def _infer_queue_system(text: str, default: str = "kafka") -> str:
         return "nats"
     if "ioredis" in low or "redis" in low:
         return "redis"
-    if "kafkajs" in low or "kafka" in low:
+    if "kafkajs" in low or "kafka" in low or "transport.kafka" in low or "@nestjs/microservices" in low or "clientproxy" in low:
         return "kafka"
     return default
 
@@ -493,7 +508,8 @@ def _extract_queue_endpoints(
     file_syms: list[tuple[str, str, int, int]],
     out: list[_RawEndpoint],
 ) -> None:
-    file_sys = _infer_queue_system(text)
+    explicit_sys = _infer_queue_system(text, default=None)
+    file_sys = explicit_sys or "kafka"
     file_ns_m = _QUEUE_NS_OPT_RE.search(text)
     file_ns = file_ns_m.group(2).strip() if file_ns_m else None
 
@@ -528,6 +544,9 @@ def _extract_queue_endpoints(
     for m in _NEST_MSG_PAT_RE.finditer(text):
         emit(file_sys, m.group(2), "responder", m.start(), m.group(3) or "", one_way=False)
     for m in _CLIENT_EMIT_SEND_RE.finditer(text):
+        recv_name = m.group(0).split(".", 1)[0].strip()
+        if recv_name == "client" and explicit_sys is None:
+            continue  # tránh nhận nhầm `client.emit(...)` chung (Socket/EventEmitter) thành Kafka
         is_one_way = m.group(1).lower() in ("emit", "publish")
         emit(file_sys, m.group(3), "sender", m.start(), m.group(4) or "", one_way=is_one_way)
     for m in _BULL_QUEUE_RE.finditer(text):

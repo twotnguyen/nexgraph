@@ -424,7 +424,7 @@ def _add_entity_member(
         is_nullable = (
             nullable_attr
             if nullable_attr is not None
-            else (optional_attr if optional_attr is not None else not mtype.endswith("?") and is_room)
+            else (optional_attr if optional_attr is not None else (mtype.endswith("?") if is_room else True))
         )
         target_cls = mtype.rstrip("?").rsplit(".", 1)[-1]
         pending_fks.append((table.full_name, col_name, target_cls, ref_col, _relation_on_delete(mann), lineno))

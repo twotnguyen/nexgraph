@@ -16,6 +16,86 @@ class FileTooLargeError(ValueError):
     """Tệp vượt ngưỡng kích thước cho phép khi đọc nội dung."""
 
 
+_NT_REPARSE_LINK_TAGS = frozenset({
+    getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+    getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+})
+
+
+def is_reparse_or_symlink(path: Path) -> bool:
+    """True nếu `path` là symlink hoặc NTFS directory junction/mount-point (H-04 trên Windows).
+
+    Không coi OneDrive cloud placeholder (`IO_REPARSE_TAG_CLOUD*`) là symlink.
+    """
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            return True
+    if os.name == "nt":
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        tag = getattr(st, "st_reparse_tag", 0)
+        if tag in _NT_REPARSE_LINK_TAGS:
+            return True
+    return False
+
+
+def _reject_reparse_walk(base: Path, rel_parts: tuple[str, ...], raw_str: str) -> None:
+    cursor = base
+    for part in rel_parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cursor = cursor.parent
+            continue
+        cursor = cursor / part
+        if is_reparse_or_symlink(cursor):
+            raise UnsafeProjectPathError(f"Từ chối thành phần symlink/junction trong đường dẫn: {raw_str}")
+
+
+def _prepare_raw_candidate(root: Path, canonical_root: Path, rel_or_path: str | Path, raw_str: str) -> Path:
+    raw = Path(rel_or_path)
+    if not raw.is_absolute():
+        if "\\" in raw_str or PureWindowsPath(raw_str).drive:
+            raise UnsafeProjectPathError(f"Đường dẫn tương đối không hợp lệ: {raw_str!r}")
+        _reject_reparse_walk(canonical_root, raw.parts, raw_str)
+        return canonical_root / raw
+    for base in (canonical_root, Path(root)):
+        try:
+            raw_rel = raw.relative_to(base)
+        except ValueError:
+            continue
+        _reject_reparse_walk(base, raw_rel.parts, raw_str)
+        break
+    return raw
+
+
+def _verify_resolved_segments(canonical_root: Path, rel_parts: tuple[str, ...], raw_str: str) -> None:
+    cursor = canonical_root
+    for part in rel_parts:
+        cursor = cursor / part
+        if is_reparse_or_symlink(cursor):
+            raise UnsafeProjectPathError(f"Từ chối thành phần symlink/junction trong đường dẫn: {raw_str}")
+        try:
+            st_part = cursor.lstat()
+        except OSError as exc:
+            raise UnsafeProjectPathError(f"Không kiểm tra được thành phần đường dẫn: {raw_str}") from exc
+        if stat.S_ISLNK(st_part.st_mode):
+            raise UnsafeProjectPathError(f"Từ chối thành phần symlink trong đường dẫn: {raw_str}")
+
+
 def resolve_contained_path(
     root: Path,
     rel_or_path: str | Path,
@@ -23,19 +103,16 @@ def resolve_contained_path(
     max_bytes: int | None = None,
     must_be_file: bool = True,
 ) -> Path:
-    """Phân giải đường dẫn nằm chặt trong `root`, chặn symlink ở mọi thành phần và kiểm kích thước."""
+    """Phân giải đường dẫn nằm chặt trong `root`, chặn symlink/junction ở mọi thành phần và kiểm kích thước."""
     raw_str = str(rel_or_path)
     if not raw_str or "\x00" in raw_str:
         raise UnsafeProjectPathError(f"Đường dẫn không hợp lệ: {rel_or_path!r}")
 
     canonical_root = Path(root).resolve()
-    raw = Path(rel_or_path)
-    if not raw.is_absolute():
-        if "\\" in raw_str or PureWindowsPath(raw_str).drive:
-            raise UnsafeProjectPathError(f"Đường dẫn tương đối không hợp lệ: {raw_str!r}")
-        candidate = canonical_root / raw
-    else:
-        candidate = raw
+    candidate = _prepare_raw_candidate(root, canonical_root, rel_or_path, raw_str)
+
+    if is_reparse_or_symlink(candidate):
+        raise UnsafeProjectPathError(f"Từ chối đường dẫn symlink/junction: {raw_str}")
 
     try:
         st_raw = candidate.lstat()
@@ -60,15 +137,7 @@ def resolve_contained_path(
     if not rel_parts:
         raise UnsafeProjectPathError(f"Đường dẫn trỏ vào chính thư mục gốc: {raw_str}")
 
-    cursor = canonical_root
-    for part in rel_parts:
-        cursor = cursor / part
-        try:
-            st_part = cursor.lstat()
-        except OSError as exc:
-            raise UnsafeProjectPathError(f"Không kiểm tra được thành phần đường dẫn: {raw_str}") from exc
-        if stat.S_ISLNK(st_part.st_mode):
-            raise UnsafeProjectPathError(f"Từ chối thành phần symlink trong đường dẫn: {raw_str}")
+    _verify_resolved_segments(canonical_root, rel_parts, raw_str)
 
     if must_be_file:
         if not stat.S_ISREG(st_raw.st_mode):

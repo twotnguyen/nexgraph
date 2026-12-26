@@ -174,6 +174,100 @@ def _callflow_sections(bg: BridgeGraph, lang: str) -> list[dict]:
     return sections
 
 
+_EXTERNAL_CDN_ASSETS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"""\bsrc\s*=\s*(["'])https?://(?:unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)/[^"']*vis-network[^"']*\1""",
+            re.I,
+        ),
+        "vis-network-9.1.6.min.js",
+    ),
+    (
+        re.compile(
+            r"""\bsrc\s*=\s*(["'])https?://(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)/[^"']*mermaid[^"']*\1""",
+            re.I,
+        ),
+        "mermaid-11.min.js",
+    ),
+    (
+        re.compile(
+            r"""\bsrc\s*=\s*(["'])https?://(?:d3js\.org|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)/[^"']*d3(?:\.v\d+)?(?:\.min)?\.js\1""",
+            re.I,
+        ),
+        "d3.v7.min.js",
+    ),
+)
+_SCRIPT_TAG_OPEN_RE = re.compile(r"<script\b[^>]*>", re.I)
+_INTEGRITY_CORS_RE = re.compile(r"""\s+\b(?:integrity|crossorigin)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+
+
+def _find_local_graph_libs_dir() -> Path | None:
+    env_dir = os.environ.get("NEXGRAPH_GRAPH_PAGES_LIBS_DIR")
+    if env_dir:
+        p = Path(env_dir)
+        if p.is_dir():
+            return p
+    # Khi chạy từ mã nguồn trong monorepo `nexgraph/engine/src/...`
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        cand = parent / "apps" / "desktop" / "resources" / "graph-pages"
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _strip_external_cdn_scripts(
+    target: Path,
+    *,
+    local_prefix: str = "./",
+    copy_assets_dir: Path | None = None,
+) -> None:
+    """Thay mọi thẻ `<script src="https://...">` của vis-network/mermaid/d3 sang tệp cục bộ (0 CDN ngoài)."""
+    text = target.read_text(encoding="utf-8")
+    copied: set[str] = set()
+    libs_dir = _find_local_graph_libs_dir() if copy_assets_dir is not None else None
+
+    def _rewrite_open_tag(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        for pat, asset_name in _EXTERNAL_CDN_ASSETS:
+            if pat.search(tag):
+                def _sub_src(m: re.Match[str], _asset: str = asset_name) -> str:
+                    return f"src={m.group(1)}{local_prefix}{_asset}{m.group(1)}"
+
+                tag = pat.sub(_sub_src, tag)
+                tag = _INTEGRITY_CORS_RE.sub("", tag)
+                copied.add(asset_name)
+                break
+        return tag
+
+    updated = _SCRIPT_TAG_OPEN_RE.sub(_rewrite_open_tag, text)
+    if updated != text:
+        target.write_text(updated, encoding="utf-8")
+    if copy_assets_dir is not None and libs_dir is not None:
+        for asset_name in copied:
+            src = libs_dir / asset_name
+            dst = copy_assets_dir / asset_name
+            if src.is_file() and not dst.exists():
+                with suppress(OSError):
+                    shutil.copyfile(src, dst)
+
+
+def _rebrand_wiki_dir(wiki_dir: Path) -> None:
+    """Thay đường dẫn thượng nguồn `Graphify-Labs/graphify` trong `index.md` wiki xuất ra bằng thương hiệu NexGraph."""
+    idx = wiki_dir / "index.md"
+    if not idx.is_file():
+        return
+    try:
+        text = idx.read_text(encoding="utf-8")
+    except OSError:
+        return
+    replaced = text.replace("https://github.com/Graphify-Labs/graphify", "NexGraph").replace(
+        "[graphify](NexGraph)", "NexGraph"
+    )
+    if replaced != text:
+        idx.write_text(replaced, encoding="utf-8")
+
+
 def _retitle_html(target: Path, title: str) -> None:
     """Đặt `<title>` cho HTML do graphify sinh — `to_html` lấy tên tệp tạm làm tiêu đề (A3b-P1 F3).
 
@@ -311,10 +405,19 @@ def _static_site_index(project_name: str, callflow_name: str) -> str:
     )
 
 
-def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, project_name: str, gx,
-           lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph",
-           source: SourcePolicy | None = None, root: Path | None = None,
-           project_id: str | None = None, data_dir: Path | None = None) -> tuple[bool, int]:
+def _write_offline_or_arch(
+    store: GraphStore,
+    fmt: ExportFormat,
+    scope: Scope,
+    target: Path,
+    project_name: str,
+    *,
+    lang: str,
+    source: SourcePolicy | None,
+    root: Path | None,
+    project_id: str | None,
+    data_dir: Path | None,
+) -> tuple[bool, int]:
     if fmt in ("handout", "pdf", "gexf"):
         from nexgraph_engine.analysis.export.offline_formats import (
             build_filtered_export_data,
@@ -340,22 +443,32 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
         else:
             target.write_text(render_offline_gexf(data), encoding="utf-8")
         return False, 0
-    if fmt in ("mermaid", "svg_deterministic"):
-        from nexgraph_engine.analysis.arch.builder import build_view
-        from nexgraph_engine.analysis.export.mermaid_arch import render_mermaid_arch
-        from nexgraph_engine.analysis.export.svg_deterministic import render_deterministic_svg
+    from nexgraph_engine.analysis.arch.builder import build_view
+    from nexgraph_engine.analysis.export.mermaid_arch import render_mermaid_arch
+    from nexgraph_engine.analysis.export.svg_deterministic import render_deterministic_svg
 
-        parent = scope.value if scope.kind == "community" else None
-        keep_file = source.allows if source is not None else None
-        view = build_view(store.conn, parent, commit_sha=_graph_commit(store), keep_file=keep_file)
-        if fmt == "mermaid":
-            target.write_text(render_mermaid_arch(view, project_name, lang=lang), encoding="utf-8")
-        else:
-            target.write_text(
-                render_deterministic_svg(view, project_name, conn=store.conn, lang=lang),
-                encoding="utf-8",
-            )
-        return False, 0
+    parent = scope.value if scope.kind == "community" else None
+    keep_file = source.allows if source is not None else None
+    view = build_view(store.conn, parent, commit_sha=_graph_commit(store), keep_file=keep_file)
+    if fmt == "mermaid":
+        target.write_text(render_mermaid_arch(view, project_name, lang=lang), encoding="utf-8")
+    else:
+        target.write_text(
+            render_deterministic_svg(view, project_name, conn=store.conn, lang=lang),
+            encoding="utf-8",
+        )
+    return False, 0
+
+
+def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, project_name: str, gx,
+           lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph",
+           source: SourcePolicy | None = None, root: Path | None = None,
+           project_id: str | None = None, data_dir: Path | None = None) -> tuple[bool, int]:
+    if fmt in ("handout", "pdf", "gexf", "mermaid", "svg_deterministic"):
+        return _write_offline_or_arch(
+            store, fmt, scope, target, project_name,
+            lang=lang, source=source, root=root, project_id=project_id, data_dir=data_dir,
+        )
     keep_file = source.allows if source is not None else None
     bg = build_nx(store, scope, keep_file=keep_file, id_mode=id_mode)
     if fmt == "markdown":
@@ -375,8 +488,14 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
         labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
         to_html(bg.G, bg.communities, str(target), community_labels=labels, node_limit=scope.limit)
         _retitle_html(target, f"{project_name} — NexGraph")
+        _strip_external_cdn_scripts(target, local_prefix="./", copy_assets_dir=target.parent)
     elif fmt == "callflow_html":
-        _write_callflow_from_bridge(bg, store, target, project_name, lang=lang)
+        if bg.G.number_of_nodes() == 0:
+            raise ValueError("Đồ thị chưa có nút nào để xuất callflow HTML")
+        _write_callflow_from_bridge(
+            bg, store, target, project_name, lang=lang, local_script_src="./mermaid-11.min.js",
+            copy_assets_dir=target.parent,
+        )
     elif fmt == "obsidian":
         gx.to_obsidian(bg.G, bg.communities, str(target), community_labels=bg.labels, cohesion=bg.cohesion)
         gx.to_canvas(bg.G, bg.communities, str(target / "graph.canvas"), community_labels=bg.labels)
@@ -397,27 +516,37 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
                              built_at_commit=_graph_commit(store))
             write_tree_html(graph_json, target, project_label=project_name, top_k_edges=TREE_HTML_TOP_K_EDGES)
         _retitle_html(target, f"{project_name} — NexGraph")
+        _strip_external_cdn_scripts(target, local_prefix="./", copy_assets_dir=target.parent)
     elif fmt == "wiki":
+        if bg.G.number_of_nodes() == 0 or not bg.communities:
+            raise ValueError("Đồ thị chưa có cộng đồng nào để xuất wiki")
         from nexgraph_engine.adapters.graphify.analysis import god_nodes
         from nexgraph_engine.adapters.graphify.analysis import to_wiki
         to_wiki(bg.G, bg.communities, target, community_labels=bg.labels, cohesion=bg.cohesion,
                 god_nodes_data=god_nodes(bg.G))
+        _rebrand_wiki_dir(target)
     elif fmt == "static_site":
+        if bg.G.number_of_nodes() == 0 or not bg.communities:
+            raise ValueError("Đồ thị chưa có cộng đồng nào để xuất static_site")
         # Site tri thức tĩnh (Đợt 4): wiki (md gốc + bản html dựng tại chỗ), đồ thị và luồng gọi
-        # trong một thư mục; index.html chỉ chứa liên kết tương đối. Thư viện JS của graph/callflow
-        # được desktop chép offline khi xuất qua app; xuất bằng CLI thuần giữ nguyên thẻ thư viện.
+        # trong một thư mục; index.html chỉ chứa liên kết tương đối, 0 CDN ngoài.
         from nexgraph_engine.adapters.graphify.analysis import god_nodes
         from nexgraph_engine.adapters.graphify.analysis import to_wiki
         from nexgraph_engine.adapters.graphify.export import to_html
         wiki_dir = target / "wiki"
         to_wiki(bg.G, bg.communities, wiki_dir, community_labels=bg.labels, cohesion=bg.cohesion,
                 god_nodes_data=god_nodes(bg.G))
+        _rebrand_wiki_dir(wiki_dir)
         _render_wiki_html(wiki_dir)
         to_html(bg.G, bg.communities, str(target / "graph.html"), community_labels=bg.labels,
                 node_limit=scope.limit)
         _retitle_html(target / "graph.html", f"{project_name} — NexGraph")
+        _strip_external_cdn_scripts(target / "graph.html", local_prefix="./", copy_assets_dir=target)
         callflow_name = f"{safe_name(project_name)}-callflow.html"
-        _write_callflow_from_bridge(bg, store, target / callflow_name, project_name, lang=lang)
+        _write_callflow_from_bridge(
+            bg, store, target / callflow_name, project_name, lang=lang,
+            local_script_src="./mermaid-11.min.js", copy_assets_dir=target,
+        )
         (target / "index.html").write_text(_static_site_index(project_name, callflow_name), encoding="utf-8")
     elif fmt == "svg":
         gx.to_svg(bg.G, bg.communities, str(target), community_labels=bg.labels)
@@ -431,7 +560,9 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
 
 
 def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path, project_name: str, *,
-                                 lang: str = "en") -> None:
+                                 lang: str = "en",
+                                 local_script_src: str = "/_libs/mermaid-11.min.js",
+                                 copy_assets_dir: Path | None = None) -> None:
     from nexgraph_engine.adapters.graphify.analysis import write_callflow_html
     from nexgraph_engine.analysis.export.callflow_flow import apply_callflow_flow
     from nexgraph_engine.analysis.export.callflow_i18n import localize_callflow_html
@@ -456,9 +587,17 @@ def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path
         html = localize_callflow_html(html, lang)
     # Mục lục theo cộng đồng thật: bỏ luồng/mũi tên mà fallback của vendor suy từ thứ tự mục (E9b-1).
     html = apply_callflow_flow(html, bg, sections, lang)
-    # H-05: khoá Mermaid strict + htmlLabels=false + thoát hai lần trong khối Mermaid + CSP meta.
-    html = harden_callflow_html(html)
+    # H-05: khoá Mermaid strict + htmlLabels=false + thoát hai lần trong khối Mermaid + CSP meta (0 CDN).
+    html = harden_callflow_html(html, local_script_src=local_script_src)
     target.write_text(html, encoding="utf-8")
+    if copy_assets_dir is not None:
+        libs_dir = _find_local_graph_libs_dir()
+        if libs_dir is not None:
+            src = libs_dir / "mermaid-11.min.js"
+            dst = copy_assets_dir / "mermaid-11.min.js"
+            if src.is_file() and not dst.exists():
+                with suppress(OSError):
+                    shutil.copyfile(src, dst)
 
 
 def write_pipeline_graph_json(store: GraphStore, out_dir: Path, project_name: str, *,
@@ -504,6 +643,7 @@ def write_pipeline_graph_html(store: GraphStore, out_dir: Path, project_name: st
         if not written:
             raise RuntimeError("to_html không ghi tệp")
         _retitle_html(tmp, f"{project_name} — NexGraph")
+        _strip_external_cdn_scripts(tmp, local_prefix="/_libs/")
 
     try:
         _replace_atomic(target, _write)
@@ -587,6 +727,7 @@ def write_pipeline_pages(store: GraphStore, out_dir: Path, project_name: str, *,
             if not written:
                 raise RuntimeError("to_html không ghi tệp")
             _retitle_html(tmp, f"{project_name} — NexGraph")
+            _strip_external_cdn_scripts(tmp, local_prefix="/_libs/")
 
         _replace_atomic(graph_html, _write_html)
     except Exception as exc:

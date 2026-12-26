@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pathspec
 
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.indexing.db.code_links import ensure_table_nodes, link_tables_to_code
 from nexgraph_engine.indexing.db.models import (
     SOURCE_PRECEDENCE,
@@ -37,6 +38,7 @@ from nexgraph_engine.indexing.index.discovery import (
     compile_include_spec,
     discover_sqlite_files,
     is_flutter_project,
+    is_test_path,
     matches_include_spec,
 )
 from nexgraph_engine.storage.store.db_store import (
@@ -54,9 +56,28 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 logger = logging.getLogger(__name__)
 
 _ORM_CODE_EXTS = frozenset({
-    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".java", ".kt", ".kts", ".go", ".php", ".rb", ".swift", ".rs",
+    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".java", ".kt", ".kts", ".go", ".php", ".rb", ".swift", ".rs", ".c",
 })
 _DB_RELEVANT_EXTS = _ORM_CODE_EXTS | frozenset({".sql", ".prisma"}) | SQLITE_DB_EXTS
+_DB_EXCLUDED_SEGMENTS = frozenset({
+    "__tests__", "__mocks__", "__snapshots__", "fixtures", "fixture", "snapshots",
+    "eval", "evals", "conformance", "testdata", "test_data", "benchmarks", "bench",
+})
+_DOWN_SQL_SUFFIXES = (".down.sql", "/down.sql")
+
+
+def _is_excluded_db_path(rel_path: str) -> bool:
+    """Loại tệp kiểm thử, fixture, snapshot, eval và migration rollback khỏi lược đồ CSDL sản phẩm."""
+    low = rel_path.replace("\\", "/").lower()
+    if low.endswith(_DOWN_SQL_SUFFIXES) or low == "down.sql":
+        return True
+    parts = [p for p in low.split("/") if p]
+    if any(p in _DB_EXCLUDED_SEGMENTS for p in parts[:-1]):
+        return True
+    base = parts[-1] if parts else low
+    if base.startswith("rollback") and base.endswith(".sql"):
+        return True
+    return is_test_path(rel_path)
 
 
 @dataclass(frozen=True)
@@ -72,12 +93,32 @@ def is_db_relevant_file(rel_path: str) -> bool:
     return os.path.splitext(rel_path)[1].lower() in _DB_RELEVANT_EXTS or is_coredata_model_contents_path(rel_path)
 
 
+def _classify_db_candidate_file(
+    entry_name: str,
+    rel: str,
+    rules: list,
+    sql_files: list[str],
+    prisma_files: list[str],
+    orm_files: list[str],
+) -> None:
+    ext = os.path.splitext(entry_name)[1].lower()
+    if ext == ".sql":
+        if not _ignored(rel, rules):
+            sql_files.append(rel)
+    elif ext == ".prisma":
+        if not _ignored(rel, rules):
+            prisma_files.append(rel)
+    elif (ext in _ORM_CODE_EXTS or is_coredata_model_contents_path(rel)) and not _ignored(rel, rules):
+        orm_files.append(rel)
+
+
 def _scan_db_candidate_files(
     root: Path,
     *,
     subdir: str | None = None,
     exclude: list[str] | None = None,
     include_globs: list[str] | None = None,
+    cancel: threading.Event | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Quét đĩa tôn trọng `.gitignore`, `exclude`, `subdir`, chặn symlink/junction; trả `(sql_files, prisma_files, orm_files)`."""
     root = Path(root)
@@ -95,10 +136,7 @@ def _scan_db_candidate_files(
     orm_files: list[str] = []
 
     def walk(directory: Path, rel_dir: str, rules) -> None:
-        try:
-            if not directory.resolve(strict=True).is_relative_to(canonical_root):
-                return
-        except OSError:
+        if cancel is not None and cancel.is_set():
             return
         gi = _load_ignore(directory)
         if gi is not None:
@@ -108,31 +146,34 @@ def _scan_db_candidate_files(
         except OSError:
             return
         for entry in entries:
+            if cancel is not None and cancel.is_set():
+                return
             if entry.is_symlink() or (is_junction is not None and is_junction(entry.path)) or "\\" in entry.name:
                 continue
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = not is_dir and entry.is_file(follow_symlinks=False)
-                resolved_entry = Path(entry.path).resolve(strict=True)
             except OSError:
                 continue
-            if not resolved_entry.is_relative_to(canonical_root):
-                continue
             if is_dir:
-                if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):
-                    walk(Path(entry.path), rel, rules)
-            elif is_file and _inside_subdir(rel_dir, subdir):
-                if not matches_include_spec(include_spec, rel):
+                entry_path = Path(entry.path)
+                if is_reparse_or_symlink(entry_path):
                     continue
-                ext = os.path.splitext(entry.name)[1].lower()
-                if ext == ".sql" and not _ignored(rel, rules):
-                    sql_files.append(rel)
-                elif ext == ".prisma" and not _ignored(rel, rules):
-                    prisma_files.append(rel)
-                elif (ext in _ORM_CODE_EXTS or is_coredata_model_contents_path(rel)) and not _ignored(rel, rules):
-                    orm_files.append(rel)
+                if entry.name.lower() not in _DB_EXCLUDED_SEGMENTS and _should_enter_dir(
+                    entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules
+                ):
+                    walk(entry_path, rel, rules)
+            elif is_file and _inside_subdir(rel_dir, subdir) and matches_include_spec(include_spec, rel) and not _is_excluded_db_path(rel):
+                _classify_db_candidate_file(entry.name, rel, rules, sql_files, prisma_files, orm_files)
 
+    if is_reparse_or_symlink(root):
+        return [], [], []
+    try:
+        if not root.resolve(strict=True).is_relative_to(canonical_root):
+            return [], [], []
+    except OSError:
+        return [], [], []
     walk(root, "", base_rules)
     return sorted(sql_files), sorted(prisma_files), sorted(orm_files)
 
@@ -179,6 +220,29 @@ def _diff_tables(winner: ParsedTable, loser: ParsedTable) -> str | None:
     return f"Xung đột {winner.source} vs {loser.source}: " + "; ".join(diffs[:3])
 
 
+def _merge_table_into_existing(existing: ParsedTable, tbl: ParsedTable) -> None:
+    if existing.source != tbl.source:
+        diff_msg = _diff_tables(existing, tbl)
+        if diff_msg:
+            existing.conflicts.append(
+                ParsedConflict(source=tbl.source, file=tbl.file, line=tbl.line_start, detail=diff_msg)
+            )
+        if not existing.model_name and tbl.model_name:
+            existing.model_name = tbl.model_name
+        if not existing.description and tbl.description:
+            existing.description = tbl.description
+        for col in tbl.columns:
+            _supplement_column(existing.get_column(col.name), col)
+    else:
+        for col in tbl.columns:
+            existing.upsert_column(col)
+    known_idx = {i.name.lower() for i in existing.indexes}
+    for idx in tbl.indexes:
+        if idx.name.lower() not in known_idx:
+            existing.indexes.append(idx)
+            known_idx.add(idx.name.lower())
+
+
 def merge_extractions(extractions: Sequence[DbSchemaExtraction]) -> DbSchemaExtraction:
     """Hợp nhất đa nguồn theo độ ưu tiên tất định (`sql > prisma > orm > sqlite > postgres`) và ghi nhận `schema_conflict`."""
     merged = DbSchemaExtraction()
@@ -194,37 +258,13 @@ def merge_extractions(extractions: Sequence[DbSchemaExtraction]) -> DbSchemaExtr
     for tbl in all_tables:
         key = tbl.full_name.lower()
         existing = merged.tables.get(key)
+        # SQLite mặc định dùng schema `main`; nếu bảng trùng tên đã tồn tại ở `public` từ nguồn DDL/ORM ưu tiên cao hơn thì gộp chung để tránh nhân đôi.
+        if existing is None and tbl.source == "sqlite" and tbl.schema == "main":
+            existing = merged.tables.get(make_full_name("public", tbl.name).lower())
         if existing is None:
             merged.tables[key] = tbl
             continue
-        # Cùng tên bảng đầy đủ từ hai nguồn khác nhau: giữ nguồn ưu tiên cao hơn và ghi nhận xung đột nếu lệch cấu trúc.
-        if existing.source != tbl.source:
-            diff_msg = _diff_tables(existing, tbl)
-            if diff_msg:
-                existing.conflicts.append(
-                    ParsedConflict(source=tbl.source, file=tbl.file, line=tbl.line_start, detail=diff_msg)
-                )
-            if not existing.model_name and tbl.model_name:
-                existing.model_name = tbl.model_name
-            if not existing.description and tbl.description:
-                existing.description = tbl.description
-            for col in tbl.columns:
-                _supplement_column(existing.get_column(col.name), col)
-            # Bổ sung chỉ mục chưa có tên trùng.
-            known_idx = {i.name.lower() for i in existing.indexes}
-            for idx in tbl.indexes:
-                if idx.name.lower() not in known_idx:
-                    existing.indexes.append(idx)
-                    known_idx.add(idx.name.lower())
-        else:
-            # Cùng nguồn (ví dụ nhiều tệp cùng định nghĩa): hợp nhất cột còn thiếu, không gây trùng UNIQUE.
-            for col in tbl.columns:
-                existing.upsert_column(col)
-            known_idx = {i.name.lower() for i in existing.indexes}
-            for idx in tbl.indexes:
-                if idx.name.lower() not in known_idx:
-                    existing.indexes.append(idx)
-                    known_idx.add(idx.name.lower())
+        _merge_table_into_existing(existing, tbl)
 
     # Chuẩn hoá FK theo độ ưu tiên nguồn và kiểm tra xung đột `on_delete` giữa các nguồn.
     all_fks.sort(key=lambda f: (SOURCE_PRECEDENCE.get(f.source, 99), f.source_table.lower(), f.source_column.lower()))
@@ -398,17 +438,28 @@ def build_database_schema(
         return DbBuildSummary()
     root = Path(root)
     sql_files, prisma_files, orm_files = _scan_db_candidate_files(
-        root, subdir=subdir, exclude=exclude, include_globs=include_globs,
+        root, subdir=subdir, exclude=exclude, include_globs=include_globs, cancel=cancel,
     )
-    sqlite_files = discover_sqlite_files(root, subdir=subdir, exclude=exclude, include_globs=include_globs)
+    if cancel is not None and cancel.is_set():
+        return DbBuildSummary()
+    sqlite_files = [
+        f for f in discover_sqlite_files(root, subdir=subdir, exclude=exclude, include_globs=include_globs)
+        if not _is_excluded_db_path(f)
+    ]
 
     extractions: list[DbSchemaExtraction] = []
     if sql_files:
         extractions.append(extract_sql_files(root, sql_files))
+    if cancel is not None and cancel.is_set():
+        return DbBuildSummary()
     if prisma_files:
         extractions.append(extract_prisma_files(root, prisma_files))
+    if cancel is not None and cancel.is_set():
+        return DbBuildSummary()
     if orm_files:
-        extractions.append(extract_orm_files(root, orm_files))
+        extractions.append(extract_orm_files(root, orm_files, cancel=cancel))
+    if cancel is not None and cancel.is_set():
+        return DbBuildSummary()
     if sqlite_files:
         extractions.append(extract_sqlite_files(root, sqlite_files))
     if postgres_dsn:

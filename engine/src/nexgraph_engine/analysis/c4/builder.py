@@ -26,7 +26,8 @@ from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 MAX_SCAN_BYTES = 256 * 1024
-_MAX_SCAN_FILES = 24
+_MAX_SCAN_FILES = 256
+_MAX_SCAN_DEPTH = 5
 _MAX_COMPONENTS = 24
 _MAX_EVIDENCE = 12
 
@@ -35,6 +36,15 @@ _SKIP_DIRS = frozenset({
     "out", "target", "__pycache__", ".dart_tool", ".mypy_cache", ".pytest_cache",
 })
 _TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs", "e2e", "integration_test"})
+_NON_PROD_MANIFEST_DIRS = _TEST_DIRS | frozenset({
+    "fixtures", "fixture", "testdata", "eval", "evals", "snapshots", "snapshot",
+    "examples", "example", "benchmark", "benchmarks", "docs", "doc", "worked",
+})
+_NON_DOCKERFILE_EXTS = frozenset({
+    ".dockerignore", ".md", ".markdown", ".txt", ".rst", ".json", ".yaml", ".yml",
+    ".toml", ".xml", ".sh", ".ps1", ".bat", ".py", ".ts", ".js", ".go", ".rs",
+    ".java", ".cs", ".lock", ".bak", ".orig", ".example", ".sample", ".template",
+})
 _TEST_FILE_RE = re.compile(
     r"(^test_.*\.py$|_test\.(py|go|dart|rb|rs)$|\.(test|spec)\.[^.]+$|Tests?\.(java|cs|kt|php)$)",
     re.IGNORECASE,
@@ -50,7 +60,11 @@ _MANIFEST_NAMES = frozenset({
     "build.gradle.kts", "composer.json", "Gemfile", "Package.swift",
 })
 _SAFE_ENV_EXAMPLE_NAMES = frozenset({".env.example", ".env.sample", ".env.template"})
-_COMPOSE_RE = re.compile(r"^docker-compose.*\.ya?ml$", re.IGNORECASE)
+_COMPOSE_RE = re.compile(r"^(?:docker-)?compose(?:[.-][a-z0-9_-]+)?\.ya?ml$", re.IGNORECASE)
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_DEV_OPTIONAL_GROUPS = frozenset({
+    "dev", "test", "tests", "testing", "lint", "docs", "doc", "typing", "typecheck", "ci", "format",
+})
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,80})\s*=", re.MULTILINE)
 _YAML_IMAGE_RE = re.compile(r"^\s*image\s*:\s*['\"]?([^\s'\"#]+)", re.MULTILINE)
 _YAML_ENV_ITEM_RE = re.compile(r"^\s*-\s*([A-Z][A-Z0-9_]{1,80})(?:\s*=.*)?$", re.MULTILINE)
@@ -109,9 +123,103 @@ _EXTERNAL_SERVICE_RULES: tuple[_ServiceRule, ...] = (
         description_vi="Cơ sở dữ liệu nhúng SQLite",
         description_en="Embedded SQLite database",
         is_db=True,
-        dep_tokens=("sqlite3", "better-sqlite3", "aiosqlite", "sqflite", "drift", "moor"),
+        dep_tokens=(
+            "sqlite3", "better-sqlite3", "aiosqlite", "sqflite", "drift", "moor",
+            "rusqlite", "bun:sqlite", "@effect/sql-sqlite-bun", "node:sqlite",
+            "libsql", "@libsql/client", "sqlite-vec", "pysqlite3", "sqlite-utils",
+        ),
         image_tokens=("sqlite",),
         env_tokens=("SQLITE_",),
+    ),
+    _ServiceRule(
+        name="Neo4j",
+        technology="Neo4j Graph DB",
+        description_vi="Cơ sở dữ liệu đồ thị Neo4j",
+        description_en="Neo4j graph database",
+        is_db=True,
+        dep_tokens=("neo4j", "neo4j-driver", "py2neo", "neomodel"),
+        image_tokens=("neo4j",),
+        env_tokens=("NEO4J_",),
+    ),
+    _ServiceRule(
+        name="FalkorDB",
+        technology="FalkorDB Graph DB",
+        description_vi="Cơ sở dữ liệu đồ thị FalkorDB",
+        description_en="FalkorDB graph database",
+        is_db=True,
+        dep_tokens=("falkordb", "falkordb-py"),
+        image_tokens=("falkordb",),
+        env_tokens=("FALKORDB_",),
+    ),
+    _ServiceRule(
+        name="Kuzu",
+        technology="Kuzu Embedded Graph DB",
+        description_vi="Cơ sở dữ liệu đồ thị nhúng Kuzu",
+        description_en="Kuzu embedded graph database",
+        is_db=True,
+        dep_tokens=("kuzu", "kuzu-wasm"),
+        image_tokens=("kuzu",),
+        env_tokens=("KUZU_",),
+    ),
+    _ServiceRule(
+        name="Memgraph",
+        technology="Memgraph Graph DB",
+        description_vi="Cơ sở dữ liệu đồ thị Memgraph",
+        description_en="Memgraph graph database",
+        is_db=True,
+        dep_tokens=("gqlalchemy", "mgclient"),
+        image_tokens=("memgraph",),
+        env_tokens=("MEMGRAPH_",),
+    ),
+    _ServiceRule(
+        name="ArangoDB",
+        technology="ArangoDB",
+        description_vi="Cơ sở dữ liệu đa mô hình ArangoDB",
+        description_en="ArangoDB multi-model graph database",
+        is_db=True,
+        dep_tokens=("python-arango", "arangojs", "pyarango"),
+        image_tokens=("arangodb",),
+        env_tokens=("ARANGO_",),
+    ),
+    _ServiceRule(
+        name="Qdrant",
+        technology="Qdrant Vector DB",
+        description_vi="Cơ sở dữ liệu vector Qdrant",
+        description_en="Qdrant vector database",
+        is_db=True,
+        dep_tokens=("qdrant-client", "@qdrant/js-client-rest"),
+        image_tokens=("qdrant",),
+        env_tokens=("QDRANT_",),
+    ),
+    _ServiceRule(
+        name="Milvus",
+        technology="Milvus Vector DB",
+        description_vi="Cơ sở dữ liệu vector Milvus",
+        description_en="Milvus vector database",
+        is_db=True,
+        dep_tokens=("pymilvus", "@zilliz/milvus2-sdk-node"),
+        image_tokens=("milvus",),
+        env_tokens=("MILVUS_",),
+    ),
+    _ServiceRule(
+        name="LanceDB",
+        technology="LanceDB Vector DB",
+        description_vi="Cơ sở dữ liệu vector LanceDB",
+        description_en="LanceDB embedded vector database",
+        is_db=True,
+        dep_tokens=("lancedb", "@lancedb/lancedb"),
+        image_tokens=(),
+        env_tokens=("LANCEDB_",),
+    ),
+    _ServiceRule(
+        name="ChromaDB",
+        technology="ChromaDB Vector DB",
+        description_vi="Cơ sở dữ liệu vector ChromaDB",
+        description_en="ChromaDB vector database",
+        is_db=True,
+        dep_tokens=("chromadb",),
+        image_tokens=("chroma", "chromadb"),
+        env_tokens=("CHROMA_",),
     ),
     _ServiceRule(
         name="Redis",
@@ -209,20 +317,50 @@ _EXTERNAL_SERVICE_RULES: tuple[_ServiceRule, ...] = (
         description_vi="Dịch vụ mô hình ngôn ngữ lớn (LLM)",
         description_en="Large Language Model external API",
         is_db=False,
-        dep_tokens=("openai", "anthropic", "@anthropic-ai/sdk", "langchain", "llama-index", "google-generativeai"),
-        image_tokens=("ollama",),
+        dep_tokens=(
+            "openai", "anthropic", "@anthropic-ai/sdk", "langchain", "llama-index",
+            "google-generativeai", "google-genai", "@google/genai",
+            "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google",
+            "litellm", "pydantic-ai", "mistralai", "cohere", "groq", "ollama",
+            "fastembed", "vllm",
+        ),
+        image_tokens=("ollama", "vllm"),
         env_tokens=("OPENAI_", "ANTHROPIC_", "GEMINI_", "LLM_"),
     ),
 )
 
-_WEB_UI_DEPS = frozenset({"react", "next", "vue", "nuxt", "svelte", "@sveltejs/kit", "@angular/core", "vite"})
+_WEB_UI_DEPS = frozenset({
+    "react", "next", "vue", "nuxt", "svelte", "@sveltejs/kit", "@angular/core",
+    "solid-js", "@solidjs/start", "astro", "preact", "qwik", "@builder.io/qwik",
+    "remix", "@remix-run/react",
+})
 _API_DEPS = frozenset({
     "@nestjs/core", "express", "fastify", "hono", "koa", "fastapi", "django", "flask",
-    "gin-gonic/gin", "gofiber/fiber", "labstack/echo", "axum", "actix-web",
-    "spring-boot", "microsoft.aspnetcore", "laravel/framework", "rails",
+    "starlette", "aiohttp", "tornado", "litestar", "sanic",
+    "gin-gonic/gin", "github.com/gin-gonic/gin", "gofiber/fiber", "github.com/gofiber/fiber",
+    "labstack/echo", "github.com/labstack/echo", "axum", "actix-web", "rocket", "warp",
+    "spring-boot", "spring-boot-starter-web", "microsoft.aspnetcore", "laravel/framework", "rails",
 })
 _WORKER_DEPS = frozenset({"bull", "bullmq", "celery", "dramatiq", "rq", "agenda", "temporalio", "sidekiq"})
 _MOBILE_DEPS = frozenset({"flutter", "react-native", "expo"})
+_DESKTOP_DEPS = frozenset({
+    "electron", "@tauri-apps/api", "@tauri-apps/cli", "tauri", "gpui", "wails",
+    "iced", "eframe", "egui", "pyqt6", "pyside6", "customtkinter", "gtk4",
+})
+
+
+def _tokenize_identifier(text: str) -> set[str]:
+    spaced = _CAMEL_BOUNDARY_RE.sub(" ", text)
+    return {tok for tok in re.split(r"[^a-z0-9]+", spaced.lower()) if tok}
+
+
+def _is_dockerfile_name(name: str) -> bool:
+    low = name.lower()
+    if low == "dockerfile" or low.endswith(".dockerfile"):
+        return True
+    if low.startswith(("dockerfile.", "dockerfile-")):
+        return not any(low.endswith(ext) for ext in _NON_DOCKERFILE_EXTS)
+    return False
 
 
 def _safe_text(raw: str | None, *, max_len: int = 80, fallback: str = "node") -> str:
@@ -251,7 +389,7 @@ def _collect_safe_config_files(root: Path, keep_file: Callable[[str], bool] | No
         return found
 
     def walk(directory: Path, prefix: str, depth: int) -> None:
-        if len(found) >= _MAX_SCAN_FILES or depth > 2:
+        if len(found) >= _MAX_SCAN_FILES or depth > _MAX_SCAN_DEPTH:
             return
         try:
             entries = sorted(os.scandir(directory), key=lambda e: e.name)
@@ -274,15 +412,20 @@ def _collect_safe_config_files(root: Path, keep_file: Callable[[str], bool] | No
                         or name.endswith(".csproj")
                         or name in _SAFE_ENV_EXAMPLE_NAMES
                         or bool(_COMPOSE_RE.match(name))
-                        or name.lower().startswith("dockerfile")
+                        or _is_dockerfile_name(name)
                     )
                     if is_match:
                         found.append(rel)
-                elif entry.is_dir(follow_symlinks=False) and name not in _SKIP_DIRS and (not name.startswith(".") or name == ".github"):
+                elif (
+                    entry.is_dir(follow_symlinks=False)
+                    and name.lower() not in _SKIP_DIRS
+                    and name.lower() not in _NON_PROD_MANIFEST_DIRS
+                    and (not name.startswith(".") or name == ".github")
+                ):
                     subdirs.append((Path(entry.path), rel))
             except OSError:
                 continue
-        if depth < 2:
+        if depth < _MAX_SCAN_DEPTH:
             for sub_path, sub_rel in subdirs:
                 walk(sub_path, sub_rel, depth + 1)
 
@@ -298,6 +441,7 @@ class _ScannedSignals:
     has_workspaces: bool = False
     has_cli_manifest: bool = False
     has_flutter: bool = False
+    has_desktop: bool = False
     compose_services: set[str] | None = None
     has_manifest: bool = False
 
@@ -313,59 +457,220 @@ def _extract_package_json_deps(rel: str, text: str, sig: _ScannedSignals) -> Non
         sig.has_workspaces = True
     if "bin" in data:
         sig.has_cli_manifest = True
-    for sec in ("dependencies", "devDependencies", "peerDependencies"):
+    for sec in ("dependencies", "peerDependencies"):
         block = data.get(sec)
         if isinstance(block, dict):
             for pkg in block:
-                sig.deps.setdefault(str(pkg).lower(), []).append(rel)
+                low_pkg = str(pkg).lower()
+                sig.deps.setdefault(low_pkg, []).append(rel)
+                if low_pkg in _DESKTOP_DEPS:
+                    sig.has_desktop = True
+    # Only honor desktop/bundler framework markers from devDependencies without polluting external service rules.
+    dev_block = data.get("devDependencies")
+    if isinstance(dev_block, dict):
+        for pkg in dev_block:
+            low_pkg = str(pkg).lower()
+            if low_pkg in _DESKTOP_DEPS:
+                sig.has_desktop = True
+                sig.deps.setdefault(low_pkg, []).append(rel)
 
 
-def _extract_pyproject_deps(rel: str, text: str, lower: str, sig: _ScannedSignals) -> None:
+def _record_py_dep_spec(raw_dep: str, rel: str, sig: _ScannedSignals) -> None:
+    token = re.split(r"[<>=!~;\[\s@]", str(raw_dep).strip(), maxsplit=1)[0].lower().replace("_", "-")
+    if token:
+        sig.deps.setdefault(token, []).append(rel)
+
+
+def _extract_poetry_deps(rel: str, poetry: dict[str, Any], sig: _ScannedSignals) -> None:
+    if poetry.get("scripts"):
+        sig.has_cli_manifest = True
+    p_deps = poetry.get("dependencies")
+    if isinstance(p_deps, dict):
+        for pkg in p_deps:
+            low_pkg = str(pkg).lower().replace("_", "-")
+            if low_pkg != "python":
+                sig.deps.setdefault(low_pkg, []).append(rel)
+    groups = poetry.get("group")
+    if isinstance(groups, dict):
+        for grp, gcfg in groups.items():
+            if str(grp).lower() in _DEV_OPTIONAL_GROUPS or not isinstance(gcfg, dict):
+                continue
+            gdeps = gcfg.get("dependencies")
+            if isinstance(gdeps, dict):
+                for pkg in gdeps:
+                    sig.deps.setdefault(str(pkg).lower().replace("_", "-"), []).append(rel)
+
+
+def _extract_pyproject_deps(rel: str, text: str, sig: _ScannedSignals) -> None:
     try:
         parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
-        parsed = {}
-    project = parsed.get("project", {}) if isinstance(parsed, dict) else {}
+        return
+    if not isinstance(parsed, dict):
+        return
+    project = parsed.get("project")
     if isinstance(project, dict):
-        if project.get("scripts"):
+        if project.get("scripts") or project.get("gui-scripts"):
             sig.has_cli_manifest = True
         for raw_dep in project.get("dependencies", []) or []:
-            token = re.split(r"[<>=!~;\[\s]", str(raw_dep).strip(), maxsplit=1)[0].lower()
-            if token:
-                sig.deps.setdefault(token, []).append(rel)
-    for token in re.findall(r"[a-z0-9_.-]+", lower):
-        if len(token) >= 2:
-            sig.deps.setdefault(token, []).append(rel)
+            _record_py_dep_spec(str(raw_dep), rel, sig)
+        opt_deps = project.get("optional-dependencies")
+        if isinstance(opt_deps, dict):
+            for grp, dep_list in opt_deps.items():
+                if str(grp).lower() in _DEV_OPTIONAL_GROUPS or not isinstance(dep_list, list):
+                    continue
+                for raw_dep in dep_list:
+                    _record_py_dep_spec(str(raw_dep), rel, sig)
+    tool = parsed.get("tool")
+    if isinstance(tool, dict) and isinstance(tool.get("poetry"), dict):
+        _extract_poetry_deps(rel, tool["poetry"], sig)
+
+
+def _extract_cargo_deps(rel: str, text: str, sig: _ScannedSignals) -> None:
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return
+    if not isinstance(parsed, dict):
+        return
+    if parsed.get("bin"):
+        sig.has_cli_manifest = True
+    ws = parsed.get("workspace")
+    if isinstance(ws, dict):
+        sig.has_workspaces = True
+        ws_deps = ws.get("dependencies")
+        if isinstance(ws_deps, dict):
+            for crate in ws_deps:
+                low = str(crate).lower()
+                sig.deps.setdefault(low, []).append(rel)
+                if low in _DESKTOP_DEPS:
+                    sig.has_desktop = True
+    for sec in ("dependencies",):
+        block = parsed.get(sec)
+        if isinstance(block, dict):
+            for crate in block:
+                low = str(crate).lower()
+                sig.deps.setdefault(low, []).append(rel)
+                if low in _DESKTOP_DEPS:
+                    sig.has_desktop = True
+    targets = parsed.get("target")
+    if isinstance(targets, dict):
+        for cfg in targets.values():
+            if isinstance(cfg, dict) and isinstance(cfg.get("dependencies"), dict):
+                for crate in cfg["dependencies"]:
+                    low = str(crate).lower()
+                    sig.deps.setdefault(low, []).append(rel)
+                    if low in _DESKTOP_DEPS:
+                        sig.has_desktop = True
+
+
+def _extract_go_mod_deps(rel: str, text: str, sig: _ScannedSignals) -> None:
+    in_req = False
+    for raw in text.splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("require (") or line == "require(":
+            in_req = True
+            continue
+        if in_req:
+            if line == ")":
+                in_req = False
+                continue
+            mod = line.split()[0].lower()
+            sig.deps.setdefault(mod, []).append(rel)
+            if "/" in mod:
+                sig.deps.setdefault(mod.rsplit("/", 1)[-1], []).append(rel)
+        elif line.startswith("require "):
+            rest = line[len("require "):].strip()
+            if rest:
+                mod = rest.split()[0].lower()
+                sig.deps.setdefault(mod, []).append(rel)
+                if "/" in mod:
+                    sig.deps.setdefault(mod.rsplit("/", 1)[-1], []).append(rel)
+
+
+def _extract_pubspec_deps(rel: str, text: str, sig: _ScannedSignals) -> None:
+    in_deps = False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            key = line.split(":", 1)[0].strip().lower()
+            in_deps = key == "dependencies"
+            if key == "flutter":
+                sig.has_flutter = True
+                sig.deps.setdefault("flutter", []).append(rel)
+            continue
+        if in_deps:
+            m = re.match(r"^\s{2}([a-zA-Z0-9_-]+)\s*:", line)
+            if m:
+                pkg = m.group(1).lower()
+                sig.deps.setdefault(pkg, []).append(rel)
+                if pkg == "flutter":
+                    sig.has_flutter = True
+
+
+def _extract_other_manifest_deps(name: str, rel: str, text: str, sig: _ScannedSignals) -> None:
+    if name == "composer.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return
+        if isinstance(data, dict) and isinstance(data.get("require"), dict):
+            for pkg in data["require"]:
+                sig.deps.setdefault(str(pkg).lower(), []).append(rel)
+    elif name == "pom.xml":
+        for blk in re.findall(r"<dependency>([\s\S]*?)</dependency>", text, re.IGNORECASE):
+            if re.search(r"<scope>\s*test\s*</scope>", blk, re.IGNORECASE):
+                continue
+            art = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", blk, re.IGNORECASE)
+            if art:
+                sig.deps.setdefault(art.group(1).lower(), []).append(rel)
+    elif name in ("build.gradle", "build.gradle.kts"):
+        for m in re.finditer(
+            r"""\b(?:implementation|api|runtimeOnly|compileOnly)\s*[\(\s]+['"]([^'"]+)['"]""",
+            text,
+        ):
+            parts = m.group(1).lower().split(":")
+            if len(parts) >= 2:
+                sig.deps.setdefault(parts[1], []).append(rel)
+    elif name.endswith(".csproj"):
+        for m in re.finditer(r"""<PackageReference\s+[^>]*Include\s*=\s*["']([^"']+)["']""", text, re.IGNORECASE):
+            sig.deps.setdefault(m.group(1).lower(), []).append(rel)
+    elif name == "Gemfile":
+        for m in re.finditer(r"""(?m)^\s*gem\s+['"]([^'"]+)['"]""", text):
+            sig.deps.setdefault(m.group(1).lower(), []).append(rel)
+    elif name == "Package.swift":
+        if re.search(r"\.executableTarget\b", text):
+            sig.has_cli_manifest = True
+        if re.search(r"\.macOS\b", text) and not re.search(r"\.iOS\b", text):
+            sig.has_desktop = True
+        for m in re.finditer(r"""\.package\([^)]*url:\s*["'][^"']+/([A-Za-z0-9_.-]+?)(?:\.git)?["']""", text):
+            sig.deps.setdefault(m.group(1).lower(), []).append(rel)
 
 
 def _extract_manifest_deps(rel: str, text: str, sig: _ScannedSignals) -> None:
     name = posixpath.basename(rel)
-    lower = text.lower()
     if name == "package.json":
         _extract_package_json_deps(rel, text, sig)
     elif name == "pyproject.toml":
-        _extract_pyproject_deps(rel, text, lower, sig)
+        _extract_pyproject_deps(rel, text, sig)
+    elif name == "Cargo.toml":
+        _extract_cargo_deps(rel, text, sig)
+    elif name == "go.mod":
+        _extract_go_mod_deps(rel, text, sig)
     elif name == "requirements.txt":
-        for line in lower.splitlines():
+        for line in text.splitlines():
             clean = line.split("#", 1)[0].strip()
             if clean and not clean.startswith("-"):
-                token = re.split(r"[<>=!~;\[\s]", clean, maxsplit=1)[0]
-                if token:
-                    sig.deps.setdefault(token, []).append(rel)
+                _record_py_dep_spec(clean, rel, sig)
     elif name == "pubspec.yaml":
-        if re.search(r"(?m)^\s*flutter\s*:", lower):
-            sig.has_flutter = True
-            sig.deps.setdefault("flutter", []).append(rel)
-        for line in lower.splitlines():
-            m = re.match(r"^\s{2}([a-z0-9_]+)\s*:", line)
-            if m:
-                sig.deps.setdefault(m.group(1), []).append(rel)
+        _extract_pubspec_deps(rel, text, sig)
     elif name == "pnpm-workspace.yaml":
         sig.has_workspaces = True
     else:
-        for token in set(re.findall(r"[a-z0-9@_./-]+", lower)):
-            if len(token) >= 2:
-                sig.deps.setdefault(token, []).append(rel)
+        _extract_other_manifest_deps(name, rel, text, sig)
 
 
 def _scan_infra_config_file(rel: str, name: str, text: str, sig: _ScannedSignals) -> None:
@@ -431,7 +736,7 @@ def _scan_root_signals(root: Path, keep_file: Callable[[str], bool] | None) -> _
         if name in _SAFE_ENV_EXAMPLE_NAMES:
             for key in _ENV_KEY_RE.findall(text):
                 sig.env_keys.setdefault(key.upper(), []).append(rel)
-        elif _COMPOSE_RE.match(name) or name.lower().startswith("dockerfile"):
+        elif _COMPOSE_RE.match(name) or _is_dockerfile_name(name):
             sig.has_manifest = True
             _scan_infra_config_file(rel, name, text, sig)
         else:
@@ -451,7 +756,7 @@ def _load_allowed_graph(
     file_langs: dict[str, str] = {}
     for r in conn.execute("SELECT ma_tep, duong_dan_tuong_doi, ngon_ngu, la_kiem_thu FROM tep ORDER BY duong_dan_tuong_doi"):
         rel = str(r["duong_dan_tuong_doi"])
-        if rel == EXTERNAL_FILE or (keep_file is not None and not keep_file(rel)):
+        if rel == EXTERNAL_FILE or "://" in rel or (keep_file is not None and not keep_file(rel)):
             continue
         allowed_ids[int(r["ma_tep"])] = rel
         allowed_files.append(rel)
@@ -561,7 +866,7 @@ def _match_external_service_rule(
         return next((f for s, f in graph["db_sources"] if s == "sqlite" and f), None), "EXTRACTED"
     for ref_file, ref_name in graph["unresolved_refs"]:
         base_mod = ref_name.split(".", 1)[0].split("/", 1)[0]
-        if base_mod in rule.dep_tokens:
+        if ref_name in rule.dep_tokens or base_mod in rule.dep_tokens:
             return ref_file, "EXTRACTED"
     for env_key, files in signals.env_keys.items():
         if any(env_key.startswith(pfx) or pfx in env_key for pfx in rule.env_tokens):
@@ -621,6 +926,26 @@ def _detect_external_services(
     return services, evidence
 
 
+_ADMIN_FILE_TOKENS = frozenset({"admin", "backoffice", "moderator", "rbac", "superuser", "sysadmin", "staff"})
+_ADMIN_LABEL_TOKENS = frozenset({"admin", "backoffice", "moderator", "rbac", "superuser", "sysadmin"})
+
+
+def _has_admin_signal(prod_files: list[str], node_labels: list[tuple[str, str, str, int | None]]) -> bool:
+    prod_set = set(prod_files)
+    for f in prod_files:
+        if _tokenize_identifier(f) & _ADMIN_FILE_TOKENS:
+            return True
+    for node_rel, _, label, _ in node_labels:
+        if node_rel not in prod_set:
+            continue
+        toks = _tokenize_identifier(label)
+        if toks & _ADMIN_LABEL_TOKENS:
+            return True
+        if ("permission" in toks or "permissions" in toks) and bool(toks & {"role", "roles", "user", "users", "guard", "check", "policy", "auth"}):
+            return True
+    return False
+
+
 def _detect_actors(
     signals: _ScannedSignals,
     graph: dict[str, Any],
@@ -632,28 +957,41 @@ def _detect_actors(
     dep_keys = set(signals.deps)
     prod_files = graph["prod_files"]
     node_kinds = graph["node_kinds"]
-    has_web = bool(dep_keys & _WEB_UI_DEPS) or node_kinds[NodeKind.SCREEN.value] > 0 or node_kinds[NodeKind.WIDGET.value] > 0
+    has_web = (
+        bool(dep_keys & _WEB_UI_DEPS)
+        or node_kinds[NodeKind.SCREEN.value] > 0
+        or node_kinds[NodeKind.WIDGET.value] > 0
+        or any(f.lower().endswith((".tsx", ".jsx", ".vue", ".svelte", ".astro")) for f in prod_files)
+    )
     has_api = bool(dep_keys & _API_DEPS) or node_kinds[NodeKind.ROUTE.value] > 0
     has_mobile = signals.has_flutter or bool(dep_keys & _MOBILE_DEPS)
-    has_cli = signals.has_cli_manifest or any("/cmd/" in f or f.startswith("cmd/") or posixpath.basename(f) in ("cli.py", "cli.ts") for f in prod_files)
+    has_desktop = signals.has_desktop or bool(dep_keys & _DESKTOP_DEPS) or any(
+        seg in ("desktop", "electron", "tauri", "src-tauri")
+        for f in prod_files
+        for seg in f.lower().split("/")[:-1]
+    )
+    has_cli = signals.has_cli_manifest or any(
+        "/cmd/" in f or f.startswith("cmd/") or posixpath.basename(f) in ("cli.py", "cli.ts", "main.rs")
+        for f in prod_files
+    )
     has_mcp = any(k in dep_keys for k in ("mcp", "fastmcp", "@modelcontextprotocol/sdk"))
 
-    has_admin = any(
-        any(tok in f.lower() for tok in ("admin", "backoffice", "moderator", "rbac", "roles", "staff"))
-        for f in prod_files
-    ) or any(
-        any(tok in label.lower() for tok in ("admin", "role", "permission", "staff"))
-        for _, _, label, _ in graph["node_labels"]
-    )
+    has_admin = _has_admin_signal(prod_files, graph["node_labels"])
 
     actors: list[dict[str, Any]] = []
-    if has_web or has_mobile or has_api or not (has_cli or has_mcp):
+    if has_web or has_mobile or has_desktop or has_api:
+        if has_desktop and not (has_web or has_mobile):
+            user_tech = "Desktop App"
+        elif has_web or has_mobile:
+            user_tech = "Web / Mobile / HTTP"
+        else:
+            user_tech = "HTTP / Client"
         actors.append({
             "id": "actor:user",
             "label": "User",
             "kind": "actor",
             "role": "user",
-            "technology": "Web / Mobile / HTTP" if (has_web or has_mobile) else "Client",
+            "technology": user_tech,
             "description": "Người dùng cuối tương tác với hệ thống" if locale == "vi" else "End user interacting with the system",
             "confidence": "INFERRED",
             "file": None,
@@ -671,14 +1009,14 @@ def _detect_actors(
             "file": None,
             "line": None,
         })
-    if has_cli or has_mcp or has_api:
+    if has_cli or has_mcp or has_api or not actors:
         actors.append({
             "id": "actor:developer",
             "label": "Developer",
             "kind": "actor",
             "role": "developer",
-            "technology": "CLI / API / MCP" if has_mcp else ("CLI" if has_cli else "API / SDK"),
-            "description": "Lập trình viên dùng CLI/API/MCP" if locale == "vi" else "Developer consuming CLI, API, or MCP",
+            "technology": "CLI / API / MCP" if has_mcp else ("CLI" if has_cli else "Library / SDK"),
+            "description": "Lập trình viên dùng CLI/API/MCP" if locale == "vi" else "Developer consuming CLI, API, or library",
             "confidence": "INFERRED",
             "file": None,
             "line": None,
@@ -690,25 +1028,36 @@ def _assign_file_container(rel: str, graph: dict[str, Any], signals: _ScannedSig
     low = rel.lower()
     parts = low.split("/")
     dep_keys = set(signals.deps)
+    has_api = bool(dep_keys & _API_DEPS) or graph["node_kinds"][NodeKind.ROUTE.value] > 0
+    has_desktop = signals.has_desktop or bool(dep_keys & _DESKTOP_DEPS)
+
     if any(seg in ("worker", "workers", "jobs", "queues", "queue", "consumers") for seg in parts[:-1]) or "worker" in posixpath.basename(low):
         return "cont:worker"
-    if any(seg in ("mobile", "flutter", "ios", "android") for seg in parts[:-1]) or low.endswith(".dart"):
+    if any(seg in ("desktop", "electron", "tauri", "src-tauri") for seg in parts[:-1]):
+        return "cont:desktop"
+    if any(seg in ("mobile", "flutter", "ios", "android") for seg in parts[:-1]) or (
+        low.endswith(".dart") and signals.has_flutter
+    ):
         return "cont:mobile"
     if any(seg in ("cli", "cmd") for seg in parts[:-1]) or posixpath.basename(low) in ("cli.py", "cli.ts"):
         return "cont:cli"
-    if any(seg in ("web", "frontend", "client", "renderer", "pages", "screens", "widgets", "components", "views", "ui") for seg in parts[:-1]) or low.endswith((".tsx", ".jsx", ".vue", ".svelte")):
+    if any(seg in ("web", "frontend", "client", "renderer", "pages", "screens", "widgets", "components", "views", "ui") for seg in parts[:-1]) or low.endswith((".tsx", ".jsx", ".vue", ".svelte", ".astro")):
         return "cont:web"
-    if any(seg in ("api", "backend", "server", "controllers", "routes", "routers", "endpoints", "services", "repositories", "models", "domain", "application", "infrastructure") for seg in parts[:-1]):
+    if any(seg in ("api", "backend", "server", "controllers", "routes", "routers", "endpoints") for seg in parts[:-1]):
         return "cont:api"
+    if has_api and any(seg in ("services", "repositories", "models", "domain", "application", "infrastructure") for seg in parts[:-1]):
+        return "cont:api"
+    if has_desktop:
+        return "cont:desktop"
     if signals.has_flutter or bool(dep_keys & _MOBILE_DEPS):
         return "cont:mobile"
-    if bool(dep_keys & _API_DEPS) or graph["node_kinds"][NodeKind.ROUTE.value] > 0:
+    if has_api:
         return "cont:api"
     if bool(dep_keys & _WEB_UI_DEPS):
         return "cont:web"
     if signals.has_cli_manifest:
         return "cont:cli"
-    return "cont:api"
+    return "cont:library"
 
 
 def _add_actor_container_edges(
@@ -719,14 +1068,21 @@ def _add_actor_container_edges(
     for actor in actors:
         aid = actor["id"]
         if aid == "actor:developer":
-            target = "cont:cli" if "cont:cli" in cont_ids else ("cont:api" if "cont:api" in cont_ids else None)
+            target = (
+                "cont:cli" if "cont:cli" in cont_ids
+                else ("cont:api" if "cont:api" in cont_ids else ("cont:library" if "cont:library" in cont_ids else None))
+            )
             if target:
-                add_edge(aid, target, "Runs commands" if target == "cont:cli" else "Calls API", "CLI" if target == "cont:cli" else "HTTP")
+                lbl = "Runs commands" if target == "cont:cli" else ("Calls API" if target == "cont:api" else "Imports / Uses")
+                tech = "CLI" if target == "cont:cli" else ("HTTP" if target == "cont:api" else "Library / SDK")
+                add_edge(aid, target, lbl, tech)
             continue
-        for ui_cont, tech in (("cont:web", "HTTPS"), ("cont:mobile", "Mobile")):
+        matched_ui = False
+        for ui_cont, tech in (("cont:web", "HTTPS"), ("cont:mobile", "Mobile"), ("cont:desktop", "Desktop")):
             if ui_cont in cont_ids:
                 add_edge(aid, ui_cont, "Uses", tech)
-        if "cont:web" not in cont_ids and "cont:mobile" not in cont_ids and "cont:api" in cont_ids:
+                matched_ui = True
+        if not matched_ui and "cont:api" in cont_ids:
             add_edge(aid, "cont:api", "Requests", "HTTPS")
 
 
@@ -764,16 +1120,17 @@ def _build_container_edges(
 
     _add_actor_container_edges(actors, cont_ids, add_edge)
 
-    for ui_cont in ("cont:web", "cont:mobile"):
+    for ui_cont in ("cont:web", "cont:mobile", "cont:desktop"):
         if ui_cont in cont_ids and "cont:api" in cont_ids:
             add_edge(ui_cont, "cont:api", "API requests", "JSON/HTTP")
     if "cont:api" in cont_ids and "cont:worker" in cont_ids:
         add_edge("cont:api", "cont:worker", "Enqueues jobs", "Queue")
-    for runner in ("cont:api", "cont:worker"):
-        if runner not in cont_ids:
-            continue
+    runners: list[str] = [r for r in ("cont:api", "cont:worker") if r in cont_ids]
+    if not runners:
+        runners = [str(r) for r in ("cont:cli", "cont:desktop", "cont:library") if r in cont_ids][:1]
+    for runner in runners:
         if "cont:database" in cont_ids:
-            add_edge(runner, "cont:database", "Reads/Writes", "SQL/ORM")
+            add_edge(runner, "cont:database", "Reads/Writes", "DB/Storage")
         if "cont:cache" in cont_ids:
             add_edge(runner, "cont:cache", "Caches/PubSub", "Redis")
         for svc in ext_services:
@@ -799,6 +1156,7 @@ def _build_containers(
 
     hint_checks = (
         ("cont:web", bool(dep_keys & _WEB_UI_DEPS)),
+        ("cont:desktop", signals.has_desktop or bool(dep_keys & _DESKTOP_DEPS)),
         ("cont:api", bool(dep_keys & _API_DEPS) or graph["node_kinds"][NodeKind.ROUTE.value] > 0),
         ("cont:worker", bool(dep_keys & _WORKER_DEPS) or any("worker" in s for s in compose)),
         ("cont:mobile", signals.has_flutter or bool(dep_keys & _MOBILE_DEPS)),
@@ -813,10 +1171,12 @@ def _build_containers(
 
     specs = (
         ("cont:web", "Web App", "container", "Web UI", "Ứng dụng giao diện Web", "Web frontend application"),
+        ("cont:desktop", "Desktop App", "container", "Desktop", "Ứng dụng máy tính để bàn", "Desktop application"),
         ("cont:mobile", "Mobile App", "container", "Mobile", "Ứng dụng di động", "Mobile client application"),
         ("cont:api", "API Server", "container", "HTTP / Backend", "Máy chủ API & xử lý nghiệp vụ", "Backend API & business logic server"),
         ("cont:worker", "Worker / Queue", "container", "Background Worker", "Tiến trình chạy nền & hàng đợi", "Asynchronous worker & queue processor"),
         ("cont:cli", "CLI Tool", "container", "CLI", "Công cụ dòng lệnh", "Command-line interface tool"),
+        ("cont:library", "Library / Core", "container", "Library", "Thư viện & lõi xử lý", "Core library & modules"),
     )
     containers: list[dict[str, Any]] = []
     for cid, label, kind, tech, desc_vi, desc_en in specs:
@@ -869,12 +1229,12 @@ def _build_containers(
 
     if not containers and graph["allowed_files"]:
         containers.append({
-            "id": "cont:api",
-            "label": "API Server",
+            "id": "cont:library",
+            "label": "Library / Core",
             "kind": "container",
-            "role": "api",
+            "role": "library",
             "technology": "Application",
-            "description": "Ứng dụng chính" if locale == "vi" else "Core application container",
+            "description": "Thư viện & ứng dụng chính" if locale == "vi" else "Core library & application",
             "confidence": "INFERRED",
             "files_count": len(graph["prod_files"]),
             "symbols_count": sum(graph["symbols_per_file"].values()),
@@ -888,6 +1248,16 @@ def _build_containers(
     return containers, edges, {cid: list(files_by_cont.get(cid, ())) for cid in cont_ids}
 
 
+def _localize_community_name(name: str, locale: str) -> str:
+    if locale != "en":
+        return name
+    if name.startswith("Cụm quanh "):
+        return "Cluster around " + name[len("Cụm quanh "):]
+    if name.startswith("Cụm "):
+        return "Cluster " + name[len("Cụm "):]
+    return name
+
+
 def _build_components(
     store: GraphStore,
     graph: dict[str, Any],
@@ -896,15 +1266,17 @@ def _build_components(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, list[str]]]:
     conn = store.conn
     allowed_set = graph["allowed_set"]
+    prod_set = set(graph["prod_files"])
+    active_set = prod_set if prod_set else allowed_set
 
-    # 1. Đọc từ `khoi_kien_truc` + `nut` (lọc qua `keep_file`)
+    # 1. Đọc từ `khoi_kien_truc` + `nut` (lọc qua `keep_file` và loại cụm chỉ chứa test)
     comm_files: dict[int, list[str]] = defaultdict(list)
     for r in conn.execute(
         "SELECT t.duong_dan_tuong_doi AS file, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
         " WHERE n.loai_nut = 'file' AND n.ma_khoi IS NOT NULL ORDER BY t.duong_dan_tuong_doi"
     ):
         f = str(r["file"])
-        if f in allowed_set:
+        if f in active_set:
             comm_files[int(r["ma_khoi"])].append(f)
 
     comm_meta = {
@@ -919,7 +1291,8 @@ def _build_components(
     if comm_files:
         ordered = sorted(comm_files.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:_MAX_COMPONENTS]
         for cid, files in ordered:
-            name, desc = comm_meta.get(cid, (f"Block {cid}", None))
+            raw_name, desc = comm_meta.get(cid, (f"Block {cid}", None))
+            name = _localize_community_name(raw_name, locale)
             comp_id = f"comp:{cid}"
             comp_files_map[comp_id] = list(files)
             for f in files:
@@ -1142,21 +1515,22 @@ def _collect_runtime_observations(
 def _collect_file_static_and_flows(
     store: GraphStore,
     allowed_set: set[str],
-) -> tuple[dict[str, str], dict[str, list[int]], dict[str, list[str]]]:
+) -> tuple[dict[str, tuple[str, str]], dict[str, list[int]], dict[str, list[str]]]:
     conn = store.conn
-    static_by_file: dict[str, str] = {}
+    static_by_file: dict[str, tuple[str, str]] = {}
     routes_by_file: dict[str, list[str]] = defaultdict(list)
     for r in conn.execute(
-        "SELECT n.ma_nut, n.loai_nut, t.duong_dan_tuong_doi AS rel"
+        "SELECT n.ma_nut, n.id_nut, n.loai_nut, t.duong_dan_tuong_doi AS rel"
         " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
         " ORDER BY CASE n.loai_nut WHEN 'route' THEN 0 WHEN 'class' THEN 1 WHEN 'function' THEN 2 WHEN 'file' THEN 3 ELSE 4 END, n.dong_bat_dau"
     ).fetchall():
         rel = str(r["rel"])
         if rel not in allowed_set:
             continue
-        nid = str(r["ma_nut"])
+        pk = str(r["ma_nut"])
+        nid = str(r["id_nut"])
         if rel not in static_by_file:
-            static_by_file[rel] = nid
+            static_by_file[rel] = (nid, pk)
         if str(r["loai_nut"]) == NodeKind.ROUTE.value:
             routes_by_file[rel].append(nid)
 
@@ -1285,14 +1659,16 @@ def _build_projection_data(
             n_files = [str(node["file"])]
         n_files = [f for f in n_files if f in allowed_set]
 
-        static_node_id = next((static_by_file[f] for f in n_files if f in static_by_file), None)
+        static_pair = next((static_by_file[f] for f in n_files if f in static_by_file), None)
+        static_node_id = static_pair[0] if static_pair else None
+        static_node_pk = static_pair[1] if static_pair else None
         flow_ids = sorted({fid for f in n_files for fid in flows_by_file.get(f, ())})
         route_ids = sorted({rid for f in n_files for rid in routes_by_file.get(f, ())})
         deployment_ids: list[str] = []
         if projection == "deployment" and not missing_manifests:
             deployment_ids = _match_deployment_ids(node, n_files, infra_cfg, deploy_view)
 
-        is_observed = (static_node_id in obs_nodes) or any(f in obs_files for f in n_files)
+        is_observed = (static_node_pk in obs_nodes) or any(f in obs_files for f in n_files)
         if is_observed:
             provenance = "observed"
         elif node.get("confidence") == "EXTRACTED" or deployment_ids or flow_ids or route_ids:

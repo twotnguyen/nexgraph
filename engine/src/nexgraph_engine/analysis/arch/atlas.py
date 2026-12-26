@@ -8,6 +8,7 @@ qua `SourcePolicy`. Tuyệt đối không import `analysis.query.*` để tránh
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 import time
 import tracemalloc
@@ -294,19 +295,23 @@ def _aggregate_edges_with_evidence(
     return aggregated
 
 
+_ATLAS_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9_]+")
+
+
 def _atlas_node_role(node_id: str, label: str, in_weight: int, out_weight: int) -> str:
-    hay = f"{node_id} {label}".lower()
-    if any(tok in hay for tok in ("test", "spec", "__tests__")):
+    raw = f"{node_id} {label}".lower()
+    tokens = {t for seg in _ATLAS_TOKEN_SPLIT_RE.split(raw) if seg for t in (seg, *seg.split("_")) if t}
+    if tokens & {"test", "tests", "spec", "specs", "__tests__"}:
         return "tests"
-    if any(tok in hay for tok in ("screen", "page", "view", "widget", "ui", "component", "controller", "route", "api")):
+    if tokens & {"screen", "screens", "page", "pages", "view", "views", "widget", "widgets", "ui", "component", "components", "controller", "controllers", "route", "routes", "router", "routers", "api"}:
         return "presentation"
-    if any(tok in hay for tok in ("service", "usecase", "application", "handler", "workflow", "auth")):
+    if tokens & {"service", "services", "usecase", "usecases", "application", "handler", "handlers", "workflow", "workflows", "auth"}:
         return "application"
-    if any(tok in hay for tok in ("domain", "entity", "model", "core", "schema")):
+    if tokens & {"domain", "entity", "entities", "model", "models", "core", "schema", "schemas"}:
         return "domain"
-    if any(tok in hay for tok in ("repo", "repository", "store", "db", "database", "sql", "migration")):
+    if tokens & {"repo", "repos", "repository", "repositories", "store", "stores", "db", "database", "databases", "sql", "migration", "migrations", "storage"}:
         return "data"
-    if any(tok in hay for tok in ("infra", "adapter", "config", "queue", "worker", "client")):
+    if tokens & {"infra", "infrastructure", "adapter", "adapters", "config", "configs", "queue", "worker", "workers", "client", "clients"}:
         return "infrastructure"
     if in_weight > 0 and out_weight > 0:
         return "bridge"

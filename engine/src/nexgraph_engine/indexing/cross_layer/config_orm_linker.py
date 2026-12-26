@@ -13,27 +13,33 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
+from nexgraph_engine.core.ids import EXTERNAL_FILE, file_node_id, node_id
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node
 
-VIRTUAL_CONFIG_FILE = "nguon://config_keys"
+VIRTUAL_CONFIG_FILE = EXTERNAL_FILE
 _MAX_SCAN_BYTES = 1 * 1024 * 1024
 
 _ENV_KEY_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,80})\s*=")
 _YAML_KEY_LINE_RE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_-]{1,60})\s*:")
 
-# Điểm đọc cấu hình trong mã nguồn (TS/JS/Python/C#/Dart)
+# Điểm đọc cấu hình trong mã nguồn (TS/JS/Python/C#/Dart/Go/Rust/Java/Ruby/PHP)
 _CONFIG_READ_PATTERNS = (
     re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{1,80})\b"),
     re.compile(r"""\bprocess\.env\s*\[\s*['"]([A-Z][A-Z0-9_]{1,80})['"]\s*\]"""),
+    re.compile(r"\bimport\.meta\.env\.([A-Z][A-Z0-9_]{1,80})\b"),
     re.compile(r"""\bos\.getenv\s*\(\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
     re.compile(r"""\bos\.environ(?:\.get)?\s*[\(\[]\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
     re.compile(r"""\bconfigService\.get(?:<[^>]+>)?\s*\(\s*['"]([A-Za-z0-9_.:-]{2,80})['"]"""),
     re.compile(r"""\bConfiguration\s*\[\s*"([A-Za-z0-9_.:-]{2,80})"\s*\]"""),
     re.compile(r"""\bString\.fromEnvironment\s*\(\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
+    re.compile(r"""\bos\.(?:Getenv|LookupEnv)\s*\(\s*"([A-Z][A-Z0-9_]{1,80})" """.rstrip()),
+    re.compile(r"""\b(?:std::)?env::var\s*\(\s*"([A-Z][A-Z0-9_]{1,80})" """.rstrip()),
+    re.compile(r"""\bSystem\.getenv\s*\(\s*"([A-Z][A-Z0-9_]{1,80})" """.rstrip()),
+    re.compile(r"""\bENV\s*(?:\[|\.fetch\s*\()\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
+    re.compile(r"""\b(?:getenv|env)\s*\(\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
 )
 
 # Tham chiếu bảng SQL / Prisma / SQLAlchemy / TypeORM trong lớp Entity/Repository
@@ -45,6 +51,11 @@ _ORM_ENTITY_PATTERNS = (
     re.compile(r"""\bTable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_.]*)['"](?:\s*,\s*[^)]*?\bschema\s*=\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"])?"""),
     re.compile(r"""\[Table\s*\(\s*"([A-Za-z_][A-Za-z0-9_.]*)"(?:\s*,\s*Schema\s*=\s*"([A-Za-z_][A-Za-z0-9_]*)")?\s*\)\]"""),
 )
+_SQL_VERB_GUARD_RE = re.compile(
+    r"""(?:\bSELECT\b[\s\S]*?\bFROM\b|\bDELETE\s+FROM\b|\bINSERT\s+(?:OR\s+\w+\s+)?INTO\b|\bUPDATE\s+[`"\[]?[A-Za-z_]\w*[`"\]]?\s+SET\b|\b(?:INNER|LEFT|RIGHT|FULL|CROSS)?\s*JOIN\b)""",
+    re.IGNORECASE,
+)
+_IMPORT_LINE_RE = re.compile(r"^\s*(?:from\s+\S+\s+import\b|import\s+[\s\S]*\bfrom\s+['\"`]|export\s+[\s\S]*\bfrom\s+['\"`])")
 _ORM_SQL_QUERY_RE = re.compile(
     r"""\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:[`"\[]?(?P<schema>[A-Za-z_][A-Za-z0-9_]*)[`"\]]?\s*\.\s*)?[`"\[]?(?P<table>[A-Za-z_][A-Za-z0-9_]{1,64})[`"\]]?\b""",
     re.IGNORECASE,
@@ -113,6 +124,18 @@ def _discover_config_keys(root: Path) -> dict[str, tuple[str, int]]:
         "config.yaml", "config.yml", "config/config.yaml", "config/config.yml",
         "appsettings.json", "appsettings.Development.json",
     ]
+    # Hỗ trợ monorepo: kiểm thêm `.env.example` / `config.yaml` trong một tầng con của `apps/`, `services/`, `packages/`.
+    for parent_name in ("apps", "services", "packages"):
+        parent = root / parent_name
+        if parent.is_dir() and not parent.is_symlink():
+            try:
+                for child in sorted(parent.iterdir()):
+                    if child.is_dir() and not child.is_symlink():
+                        for fname in (".env", ".env.example", ".env.sample", "config.yaml", "appsettings.json"):
+                            if (child / fname).is_file():
+                                candidates.append(f"{parent_name}/{child.name}/{fname}")
+            except OSError:
+                pass
     for rel in candidates:
         path = root / rel
         text = _read_text(path)
@@ -139,22 +162,21 @@ def _discover_config_keys(root: Path) -> dict[str, tuple[str, int]]:
 
 
 def _ensure_virtual_config_file(store: GraphStore, keys: list[str]) -> str:
-    """Đảm bảo tệp ảo `nguon://config_keys` tồn tại trong `tep` để chứa nút `CONFIG_KEY` (thoả RB11)."""
-    vpath = VIRTUAL_CONFIG_FILE
+    """Dùng tệp `<external>` chuẩn của kho để chứa nút `CONFIG_KEY` (thoả RB11 mà không rò tệp ảo `nguon://` vào `tep`/overview/arch/dead_code)."""
+    vpath = EXTERNAL_FILE
     fid = file_node_id(vpath)
     if store.file_record(vpath) is None:
         run_row = store.conn.execute("SELECT max(ma_lan) FROM lan_lap_chi_muc").fetchone()
         run_id = int(run_row[0]) if run_row and run_row[0] is not None else store.begin_run(files_total=0, kind="tang_dan")
         blob = "\n".join(sorted(keys)).encode("utf-8")
-        store.add_file(run_id, FileRec(vpath, "config", len(blob), int(time.time()), hashlib.sha256(blob).hexdigest()))
+        store.add_file(run_id, FileRec(vpath, "external", len(blob), int(time.time()), hashlib.sha256(blob).hexdigest()))
+    if store.get_node(fid) is None:
         store.add_nodes([
             Node(
                 id=fid, kind=NodeKind.FILE, label=vpath, qualified_name=vpath, file=vpath,
                 origin=Origin.AST, id_graphify=compute_id_graphify(vpath, vpath, NodeKind.FILE),
             )
         ])
-        if store.get_node(REPOSITORY_ID) is not None:
-            store.add_edges([Edge(source=REPOSITORY_ID, target=fid, type=EdgeType.CONTAINS, origin=Origin.AST)])
     return vpath
 
 
@@ -394,7 +416,7 @@ def _link_orm_tables(store: GraphStore, root: Path, code_files: list[str]) -> in
                                 line=ev_line,
                             )
                         )
-            if not _DYNAMIC_SQL_LINE_RE.search(line):
+            if not _DYNAMIC_SQL_LINE_RE.search(line) and not _IMPORT_LINE_RE.match(line) and _SQL_VERB_GUARD_RE.search(line):
                 for m in _ORM_SQL_QUERY_RE.finditer(line):
                     tname = m.group("table")
                     if tname.lower() in _SQL_KEYWORDS:

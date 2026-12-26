@@ -12,6 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.core.schema.db import UnsafeDatabasePathError, ensure_safe_nexgraph_path
 
 if TYPE_CHECKING:
@@ -27,19 +28,19 @@ GRAPHIFY_COMPAT = "graphify-compat"
 
 
 def _safe_out_path(root: Path, *parts: str, out_dir: Path | None = None) -> Path:
-    """Trả đường dẫn tệp trạng thái an toàn (chặn symlink `.nexgraph` và marker, BUG-07)."""
+    """Trả đường dẫn tệp trạng thái an toàn (chặn symlink/junction `.nexgraph` và marker, BUG-07)."""
     if out_dir is None:
         return ensure_safe_nexgraph_path(root, *parts)
     base = Path(out_dir)
-    if base.is_symlink():
-        raise UnsafeDatabasePathError(f"Từ chối thư mục đầu ra symlink không an toàn: {base}")
+    if is_reparse_or_symlink(base):
+        raise UnsafeDatabasePathError(f"Từ chối thư mục đầu ra symlink/junction không an toàn: {base}")
     current = base
     for part in parts:
         if not part or part in (".", "..") or "/" in part or "\\" in part or "\x00" in part:
             raise UnsafeDatabasePathError(f"Thành phần đường dẫn không hợp lệ: {part!r}")
         current = current / part
-        if current.is_symlink():
-            raise UnsafeDatabasePathError(f"Từ chối tệp mốc symlink không an toàn: {current}")
+        if is_reparse_or_symlink(current):
+            raise UnsafeDatabasePathError(f"Từ chối tệp mốc symlink/junction không an toàn: {current}")
     return current
 
 

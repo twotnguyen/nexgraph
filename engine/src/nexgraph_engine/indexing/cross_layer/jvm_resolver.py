@@ -20,6 +20,7 @@ from nexgraph_engine.core.ids import node_id
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
+from nexgraph_engine.indexing.index.discovery import is_test_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node
 
@@ -699,8 +700,13 @@ def _select_jvm_files(
 ) -> list[tuple[str, str]]:
     tep_rows = [
         (str(r[0]), str(r[1]))
-        for r in store.conn.execute("SELECT duong_dan_tuong_doi, ngon_ngu FROM tep ORDER BY duong_dan_tuong_doi")
-        if str(r[1]) in _JVM_LANGS and "://" not in str(r[0]) and str(r[0]) != "<external>"
+        for r in store.conn.execute(
+            "SELECT duong_dan_tuong_doi, ngon_ngu FROM tep WHERE la_kiem_thu = 0 ORDER BY duong_dan_tuong_doi"
+        )
+        if str(r[1]) in _JVM_LANGS
+        and "://" not in str(r[0])
+        and str(r[0]) != "<external>"
+        and not is_test_path(str(r[0]))
     ]
     if isinstance(files_by_lang, Mapping):
         allow = {

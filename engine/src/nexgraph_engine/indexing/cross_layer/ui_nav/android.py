@@ -241,9 +241,10 @@ def _extract_android_nav_xml(collector: _UiCollector, xml_rel: str, text: str) -
             continue
         id_to_screen[frag_id] = key
 
+        inner_start = m.start(3) if m.lastindex and m.lastindex >= 3 else m.start()
         for am in _XML_ACTION_DEST_RE.finditer(inner):
             dest_id = am.group(1)
-            actions.append((frag_id, dest_id, _line_of(text, m.start() + am.start())))
+            actions.append((frag_id, dest_id, _line_of(text, inner_start + am.start())))
 
     for src_fid, dest_fid, line in actions:
         src_key = id_to_screen.get(src_fid)

@@ -5,19 +5,20 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.ts_source import CallSite, find_calls, strip_comments
+from nexgraph_engine.indexing.routes.ts_source import CallSite, count_braces_outside_strings, find_calls, strip_comments
 
 _GIN_HINT_RE = re.compile(r'"github\.com/gin-gonic/gin(?:/[^"]*)?"|\*?\bgin\.(?:Engine|RouterGroup|Context)\b')
 _ECHO_HINT_RE = re.compile(r'"github\.com/labstack/echo(?:/[^"]*)?"|\*?\becho\.(?:Echo|Group|Context)\b')
 _CHI_HINT_RE = re.compile(r'"github\.com/go-chi/chi(?:/[^"]*)?"|\bchi\.(?:Router|NewRouter)\b')
+_FIBER_HINT_RE = re.compile(r'"github\.com/gofiber/fiber(?:/[^"]*)?"|\*?\bfiber\.(?:App|Ctx|Router)\b')
 
 _GO_CONST_SINGLE_RE = re.compile(
-    r"""^\s*(?:const|var)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:string\s*)?(?::=|=)\s*(?:"([^"\n]*)"|`([^`]*)`)""",
+    r"""^[ \t]*(?:const|var)?[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:string[ \t]*)?(?::=|=)[ \t]*(?:"([^"\n]*)"|`([^`]*)`)""",
     re.MULTILINE,
 )
 _GO_CONST_BLOCK_RE = re.compile(r"\b(?:const|var)\s*\(([^)]*)\)", re.DOTALL)
 _GO_CONST_ITEM_RE = re.compile(
-    r"""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:string\s*)?=\s*(?:"([^"\n]*)"|`([^`]*)`)""",
+    r"""^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:string[ \t]*)?=[ \t]*(?:"([^"\n]*)"|`([^`]*)`)""",
     re.MULTILINE,
 )
 
@@ -43,7 +44,7 @@ _NETHTTP_HANDLE_RE = re.compile(
 )
 _ROUTER_METHOD_RE = re.compile(
     r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*"""
-    r"""(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Any|Get|Post|Put|Patch|Delete|Head|Options)\s*\("""
+    r"""(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Any|All|Get|Post|Put|Patch|Delete|Head|Options)\s*\("""
 )
 
 _HTTP_CLIENT_CALL_RE = re.compile(
@@ -84,14 +85,15 @@ _PARAM_PREFIX = "/" + _PARAM_MARK
 _FUNC_DECL_RE = re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(([^)]*)\)")
 _ROUTER_PARAM_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)\s+(?:\*\s*gin\s*\.\s*(?:RouterGroup|Engine)|gin\s*\.\s*IRouter(?:s)?|"
-    r"\*\s*echo\s*\.\s*(?:Group|Echo)|chi\s*\.\s*Router|\*\s*chi\s*\.\s*Mux|\*\s*mux\s*\.\s*Router)\b"
+    r"\*\s*echo\s*\.\s*(?:Group|Echo)|chi\s*\.\s*Router|\*\s*chi\s*\.\s*Mux|\*\s*mux\s*\.\s*Router|"
+    r"\*\s*fiber\s*\.\s*App|fiber\s*\.\s*Router)\b"
 )
 _ENGINE_ASSIGN_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*(?:gin\s*\.\s*(?:Default|New)|echo\s*\.\s*New|chi\s*\.\s*NewRouter|mux\s*\.\s*NewRouter)\s*\("
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*(?:gin\s*\.\s*(?:Default|New)|echo\s*\.\s*New|chi\s*\.\s*NewRouter|mux\s*\.\s*NewRouter|fiber\s*\.\s*New)\s*\("
 )
 _USE_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*Use\s*\(")
 _MW_NAME_RE = re.compile(r"^\s*&?([A-Za-z_][A-Za-z0-9_.]*)")
-_PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+_PACKAGE_RE = re.compile(r"^[ \t]*package[ \t]+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 _REGISTER_CALL_RE = re.compile(
     r"(?<![\w.])(?:([a-z_][A-Za-z0-9_]*)\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)"
     r"(?:\s*\.\s*Group\s*\(\s*(?:\"([^\"\n]*)\"|`([^`]*)`)[^()]*\))?\s*\)"
@@ -150,6 +152,8 @@ def _detect_go_web_framework(clean_text: str) -> str:
         return "gin"
     if _ECHO_HINT_RE.search(clean_text):
         return "echo"
+    if _FIBER_HINT_RE.search(clean_text):
+        return "fiber"
     if _CHI_HINT_RE.search(clean_text):
         return "chi"
     return "go_http"
@@ -272,10 +276,16 @@ def _active_group_prefix(
     group_vars: list[tuple[int, str, str]],
     chi_stack: list[tuple[int, str]],
 ) -> str:
-    for _, var_name, pref in reversed(group_vars):
+    gv_depth: int | None = None
+    gv_pref = ""
+    for depth, var_name, pref in reversed(group_vars):
         if var_name == recv:
-            return pref
-    return chi_stack[-1][1] if chi_stack else ""
+            gv_depth = depth
+            gv_pref = pref
+            break
+    if chi_stack and (gv_depth is None or chi_stack[-1][0] > gv_depth):
+        return chi_stack[-1][1]
+    return gv_pref
 
 
 def _middleware_names(args: list[str]) -> tuple[str, ...]:
@@ -440,7 +450,7 @@ def _scan_go_route_line(
     for paren_col, recv, op, args in _router_method_calls(line, base_off, clean, ast_calls):
         if paren_col in handled_cols:
             continue
-        is_chi_title = op in ("Get", "Post", "Put", "Patch", "Delete", "Head", "Options")
+        is_chi_title = op in ("Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "All")
         if is_chi_title and recv == "http":
             continue
         if is_chi_title and (len(args) < 2 or args[1].strip() == "nil" or _unquote_go_string(args[1]) is not None):
@@ -448,11 +458,11 @@ def _scan_go_route_line(
         sub_route = _unquote_go_string(args[0], consts) if args else None
         if sub_route is None:
             continue
-        fw = "chi" if is_chi_title else default_fw
-        method = "ANY" if op == "Any" else op.upper()
+        fw = default_fw if default_fw == "fiber" else ("chi" if is_chi_title else default_fw)
+        method = "ANY" if op in ("Any", "All") else op.upper()
         pref = _active_group_prefix(recv, group_vars, chi_stack)
         full = join_route_prefix(pref, sub_route)
-        route_mws = mws.get(recv, ()) + (_route_level_mws(args, fw) if fw != "chi" else ())
+        route_mws = mws.get(recv, ()) + (_route_level_mws(args, fw) if fw not in ("chi", "fiber") else ())
         _record_route(out, seen, lineno, method, full, _extract_handler_name(args, 1, fw), fw, deferred, cur_func, route_mws)
 
     if calls is not None:
@@ -460,7 +470,7 @@ def _scan_go_route_line(
 
 
 _ROUTER_VERBS = frozenset({
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "Any",
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "Any", "All",
     "Get", "Post", "Put", "Patch", "Delete", "Head", "Options",
 })
 _IDENT_ONLY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -542,15 +552,15 @@ def scan_go_file(text: str) -> GoFileScan:
             None if calls_by_line is None else calls_by_line.get(idx + 1, []),
         )
 
-        opens = line.count("{")
-        closes = line.count("}")
+        opens, closes = count_braces_outside_strings(line)
+        new_depth = max(0, brace_depth + opens - closes)
         m_route = _CHI_ROUTE_RE.search(line)
         if m_route and opens > closes:
             sub = m_route.group(2) if m_route.group(2) is not None else (m_route.group(3) or "")
-            cur_chi = chi_stack[-1][1] if chi_stack else ""
-            chi_stack.append((brace_depth + opens, join_route_prefix(cur_chi, sub)))
+            base_chi = _active_group_prefix(m_route.group(1), group_vars, chi_stack)
+            chi_stack.append((new_depth, join_route_prefix(base_chi, sub)))
 
-        brace_depth = max(0, brace_depth + opens - closes)
+        brace_depth = new_depth
         while chi_stack and brace_depth < chi_stack[-1][0]:
             chi_stack.pop()
         group_vars = [g for g in group_vars if g[0] <= brace_depth]

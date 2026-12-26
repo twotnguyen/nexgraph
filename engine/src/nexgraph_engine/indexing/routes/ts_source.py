@@ -26,6 +26,9 @@ _STRING_NODE_TYPES = frozenset({
     "multi_line_string_literal",
     "encapsed_string",
     "string",
+    "template_string",
+    "verbatim_string_literal",
+    "interpolated_string_expression",
     "heredoc",
     "heredoc_body",
     "nowdoc",
@@ -71,7 +74,45 @@ def _language_loaders() -> dict[str, Callable[[], Any]]:
 
         return tree_sitter_kotlin.language()
 
-    return {"go": go, "php": php, "ruby": ruby, "rust": rust, "swift": swift, "java": java, "kotlin": kotlin}
+    def typescript() -> Any:
+        import tree_sitter_typescript
+
+        return tree_sitter_typescript.language_typescript()
+
+    def tsx() -> Any:
+        import tree_sitter_typescript
+
+        return tree_sitter_typescript.language_tsx()
+
+    def javascript() -> Any:
+        import tree_sitter_javascript
+
+        return tree_sitter_javascript.language()
+
+    def python() -> Any:
+        import tree_sitter_python
+
+        return tree_sitter_python.language()
+
+    def csharp() -> Any:
+        import tree_sitter_c_sharp
+
+        return tree_sitter_c_sharp.language()
+
+    return {
+        "go": go,
+        "php": php,
+        "ruby": ruby,
+        "rust": rust,
+        "swift": swift,
+        "java": java,
+        "kotlin": kotlin,
+        "typescript": typescript,
+        "tsx": tsx,
+        "javascript": javascript,
+        "python": python,
+        "csharp": csharp,
+    }
 
 
 @cache
@@ -136,10 +177,20 @@ def analyze_source(text: str, lang: str) -> SourceView:
     comments: list[tuple[int, int]] = []
     strings: list[tuple[int, int]] = []
     stack = [tree.root_node]
+    is_python = lang == "python"
     while stack:
         node = stack.pop()
         node_type = node.type
         if "comment" in node_type:
+            comments.append((to_char(node.start_byte), to_char(node.end_byte)))
+            continue
+        # Python docstring (`expression_statement > string`) — xoá như chú thích để ví dụ `@app.post(...)` trong docstring không thành route giả.
+        if (
+            is_python
+            and node_type == "expression_statement"
+            and node.named_child_count == 1
+            and node.named_children[0].type == "string"
+        ):
             comments.append((to_char(node.start_byte), to_char(node.end_byte)))
             continue
         if node_type in _STRING_NODE_TYPES:
@@ -164,6 +215,30 @@ def analyze_source(text: str, lang: str) -> SourceView:
 def strip_comments(text: str, lang: str) -> str:
     """Xoá chú thích theo cây cú pháp, giữ nguyên độ dài và số dòng."""
     return analyze_source(text, lang).clean
+
+
+def count_braces_outside_strings(line: str) -> tuple[int, int]:
+    """Đếm dấu `{` và `}` nằm ngoài chuỗi ký tự trên một dòng mã (tránh `{id}` trong `"/users/{id}"` làm lệch độ sâu ngoặc)."""
+    opens = closes = 0
+    quote: str | None = None
+    escaped = False
+    for ch in line:
+        if escaped:
+            escaped = False
+            continue
+        if quote is not None:
+            if ch == "\\" and quote != "`":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+        elif ch == "{":
+            opens += 1
+        elif ch == "}":
+            closes += 1
+    return opens, closes
 
 
 # --- Lời gọi hàm từ AST -------------------------------------------------------------------------

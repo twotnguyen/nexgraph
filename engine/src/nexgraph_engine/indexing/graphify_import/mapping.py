@@ -6,6 +6,7 @@ tăng dần (NG-IMP-3) không lệch nhau. Bảng theo spike A1 §4.3; quan hệ
 """
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path
 
@@ -67,18 +68,21 @@ RELATION: dict[str, tuple[EdgeType, str]] = {
 # RB12: các loại cạnh bắt buộc có dòng bằng chứng.
 NEEDS_EVIDENCE = frozenset({
     "CALLS", "IMPORTS", "INHERITS", "IMPLEMENTS", "REFERENCES",
-    "USES_TYPE", "COMPOSES", "NAVIGATES_TO",
+    "USES_TYPE", "COMPOSES", "NAVIGATES_TO", "HTTP_CALLS", "HANDLES",
 })
 
-_LOCATION = re.compile(r"^L(\d+)(?:-\d+)?$")
+_LOCATION = re.compile(r"^L?(\d+)(?:[-:]L?\d+)?$")
 
 
 def parse_location(value: object) -> int | None:
-    """`"L12"`/`"L12-15"` → 12; giá trị khác → None."""
+    """`"L12"`/`"L12-15"`/`"L12-L15"`/`"L12:5"`/`"12"` → 12 (>= 1); `L0` hoặc giá trị khác → None."""
     if not isinstance(value, str):
         return None
     match = _LOCATION.match(value.strip())
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    num = int(match.group(1))
+    return num if num >= 1 else None
 
 
 def relation_to_edge(relation: str) -> tuple[EdgeType, str]:
@@ -138,6 +142,9 @@ def _normalise(text: str, root) -> str:
     while text.startswith("./"):
         text = text[2:]
     if any(part == ".." for part in text.split("/")):
+        return ""
+    text = posixpath.normpath(text)
+    if text in (".", "..") or text.startswith(("/", "../")):
         return ""
     if resolve_inside_root(Path(root), text) is None:
         return ""

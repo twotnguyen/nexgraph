@@ -42,14 +42,27 @@ _WEIGHTS = {
 }
 
 _GOD_DEGREE_MIN = 20
+_STRUCTURAL_EDGE_TYPES = (
+    "CALLS", "IMPORTS", "INHERITS", "IMPLEMENTS", "REFERENCES",
+    "USES_TYPE", "HANDLES", "HTTP_CALLS", "COMPOSES", "NAVIGATES_TO",
+)
 _ENTRY_BASENAMES = frozenset({
     "main.py", "__main__.py", "__init__.py", "app.py", "cli.py", "manage.py", "wsgi.py", "asgi.py",
-    "index.ts", "index.tsx", "index.js", "index.jsx", "main.ts", "main.tsx", "app.ts", "app.tsx",
-    "main.dart", "main.go", "main.rs", "lib.rs", "Program.cs", "Main.java",
+    "index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs", "index.cjs",
+    "main.ts", "main.tsx", "main.js", "main.mjs", "main.cjs",
+    "app.ts", "app.tsx", "app.js", "app.mjs", "app.cjs",
+    "route.ts", "route.tsx", "route.js", "route.mjs",
+    "layout.tsx", "layout.ts", "page.tsx", "page.ts", "loading.tsx", "error.tsx", "not-found.tsx",
+    "middleware.ts", "middleware.js", "middleware.mjs",
+    "next.config.mjs", "next.config.ts", "next.config.js",
+    "vite.config.ts", "vite.config.mjs", "vitest.config.ts", "eslint.config.mjs", "eslint.config.js",
+    "main.dart", "main.go", "main.rs", "lib.rs", "mod.rs", "Program.cs", "Main.java",
 })
 _NON_CODE_LANGS = frozenset({
-    "markdown", "json", "yaml", "toml", "ini", "text", "pdf", "docx", "xlsx", "image", "media", "external", "sql",
+    "markdown", "json", "yaml", "toml", "ini", "text", "pdf", "docx", "xlsx",
+    "image", "media", "external", "sql", "config",
 })
+_DTS_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
 
 MCCABE_SUPPORTED_LANGUAGES = frozenset({
     "python",
@@ -430,7 +443,7 @@ def measure_project_mccabe(
         "SELECT n.id_nut, n.nhan, t.duong_dan_tuong_doi, t.ngon_ngu, n.dong_bat_dau, n.dong_ket_thuc"
         " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
         " WHERE n.loai_nut IN ('function', 'method') AND n.la_kiem_thu = 0"
-        " AND t.duong_dan_tuong_doi <> ?"
+        " AND t.duong_dan_tuong_doi <> ? AND t.duong_dan_tuong_doi NOT LIKE '%://%'"
         " ORDER BY t.duong_dan_tuong_doi, n.dong_bat_dau, n.id_nut",
         (EXTERNAL_FILE,),
     ).fetchall()
@@ -666,16 +679,17 @@ def _compute_cycles_axis(
                 "label": " → ".join(visible_fs[:4]),
                 "detail": f"Vòng phụ thuộc {cyc['size']} tệp",
             })
-        anti_patterns.append({
-            "kind": "import_cycle",
-            "severity": "high" if cyc["size"] >= 4 else "medium",
-            "title": f"Vòng phụ thuộc ({cyc['size']} tệp)",
-            "message": " → ".join(fs[:5]) + (" → ..." if len(fs) > 5 else f" → {fs[0]}"),
-            "file": fs[0] if fs else None,
-            "line": 1,
-            "node_id": f"{fs[0]}#file" if fs else None,
-            "files": fs,
-        })
+            if len(visible_fs) == len(fs):
+                anti_patterns.append({
+                    "kind": "import_cycle",
+                    "severity": "high" if cyc["size"] >= 4 else "medium",
+                    "title": f"Vòng phụ thuộc ({cyc['size']} tệp)",
+                    "message": " → ".join(visible_fs[:5]) + (" → ..." if len(visible_fs) > 5 else f" → {visible_fs[0]}"),
+                    "file": visible_fs[0],
+                    "line": 1,
+                    "node_id": f"{visible_fs[0]}#file",
+                    "files": visible_fs,
+                })
     axis = {
         "score": cycle_score,
         "penalty": 100 - cycle_score,
@@ -707,15 +721,19 @@ def _compute_cohesion_axis(
                 str(r[0])
                 for r in conn.execute(
                     "SELECT DISTINCT t.duong_dan_tuong_doi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
-                    " WHERE n.ma_khoi = ? AND n.loai_nut = 'file' ORDER BY t.duong_dan_tuong_doi",
-                    (cid,),
+                    " WHERE n.ma_khoi = ? AND n.loai_nut = 'file'"
+                    " AND t.duong_dan_tuong_doi <> ? AND t.duong_dan_tuong_doi NOT LIKE '%://%'"
+                    " ORDER BY t.duong_dan_tuong_doi",
+                    (cid, EXTERNAL_FILE),
                 )
             ]
-            sample_file = comm_files[0] if comm_files else None
-            for cf in comm_files:
-                if allow_fn(cf):
-                    cohesion_files.add(cf)
-            if sample_file and allow_fn(sample_file):
+            visible_comm_files = [cf for cf in comm_files if allow_fn(cf)]
+            for cf in visible_comm_files:
+                cohesion_files.add(cf)
+            if comm_files and not visible_comm_files:
+                continue
+            sample_file = visible_comm_files[0] if visible_comm_files else None
+            if sample_file:
                 cohesion_items.append({
                     "file": sample_file,
                     "line": 1,
@@ -746,26 +764,38 @@ def _compute_cohesion_axis(
     return axis, avg_cohesion
 
 
+def _god_degree_threshold(total_symbols: int) -> int:
+    """Ngưỡng bậc God-node co giãn theo quy mô kho để kho lớn không tự động bị 0/100."""
+    if total_symbols <= 500:
+        return _GOD_DEGREE_MIN
+    return min(80, _GOD_DEGREE_MIN + int((total_symbols - 500) ** 0.5))
+
+
 def _compute_god_nodes_axis(
     conn: sqlite3.Connection,
     total_symbols: int,
     allow_fn: Any,
     anti_patterns: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], int, float]:
+    placeholders = ",".join("?" for _ in _STRUCTURAL_EDGE_TYPES)
     deg_rows = conn.execute(
         "SELECT n.id_nut, n.nhan, t.duong_dan_tuong_doi, n.dong_bat_dau,"
-        " (SELECT count(*) FROM canh c WHERE (c.ma_nut_nguon = n.ma_nut OR c.ma_nut_dich = n.ma_nut)"
-        "  AND c.loai_canh IN ('CALLS', 'IMPORTS', 'REFERENCES', 'USES_TYPE')) AS deg"
+        " (SELECT count(DISTINCT CASE WHEN c.ma_nut_nguon = n.ma_nut THEN c.ma_nut_dich ELSE c.ma_nut_nguon END)"
+        "  FROM canh c"
+        "  JOIN nut nb ON nb.ma_nut = CASE WHEN c.ma_nut_nguon = n.ma_nut THEN c.ma_nut_dich ELSE c.ma_nut_nguon END"
+        "  WHERE (c.ma_nut_nguon = n.ma_nut OR c.ma_nut_dich = n.ma_nut)"
+        f"  AND nb.la_kiem_thu = 0 AND c.loai_canh IN ({placeholders})) AS deg"
         " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
         " WHERE n.loai_nut NOT IN ('file', 'directory', 'repository') AND n.la_kiem_thu = 0"
-        " AND t.duong_dan_tuong_doi <> ?"
+        " AND t.duong_dan_tuong_doi <> ? AND t.duong_dan_tuong_doi NOT LIKE '%://%'"
         " ORDER BY deg DESC, n.id_nut ASC",
-        (EXTERNAL_FILE,),
+        (*_STRUCTURAL_EDGE_TYPES, EXTERNAL_FILE),
     ).fetchall()
-    god_rows = [r for r in deg_rows if int(r[4]) >= _GOD_DEGREE_MIN]
+    threshold = _god_degree_threshold(total_symbols)
+    god_rows = [r for r in deg_rows if int(r[4]) >= threshold]
     god_node_count = len(god_rows)
     god_node_ratio = god_node_count / max(total_symbols, 1)
-    god_penalty = min(100.0, god_node_ratio * 400.0 + god_node_count * 4.0)
+    god_penalty = min(100.0, god_node_ratio * 500.0 + min(25.0, god_node_count * 2.5))
     god_score = _clamp_score(100.0 - god_penalty)
     god_files = sorted({str(r[2]) for r in god_rows if allow_fn(str(r[2]))})
     god_items: list[dict[str, Any]] = []
@@ -778,15 +808,15 @@ def _compute_god_nodes_axis(
                 "label": str(label),
                 "detail": f"{deg} cạnh phụ thuộc",
             })
-        anti_patterns.append({
-            "kind": "god_node",
-            "severity": "high" if int(deg) >= 40 else "medium",
-            "title": f"Nút quá tải (God node): {label}",
-            "message": f"Tham gia {deg} cạnh phụ thuộc — điểm nghẽn có nguy cơ lan truyền rộng.",
-            "file": rel,
-            "line": line_start or 1,
-            "node_id": nid,
-        })
+            anti_patterns.append({
+                "kind": "god_node",
+                "severity": "high" if int(deg) >= max(40, threshold * 2) else "medium",
+                "title": f"Nút quá tải (God node): {label}",
+                "message": f"Tham gia {deg} cạnh phụ thuộc — điểm nghẽn có nguy cơ lan truyền rộng.",
+                "file": rel,
+                "line": line_start or 1,
+                "node_id": nid,
+            })
     axis = {
         "score": god_score,
         "penalty": 100 - god_score,
@@ -826,10 +856,16 @@ def _compute_orphan_axis(
         }
         for rel, lang, is_test in conn.execute(
             "SELECT duong_dan_tuong_doi, ngon_ngu, la_kiem_thu FROM tep"
-            " WHERE duong_dan_tuong_doi <> ? ORDER BY duong_dan_tuong_doi",
+            " WHERE duong_dan_tuong_doi <> ? AND duong_dan_tuong_doi NOT LIKE '%://%'"
+            " ORDER BY duong_dan_tuong_doi",
             (EXTERNAL_FILE,),
         ):
-            if is_test or lang in _NON_CODE_LANGS or posixpath.basename(rel) in _ENTRY_BASENAMES:
+            if (
+                is_test
+                or lang in _NON_CODE_LANGS
+                or posixpath.basename(rel) in _ENTRY_BASENAMES
+                or str(rel).lower().endswith(_DTS_SUFFIXES)
+            ):
                 continue
             if rel not in connected_files:
                 orphan_rows.append((rel, lang))
@@ -848,15 +884,15 @@ def _compute_orphan_axis(
                 "label": posixpath.basename(rel),
                 "detail": "Không có liên kết liên tệp",
             })
-        anti_patterns.append({
-            "kind": "orphan_module",
-            "severity": "low",
-            "title": f"Module mồ côi: {posixpath.basename(rel)}",
-            "message": f"Tệp `{rel}` không có liên kết nhập/gọi với bất kỳ tệp nào khác.",
-            "file": rel,
-            "line": 1,
-            "node_id": f"{rel}#file",
-        })
+            anti_patterns.append({
+                "kind": "orphan_module",
+                "severity": "low",
+                "title": f"Module mồ côi: {posixpath.basename(rel)}",
+                "message": f"Tệp `{rel}` không có liên kết nhập/gọi với bất kỳ tệp nào khác.",
+                "file": rel,
+                "line": 1,
+                "node_id": f"{rel}#file",
+            })
     axis = {
         "score": orphan_score,
         "penalty": 100 - orphan_score,
@@ -872,8 +908,11 @@ def _compute_dead_code_axis(
     conn: sqlite3.Connection,
     allow_fn: Any,
     anti_patterns: list[dict[str, Any]],
+    *,
+    root: Path | None = None,
+    source: SourcePolicy | None = None,
 ) -> tuple[dict[str, Any], int, float]:
-    dead = detect_dead_code(conn, limit=50)
+    dead = detect_dead_code(conn, limit=50, root=root, source=source, include_clones=False)
     dead_code_count = int(dead["total"])
     scanned_symbols = int(dead["scanned_symbols"])
     dead_code_ratio = dead_code_count / max(scanned_symbols, 1)
@@ -889,15 +928,15 @@ def _compute_dead_code_axis(
                 "label": item["label"],
                 "detail": item["reason"],
             })
-        anti_patterns.append({
-            "kind": "dead_code",
-            "severity": "low",
-            "title": f"Hàm chưa thấy nơi gọi: {item['label']}",
-            "message": f"`{item['qualified_name']}` vượt qua 5 lượt lọc mà không có người gọi trong đồ thị.",
-            "file": item["file"],
-            "line": item["line_start"] or 1,
-            "node_id": item["node_id"],
-        })
+            anti_patterns.append({
+                "kind": "dead_code",
+                "severity": "low",
+                "title": f"Hàm chưa thấy nơi gọi: {item['label']}",
+                "message": f"`{item['qualified_name']}` vượt qua 5 lượt lọc mà không có người gọi trong đồ thị.",
+                "file": item["file"],
+                "line": item["line_start"] or 1,
+                "node_id": item["node_id"],
+            })
     axis = {
         "score": dead_score,
         "penalty": 100 - dead_score,
@@ -920,35 +959,56 @@ def compute_health(
     """Compute deterministic 0–100 Architecture Health Score, deduction attribution, trend, and McCabe complexity."""
     total_files = int(
         conn.execute(
-            "SELECT count(*) FROM tep WHERE duong_dan_tuong_doi <> ?",
+            "SELECT count(*) FROM tep"
+            " WHERE duong_dan_tuong_doi <> ? AND duong_dan_tuong_doi NOT LIKE '%://%'",
             (EXTERNAL_FILE,),
         ).fetchone()[0]
     )
     total_symbols = int(
         conn.execute(
-            "SELECT count(*) FROM nut WHERE loai_nut NOT IN ('file', 'directory', 'repository')"
+            "SELECT count(*) FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.loai_nut NOT IN ('file', 'directory', 'repository')"
+            " AND ifnull(t.duong_dan_tuong_doi, '') <> ? AND ifnull(t.duong_dan_tuong_doi, '') NOT LIKE '%://%'",
+            (EXTERNAL_FILE,),
         ).fetchone()[0]
     )
 
     def _allowed_file(rel_path: str | None) -> bool:
-        if not rel_path or rel_path == EXTERNAL_FILE:
+        if not rel_path or rel_path == EXTERNAL_FILE or "://" in rel_path:
             return False
         return source is None or source.allows(rel_path)
 
     anti_patterns: list[dict[str, Any]] = []
-    cycles_ax, cycle_count, cycle_file_ratio = _compute_cycles_axis(conn, total_files, _allowed_file, anti_patterns)
-    cohesion_ax, avg_cohesion = _compute_cohesion_axis(conn, _allowed_file, anti_patterns)
-    god_ax, god_node_count, god_node_ratio = _compute_god_nodes_axis(conn, total_symbols, _allowed_file, anti_patterns)
-    orphan_ax, orphan_module_count, orphan_module_ratio = _compute_orphan_axis(conn, total_files, _allowed_file, anti_patterns)
-    dead_ax, dead_code_count, dead_code_ratio = _compute_dead_code_axis(conn, _allowed_file, anti_patterns)
-
-    breakdown: dict[str, dict[str, Any]] = {
-        "cycles": cycles_ax,
-        "cohesion": cohesion_ax,
-        "god_nodes": god_ax,
-        "orphan_modules": orphan_ax,
-        "dead_code": dead_ax,
-    }
+    breakdown: dict[str, dict[str, Any]]
+    if total_files == 0 and total_symbols == 0:
+        breakdown = {
+            name: {
+                "score": 0,
+                "penalty": 100,
+                "weight": weight,
+                "weighted_penalty": round(100.0 * weight, 2),
+                "files": [],
+                "items": [],
+            }
+            for name, weight in _WEIGHTS.items()
+        }
+        cycle_count = god_node_count = orphan_module_count = dead_code_count = 0
+        cycle_file_ratio = avg_cohesion = god_node_ratio = orphan_module_ratio = dead_code_ratio = 0.0
+    else:
+        cycles_ax, cycle_count, cycle_file_ratio = _compute_cycles_axis(conn, total_files, _allowed_file, anti_patterns)
+        cohesion_ax, avg_cohesion = _compute_cohesion_axis(conn, _allowed_file, anti_patterns)
+        god_ax, god_node_count, god_node_ratio = _compute_god_nodes_axis(conn, total_symbols, _allowed_file, anti_patterns)
+        orphan_ax, orphan_module_count, orphan_module_ratio = _compute_orphan_axis(conn, total_files, _allowed_file, anti_patterns)
+        dead_ax, dead_code_count, dead_code_ratio = _compute_dead_code_axis(
+            conn, _allowed_file, anti_patterns, root=root, source=source,
+        )
+        breakdown = {
+            "cycles": cycles_ax,
+            "cohesion": cohesion_ax,
+            "god_nodes": god_ax,
+            "orphan_modules": orphan_ax,
+            "dead_code": dead_ax,
+        }
     weighted_sum = sum(d["score"] * d["weight"] for d in breakdown.values())
     overall = _clamp_score(weighted_sum)
 

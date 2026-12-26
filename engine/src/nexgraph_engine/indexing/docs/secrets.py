@@ -52,7 +52,9 @@ _REFERENCE_WORDS = frozenset({"token", "secret", "password", "passwd", "pwd", "v
                               "refresh", "rotate", "rotated", "refreshed", "renew", "expires", "expired",
                               "required", "optional", "enabled", "disabled", "missing", "revoked"})
 # Định danh viết hoa (`BUDGET`, `MAX_TOKENS_VALUE`) là hằng/tham chiếu; số ≤ 6 chữ số là cổng/giới hạn.
+# Tránh bỏ lọt API key hex/base32 toàn chữ hoa+số dài ≥ 24 ký tự không có dấu `_`.
 _CONSTANT = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_HIGH_ENTROPY_ALL_CAPS = re.compile(r"^(?=[A-Z0-9]{24,}$)(?=.*[A-Z])(?=.*\d)[A-Z0-9]+$")
 _SMALL_NUMBER = re.compile(r"^\d{1,6}$")
 _PLACEHOLDER = re.compile(r"^[xX*.\-…]+$")
 # Giá trị minh hoạ trong tài liệu: `fake-key`, `your-token`, `sk-…`…
@@ -76,7 +78,8 @@ def _key_rule(key: str) -> bool:
 
 def _looks_like_secret(value: str) -> bool:
     lowered = value.lower()
-    if (len(value) < 4 or _PLACEHOLDER.match(value) or _CONSTANT.match(value)
+    is_constant = bool(_CONSTANT.match(value)) and not bool(_HIGH_ENTROPY_ALL_CAPS.match(value))
+    if (len(value) < 4 or _PLACEHOLDER.match(value) or is_constant
             or _SMALL_NUMBER.match(value) or lowered in _TYPE_WORDS or lowered in _REFERENCE_WORDS
             or _TYPE_NAME.match(value)):
         return False

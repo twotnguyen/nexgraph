@@ -1,4 +1,5 @@
 """graphify install/uninstall subsystem.
+# Modified by NexGraph contributors, 2026
 
 The per-platform skill/hook installers and uninstallers, extracted verbatim from
 graphify/__main__.py so the CLI dispatcher (`main`) stays readable. Import path is
@@ -222,7 +223,7 @@ def _platform_skill_destination(platform_name: str, *, project: bool = False, pr
         if project:
             return (project_dir or Path(".")) / ".hermes" / "skills" / "graphify" / "SKILL.md"
         # On Windows, Hermes scans %LOCALAPPDATA%\hermes\skills, not ~/.hermes (#1403).
-        if platform.system() == "Windows":
+        if sys.platform == "win32":
             local_appdata = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
             return local_appdata / "hermes" / "skills" / "graphify" / "SKILL.md"
         return Path.home() / ".hermes" / "skills" / "graphify" / "SKILL.md"
@@ -2795,7 +2796,7 @@ def dispatch_install_cli(cmd: str) -> bool:
         return False
     if cmd == "install":
         # Default to windows platform on Windows, claude elsewhere
-        default_platform = "windows" if platform.system() == "Windows" else "claude"
+        default_platform = "windows" if sys.platform == "win32" else "claude"
         selected_platform: str | None = None
         project_scope = False
         strict = False

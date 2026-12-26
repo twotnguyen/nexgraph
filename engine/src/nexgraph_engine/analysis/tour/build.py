@@ -76,8 +76,22 @@ def _community_label(name: str, en: bool) -> str:
     return "Other" if name == "Khác" else name
 
 
-def _entry_and_flows(store: GraphStore, en: bool) -> list[dict]:
-    rows = _flow_rows(store)
+def _flow_allowed(store: GraphStore, flow_id: int, entry_file: str | None, keep_file: Callable[[str], bool] | None) -> bool:
+    if keep_file is None:
+        return True
+    if entry_file and not keep_file(entry_file):
+        return False
+    step_files = store.conn.execute(
+        "SELECT DISTINCT t.duong_dan_tuong_doi FROM buoc_luong b"
+        " JOIN nut n ON n.ma_nut = b.ma_nut JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE b.ma_luong = ?",
+        (flow_id,),
+    ).fetchall()
+    return all(keep_file(str(r[0])) for r in step_files if r[0] and str(r[0]) != EXTERNAL_FILE)
+
+
+def _entry_and_flows(store: GraphStore, en: bool, keep_file: Callable[[str], bool] | None = None) -> list[dict]:
+    rows = [r for r in _flow_rows(store) if _flow_allowed(store, int(r["ma_luong"]), r["tep"], keep_file)]
     if not rows:
         return []
     first = next((r for r in rows if r["loai_vao"] == "main"), rows[0])
@@ -111,34 +125,79 @@ def _entry_and_flows(store: GraphStore, en: bool) -> list[dict]:
     return out
 
 
-def _communities(store: GraphStore, en: bool) -> list[dict]:
+def _communities(store: GraphStore, en: bool, keep_file: Callable[[str], bool] | None = None) -> list[dict]:
     conn = store.conn
-    out = []
-    for k, ten, n_files in conn.execute(
-            "SELECT k.ma_khoi, k.ten, count(*) AS c FROM khoi_kien_truc k JOIN nut n ON n.ma_khoi = k.ma_khoi"
-            " WHERE n.loai_nut = 'file' GROUP BY k.ma_khoi HAVING c >= ? ORDER BY c DESC, k.ma_khoi LIMIT ?",
-            (MIN_COMMUNITY_FILES, MAX_COMMUNITIES)).fetchall():
-        center = conn.execute(
-            "SELECT n.id_nut, n.nhan, (SELECT count(*) FROM canh c WHERE c.ma_nut_nguon = n.ma_nut OR c.ma_nut_dich = n.ma_nut) AS deg"
-            " FROM nut n WHERE n.ma_khoi = ? AND n.loai_nut = 'file' ORDER BY deg DESC, n.id_nut LIMIT 1", (k,)).fetchone()
+    out: list[dict] = []
+    rows = conn.execute(
+        "SELECT k.ma_khoi, k.ten, count(*) AS c FROM khoi_kien_truc k JOIN nut n ON n.ma_khoi = k.ma_khoi"
+        " WHERE n.loai_nut = 'file' GROUP BY k.ma_khoi HAVING c >= ? ORDER BY c DESC, k.ma_khoi",
+        (MIN_COMMUNITY_FILES,),
+    ).fetchall()
+    for k, ten, n_files in rows:
+        if len(out) >= MAX_COMMUNITIES:
+            break
+        file_rows = conn.execute(
+            "SELECT n.id_nut, n.nhan, t.duong_dan_tuong_doi AS file,"
+            " (SELECT count(*) FROM canh c WHERE c.ma_nut_nguon = n.ma_nut OR c.ma_nut_dich = n.ma_nut) AS deg"
+            " FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.ma_khoi = ? AND n.loai_nut = 'file' ORDER BY deg DESC, n.id_nut",
+            (k,),
+        ).fetchall()
+        if keep_file is not None:
+            # Cộng đồng chứa tệp bị SourcePolicy chặn thì bỏ để không lộ nhãn/số tệp suy từ tệp bị chặn.
+            if any(r["file"] and str(r["file"]) != EXTERNAL_FILE and not keep_file(str(r["file"])) for r in file_rows):
+                continue
+            allowed_files = [r for r in file_rows if r["file"] and keep_file(str(r["file"]))]
+        else:
+            allowed_files = list(file_rows)
+        if len(allowed_files) < MIN_COMMUNITY_FILES:
+            continue
+        center = allowed_files[0]
+        eff_files = len(allowed_files) if keep_file is not None else int(n_files)
         label = _community_label(ten, en)
         if en:
             out.append(_step("community", f"Community: {label}",
-                             f"{n_files} file{_s(n_files)} {'is' if n_files == 1 else 'are'} "
+                             f"{eff_files} file{_s(eff_files)} {'is' if eff_files == 1 else 'are'} "
                              f"tightly coupled around {center['nhan']}.",
                              _node(store, center["id_nut"]), block_id=f"com:{k}"))
         else:
-            out.append(_step("community", label, f"{n_files} tệp gắn chặt với nhau quanh {center['nhan']}.",
+            out.append(_step("community", label, f"{eff_files} tệp gắn chặt với nhau quanh {center['nhan']}.",
                              _node(store, center["id_nut"]), block_id=f"com:{k}"))
     return out
 
 
-def _hubs(store: GraphStore, en: bool) -> list[dict]:
-    rows = store.conn.execute(
-        "SELECT n.id_nut, n.nhan, n.ten_day_du, count(DISTINCT c.ma_nut_nguon) AS callers FROM canh c"
-        " JOIN nut n ON n.ma_nut = c.ma_nut_dich JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
-        " WHERE c.loai_canh = 'CALLS' AND n.loai_nut IN ('function', 'method', 'class') AND n.la_kiem_thu = 0"
-        " AND s.ma_nut <> n.ma_nut GROUP BY n.ma_nut ORDER BY callers DESC, n.id_nut LIMIT ?", (MAX_HUBS,)).fetchall()
+def _hubs(store: GraphStore, en: bool, keep_file: Callable[[str], bool] | None = None) -> list[dict]:
+    if keep_file is None:
+        rows = store.conn.execute(
+            "SELECT n.id_nut, n.nhan, n.ten_day_du, count(DISTINCT c.ma_nut_nguon) AS callers FROM canh c"
+            " JOIN nut n ON n.ma_nut = c.ma_nut_dich JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
+            " WHERE c.loai_canh = 'CALLS' AND n.loai_nut IN ('function', 'method', 'class') AND n.la_kiem_thu = 0"
+            " AND s.ma_nut <> n.ma_nut GROUP BY n.ma_nut ORDER BY callers DESC, n.id_nut LIMIT ?",
+            (MAX_HUBS,),
+        ).fetchall()
+    else:
+        raw_edges = store.conn.execute(
+            "SELECT n.id_nut, n.nhan, n.ten_day_du, tn.duong_dan_tuong_doi AS target_file,"
+            " s.ma_nut AS caller_pk, ts.duong_dan_tuong_doi AS caller_file"
+            " FROM canh c JOIN nut n ON n.ma_nut = c.ma_nut_dich JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
+            " LEFT JOIN tep tn ON tn.ma_tep = n.ma_tep LEFT JOIN tep ts ON ts.ma_tep = s.ma_tep"
+            " WHERE c.loai_canh = 'CALLS' AND n.loai_nut IN ('function', 'method', 'class') AND n.la_kiem_thu = 0"
+            " AND s.ma_nut <> n.ma_nut"
+        ).fetchall()
+        callers_by_node: dict[str, set[int]] = defaultdict(set)
+        meta_by_node: dict[str, tuple[str, str]] = {}
+        for r in raw_edges:
+            if not _allowed_tour_file(r["target_file"], keep_file):
+                continue
+            if r["caller_file"] and str(r["caller_file"]) != EXTERNAL_FILE and not keep_file(str(r["caller_file"])):
+                continue
+            nid = str(r["id_nut"])
+            callers_by_node[nid].add(int(r["caller_pk"]))
+            meta_by_node[nid] = (str(r["nhan"]), str(r["ten_day_du"]))
+        rows = [
+            {"id_nut": nid, "nhan": meta_by_node[nid][0], "ten_day_du": meta_by_node[nid][1], "callers": len(cpks)}
+            for nid, cpks in sorted(callers_by_node.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:MAX_HUBS]
+        ]
     out = []
     for r in rows:
         if en:
@@ -153,22 +212,45 @@ def _hubs(store: GraphStore, en: bool) -> list[dict]:
     return out
 
 
-def _tests(store: GraphStore, en: bool) -> list[dict]:
+def _tests(store: GraphStore, en: bool, keep_file: Callable[[str], bool] | None = None) -> list[dict]:
     conn = store.conn
-    totals = conn.execute(
-        "SELECT count(DISTINCT c.ma_nut_dich), count(DISTINCT c.ma_nut_nguon) FROM canh c WHERE c.loai_canh = 'TESTED_BY'").fetchone()
-    if not totals[0]:
-        return []
-    top = conn.execute(
-        "SELECT n.id_nut FROM canh c JOIN nut n ON n.ma_nut = c.ma_nut_dich WHERE c.loai_canh = 'TESTED_BY'"
-        " GROUP BY n.ma_nut ORDER BY count(*) DESC, n.id_nut LIMIT 1").fetchone()
+    if keep_file is None:
+        totals = conn.execute(
+            "SELECT count(DISTINCT c.ma_nut_dich), count(DISTINCT c.ma_nut_nguon) FROM canh c WHERE c.loai_canh = 'TESTED_BY'").fetchone()
+        if not totals[0]:
+            return []
+        top_id = conn.execute(
+            "SELECT n.id_nut FROM canh c JOIN nut n ON n.ma_nut = c.ma_nut_dich WHERE c.loai_canh = 'TESTED_BY'"
+            " GROUP BY n.ma_nut ORDER BY count(*) DESC, n.id_nut LIMIT 1").fetchone()[0]
+        test_count, sym_count = int(totals[0]), int(totals[1])
+    else:
+        rows = conn.execute(
+            "SELECT c.ma_nut_nguon, c.ma_nut_dich, nd.id_nut AS test_id,"
+            " ts.duong_dan_tuong_doi AS src_file, td.duong_dan_tuong_doi AS test_file"
+            " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+            " LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+            " WHERE c.loai_canh = 'TESTED_BY'"
+        ).fetchall()
+        counts_by_test: dict[str, int] = defaultdict(int)
+        sym_pks: set[int] = set()
+        for r in rows:
+            if not _allowed_tour_file(r["test_file"], keep_file):
+                continue
+            if r["src_file"] and str(r["src_file"]) != EXTERNAL_FILE and not keep_file(str(r["src_file"])):
+                continue
+            counts_by_test[str(r["test_id"])] += 1
+            sym_pks.add(int(r["ma_nut_nguon"]))
+        if not counts_by_test:
+            return []
+        test_count, sym_count = len(counts_by_test), len(sym_pks)
+        top_id = min(counts_by_test.items(), key=lambda kv: (-kv[1], kv[0]))[0]
     if en:
-        files = f"{totals[0]} test file{_s(totals[0])}"
-        symbols = (f"{totals[1]} function or class has tests pointing to it." if totals[1] == 1
-                   else f"{totals[1]} functions and classes have tests pointing to them.")
-        return [_step("tests", "Tests", f"{files}, {symbols}", _node(store, top[0]))]
-    return [_step("tests", "Kiểm thử", f"{totals[0]} tệp kiểm thử, {totals[1]} hàm và lớp đã có test trỏ tới.",
-                  _node(store, top[0]))]
+        files = f"{test_count} test file{_s(test_count)}"
+        symbols = (f"{sym_count} function or class has tests pointing to it." if sym_count == 1
+                   else f"{sym_count} functions and classes have tests pointing to them.")
+        return [_step("tests", "Tests", f"{files}, {symbols}", _node(store, top_id))]
+    return [_step("tests", "Kiểm thử", f"{test_count} tệp kiểm thử, {sym_count} hàm và lớp đã có test trỏ tới.",
+                  _node(store, top_id))]
 
 
 def _allowed_tour_file(rel: str | None, keep_file: Callable[[str], bool] | None) -> bool:
@@ -557,6 +639,7 @@ def build_feature_tour(
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
     root: Path | None = None,
+    _flow_signals_cache: dict[tuple[int | None, str | None], tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]] | None = None,
 ) -> dict[str, Any]:
     """Dựng các bước tour tạm thời theo chức năng (`entry -> calls -> data -> tests`) kèm neo dòng chính xác."""
     if lang not in ("vi", "en"):
@@ -584,12 +667,19 @@ def build_feature_tour(
         f"flow:{resolved_flow_id}" if resolved_flow_id is not None else f"entry:{pk_to_node[code_pks[0]].id}"
     )
     entry_id_for_signals = pk_to_node[code_pks[0]].id if resolved_flow_id is None else None
-    step_signals, bound_signals, _, _ = _collect_tour_flow_signals(
-        store,
-        flow_id=resolved_flow_id,
-        entry_node_id=entry_id_for_signals,
-        root=root,
-    )
+    cache_key = (resolved_flow_id, entry_id_for_signals)
+    if _flow_signals_cache is not None and cache_key in _flow_signals_cache:
+        step_signals, bound_signals, _, _ = _flow_signals_cache[cache_key]
+    else:
+        sig_tuple = _collect_tour_flow_signals(
+            store,
+            flow_id=resolved_flow_id,
+            entry_node_id=entry_id_for_signals,
+            root=root,
+        )
+        if _flow_signals_cache is not None:
+            _flow_signals_cache[cache_key] = sig_tuple
+        step_signals, bound_signals, _, _ = sig_tuple
     steps: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for phase, pk in phased_pks:
@@ -886,13 +976,15 @@ def build_trail_anchor(
     node_id: str,
     *,
     root: Path | None = None,
+    _revision: str | None = None,
+    _err_files: set[str] | None = None,
 ) -> dict[str, Any] | None:
     """Tạo neo ổn định `(file, kind, name, content_digest, scope)` độc lập với PK số của DB."""
     node = store.get_node(node_id)
     if node is None:
         return None
     pk = store.pk_of(node_id)
-    err_files = _files_with_parse_errors(store)
+    err_files = _err_files if _err_files is not None else _files_with_parse_errors(store)
     scope, enclosing = _classify_node_scope(
         store, pk, node.kind.value, node.qualified_name, node.file, files_with_parse_errors=err_files
     )
@@ -915,7 +1007,7 @@ def build_trail_anchor(
         "enclosing": enclosing,
         "line_start": node.line_start,
         "line_end": node.line_end,
-        "revision": compute_graph_revision(store),
+        "revision": _revision if _revision is not None else compute_graph_revision(store),
     }
 
 
@@ -1293,7 +1385,12 @@ def build_tour(
             root=root,
         )
     en = lang == "en"
-    steps = [*_entry_and_flows(store, en), *_communities(store, en), *_hubs(store, en), *_tests(store, en)]
+    steps = [
+        *_entry_and_flows(store, en, keep_file=keep_file),
+        *_communities(store, en, keep_file=keep_file),
+        *_hubs(store, en, keep_file=keep_file),
+        *_tests(store, en, keep_file=keep_file),
+    ]
     if keep_file is not None:
         steps = [
             s for s in steps

@@ -21,6 +21,7 @@ from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.core.text.sanitize import escape_display_identifier
 from nexgraph_engine.indexing.db.code_links import classify_write_ops_for_table
 from nexgraph_engine.indexing.index.source_state import _git_head
+from nexgraph_engine.indexing.routes.client_http import extract_client_http_calls
 from nexgraph_engine.indexing.routes.server_http import parse_route_middleware_signature
 from nexgraph_engine.storage.store.db_store import DbStore, DbTableRecord
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -69,9 +70,19 @@ _DTO_EXPLICIT_SUFFIX_RE = re.compile(
 )
 _INJECTED_DEP_SUFFIX_RE = re.compile(
     r"(?:Service|Repository|Controller|Manager|UseCase|Gateway|Adapter|Client|Provider|"
-    r"Factory|Helper|Config|Logger|Module|Guard|Interceptor|Filter|Pipe)$",
+    r"Factory|Helper|Config|Logger|Module|Guard|Interceptor|Filter|Pipe|"
+    r"Options|Props|Deps|Dependencies|Context|Registry|Store|Database|Db|Router|Server|App|Env)$",
     re.IGNORECASE,
 )
+_ROUTE_REG_FN_RE = re.compile(
+    r"^(?:register|mount|setup|configure|attach|bind|wire|init|create)[A-Z_].*(?:Routes?|Router|Endpoints?|Api|Handlers?)$",
+    re.IGNORECASE,
+)
+_NEXT_PAGE_LAYOUT_FILE_RE = re.compile(
+    r"(?:^|/)app(?:/[^/]+)*/(?:page|layout|loading|error|not-found|template|default)\.[cm]?[jt]sx?$",
+    re.IGNORECASE,
+)
+_BODY_LESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 _NEST_MW_DEC_RE = re.compile(r"@(?:UseGuards|UseInterceptors|UsePipes|UseFilters|Roles|Auth|Authorize|PreAuthorize)\s*\(([^)\n]*)\)")
 _PY_MW_DEC_RE = re.compile(r"@(?:login_required|permission_required|auth_required|require_auth)\b")
@@ -159,6 +170,17 @@ class _FileLineReader:
         return text
 
 
+def _is_non_api_html_route(label: str, qualified_name: str, file_path: str | None) -> bool:
+    """Loại các trang/layout HTML Next.js App Router và nút `__fw_route__NEXT_ROUTE__` khỏi danh mục HTTP API."""
+    qname = qualified_name or ""
+    if qname.startswith("__fw_route__NEXT_ROUTE__"):
+        return True
+    lbl = (label or "").strip().upper()
+    if lbl.startswith(("PAGE ", "LAYOUT ", "NEXT_ROUTE ")):
+        return True
+    return bool(file_path and _NEXT_PAGE_LAYOUT_FILE_RE.search(file_path.replace("\\", "/")))
+
+
 def _parse_route_identity(label: str, qualified_name: str) -> tuple[str, str, str]:
     """Trả `(method, path, route_key)` từ `ten_day_du` hoặc `nhan` của nút route."""
     qname = qualified_name or ""
@@ -167,6 +189,12 @@ def _parse_route_identity(label: str, qualified_name: str) -> tuple[str, str, st
         meth, sep, rpath = rest.partition("__")
         if sep and meth and rpath:
             return meth.upper(), rpath, qname
+    if qname.startswith("__fw_route__"):
+        rest = qname[len("__fw_route__"):]
+        _tag, sep, tail = rest.partition("__")
+        if sep and tail:
+            clean = tail if tail.startswith("/") else "/" + tail
+            return "ANY", clean, f"__route__ANY__{clean}"
     parts = (label or "").strip().split(None, 1)
     if len(parts) == 2:
         meth, rpath = parts[0].upper(), parts[1]
@@ -405,10 +433,13 @@ def _collect_middlewares_and_dtos(
     handler_sig: str | None,
     owner_info: tuple[int, str, int | None] | None,
     keep_file: Callable[[str], bool] | None,
+    *,
+    handler_label: str | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     middlewares: list[str] = []
     input_dtos: list[str] = []
     output_dtos: list[str] = []
+    is_route_registrar = bool(handler_label and _ROUTE_REG_FN_RE.match(handler_label.removesuffix("()")))
 
     lines = reader.lines(handler_file) if (keep_file is None or not handler_file or keep_file(handler_file)) else None
     sig_text = handler_sig or ""
@@ -427,13 +458,16 @@ def _collect_middlewares_and_dtos(
 
     for m_dep in _FASTAPI_DEPENDS_RE.finditer(sig_text):
         _add_unique_type(middlewares, m_dep.group(1).rsplit(".", 1)[-1])
-    for m_p in _TS_PARAM_TYPE_RE.finditer(param_part):
-        _add_input_dto(input_dtos, m_p.group(1).split("<", 1)[0].strip())
+    if not is_route_registrar:
+        for m_p in _TS_PARAM_TYPE_RE.finditer(param_part):
+            _add_input_dto(input_dtos, m_p.group(1).split("<", 1)[0].strip())
     for pat in (_TS_RET_TYPE_RE, _PY_RET_TYPE_RE):
         m_r = pat.search(sig_text)
         if m_r and not _is_excluded_dep_type(m_r.group(1)):
             _add_unique_type(output_dtos, m_r.group(1))
     _scan_kieu_bien_dtos(conn, handler_pk, param_part, input_dtos, output_dtos)
+    if is_route_registrar:
+        input_dtos = [d for d in input_dtos if _DTO_EXPLICIT_SUFFIX_RE.search(d)]
 
     return middlewares, input_dtos, output_dtos
 
@@ -586,7 +620,7 @@ def _matches_route_filters(
 
 _DTO_BLOCK_RE_TMPL = r"(?:class|interface|type)\s+{name}\s*(?:=\s*)?\{{([\s\S]{{0,3000}}?)\}}"
 _TS_FIELD_LINE_RE = re.compile(
-    r"""(?:^|[;,\n])\s*(?:readonly\s+|public\s+|private\s+|protected\s+)?([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*([^;\n={}]+)""",
+    r"""(?:^|[;,\n])\s*(?:readonly\s+|public\s+|private\s+|protected\s+)?([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*((?:=>|[^;\n={}])+)""",
     re.MULTILINE,
 )
 _PY_FIELD_LINE_RE = re.compile(
@@ -647,15 +681,15 @@ def _extract_dto_fields(
             " ORDER BY CASE WHEN t.duong_dan_tuong_doi = ? THEN 0 ELSE 1 END, t.duong_dan_tuong_doi",
             (dname, preferred_file or ""),
         ).fetchall()
-        cand_files: list[tuple[str, int | None]] = []
+        cand_files: list[tuple[str, int | None, int | None]] = []
         for r in rows:
             rel = str(r["file"])
             if rel != EXTERNAL_FILE and (keep_file is None or keep_file(rel)):
-                cand_files.append((rel, r["dong_bat_dau"]))
+                cand_files.append((rel, r["dong_bat_dau"], r["dong_ket_thuc"]))
         if not cand_files and preferred_file and (keep_file is None or keep_file(preferred_file)):
-            cand_files.append((preferred_file, None))
+            cand_files.append((preferred_file, None, None))
 
-        for rel, line_hint in cand_files:
+        for rel, line_hint, end_hint in cand_files:
             lines = reader.lines(rel)
             if not lines:
                 continue
@@ -666,10 +700,14 @@ def _extract_dto_fields(
                 blk_line = full_text.count("\n", 0, m_blk.start()) + 1
                 for fm in _TS_FIELD_LINE_RE.finditer(blk_body):
                     fname = fm.group(1)
+                    raw_ftype = fm.group(3).strip()
+                    # Bỏ qua thuộc tính callback dạng hàm mũi tên (`onClose: () => void`) — không phải trường JSON wire.
+                    if "=>" in raw_ftype:
+                        continue
                     if fname in seen_fields:
                         continue
                     seen_fields.add(fname)
-                    ntype, nullable = _normalize_dto_type(fm.group(3))
+                    ntype, nullable = _normalize_dto_type(raw_ftype)
                     fline = blk_line + blk_body.count("\n", 0, fm.start())
                     fields.append({
                         "name": escape_display_identifier(fname),
@@ -680,7 +718,8 @@ def _extract_dto_fields(
                     })
                 break
             if rel.endswith(".py") and line_hint:
-                snippet = "\n".join(lines[max(0, line_hint - 1) : min(len(lines), line_hint + 30)])
+                py_end = end_hint if (end_hint is not None and end_hint >= line_hint) else (line_hint + 30)
+                snippet = "\n".join(lines[max(0, line_hint - 1) : min(len(lines), py_end)])
                 for fm in _PY_FIELD_LINE_RE.finditer(snippet):
                     fname = fm.group(1)
                     if fname in seen_fields or fname in ("def", "class", "return"):
@@ -841,10 +880,12 @@ def _collect_client_expected_dtos(
                 if cand and cand not in res_names and cand not in _IGNORED_TYPES:
                     res_names.append(cand)
         req_names: list[str] = []
-        for m_p in _TS_PARAM_TYPE_RE.finditer(win):
-            tname = m_p.group(1).split("<", 1)[0].strip()
-            if tname not in _IGNORED_TYPES and tname not in req_names and not _is_excluded_dep_type(tname):
-                req_names.append(tname)
+        cons_method = str(cons.get("method") or "").upper()
+        if cons_method not in _BODY_LESS_METHODS:
+            for m_p in _TS_PARAM_TYPE_RE.finditer(win):
+                tname = m_p.group(1).split("<", 1)[0].strip()
+                if tname not in _IGNORED_TYPES and tname not in req_names and not _is_excluded_dep_type(tname):
+                    req_names.append(tname)
 
         exp_out = _extract_dto_fields(conn, reader, res_names, keep_file, preferred_file=cfile) if res_names else []
         exp_in = _extract_dto_fields(conn, reader, req_names, keep_file, preferred_file=cfile) if req_names else []
@@ -995,15 +1036,20 @@ def _build_route_contract(
     drifts: list[dict[str, Any]] = []
     seen_drift: set[tuple[str, str, str, str | None]] = set()
     for cons, exp_in, exp_out, untyped_res in _collect_client_expected_dtos(conn, reader, all_consumers, keep_file):
-        for d in _compare_field_lists(
-            "request",
-            exp_in,
-            in_fields,
-            client_file=cons.get("file"),
-            client_line=cons.get("line"),
-            handler_file=hfile,
-            handler_line=hline,
-        ) + _compare_field_lists(
+        req_drifts = (
+            []
+            if r_method in _BODY_LESS_METHODS
+            else _compare_field_lists(
+                "request",
+                exp_in,
+                in_fields,
+                client_file=cons.get("file"),
+                client_line=cons.get("line"),
+                handler_file=hfile,
+                handler_line=hline,
+            )
+        )
+        res_drifts = _compare_field_lists(
             "response",
             exp_out,
             out_fields,
@@ -1012,7 +1058,8 @@ def _build_route_contract(
             handler_file=hfile,
             handler_line=hline,
             untyped_client=untyped_res,
-        ):
+        )
+        for d in req_drifts + res_drifts:
             dk = (d["location"], d["field"], d["drift_kind"], d["client_file"])
             if dk not in seen_drift:
                 seen_drift.add(dk)
@@ -1059,6 +1106,112 @@ def _build_route_contract(
     }
 
 
+_CLIENT_LANG_MAP: dict[str, str] = {
+    "typescript": "typescript",
+    "tsx": "typescript",
+    "javascript": "javascript",
+    "jsx": "javascript",
+    "python": "python",
+    "dart": "dart",
+    "go": "go",
+    "swift": "swift",
+    "rust": "rust",
+    "java": "java",
+    "kotlin": "kotlin",
+}
+_CLIENT_HTTP_QUICK_TOKENS = (
+    "fetch(", "axios", "requests.", "httpx", "dio.", "http.", "ky.",
+    "httpClient", "apiClient", "axiosInstance", "Uri.parse", "URLSession",
+    "RestTemplate", "WebClient", "reqwest", "http.Get", "http.Post", "http.NewRequest",
+)
+_TEST_FILE_HINT_RE = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|specs?|fixtures?)/|\.(?:test|spec)\.[^/]+$|(?:^|/)test_[^/]+\.py$|_test\.go$",
+    re.IGNORECASE,
+)
+
+
+def _enclosing_client_node(conn: sqlite3.Connection, rel_path: str, line: int) -> tuple[str, str]:
+    row = conn.execute(
+        "SELECT n.id_nut, n.nhan FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE t.duong_dan_tuong_doi = ? AND n.loai_nut IN ('function', 'method')"
+        " AND n.dong_bat_dau IS NOT NULL AND n.dong_ket_thuc IS NOT NULL"
+        " AND n.dong_bat_dau <= ? AND n.dong_ket_thuc >= ?"
+        " ORDER BY (n.dong_ket_thuc - n.dong_bat_dau) ASC LIMIT 1",
+        (rel_path, line, line),
+    ).fetchone()
+    if row is not None:
+        return str(row["id_nut"]), str(row["nhan"])
+    frow = conn.execute(
+        "SELECT n.id_nut, n.nhan FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE t.duong_dan_tuong_doi = ? AND n.loai_nut = 'file' LIMIT 1",
+        (rel_path,),
+    ).fetchone()
+    if frow is not None:
+        return str(frow["id_nut"]), str(frow["nhan"])
+    return f"{rel_path}#file", posixpath.basename(rel_path)
+
+
+def _supplement_unmatched_client_calls(
+    conn: sqlite3.Connection,
+    reader: _FileLineReader,
+    server_items: list[dict[str, Any]],
+    unmatched_calls: list[dict[str, Any]],
+    keep_file: Callable[[str], bool] | None,
+) -> None:
+    """Bổ sung lời gọi HTTP client nội bộ chưa khớp server route (khi `http_linker` không tạo nút `#route` ảo)."""
+    if not server_items:
+        return
+    matched_sites = {
+        (str(c["file"]), int(c["line"]))
+        for it in server_items
+        for c in it["clients"]
+        if c.get("file") and c.get("line") is not None
+    }
+    server_keys = {str(it["route_key"]) for it in server_items}
+    existing = {
+        (str(u["file"]), int(u["line"]), str(u["route_key"]))
+        for u in unmatched_calls
+        if u.get("file") and u.get("line") is not None
+    }
+    file_rows = conn.execute(
+        "SELECT duong_dan_tuong_doi, ngon_ngu FROM tep"
+        " WHERE duong_dan_tuong_doi <> ? ORDER BY duong_dan_tuong_doi LIMIT 500",
+        (EXTERNAL_FILE,),
+    ).fetchall()
+    for row in file_rows:
+        rel = str(row["duong_dan_tuong_doi"])
+        lang = _CLIENT_LANG_MAP.get(str(row["ngon_ngu"] or "").lower())
+        if not lang or _TEST_FILE_HINT_RE.search(rel):
+            continue
+        if keep_file is not None and not keep_file(rel):
+            continue
+        buf = reader.lines(rel)
+        text = "\n".join(buf) if buf else ""
+        if not text or not any(tok in text for tok in _CLIENT_HTTP_QUICK_TOKENS):
+            continue
+        for call in extract_client_http_calls(rel, text, lang):
+            if call.is_external or call.route_key in server_keys:
+                continue
+            if (call.file, call.line) in matched_sites:
+                continue
+            dedup = (call.file, call.line, call.route_key)
+            if dedup in existing:
+                continue
+            existing.add(dedup)
+            cid, clabel = _enclosing_client_node(conn, call.file, call.line)
+            unmatched_calls.append({
+                "id": cid,
+                "label": clabel,
+                "method": call.method,
+                "path": call.canon_path,
+                "route_key": call.route_key,
+                "library": call.library,
+                "file": call.file,
+                "line": call.line,
+                "confidence": "INFERRED",
+            })
+
+
 def list_routes(
     store: GraphStore,
     root: Path,
@@ -1090,7 +1243,9 @@ def list_routes(
 
     allowed_routes = [
         r for r in route_rows
-        if r["file"] != EXTERNAL_FILE and (keep_file is None or r["file"] is None or keep_file(str(r["file"])))
+        if r["file"] != EXTERNAL_FILE
+        and not _is_non_api_html_route(str(r["nhan"]), str(r["ten_day_du"]), r["file"])
+        and (keep_file is None or r["file"] is None or keep_file(str(r["file"])))
     ]
     route_pks = [int(r["ma_nut"]) for r in allowed_routes]
     handles_by_route, calls_by_route, raw_server_pks = _load_route_relations(conn, route_pks, keep_file)
@@ -1185,6 +1340,7 @@ def list_routes(
                     primary["handler_sig"],
                     owner_info,
                     keep_file,
+                    handler_label=str(primary["handler_label"]),
                 )
                 tables_touched = _handler_reachable_tables(
                     conn, reader, int(primary["handler_pk"]), tables_by_pk, keep_file
@@ -1245,6 +1401,8 @@ def list_routes(
                 route_entry["direct_consumers"] = contract["direct_consumers"]
                 route_entry["indirect_consumers"] = contract["indirect_consumers"]
             server_items.append(route_entry)
+
+    _supplement_unmatched_client_calls(conn, reader, server_items, unmatched_calls, keep_file)
 
     m_filter = method.strip().upper() if method and method.strip() else None
     mod_filter = module.strip().lower() if module and module.strip() else None

@@ -9,7 +9,7 @@ import json
 import posixpath
 import re
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,8 +34,15 @@ _MAX_SERVER_HOPS = 3
 MAX_TREE_DEPTH = 64
 _NEXT_CONFIG_NAMES = frozenset({"next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"})
 
-_UI_LANGS = frozenset({"typescript", "javascript", "vue", "svelte", "dart", "kotlin", "java", "swift"})
-_UI_EXTS = frozenset({".tsx", ".jsx", ".vue", ".svelte", ".dart", ".kt", ".kts", ".swift"})
+_UI_LANGS = frozenset({"typescript", "javascript", "vue", "svelte", "astro", "dart", "kotlin", "java", "swift", "blade", "erb"})
+_UI_EXTS = frozenset({".tsx", ".jsx", ".vue", ".svelte", ".astro", ".dart", ".kt", ".kts", ".swift", ".erb"})
+_UI_TEMPLATE_SUFFIXES = (".blade.php", ".html.erb", ".erb", ".twig", ".ejs", ".hbs", ".njk")
+_STATE_UI_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro", ".dart", ".kt", ".kts", ".swift"})
+_NON_UI_EXTS = frozenset({
+    ".rs", ".py", ".pyi", ".go", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp",
+    ".r", ".pas", ".pp", ".sol", ".php", ".rb", ".sh", ".bash", ".ps1", ".sql",
+    ".cs", ".lua", ".scala", ".zig", ".ex", ".exs", ".erl", ".jl", ".tf",
+})
 
 _PARAM_COLON_RE = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
 _PARAM_BRACKET_RE = re.compile(r"\[(?:\.\.\.)?([A-Za-z_][A-Za-z0-9_]*)\]")
@@ -48,6 +55,10 @@ _SIG_FW_RE = re.compile(r"\bframework\s*=\s*([^;\n)]+)")
 # Router extraction patterns (safe, deterministic)
 _REACT_ROUTE_ATTR_RE = re.compile(
     r"""<Route\b[^>]*\bpath\s*=\s*['"]([^'"]+)['"][^>]*\b(?:element\s*=\s*\{<\s*([A-Z][A-Za-z0-9_]*)|component\s*=\s*\{\s*([A-Z][A-Za-z0-9_]*)\s*\})""",
+    re.DOTALL,
+)
+_REACT_ROUTE_ATTR_REV_RE = re.compile(
+    r"""<Route\b[^>]*\b(?:element\s*=\s*\{<\s*([A-Z][A-Za-z0-9_]*)|component\s*=\s*\{\s*([A-Z][A-Za-z0-9_]*)\s*\})[^>]*\bpath\s*=\s*['"]([^'"]+)['"]""",
     re.DOTALL,
 )
 _REACT_ROUTE_OBJ_RE = re.compile(
@@ -73,19 +84,24 @@ _COMPOSE_ROUTE_RE = re.compile(
 _NEXT_APP_PAGE_RE = re.compile(r"(?:^|/)app(?P<subpath>(?:/[^/]+)*)/page\.(?:[cm]?[jt]sx?)$")
 _NEXT_PAGES_RE = re.compile(r"(?:^|/)pages(?P<subpath>(?:/[^/]+)+)\.(?:[cm]?[jt]sx?)$")
 _SVELTE_PAGE_RE = re.compile(r"(?:^|/)(?:src/)?routes(?P<subpath>(?:/[^/]+)*)/\+page\.svelte$")
+_SOLID_ROUTE_PAGE_RE = re.compile(r"(?:^|/)(?:src/)?routes(?P<subpath>(?:/[^/]+)+)\.(?:[jt]sx)$")
+_ASTRO_PAGE_RE = re.compile(r"(?:^|/)(?:src/)?pages(?P<subpath>(?:/[^/]+)+)\.astro$")
 
 _SKIP_WIDGET_NAMES = frozenset({
     "Routes", "Route", "Switch", "BrowserRouter", "Router", "Link", "NavLink", "Outlet",
-    "Fragment", "Suspense", "Provider", "BlocProvider", "BlocBuilder", "BlocListener",
+    "Navigate", "Redirect", "StrictMode", "ErrorBoundary", "Portal", "Show", "For", "Match",
+    "Fragment", "Suspense", "SuspenseList", "Provider", "BlocProvider", "BlocBuilder", "BlocListener",
     "MultiBlocProvider", "ChangeNotifierProvider", "Consumer", "Scaffold", "Container",
     "Column", "Row", "Text", "Center", "Padding", "SizedBox", "SafeArea", "MaterialApp",
     "CustomTransitionPage", "MaterialPage", "Widget", "BuildContext", "React", "View",
 })
 _NON_COMPONENT_SUFFIX_RE = re.compile(
-    r"(?:Service|Repository|Repo|Controller|Slice|Store|Bloc|Cubit|Provider|ViewModel|Dto|DTO|Guard|Middleware|Pipe|Helper|Utils|Api|Client)$"
+    r"(?:Service|Repository|Repo|(?<!View)Controller|Slice|Store|Bloc|Cubit|Provider|ViewModel|Dto|DTO|Guard|Middleware|Pipe|Helper|Utils|Api|Client|Props)$"
 )
+_TS_TYPE_DECL_RE = re.compile(r"^\s*(?:export\s+)?(?:interface|type)\s+[A-Za-z_$]")
 
-_JSX_TAG_RE = re.compile(r"<([A-Z][A-Za-z0-9_]*)[\s/>]")
+# Tránh nhận nhầm tham số generic TS (`useState<User>()`, `Array<Card>()`, `React.FC<Props>`) thành thẻ JSX.
+_JSX_TAG_RE = re.compile(r"(?<![A-Za-z0-9_$.])<([A-Z][A-Za-z0-9_]*)[\s/>]")
 _DART_CTOR_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\(")
 
 # State detection patterns
@@ -94,6 +110,9 @@ _REDUX_SLICE_HEAD_RE = re.compile(
 )
 _ZUSTAND_STORE_RE = re.compile(
     r"""(?:export\s+)?(?:const|let|var)\s+(use[A-Z][A-Za-z0-9_$]*|[A-Za-z_$][A-Za-z0-9_$]*Store)\s*=\s*create(?:Store)?(?:<[^>]*>)?\s*\(""",
+)
+_SOLID_STORE_RE = re.compile(
+    r"""export\s+(?:const|let|var)\s+(?:\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,\s*[^\]]*)?\]|([A-Za-z_$][A-Za-z0-9_$]*))\s*=\s*create(?:Store|Signal)(?:<[^>]*>)?\s*\(""",
 )
 _REACT_CONTEXT_RE = re.compile(
     r"""(?:export\s+)?(?:const|let|var)\s+([A-Z][A-Za-z0-9_$]*Context)\s*=\s*(?:React\.)?createContext""",
@@ -111,11 +130,60 @@ _SWIFT_OBS_RE = re.compile(
     r"""(?:@Observable\s+(?:final\s+)?class\s+([A-Z][A-Za-z0-9_]*)|class\s+([A-Z][A-Za-z0-9_]*)\s*:\s*[^{]*\bObservableObject\b)""",
 )
 _SVELTE_STORE_RE = re.compile(
-    r"""(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:writable|readable|derived|\$state|\$derived)\s*(?:<[^>]*>)?\s*\(""",
+    r"""(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:writable|readable|derived)(?:<[^>]*>)?\s*\(""",
+)
+_SVELTE_RUNE_EXPORT_RE = re.compile(
+    r"""export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:\$state|\$derived)(?:<[^>]*>)?\s*\(""",
 )
 _SVELTE_LOCAL_STATE_RE = re.compile(
     r"""\blet\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:\$state|\$derived)\s*(?:<[^>]*>)?\s*\(""",
 )
+_JS_COMMENT_RE = re.compile(
+    r"""(?P<str>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|(?P<block>/\*[\s\S]*?\*/)|(?P<line>//[^\n]*)"""
+)
+_WORD_IDENT_RE = re.compile(r"\b[A-Za-z_$][A-Za-z0-9_$]*\b")
+_VUE_IMPORT_RE = re.compile(r"""(?:from\s+['"]vue-router['"]|require\s*\(\s*['"]vue-router['"]\s*\))""")
+_SOLID_IMPORT_RE = re.compile(
+    r"""(?:from\s+['"](?:solid-js(?:/[^'"]+)?|@solidjs/[^'"]+)['"]|require\s*\(\s*['"](?:solid-js(?:/[^'"]+)?|@solidjs/[^'"]+)['"]\s*\))"""
+)
+
+
+def _strip_js_comments_preserve_lines(text: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        if m.group("str") is not None:
+            return m.group(0)
+        if m.group("block") is not None:
+            return "\n" * m.group(0).count("\n")
+        return ""
+    return _JS_COMMENT_RE.sub(_repl, text)
+
+
+def _is_ui_file(rel: str, lang: str) -> bool:
+    low = rel.lower()
+    if low.endswith(_UI_TEMPLATE_SUFFIXES):
+        return True
+    ext = posixpath.splitext(low)[1]
+    if ext in _NON_UI_EXTS:
+        return False
+    return lang in _UI_LANGS or ext in _UI_EXTS
+
+
+def _is_state_scannable_file(rel: str, lang: str) -> bool:
+    ext = posixpath.splitext(rel)[1].lower()
+    if ext in _NON_UI_EXTS:
+        return False
+    return ext in _STATE_UI_EXTS or lang in _UI_LANGS
+
+
+def _ui_lang_family(rel: str, lang: str) -> str:
+    ext = posixpath.splitext(rel)[1].lower()
+    if ext == ".dart" or lang == "dart":
+        return "dart"
+    if ext in (".kt", ".kts") or lang in ("kotlin", "java"):
+        return "jvm"
+    if ext == ".swift" or lang == "swift":
+        return "swift"
+    return "web"
 
 # Hàm vòng đời của Notifier/Bloc/ViewModel: không phải hành động người dùng kích hoạt.
 _STATE_LIFECYCLE_METHODS = frozenset({"build", "dispose", "initState", "didChangeDependencies", "onInit", "onReady", "onClose", "close"})
@@ -205,7 +273,7 @@ def _load_allowed_files_meta(
         "SELECT ma_tep, duong_dan_tuong_doi, ngon_ngu, la_kiem_thu FROM tep ORDER BY duong_dan_tuong_doi"
     ):
         rel = str(r["duong_dan_tuong_doi"])
-        if rel == EXTERNAL_FILE or (keep_file is not None and not keep_file(rel)):
+        if rel == EXTERNAL_FILE or "://" in rel or (keep_file is not None and not keep_file(rel)):
             continue
         fid = int(r["ma_tep"])
         allowed_files[fid] = rel
@@ -474,6 +542,33 @@ def _is_nextjs_project(
     )
 
 
+def _has_solid_project(
+    root: Path,
+    ctx: _GraphContext,
+    keep_file: Callable[[str], bool] | None,
+) -> bool:
+    for imps in ctx.imports_of_file.values():
+        if any(imp == "solid-js" or imp.startswith(("solid-js/", "@solidjs/")) for imp in imps):
+            return True
+    pkg_rels = [rel for rel in sorted(ctx.file_langs) if posixpath.basename(rel) == "package.json"]
+    if "package.json" not in pkg_rels:
+        pkg_rels.insert(0, "package.json")
+    for rel in pkg_rels[:12]:
+        if keep_file is not None and not keep_file(rel):
+            continue
+        try:
+            _, text = read_contained_text(root, rel, max_bytes=262_144)
+            data = json.loads(text)
+        except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            for sec in ("dependencies", "devDependencies", "peerDependencies"):
+                deps = data.get(sec)
+                if isinstance(deps, dict) and any(k in deps for k in ("solid-js", "@solidjs/router", "@solidjs/start")):
+                    return True
+    return False
+
+
 def _infer_ui_framework(
     rel: str,
     lang: str,
@@ -493,24 +588,39 @@ def _infer_ui_framework(
     if isinstance(doc_fw, str) and doc_fw.strip():
         return _FW_SLUG_LABELS.get(doc_fw.strip().lower(), doc_fw.strip())
     low_rel = rel.lower()
-    imps = " ".join(ctx.imports_of_file.get(rel, set()))
+    imps_set = ctx.imports_of_file.get(rel, set())
+    imps = " ".join(imps_set)
     text = reader.text(rel) or ""
-    if low_rel.endswith(".vue") or "vue-router" in imps or "vue-router" in text:
-        return "Vue Router" if "vue-router" in imps or "vue-router" in text else "Vue"
-    if low_rel.endswith(".svelte") or "@sveltejs/kit" in imps or "$app/navigation" in text:
-        return "SvelteKit" if ("@sveltejs/kit" in imps or "$app/" in text or "+page.svelte" in low_rel) else "Svelte"
+    clean_text = _strip_js_comments_preserve_lines(text) if low_rel.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) else text
+    if low_rel.endswith(".astro"):
+        return "Astro"
+    if low_rel.endswith(".vue") or "vue-router" in imps_set or _VUE_IMPORT_RE.search(clean_text):
+        return "Vue Router" if ("vue-router" in imps_set or _VUE_IMPORT_RE.search(clean_text)) else "Vue"
+    if low_rel.endswith(".svelte") or "@sveltejs/kit" in imps or "$app/navigation" in clean_text:
+        return "SvelteKit" if ("@sveltejs/kit" in imps or "$app/" in clean_text or "+page.svelte" in low_rel) else "Svelte"
+    if (
+        "@solidjs/start" in imps
+        or "@solidjs/router" in imps
+        or "solid-js" in imps
+        or _SOLID_IMPORT_RE.search(clean_text)
+    ):
+        if "@solidjs/start" in imps or "@solidjs/start" in clean_text:
+            return "SolidStart"
+        if "@solidjs/router" in imps or "@solidjs/router" in clean_text:
+            return "Solid Router"
+        return "SolidJS"
     if (
         (has_nextjs and (_NEXT_APP_PAGE_RE.search(rel) or _NEXT_PAGES_RE.search(rel)))
         or "next/navigation" in imps
         or "next/router" in imps
     ):
         return "Next.js"
-    if "react-router" in imps or "react-router" in text or "<Route" in text or "createBrowserRouter" in text:
+    if "react-router" in imps or "react-router" in clean_text or "<Route" in clean_text or "createBrowserRouter" in clean_text:
         return "React Router"
     if lang == "dart" or low_rel.endswith(".dart"):
         if "go_router" in imps or "GoRoute" in text:
             return "Flutter (go_router)"
-        if "get" in ctx.imports_of_file.get(rel, set()) or "GetPage" in text or "GetxController" in text:
+        if "get" in imps_set or "GetPage" in text or "GetxController" in text:
             return "Flutter (GetX)"
         return "Flutter"
     if lang in ("kotlin", "java") or low_rel.endswith((".kt", ".kts")):
@@ -522,19 +632,31 @@ def _infer_ui_framework(
     return lang.title() if lang else "UI"
 
 
-def _scan_js_router(text: str, by_name: dict[str, tuple[str, str]]) -> None:
+def _scan_js_router(rel: str, text: str, by_name: dict[str, tuple[str, str]]) -> None:
+    clean = _strip_js_comments_preserve_lines(text)
+    is_solid = bool(_SOLID_IMPORT_RE.search(clean))
+    is_vue = rel.lower().endswith(".vue") or bool(_VUE_IMPORT_RE.search(clean))
+    default_fw = "Solid Router" if is_solid else "React Router"
+
     for pat in (_REACT_ROUTE_ATTR_RE, _REACT_ROUTE_OBJ_RE):
-        for m in pat.finditer(text):
+        for m in pat.finditer(clean):
             comp = m.group(2) or m.group(3)
-            if comp and comp not in _SKIP_WIDGET_NAMES:
-                by_name.setdefault(comp, (m.group(1), "React Router"))
-    for m in _VUE_ROUTE_OBJ_RE.finditer(text):
-        rpath, imp_path, comp = m.group(1), m.group(2), m.group(3)
-        if imp_path:
-            stem = posixpath.splitext(posixpath.basename(imp_path))[0]
-            by_name.setdefault(stem, (rpath, "Vue Router"))
-        if comp and comp not in _SKIP_WIDGET_NAMES:
-            by_name.setdefault(comp, (rpath, "Vue Router"))
+            if comp and comp not in _SKIP_WIDGET_NAMES and not _NON_COMPONENT_SUFFIX_RE.search(comp):
+                by_name.setdefault(comp, (m.group(1), default_fw))
+    for m in _REACT_ROUTE_ATTR_REV_RE.finditer(clean):
+        comp = m.group(1) or m.group(2)
+        rpath = m.group(3)
+        if comp and comp not in _SKIP_WIDGET_NAMES and not _NON_COMPONENT_SUFFIX_RE.search(comp):
+            by_name.setdefault(comp, (rpath, default_fw))
+    if is_vue:
+        for m in _VUE_ROUTE_OBJ_RE.finditer(clean):
+            rpath, imp_path, comp = m.group(1), m.group(2), m.group(3)
+            if imp_path:
+                stem = posixpath.splitext(posixpath.basename(imp_path))[0]
+                if stem not in _SKIP_WIDGET_NAMES:
+                    by_name.setdefault(stem, (rpath, "Vue Router"))
+            if comp and comp not in _SKIP_WIDGET_NAMES and not _NON_COMPONENT_SUFFIX_RE.search(comp):
+                by_name.setdefault(comp, (rpath, "Vue Router"))
 
 
 def _scan_dart_router(text: str, by_name: dict[str, tuple[str, str]]) -> None:
@@ -548,18 +670,26 @@ def _scan_dart_router(text: str, by_name: dict[str, tuple[str, str]]) -> None:
                 by_name.setdefault(m.group(2), (m.group(1), fw))
 
 
+def _file_route_from_subpath(sub: str) -> str:
+    segs = [s for s in sub.split("/") if s and not (s.startswith("(") and s.endswith(")"))]
+    if segs and segs[-1].lower() == "index":
+        segs.pop()
+    return "/" + "/".join(segs)
+
+
 def _collect_router_mappings(
     ctx: _GraphContext,
     reader: _FileTextReader,
     *,
     has_nextjs: bool = False,
+    has_solid: bool = False,
 ) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
     """Quét cấu hình router tĩnh trong các tệp UI cho phép -> `(by_name, by_file)` ánh xạ tới `(route_path, framework)`."""
     by_name: dict[str, tuple[str, str]] = {}
     by_file: dict[str, tuple[str, str]] = {}
 
     for rel, lang in sorted(ctx.file_langs.items()):
-        if rel in ctx.test_files or (lang not in _UI_LANGS and posixpath.splitext(rel)[1].lower() not in _UI_EXTS):
+        if rel in ctx.test_files or not _is_ui_file(rel, lang):
             continue
         if has_nextjs:
             next_path = _next_page_route(rel)
@@ -570,12 +700,19 @@ def _collect_router_mappings(
             sub_s = m_svelte.group("subpath") or ""
             segs_s = [s for s in sub_s.split("/") if s and not (s.startswith("(") and s.endswith(")"))]
             by_file.setdefault(rel, ("/" + "/".join(segs_s), "SvelteKit"))
+        m_astro = _ASTRO_PAGE_RE.search(rel)
+        if m_astro:
+            by_file.setdefault(rel, (_file_route_from_subpath(m_astro.group("subpath") or ""), "Astro"))
+        if has_solid:
+            m_solid = _SOLID_ROUTE_PAGE_RE.search(rel)
+            if m_solid:
+                by_file.setdefault(rel, (_file_route_from_subpath(m_solid.group("subpath") or ""), "SolidStart"))
 
         text = reader.text(rel)
         if not text:
             continue
         if lang in ("typescript", "javascript", "vue"):
-            _scan_js_router(text, by_name)
+            _scan_js_router(rel, text, by_name)
         elif lang == "dart":
             _scan_dart_router(text, by_name)
         elif lang in ("kotlin", "java"):
@@ -712,6 +849,18 @@ def _parse_screen_route_from_node(
     return None, None
 
 
+def _is_non_screen_symbol(node: _NodeRow, reader: _FileTextReader) -> bool:
+    clean = _clean_name(node.label)
+    if clean in _SKIP_WIDGET_NAMES or _NON_COMPONENT_SUFFIX_RE.search(clean):
+        return True
+    if node.kind == NodeKind.TYPE.value:
+        return True
+    if node.sig and _TS_TYPE_DECL_RE.match(node.sig):
+        return True
+    lines = reader.lines(node.file)
+    return bool(lines and 1 <= node.line_start <= len(lines) and _TS_TYPE_DECL_RE.match(lines[node.line_start - 1]))
+
+
 def _collect_screen_nodes(
     ctx: _GraphContext,
     reader: _FileTextReader,
@@ -723,9 +872,14 @@ def _collect_screen_nodes(
     """Trả danh sách `(node, route_path, framework, confidence)` cho các màn hình hợp lệ."""
     selected: list[tuple[_NodeRow, str | None, str, str]] = []
     seen_file_name: set[tuple[str, str]] = set()
+    seen_files: set[str] = set()
 
     for node in ctx.nodes_by_pk.values():
         if node.kind != NodeKind.SCREEN.value or node.file in ctx.test_files:
+            continue
+        if not _is_ui_file(node.file, node.lang):
+            continue
+        if _is_non_screen_symbol(node, reader):
             continue
         route_path, fw_hint = _parse_screen_route_from_node(node, ctx, by_name, by_file)
         framework = fw_hint or _infer_ui_framework(
@@ -734,16 +888,17 @@ def _collect_screen_nodes(
         conf = "EXTRACTED" if node.origin == "ast" or route_path is not None else "INFERRED"
         selected.append((node, route_path, framework, conf))
         seen_file_name.add((node.file, _clean_name(node.label)))
+        seen_files.add(node.file)
 
-    # Fallback cho Next.js page / Flutter GoRoute / React Router / Vue Router nếu chưa có nút `screen`
+    # Fallback cho Next.js / SvelteKit / SolidStart / Astro / Flutter GoRoute / React Router / Vue Router
     for node in ctx.nodes_by_pk.values():
-        if node.file in ctx.test_files:
+        if node.file in ctx.test_files or not _is_ui_file(node.file, node.lang):
             continue
         if node.kind not in (NodeKind.WIDGET.value, NodeKind.CLASS.value, NodeKind.FUNCTION.value):
             continue
-        clean = _clean_name(node.label)
-        if clean in _SKIP_WIDGET_NAMES or _NON_COMPONENT_SUFFIX_RE.search(clean):
+        if _is_non_screen_symbol(node, reader):
             continue
+        clean = _clean_name(node.label)
         if (node.file, clean) in seen_file_name:
             continue
         route_info = by_name.get(clean) or (by_file.get(node.file) if clean[:1].isupper() or clean == "default" else None)
@@ -752,6 +907,17 @@ def _collect_screen_nodes(
         rpath, fw = route_info
         selected.append((node, rpath, fw, "INFERRED"))
         seen_file_name.add((node.file, clean))
+        seen_files.add(node.file)
+
+    # Fallback cấp tệp cho các trang file-based (Astro `.astro`, SvelteKit `+page.svelte`) khi chưa có symbol hàm/lớp
+    for rel, (rpath, fw) in sorted(by_file.items()):
+        if rel in seen_files or rel in ctx.test_files:
+            continue
+        file_pk = ctx.file_node_pks.get(rel)
+        if file_pk is not None and file_pk in ctx.nodes_by_pk:
+            fnode = ctx.nodes_by_pk[file_pk]
+            selected.append((fnode, rpath, fw, "INFERRED"))
+            seen_files.add(rel)
 
     selected.sort(key=lambda item: (item[0].file, item[0].line_start, item[0].id))
     return selected
@@ -788,26 +954,14 @@ def _riverpod_aliases(name: str, text: str) -> list[str]:
     return aliases
 
 
-def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_StateStoreInfo]:
-    stores: list[_StateStoreInfo] = []
-    seen_keys: set[tuple[str, str]] = set()
-
-    def add_store(info: _StateStoreInfo) -> None:
-        key = (info.file, info.name)
-        if key in seen_keys:
-            return
-        seen_keys.add(key)
-        stores.append(info)
-
-    for rel in sorted(ctx.file_langs):
-        if rel in ctx.test_files:
-            continue
-        text = reader.text(rel)
-        if not text:
-            continue
-        file_nodes = ctx.nodes_by_file.get(rel, ())
-        node_by_name = {_clean_name(n.label): n for n in file_nodes if n.kind != NodeKind.FILE.value}
-
+def _detect_web_state_stores(
+    rel: str,
+    ext: str,
+    text: str,
+    node_by_name: dict[str, _NodeRow],
+    add_store: Callable[[_StateStoreInfo], None],
+) -> None:
+    if "createSlice" in text:
         for m in _REDUX_SLICE_HEAD_RE.finditer(text):
             var_name = m.group(1)
             body = _balanced_brace_body(text, m.end() - 1) or ""
@@ -826,6 +980,22 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 node_pk=n.pk if n else None,
             ))
 
+    if _SOLID_IMPORT_RE.search(text) and ("createStore" in text or "createSignal" in text):
+        for m in _SOLID_STORE_RE.finditer(text):
+            sname = m.group(1) or m.group(2)
+            if not sname:
+                continue
+            n = node_by_name.get(sname)
+            add_store(_StateStoreInfo(
+                id=n.id if n else f"state:{rel}:{sname}",
+                name=sname,
+                library="SolidJS",
+                kind="store",
+                file=rel,
+                line=_line_of_offset(text, m.start()),
+                node_pk=n.pk if n else None,
+            ))
+    elif "zustand" in text or "create(" in text or "create<" in text or "createStore" in text:
         for m in _ZUSTAND_STORE_RE.finditer(text):
             sname = m.group(1)
             n = node_by_name.get(sname)
@@ -839,6 +1009,7 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 node_pk=n.pk if n else None,
             ))
 
+    if "createContext" in text:
         for m in _REACT_CONTEXT_RE.finditer(text):
             sname = m.group(1)
             n = node_by_name.get(sname)
@@ -852,6 +1023,7 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 node_pk=n.pk if n else None,
             ))
 
+    if "defineStore" in text:
         for m in _PINIA_STORE_RE.finditer(text):
             sname = m.group(1)
             n = node_by_name.get(sname)
@@ -865,6 +1037,44 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 node_pk=n.pk if n else None,
             ))
 
+    if ext in (".svelte", ".ts", ".js") and "svelte/store" in text:
+        for m in _SVELTE_STORE_RE.finditer(text):
+            sname = m.group(1)
+            n = node_by_name.get(sname)
+            add_store(_StateStoreInfo(
+                id=n.id if n else f"state:{rel}:{sname}",
+                name=sname,
+                library="Svelte Store",
+                kind="store",
+                file=rel,
+                line=_line_of_offset(text, m.start()),
+                node_pk=n.pk if n else None,
+            ))
+    elif rel.endswith((".svelte.ts", ".svelte.js")) and ("$state" in text or "$derived" in text):
+        for m in _SVELTE_RUNE_EXPORT_RE.finditer(text):
+            sname = m.group(1)
+            n = node_by_name.get(sname)
+            add_store(_StateStoreInfo(
+                id=n.id if n else f"state:{rel}:{sname}",
+                name=sname,
+                library="Svelte Store",
+                kind="store",
+                file=rel,
+                line=_line_of_offset(text, m.start()),
+                node_pk=n.pk if n else None,
+            ))
+
+
+def _detect_native_state_stores(
+    rel: str,
+    ext: str,
+    lang: str,
+    text: str,
+    file_nodes: Sequence[_NodeRow],
+    node_by_name: dict[str, _NodeRow],
+    add_store: Callable[[_StateStoreInfo], None],
+) -> None:
+    if ext == ".dart" or lang == "dart":
         for m in _BLOC_CLASS_RE.finditer(text):
             sname, base = m.group(1), m.group(2)
             lib = "Flutter BLoC" if base in ("Bloc", "Cubit") else ("Riverpod" if "Notifier" in base and base != "ChangeNotifier" else ("GetX" if base == "GetxController" else "Provider"))
@@ -889,6 +1099,7 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 aliases=_riverpod_aliases(sname, text) if lib == "Riverpod" else [],
             ))
 
+    if ext in (".kt", ".kts") or lang in ("kotlin", "java"):
         for m in _ANDROID_VM_RE.finditer(text):
             sname = m.group(1)
             n = node_by_name.get(sname)
@@ -902,6 +1113,7 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 node_pk=n.pk if n else None,
             ))
 
+    if ext == ".swift" or lang == "swift":
         for m in _SWIFT_OBS_RE.finditer(text):
             sname = m.group(1) or m.group(2)
             n = node_by_name.get(sname)
@@ -915,21 +1127,34 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 node_pk=n.pk if n else None,
             ))
 
-        if rel.endswith((".svelte", ".ts", ".js")) and (
-            "svelte/store" in text or "$state" in text or "$derived" in text
-        ):
-            for m in _SVELTE_STORE_RE.finditer(text):
-                sname = m.group(1)
-                n = node_by_name.get(sname)
-                add_store(_StateStoreInfo(
-                    id=n.id if n else f"state:{rel}:{sname}",
-                    name=sname,
-                    library="Svelte Store",
-                    kind="store",
-                    file=rel,
-                    line=_line_of_offset(text, m.start()),
-                    node_pk=n.pk if n else None,
-                ))
+
+def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_StateStoreInfo]:
+    stores: list[_StateStoreInfo] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    def add_store(info: _StateStoreInfo) -> None:
+        key = (info.file, info.name)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        stores.append(info)
+
+    for rel, lang in sorted(ctx.file_langs.items()):
+        if rel in ctx.test_files or not _is_state_scannable_file(rel, lang):
+            continue
+        raw_text = reader.text(rel)
+        if not raw_text:
+            continue
+        ext = posixpath.splitext(rel)[1].lower()
+        is_web = ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro")
+        text = _strip_js_comments_preserve_lines(raw_text) if is_web else raw_text
+        file_nodes = ctx.nodes_by_file.get(rel, ())
+        node_by_name = {_clean_name(n.label): n for n in file_nodes if n.kind != NodeKind.FILE.value}
+
+        if is_web:
+            _detect_web_state_stores(rel, ext, text, node_by_name, add_store)
+        else:
+            _detect_native_state_stores(rel, ext, lang, text, file_nodes, node_by_name, add_store)
 
     stores.sort(key=lambda s: (s.file, s.line, s.name))
     return stores
@@ -1379,6 +1604,7 @@ def _collect_screen_nav_edges(
     nav_edges_list: list[dict[str, Any]] = []
     nav_targets_by_screen: dict[str, list[dict[str, Any]]] = defaultdict(list)
     seen_nav: set[tuple[str, str, int | None]] = set()
+    seen_nav_targets: set[tuple[str, str]] = set()
     route_by_screen_id: dict[str, str | None] = {item[0].id: item[1] for item in selected}
 
     for src_pk, targets in ctx.navigates_out.items():
@@ -1407,13 +1633,16 @@ def _collect_screen_nav_edges(
                 edge_entry["dynamic"] = bool(sub and sub.endswith(".dynamic"))
                 edge_entry["unresolved"] = False
             nav_edges_list.append(edge_entry)
-            nav_targets_by_screen[src_screen.id].append({
-                "id": dst_screen.id,
-                "name": escape_display_identifier(_clean_name(dst_screen.label)),
-                "route_path": route_by_screen_id.get(dst_screen.id),
-                "file": dst_screen.file,
-                "line": dst_screen.line_start,
-            })
+            target_pair = (src_screen.id, dst_screen.id)
+            if target_pair not in seen_nav_targets:
+                seen_nav_targets.add(target_pair)
+                nav_targets_by_screen[src_screen.id].append({
+                    "id": dst_screen.id,
+                    "name": escape_display_identifier(_clean_name(dst_screen.label)),
+                    "route_path": route_by_screen_id.get(dst_screen.id),
+                    "file": dst_screen.file,
+                    "line": dst_screen.line_start,
+                })
 
     return nav_edges_list, nav_targets_by_screen
 
@@ -1435,7 +1664,8 @@ def list_screens(
     ctx = _load_graph_context(store, keep_file)
     reader = _FileTextReader(root, keep_file)
     has_nextjs = _is_nextjs_project(root, ctx, keep_file)
-    by_name, by_file = _collect_router_mappings(ctx, reader, has_nextjs=has_nextjs)
+    has_solid = _has_solid_project(root, ctx, keep_file)
+    by_name, by_file = _collect_router_mappings(ctx, reader, has_nextjs=has_nextjs, has_solid=has_solid)
     selected = _collect_screen_nodes(ctx, reader, by_name, by_file, has_nextjs=has_nextjs)
     stores = _detect_state_stores(ctx, reader)
 
@@ -2068,67 +2298,150 @@ def _scan_file_for_store(
                 })
 
 
+@dataclass
+class _StateScanIndex:
+    """Chỉ mục dựng một lần cho `state_management()` — tránh vòng lặp O(S×F×L) & O(S×N)."""
+    files_by_family_token: dict[str, dict[str, list[str]]]
+    lines_by_file: dict[str, list[str]]
+    clean_text_by_file: dict[str, str]
+    incoming_refs_by_dst_pk: dict[int, list[tuple[int, int | None, str | None]]]
+    incoming_refs_by_dst_file: dict[str, list[tuple[int, int | None, str | None]]]
+    incoming_calls_by_dst_pk: dict[int, list[int]]
+    incoming_calls_by_dst_file: dict[str, list[int]]
+    importers_by_target_file: dict[str, set[str]]
+    ui_files_by_family: dict[str, list[str]]
+
+
+def _build_state_scan_index(ctx: _GraphContext, reader: _FileTextReader) -> _StateScanIndex:
+    files_by_family_token: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    lines_by_file: dict[str, list[str]] = {}
+    clean_text_by_file: dict[str, str] = {}
+    ui_files_by_family: dict[str, list[str]] = defaultdict(list)
+
+    for rel, lang in sorted(ctx.file_langs.items()):
+        if rel in ctx.test_files or not _is_state_scannable_file(rel, lang):
+            continue
+        fam = _ui_lang_family(rel, lang)
+        ui_files_by_family[fam].append(rel)
+        raw_text = reader.text(rel)
+        if not raw_text:
+            continue
+        clean = _strip_js_comments_preserve_lines(raw_text) if fam == "web" else raw_text
+        clean_text_by_file[rel] = clean
+        lines_by_file[rel] = clean.splitlines()
+        tokens = set(_WORD_IDENT_RE.findall(clean))
+        tok_map = files_by_family_token[fam]
+        for tok in tokens:
+            tok_map[tok].append(rel)
+
+    incoming_refs_by_dst_pk: dict[int, list[tuple[int, int | None, str | None]]] = defaultdict(list)
+    incoming_refs_by_dst_file: dict[str, list[tuple[int, int | None, str | None]]] = defaultdict(list)
+    incoming_calls_by_dst_pk: dict[int, list[int]] = defaultdict(list)
+    incoming_calls_by_dst_file: dict[str, list[int]] = defaultdict(list)
+
+    for spk, node in ctx.nodes_by_pk.items():
+        if node.file in ctx.test_files or not _is_state_scannable_file(node.file, node.lang):
+            continue
+        for dp, ev_line, sub in [*ctx.refs_out.get(spk, ()), *ctx.uses_type_out.get(spk, ())]:
+            dst = ctx.nodes_by_pk.get(dp)
+            if dst is None:
+                continue
+            incoming_refs_by_dst_pk[dp].append((spk, ev_line, sub))
+            incoming_refs_by_dst_file[dst.file].append((spk, ev_line, sub))
+        for dp in ctx.calls_out.get(spk, ()):
+            dst = ctx.nodes_by_pk.get(dp)
+            if dst is None:
+                continue
+            incoming_calls_by_dst_pk[dp].append(spk)
+            incoming_calls_by_dst_file[dst.file].append(spk)
+
+    importers_by_target_file: dict[str, set[str]] = defaultdict(set)
+    for src_rel, targets in ctx.file_imports_out.items():
+        if src_rel in ctx.test_files or not _is_state_scannable_file(src_rel, ctx.file_langs.get(src_rel, "")):
+            continue
+        for dst_rel in targets:
+            importers_by_target_file[dst_rel].add(src_rel)
+
+    return _StateScanIndex(
+        files_by_family_token=files_by_family_token,
+        lines_by_file=lines_by_file,
+        clean_text_by_file=clean_text_by_file,
+        incoming_refs_by_dst_pk=incoming_refs_by_dst_pk,
+        incoming_refs_by_dst_file=incoming_refs_by_dst_file,
+        incoming_calls_by_dst_pk=incoming_calls_by_dst_pk,
+        incoming_calls_by_dst_file=incoming_calls_by_dst_file,
+        importers_by_target_file=importers_by_target_file,
+        ui_files_by_family=ui_files_by_family,
+    )
+
+
+def _actor_for_node(node: _NodeRow, ctx: _GraphContext) -> tuple[str, str, int]:
+    if node.kind == NodeKind.FILE.value:
+        main_ui = next(
+            (n for n in ctx.nodes_by_file.get(node.file, ()) if n.kind in (NodeKind.SCREEN.value, NodeKind.WIDGET.value)),
+            None,
+        )
+        if main_ui is not None:
+            return _clean_name(main_ui.label), main_ui.id, main_ui.line_start
+        return posixpath.splitext(posixpath.basename(node.file))[0], node.id, node.line_start
+    return _clean_name(node.label), node.id, node.line_start
+
+
 def _add_edge_based_readers_writers(
     st: _StateStoreInfo,
     ctx: _GraphContext,
+    scan_idx: _StateScanIndex,
     readers: list[dict[str, Any]],
     writers: list[dict[str, Any]],
     seen_r: set[tuple[str, str]],
     seen_w: set[tuple[str, str, str]],
 ) -> None:
+    st_fam = _ui_lang_family(st.file, ctx.file_langs.get(st.file, ""))
     st_stem = posixpath.splitext(posixpath.basename(st.file))[0].lower()
-    # 1. Cạnh CALLS / REFERENCES / USES_TYPE trỏ tới store hoặc tệp chứa store
-    for spk, node in ctx.nodes_by_pk.items():
-        if node.file == st.file or node.file in ctx.test_files:
+
+    # 1. Cạnh CALLS / REFERENCES / USES_TYPE trỏ tới store hoặc tệp chứa store (tra cứu O(1) theo đích)
+    ref_hits: list[tuple[int, int | None, str | None]] = list(scan_idx.incoming_refs_by_dst_file.get(st.file, ()))
+    if st.node_pk is not None:
+        ref_hits.extend(scan_idx.incoming_refs_by_dst_pk.get(st.node_pk, ()))
+    for spk, ev_line, sub in ref_hits:
+        node = ctx.nodes_by_pk.get(spk)
+        if node is None or node.file == st.file or _ui_lang_family(node.file, node.lang) != st_fam:
             continue
-        if node.kind == NodeKind.FILE.value:
-            main_ui = next(
-                (n for n in ctx.nodes_by_file.get(node.file, ()) if n.kind in (NodeKind.SCREEN.value, NodeKind.WIDGET.value)),
-                None,
-            )
-            if main_ui is not None:
-                aname = _clean_name(main_ui.label)
-                actor_id = main_ui.id
-                actor_line = main_ui.line_start
-            else:
-                aname = posixpath.splitext(posixpath.basename(node.file))[0]
-                actor_id = node.id
-                actor_line = node.line_start
-        else:
-            aname = _clean_name(node.label)
-            actor_id = node.id
-            actor_line = node.line_start
+        aname, actor_id, actor_line = _actor_for_node(node, ctx)
+        sub_low = (sub or "").lower()
+        if "write" in sub_low or "dispatch" in sub_low or "emit" in sub_low:
+            if (node.file, aname, "dispatch") not in seen_w:
+                seen_w.add((node.file, aname, "dispatch"))
+                writers.append({"id": actor_id, "name": aname, "action": "dispatch", "file": node.file, "line": ev_line or actor_line})
+        elif (node.file, aname) not in seen_r:
+            seen_r.add((node.file, aname))
+            readers.append({"id": actor_id, "name": aname, "screen_name": aname, "file": node.file, "line": ev_line or actor_line})
 
-        for dp, ev_line, sub in [*ctx.refs_out.get(spk, ()), *ctx.uses_type_out.get(spk, ())]:
-            dst = ctx.nodes_by_pk.get(dp)
-            if dp != st.node_pk and (dst is None or dst.file != st.file):
-                continue
-            sub_low = (sub or "").lower()
-            if "write" in sub_low or "dispatch" in sub_low or "emit" in sub_low:
-                if (node.file, aname, "dispatch") not in seen_w:
-                    seen_w.add((node.file, aname, "dispatch"))
-                    writers.append({"id": actor_id, "name": aname, "action": "dispatch", "file": node.file, "line": ev_line or actor_line})
-            elif (node.file, aname) not in seen_r:
-                seen_r.add((node.file, aname))
-                readers.append({"id": actor_id, "name": aname, "screen_name": aname, "file": node.file, "line": ev_line or actor_line})
-
-        for dp in ctx.calls_out.get(spk, ()):
-            dst = ctx.nodes_by_pk.get(dp)
-            if dp != st.node_pk and (dst is None or dst.file != st.file):
-                continue
-            if (node.file, aname) not in seen_r:
-                seen_r.add((node.file, aname))
-                readers.append({"id": actor_id, "name": aname, "screen_name": aname, "file": node.file, "line": actor_line})
-
-    # 2. Import cấp tệp (IMPORTS hoặc unresolved IMPORTS) tới store / hook
-    for rel in sorted(ctx.file_langs):
-        if rel in ctx.test_files or rel == st.file:
+    call_hits: list[int] = list(scan_idx.incoming_calls_by_dst_file.get(st.file, ()))
+    if st.node_pk is not None:
+        call_hits.extend(scan_idx.incoming_calls_by_dst_pk.get(st.node_pk, ()))
+    for spk in call_hits:
+        node = ctx.nodes_by_pk.get(spk)
+        if node is None or node.file == st.file or _ui_lang_family(node.file, node.lang) != st_fam:
             continue
-        file_hit = st.file in ctx.file_imports_out.get(rel, ()) or any(
+        aname, actor_id, actor_line = _actor_for_node(node, ctx)
+        if (node.file, aname) not in seen_r:
+            seen_r.add((node.file, aname))
+            readers.append({"id": actor_id, "name": aname, "screen_name": aname, "file": node.file, "line": actor_line})
+
+    # 2. Import cấp tệp (IMPORTS hoặc unresolved IMPORTS) trong cùng họ ngôn ngữ UI
+    candidate_importers: set[str] = set(scan_idx.importers_by_target_file.get(st.file, ()))
+    for rel in scan_idx.ui_files_by_family.get(st_fam, ()):
+        if rel == st.file or rel in candidate_importers:
+            continue
+        if any(
             st_stem and (st_stem in imp or st.name.lower() in imp)
             for imp in ctx.imports_of_file.get(rel, ())
-        )
-        if not file_hit:
+        ):
+            candidate_importers.add(rel)
+
+    for rel in sorted(candidate_importers):
+        if rel == st.file or _ui_lang_family(rel, ctx.file_langs.get(rel, "")) != st_fam:
             continue
         main_ui = next(
             (n for n in ctx.nodes_by_file.get(rel, ()) if n.kind in (NodeKind.SCREEN.value, NodeKind.WIDGET.value)),
@@ -2145,7 +2458,7 @@ def _add_edge_based_readers_writers(
 def _scan_store_readers_writers(
     st: _StateStoreInfo,
     ctx: _GraphContext,
-    reader: _FileTextReader,
+    scan_idx: _StateScanIndex,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     readers: list[dict[str, Any]] = []
     writers: list[dict[str, Any]] = []
@@ -2155,15 +2468,27 @@ def _scan_store_readers_writers(
 
     short_slice = st.name[:-5] if st.kind == "slice" and st.name.endswith("Slice") else st.name
     action_tokens = {a for a in st.actions if a not in _STATE_LIFECYCLE_METHODS}
+    st_fam = _ui_lang_family(st.file, ctx.file_langs.get(st.file, ""))
+    tok_map = scan_idx.files_by_family_token.get(st_fam, {})
 
-    for rel in sorted(ctx.file_langs):
-        if rel in ctx.test_files or rel == st.file:
-            continue
-        lines = reader.lines(rel)
+    lookup_tokens: set[str] = {st.name, *st.aliases}
+    if st.kind == "slice":
+        lookup_tokens.add(short_slice)
+        lookup_tokens |= action_tokens
+    elif st.library != "Riverpod":
+        lookup_tokens |= action_tokens
+
+    candidate_files: set[str] = set()
+    for tok in lookup_tokens:
+        candidate_files.update(tok_map.get(tok, ()))
+    candidate_files.discard(st.file)
+
+    for rel in sorted(candidate_files):
+        lines = scan_idx.lines_by_file.get(rel)
         if lines:
             _scan_file_for_store(rel, lines, st, short_slice, action_tokens, ctx, readers, writers, events, seen_r, seen_w)
 
-    _add_edge_based_readers_writers(st, ctx, readers, writers, seen_r, seen_w)
+    _add_edge_based_readers_writers(st, ctx, scan_idx, readers, writers, seen_r, seen_w)
     return readers, writers, events
 
 
@@ -2195,11 +2520,12 @@ def state_management(
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
 ) -> dict[str, Any]:
-    """Phát hiện Redux/Zustand/Context/Pinia/BLoC/Riverpod/GetX/ViewModel/Observable, readers/writers và chuỗi sự kiện."""
+    """Phát hiện Redux/Zustand/SolidJS/Context/Pinia/BLoC/Riverpod/GetX/ViewModel/Observable, readers/writers và chuỗi sự kiện."""
     del lang
     ctx = _load_graph_context(store, keep_file)
     reader = _FileTextReader(root, keep_file)
     detected = _detect_state_stores(ctx, reader)
+    scan_idx = _build_state_scan_index(ctx, reader) if detected else None
 
     stores_out: list[dict[str, Any]] = []
     event_flows: list[dict[str, Any]] = []
@@ -2207,7 +2533,8 @@ def state_management(
     total_writers = 0
 
     for st in detected:
-        readers, writers, raw_events = _scan_store_readers_writers(st, ctx, reader)
+        assert scan_idx is not None
+        readers, writers, raw_events = _scan_store_readers_writers(st, ctx, scan_idx)
         total_readers += len(readers)
         total_writers += len(writers)
         rerender_target = readers[0]["screen_name"] if readers else None

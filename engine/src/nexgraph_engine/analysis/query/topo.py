@@ -108,11 +108,17 @@ def _is_allowed_file(
     return keep_file is None or keep_file(rel)
 
 
+_DOC_EXTS = frozenset({".md", ".markdown", ".rst", ".txt", ".adoc", ".org"})
+
+
 def _is_readme_path(rel: str | None) -> bool:
     if not rel:
         return False
     base = posixpath.basename(rel).lower()
-    return base == "readme" or base.startswith("readme.")
+    if base == "readme":
+        return True
+    stem, ext = posixpath.splitext(base)
+    return stem == "readme" and ext in _DOC_EXTS
 
 
 def _is_doc_path(rel: str | None) -> bool:
@@ -120,11 +126,8 @@ def _is_doc_path(rel: str | None) -> bool:
         return False
     if _is_readme_path(rel):
         return True
-    low = rel.lower()
-    parts = low.split("/")
-    if any(p in ("doc", "docs", "guide", "guides", "adr", "adrs") for p in parts[:-1]):
-        return True
-    return posixpath.splitext(parts[-1])[1] in (".md", ".markdown", ".rst")
+    ext = posixpath.splitext(rel.lower())[1]
+    return ext in _DOC_EXTS
 
 
 def _module_bucket(rel: str) -> str:

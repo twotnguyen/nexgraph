@@ -32,23 +32,33 @@ _GENERIC_DIR_SEGS = frozenset({
 })
 
 _DOC_OR_ASSET_LANGS = frozenset({
-    "markdown", "docx", "pdf", "xlsx", "media", "image", "external", "google_workspace", "text",
+    "markdown", "docx", "pdf", "xlsx", "html", "media", "image", "external", "google_workspace", "text", "config",
 })
 _DOC_OR_ASSET_EXTS = frozenset({
-    ".md", ".markdown", ".rst", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".md", ".markdown", ".rst", ".txt", ".html", ".htm", ".png", ".jpg", ".jpeg", ".gif", ".webp",
     ".svg", ".ico", ".pdf", ".docx", ".xlsx", ".mp3", ".mp4", ".wav", ".lock",
 })
-_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs", "e2e", "integration_test"})
+_TEST_DIRS = frozenset({
+    "test", "tests", "__tests__", "spec", "specs", "e2e", "integration_test",
+    "fixtures", "__fixtures__", "testdata", "evals", "conformance", "benchmarks",
+})
 _TEST_FILE_RE = re.compile(
-    r"(^test_.*\.py$|_test\.(py|go|dart|rb|rs)$|\.(test|spec)\.[^.]+$|Tests?\.(java|cs|kt|php)$)",
+    r"(^test[_-].*\.(?:py|ts|tsx|js|jsx|mjs)$|_tests?\.(?:py|go|dart|rb|rs)$|^(?:tests?|spec)\.(?:rs|js|ts)$|\.(?:test|spec)\.[^.]+$|Tests?\.(?:java|cs|kt|php)$)",
     re.IGNORECASE,
 )
+_NON_UI_SCREEN_EXTS = frozenset({
+    ".rs", ".py", ".pyi", ".go", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp",
+    ".r", ".pas", ".pp", ".sol", ".php", ".rb", ".sh", ".bash", ".ps1", ".sql",
+})
+_UI_TEMPLATE_SUFFIXES = (".blade.php", ".html.erb", ".erb", ".twig", ".ejs", ".hbs", ".njk")
+_DISK_DOC_EXTS = frozenset({".md", ".markdown", ".mdx", ".rst"})
 
 _API_FRAMEWORKS = frozenset({
     "FastAPI", "Django", "Flask", "NestJS", "Express", "Fastify", "Hono",
     "ASP.NET Core", "Spring Boot", "Gin", "Fiber", "Echo", "Axum", "Actix Web",
+    "Ktor", "Laravel", "Ruby on Rails", "Vapor", "Rocket",
 })
-_WEB_UI_FRAMEWORKS = frozenset({"React", "Next.js", "Vue", "Nuxt", "Svelte", "Angular"})
+_WEB_UI_FRAMEWORKS = frozenset({"React", "Next.js", "Vue", "Nuxt", "Svelte", "SvelteKit", "Angular", "SolidJS", "SolidStart", "Astro"})
 _DESKTOP_FRAMEWORKS = frozenset({"Electron", "Tauri"})
 _MOBILE_FRAMEWORKS = frozenset({"Flutter"})
 
@@ -137,6 +147,7 @@ def _count_loc_safe(root: Path, rel_path: str) -> int:
 def _infer_project_type(
     *,
     code_files: int,
+    doc_files: int = 0,
     frameworks: list[str],
     secondary_tags: list[str],
     routes: int,
@@ -146,7 +157,7 @@ def _infer_project_type(
     langs: Counter[str],
 ) -> str:
     if code_files == 0:
-        return "unknown"
+        return "docs" if doc_files > 0 else "unknown"
     fw_set = set(frameworks)
     if "Monorepo" in secondary_tags:
         return "monorepo"
@@ -160,11 +171,13 @@ def _infer_project_type(
         and bool(set(langs) & {"dart", "swift", "kotlin", "java"})
     ):
         return "mobile"
-    if (fw_set & _API_FRAMEWORKS) or (
-        routes > 0 and not (fw_set & _WEB_UI_FRAMEWORKS) and screens == 0
-    ):
+    has_backend = bool(fw_set & _API_FRAMEWORKS) or routes > 0
+    has_web_ui = bool(fw_set & _WEB_UI_FRAMEWORKS) or screens > 0 or widgets > 0
+    if has_backend and has_web_ui:
+        return "fullstack"
+    if has_backend:
         return "backend"
-    if (fw_set & _WEB_UI_FRAMEWORKS) or screens > 0 or widgets > 0:
+    if has_web_ui:
         return "web"
     if "CLI" in secondary_tags or any(ep.get("kind") == "cli" for ep in entry_points):
         return "cli"
@@ -174,7 +187,7 @@ def _infer_project_type(
 def _is_allowed_rel(rel: str | None, keep_file: Callable[[str], bool] | None) -> bool:
     if rel is None:
         return True
-    if rel == EXTERNAL_FILE:
+    if rel == EXTERNAL_FILE or "://" in rel:
         return False
     return keep_file is None or keep_file(rel)
 
@@ -327,8 +340,10 @@ def _collect_entry_points(
     code_files: list[tuple[str, str]] | None = None,
     prioritize_public_api: bool = False,
     is_monorepo: bool = False,
+    raw_eps: list[Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]] | None]:
-    raw_eps = detect_entry_points(store.conn, root)
+    if raw_eps is None:
+        raw_eps = detect_entry_points(store.conn, root)
     loc_by_pk: dict[int, tuple[str | None, int | None]] = {}
     if raw_eps:
         pks = [ep.pk for ep in raw_eps]
@@ -567,13 +582,13 @@ def _preview_cards(
         _card(
             "c4",
             layers_count,
-            "ready" if files_count > 0 else "empty",
+            "ready" if layers_count > 0 else "empty",
             f"{layers_count} components" if en else f"{layers_count} thành phần",
         ),
         _card(
             "stack",
             len(frameworks),
-            "ready" if (frameworks or files_count > 0) else "empty",
+            "ready" if frameworks else "empty",
             f"{len(frameworks)} frameworks" if en else f"{len(frameworks)} framework",
         ),
         _card(
@@ -657,7 +672,7 @@ def _collect_file_inventory(
     infra_files_seen: set[str] = set()
     for r in file_rows:
         rel = str(r["duong_dan_tuong_doi"])
-        if rel == EXTERNAL_FILE or (keep_file is not None and not keep_file(rel)):
+        if rel == EXTERNAL_FILE or "://" in rel or (keep_file is not None and not keep_file(rel)):
             continue
         f_lang = str(r["ngon_ngu"])
         allowed_ids[int(r["ma_tep"])] = rel
@@ -726,13 +741,16 @@ def _collect_node_counts(
     server_route_pks = {
         int(row[0])
         for row in conn.execute(
-            "SELECT c.ma_nut_dich, nh.ma_tep FROM canh c"
+            "SELECT c.ma_nut_dich, nh.ma_tep, nh.la_kiem_thu, th.duong_dan_tuong_doi"
+            " FROM canh c"
             " JOIN nut nh ON nh.ma_nut = c.ma_nut_nguon"
-            " WHERE c.loai_canh = 'HANDLES'"
+            " LEFT JOIN tep th ON th.ma_tep = nh.ma_tep"
+            " WHERE c.loai_canh = 'HANDLES' AND nh.la_kiem_thu = 0"
         )
-        if row[1] is None or int(row[1]) in allowed_ids
+        if (row[1] is None or int(row[1]) in allowed_ids)
+        and (row[3] is None or not _is_test_file(str(row[3]), int(row[2] or 0)))
     }
-    for r in conn.execute("SELECT ma_nut, ma_tep, loai_nut, la_kiem_thu FROM nut"):
+    for r in conn.execute("SELECT ma_nut, ma_tep, loai_nut, ten_day_du, la_kiem_thu FROM nut"):
         ma_tep = r["ma_tep"]
         kind = str(r["loai_nut"])
         if ma_tep is None:
@@ -745,18 +763,29 @@ def _collect_node_counts(
         counts["allowed_nodes"] += 1
         if kind != NodeKind.FILE.value:
             symbols_per_file[file_rel] += 1
-        is_test = bool(r["la_kiem_thu"])
+        is_test = _is_test_file(file_rel, int(r["la_kiem_thu"] or 0))
         if kind in (NodeKind.FUNCTION.value, NodeKind.METHOD.value):
             counts["test_symbols" if is_test else "functions"] += 1
         elif kind == NodeKind.TEST.value:
             counts["test_symbols"] += 1
         elif kind == NodeKind.ROUTE.value:
-            if int(r["ma_nut"]) in server_route_pks:
+            qname = str(r["ten_day_du"] or "")
+            if (
+                not is_test
+                and int(r["ma_nut"]) in server_route_pks
+                and not qname.startswith(("__fw_route__NEXT_PAGE__", "__fw_route__NEXT_ACTION__", "__fw_route__FLUTTER__"))
+            ):
                 counts["routes"] += 1
         elif kind == NodeKind.SCREEN.value:
-            counts["screens"] += 1
+            low_rel = file_rel.lower()
+            ext = posixpath.splitext(low_rel)[1]
+            if not is_test and (low_rel.endswith(_UI_TEMPLATE_SUFFIXES) or ext not in _NON_UI_SCREEN_EXTS):
+                counts["screens"] += 1
         elif kind == NodeKind.WIDGET.value:
-            counts["widgets"] += 1
+            low_rel = file_rel.lower()
+            ext = posixpath.splitext(low_rel)[1]
+            if not is_test and (low_rel.endswith(_UI_TEMPLATE_SUFFIXES) or ext not in _NON_UI_SCREEN_EXTS):
+                counts["widgets"] += 1
         elif kind == NodeKind.CONFIG_KEY.value:
             counts["config_keys"] += 1
     return symbols_per_file, counts
@@ -1234,6 +1263,7 @@ def _build_feature_groups(
     keep_file: Callable[[str], bool] | None,
     locale: str,
     is_monorepo: bool,
+    raw_eps: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
     conn = store.conn
     nodes_by_pk, adj, tables_by_src, tests_by_src = _load_group_graph_tables(conn, keep_file)
@@ -1261,10 +1291,11 @@ def _build_feature_groups(
         r for r in conn.execute(
             "SELECT n.ma_nut, n.id_nut, n.nhan, n.dong_bat_dau, t.duong_dan_tuong_doi AS file"
             " FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
-            " WHERE n.loai_nut = ? ORDER BY t.duong_dan_tuong_doi, n.dong_bat_dau, n.id_nut",
+            " WHERE n.loai_nut = ? AND n.la_kiem_thu = 0 ORDER BY t.duong_dan_tuong_doi, n.dong_bat_dau, n.id_nut",
             (NodeKind.SCREEN.value,),
         ).fetchall()
         if int(r["ma_nut"]) in nodes_by_pk
+        and (r["file"] is None or (not _is_test_file(str(r["file"]), 0) and posixpath.splitext(str(r["file"]))[1].lower() not in _NON_UI_SCREEN_EXTS))
     ]
 
     allowed_flows = _load_allowed_flows_for_groups(conn, keep_file)
@@ -1273,9 +1304,10 @@ def _build_feature_groups(
     for f in allowed_flows:
         flows_by_entry[int(f["entry_pk"])].append(int(f["id"]))
 
-    raw_eps = [ep for ep in detect_entry_points(conn, root_path) if ep.pk in nodes_by_pk]
+    all_raw_eps = raw_eps if raw_eps is not None else detect_entry_points(conn, root_path)
+    filtered_eps = [ep for ep in all_raw_eps if ep.pk in nodes_by_pk]
     slice_entries = [
-        ep for ep in raw_eps
+        ep for ep in filtered_eps
         if nodes_by_pk[ep.pk]["file"] and _FEATURE_SLICE_RE.search(str(nodes_by_pk[ep.pk]["file"]))
     ]
     layering_failed = pattern_info["primary_id"] in ("script_or_library", "modular_flat")
@@ -1409,12 +1441,15 @@ def build_overview(
     *,
     project_id: str = "",
     keep_file: Callable[[str], bool] | None = None,
+    source: Any | None = None,
     lang: str = "vi",
 ) -> dict[str, Any]:
     """Dựng hồ sơ tổng quan dự án: danh tính, ngôn ngữ/LOC, số liệu, nhóm chức năng, điểm bắt đầu, thẻ xem trước và bằng chứng."""
     locale = "en" if lang == "en" else "vi"
     root_path = Path(root)
     conn = store.conn
+    if keep_file is None and source is not None:
+        keep_file = source.allows
 
     (
         allowed_ids,
@@ -1429,15 +1464,37 @@ def build_overview(
 
     symbols_per_file, counts = _collect_node_counts(conn, allowed_ids)
     total_loc = sum(loc_by_file.values())
+    doc_file_count = max(0, len(allowed_files) - len(code_files) - test_file_count)
+    if len(code_files) == 0 and doc_file_count == 0 and root_path.is_dir():
+        for scan_dir in (root_path, root_path / "docs", root_path / "doc"):
+            if not scan_dir.is_dir() or scan_dir.is_symlink():
+                continue
+            try:
+                for item in scan_dir.iterdir():
+                    if item.is_file() and not item.is_symlink() and item.suffix.lower() in _DISK_DOC_EXTS:
+                        rel_doc = item.relative_to(root_path).as_posix()
+                        if keep_file is None or keep_file(rel_doc):
+                            doc_file_count += 1
+            except OSError:
+                continue
     tables_count = _count_allowed_tables(store, keep_file)
     tests_count = counts["test_symbols"] or test_file_count
 
+    effective_source = source
+    if effective_source is None and keep_file is not None:
+        owner = getattr(keep_file, "__self__", None)
+        if owner is not None and callable(getattr(owner, "allows", None)):
+            effective_source = owner
+
     pattern_info = detect_arch_pattern(store, root_path, lang=locale, keep_file=keep_file)
-    health = compute_health(conn)
+    health = compute_health(conn, root=root_path, source=effective_source)
 
     monorepo_pkgs = {p for rel, _ in code_files if (p := _monorepo_package_of(rel)) is not None}
     is_monorepo_layout = "Monorepo" in pattern_info["secondary_tags"] or len(monorepo_pkgs) >= 2
     prioritize_public = counts["routes"] == 0 and counts["screens"] == 0
+
+    # Chỉ gọi `detect_entry_points` MỘT lần và dùng lại cho cả `start_here` và `feature_groups`.
+    raw_eps = detect_entry_points(conn, root_path)
 
     entry_points, package_budgets = _collect_entry_points(
         store,
@@ -1446,6 +1503,7 @@ def build_overview(
         code_files=code_files,
         prioritize_public_api=prioritize_public,
         is_monorepo=is_monorepo_layout,
+        raw_eps=raw_eps,
     )
 
     degrees = _file_edge_degrees(store, set(allowed_files))
@@ -1470,6 +1528,7 @@ def build_overview(
 
     project_type = _infer_project_type(
         code_files=len(code_files),
+        doc_files=doc_file_count,
         frameworks=pattern_info["frameworks"],
         secondary_tags=pattern_info["secondary_tags"],
         routes=counts["routes"],
@@ -1486,6 +1545,7 @@ def build_overview(
         keep_file=keep_file,
         locale=locale,
         is_monorepo=project_type == "monorepo" or is_monorepo_layout,
+        raw_eps=raw_eps,
     )
     ungrouped_overview = (
         _build_ungrouped_overview(

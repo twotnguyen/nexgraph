@@ -77,15 +77,19 @@ _FUNCTION_NODE_TYPES: frozenset[str] = frozenset({
     "arrow_function",
     "local_function_statement",
     "function_signature",
+    "method_signature",
     "function_body",
 })
 
 _IDENT_NODE_TYPES: frozenset[str] = frozenset({
     "identifier",
-    "field_identifier",
-    "property_identifier",
     "type_identifier",
     "simple_identifier",
+})
+
+_PROPERTY_NODE_TYPES: frozenset[str] = frozenset({
+    "field_identifier",
+    "property_identifier",
 })
 
 _NUMBER_NODE_TYPES: frozenset[str] = frozenset({
@@ -253,9 +257,21 @@ def _collect_ast_function_nodes(root_node: Any) -> list[tuple[int, int, Any]]:
     while stack:
         node = stack.pop()
         if node.type in _FUNCTION_NODE_TYPES:
+            # Trong tree-sitter-dart, `function_signature`/`method_signature` và `function_body` là hai anh em liền kề.
+            # Bỏ qua `function_body` đứng sau signature vì `_normalize_subtree` ghép cả signature + body vào cùng nút.
+            prev_sib = getattr(node, "prev_named_sibling", None)
+            if node.type == "function_body" and prev_sib is not None and prev_sib.type in ("function_signature", "method_signature"):
+                continue
             ls = int(node.start_point[0]) + 1
-            le = int(node.end_point[0]) + 1
+            next_sib = getattr(node, "next_named_sibling", None)
+            if node.type in ("function_signature", "method_signature") and next_sib is not None and next_sib.type == "function_body":
+                le = int(next_sib.end_point[0]) + 1
+            else:
+                le = int(node.end_point[0]) + 1
             found.append((ls, le, node))
+            # Nếu `method_signature` bọc `function_signature` bên trong, không đẩy trùng con signature nữa
+            if node.type == "method_signature":
+                continue
         children = getattr(node, "children", ())
         if children:
             stack.extend(reversed(children))
@@ -292,10 +308,50 @@ def _match_ast_node(
     return None
 
 
+def _is_member_or_callee_ident(node: Any) -> str | None:
+    """Phân biệt tên thuộc tính/phương thức/hàm được gọi khỏi biến cục bộ để không alpha-rename nhầm."""
+    parent = getattr(node, "parent", None)
+    if parent is None:
+        return None
+    ptype = parent.type
+    span = (node.start_byte, node.end_byte)
+
+    def _same(field_name: str) -> bool:
+        ch = parent.child_by_field_name(field_name)
+        return ch is not None and (ch.start_byte, ch.end_byte) == span
+
+    if ptype == "attribute" and _same("attribute"):
+        return "PROP"
+    if ptype == "member_expression" and _same("property"):
+        return "PROP"
+    if ptype in ("selector_expression", "field_expression") and _same("field"):
+        return "PROP"
+    if ptype in ("member_access_expression", "field_access") and _same("name"):
+        return "PROP"
+    if ptype == "method_invocation" and _same("name"):
+        return "PROP"
+    if ptype in ("unconditional_assignable_selector", "conditional_assignable_selector"):
+        return "PROP"
+    if ptype in ("call", "call_expression", "invocation_expression") and _same("function"):
+        return "CALL"
+    return None
+
+
+def _own_function_name_span(fn_node: Any) -> tuple[int, int] | None:
+    name_child = fn_node.child_by_field_name("name")
+    if name_child is not None:
+        return (name_child.start_byte, name_child.end_byte)
+    if fn_node.type == "method_signature":
+        for ch in getattr(fn_node, "named_children", ()):
+            inner_name = ch.child_by_field_name("name")
+            if inner_name is not None:
+                return (inner_name.start_byte, inner_name.end_byte)
+    return None
+
+
 def _normalize_subtree(fn_node: Any, raw: bytes) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Chuẩn hóa cây AST con bằng alpha-renaming biến cục bộ & tách biểu diễn exact vs shape."""
-    name_child = fn_node.child_by_field_name("name")
-    own_name_span = (name_child.start_byte, name_child.end_byte) if name_child is not None else None
+    own_name_span = _own_function_name_span(fn_node)
 
     ident_map: dict[str, str] = {}
     exact_tokens: list[str] = []
@@ -309,8 +365,20 @@ def _normalize_subtree(fn_node: Any, raw: bytes) -> tuple[tuple[str, ...], tuple
             exact_tokens.append("$FN_NAME")
             shape_tokens.append("$FN_NAME")
             return
+        if ntype in _PROPERTY_NODE_TYPES:
+            text = raw[node.start_byte:node.end_byte].decode("utf-8", errors="replace").strip()
+            tok = f"PROP:{text}"
+            exact_tokens.append(tok)
+            shape_tokens.append(tok)
+            return
         if ntype in _IDENT_NODE_TYPES:
             text = raw[node.start_byte:node.end_byte].decode("utf-8", errors="replace").strip()
+            fixed_role = _is_member_or_callee_ident(node)
+            if fixed_role is not None:
+                tok = f"{fixed_role}:{text}"
+                exact_tokens.append(tok)
+                shape_tokens.append(tok)
+                return
             alias = ident_map.get(text)
             if alias is None:
                 alias = f"$ID_{len(ident_map)}"
@@ -349,6 +417,11 @@ def _normalize_subtree(fn_node: Any, raw: bytes) -> tuple[tuple[str, ...], tuple
         shape_tokens.append(f"){ntype}")
 
     _visit(fn_node)
+    # Trong tree-sitter-dart, `function_signature` / `method_signature` và `function_body` là hai sibling.
+    if fn_node.type in ("function_signature", "method_signature"):
+        next_sib = getattr(fn_node, "next_named_sibling", None)
+        if next_sib is not None and next_sib.type == "function_body":
+            _visit(next_sib)
     return tuple(exact_tokens), tuple(shape_tokens)
 
 

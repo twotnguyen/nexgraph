@@ -28,7 +28,8 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 MAX_INFRA_FILE_BYTES = 512 * 1024
 MAX_CODE_SCAN_BYTES = 1_048_576
 _MAX_SCAN_DEPTH = 5
-_MAX_INFRA_FILES = 192
+_MAX_INFRA_FILES = 300
+_MAX_OTHER_YAML_FILES = 160
 _MAX_EVIDENCE = 12
 
 _SECURITY_NOTE = (
@@ -40,6 +41,11 @@ _SKIP_DIRS = frozenset({
     ".git", ".nexgraph", ".venv", "venv", "node_modules", "dist", "build",
     "out", "target", "__pycache__", ".dart_tool", ".mypy_cache", ".pytest_cache",
 })
+_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs", "e2e", "fixtures", "testdata"})
+_TEST_FILE_RE = re.compile(
+    r"(^test_.*\.py$|_test\.(py|go|dart|rb|rs)$|\.(test|spec)\.[^.]+$|Tests?\.(java|cs|kt|php)$)",
+    re.IGNORECASE,
+)
 
 _ALLOWED_ENV_EXAMPLE_RE = re.compile(
     r"^\.env(?:\.[a-z0-9_-]+)?\.(?:example|sample|template)$",
@@ -48,8 +54,24 @@ _ALLOWED_ENV_EXAMPLE_RE = re.compile(
 _ENV_KEY_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Z_][A-Z0-9_]{1,100})\s*=")
 _ENV_KEY_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,100}$")
 
-_DOCKERFILE_RE = re.compile(r"^(?:dockerfile(?:\..+)?|.*\.dockerfile)$", re.IGNORECASE)
-_COMPOSE_RE = re.compile(r"^(?:docker-)?compose(?:\.[a-z0-9_-]+)?\.ya?ml$", re.IGNORECASE)
+_NON_DOCKERFILE_EXTS = frozenset({
+    ".dockerignore", ".md", ".markdown", ".txt", ".rst", ".json", ".yaml", ".yml",
+    ".toml", ".xml", ".sh", ".ps1", ".bat", ".py", ".ts", ".js", ".go", ".rs",
+    ".java", ".cs", ".lock", ".bak", ".orig", ".example", ".sample", ".template",
+})
+_COMPOSE_RE = re.compile(r"^(?:docker-)?compose(?:[.-][a-z0-9_-]+)?\.ya?ml$", re.IGNORECASE)
+_NON_K8S_YAML_NAMES = frozenset({
+    "pnpm-lock.yaml", "pnpm-workspace.yaml", "pubspec.yaml", "mkdocs.yml", "mkdocs.yaml",
+    ".pre-commit-config.yaml", ".pre-commit-config.yml", ".coderabbit.yaml", ".coderabbit.yml",
+    "codecov.yml", "codecov.yaml", "dependabot.yml", "dependabot.yaml", "funding.yml",
+    "renovate.yml", "renovate.yaml", "yarn.lock", "conda.yml", "environment.yml",
+    "readthedocs.yml", ".readthedocs.yaml", "openapi.yaml", "openapi.yml", "swagger.yaml",
+    "swagger.yml", "tsconfig.yaml", "buf.yaml", "buf.gen.yaml", "taskfile.yml",
+})
+_NON_K8S_PATH_SEGMENTS = frozenset({
+    "issue_template", "discussion_template", "pull_request_template",
+    "fixtures", "fixture", "testdata", "snapshots", "eval", "evals",
+})
 _YAML_EXT_RE = re.compile(r"\.ya?ml$", re.IGNORECASE)
 _HELM_VALUES_RE = re.compile(r"^values(?:[.-][a-z0-9_-]+)?\.ya?ml$", re.IGNORECASE)
 _HELM_CHART_RE = re.compile(r"^chart\.ya?ml$", re.IGNORECASE)
@@ -84,10 +106,27 @@ _ENV_USAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"""\bSystem\.getenv\s*\(\s*['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
     re.compile(r"""\bEnvironment\.GetEnvironmentVariable\s*\(\s*['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
     re.compile(r"""\bos\.Getenv\s*\(\s*['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
-    re.compile(r"""\bstd::env::var\s*\(\s*['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
+    re.compile(r"""\bos\.LookupEnv\s*\(\s*['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
+    re.compile(r"""\b(?:std::)?env::(?:var|var_os)\s*\(\s*['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
     re.compile(r"""\bString\.fromEnvironment\s*\(\s*['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
     re.compile(r"""\bENV\s*(?:\[\s*|\.fetch\s*\(\s*)['"]([A-Z_][A-Z0-9_]{1,100})['"]"""),
 )
+
+
+def _is_dockerfile_name(name: str) -> bool:
+    low = name.lower()
+    if low == "dockerfile" or low.endswith(".dockerfile"):
+        return True
+    if low.startswith(("dockerfile.", "dockerfile-")):
+        return not any(low.endswith(ext) for ext in _NON_DOCKERFILE_EXTS)
+    return False
+
+
+def _is_test_path(rel_path: str) -> bool:
+    parts = rel_path.replace("\\", "/").split("/")
+    if any(p.lower() in _TEST_DIRS for p in parts[:-1]):
+        return True
+    return bool(_TEST_FILE_RE.search(parts[-1]))
 
 
 def is_allowed_env_example(filename: str) -> bool:
@@ -132,7 +171,7 @@ def _normalize_rel_context(raw: str | None, *, base_dir: str = "") -> str | None
     cleaned = raw.strip().strip("'\"").replace("\\", "/")
     if not cleaned or cleaned.startswith("/") or "${" in cleaned or "{{" in cleaned:
         return None
-    joined = posixpath.normpath(f"{base_dir}/{cleaned}" if (base_dir and cleaned.startswith("./")) else cleaned)
+    joined = posixpath.normpath(f"{base_dir}/{cleaned}" if base_dir else cleaned)
     if joined == "..":
         return None
     if joined.startswith("../") or "/../" in joined:
@@ -170,7 +209,7 @@ def _classify_infra_file(name: str, rel: str) -> str | None:
     low = name.lower()
     if is_allowed_env_example(name):
         return "env_examples"
-    if _DOCKERFILE_RE.match(name):
+    if _is_dockerfile_name(name):
         return "dockerfiles"
     if _COMPOSE_RE.match(name):
         return "composes"
@@ -189,6 +228,11 @@ def _classify_infra_file(name: str, rel: str) -> str | None:
     if low.endswith(".tf"):
         return "iac_tf"
     if _YAML_EXT_RE.search(low):
+        if low in _NON_K8S_YAML_NAMES:
+            return None
+        segs = {p.lower() for p in rel.split("/")[:-1]}
+        if segs & (_NON_K8S_PATH_SEGMENTS | _TEST_DIRS):
+            return None
         return "yaml_other"
     return None
 
@@ -209,11 +253,11 @@ def _discover_infra_candidates(root: Path) -> dict[str, list[str]]:
     }
     if not root.is_dir():
         return buckets
-    total_found = 0
+    primary_found = 0
 
     def walk(directory: Path, prefix: str, depth: int) -> None:
-        nonlocal total_found
-        if depth > _MAX_SCAN_DEPTH or total_found >= _MAX_INFRA_FILES:
+        nonlocal primary_found
+        if depth > _MAX_SCAN_DEPTH or primary_found >= _MAX_INFRA_FILES:
             return
         try:
             entries = sorted(os.scandir(directory), key=lambda e: e.name)
@@ -221,7 +265,7 @@ def _discover_infra_candidates(root: Path) -> dict[str, list[str]]:
             return
         subdirs: list[tuple[Path, str]] = []
         for entry in entries:
-            if total_found >= _MAX_INFRA_FILES:
+            if primary_found >= _MAX_INFRA_FILES:
                 return
             try:
                 if entry.is_symlink():
@@ -229,9 +273,14 @@ def _discover_infra_candidates(root: Path) -> dict[str, list[str]]:
                 rel = f"{prefix}/{entry.name}" if prefix else entry.name
                 if entry.is_file(follow_symlinks=False):
                     bucket = _classify_infra_file(entry.name, rel)
-                    if bucket is not None:
+                    if bucket is None:
+                        continue
+                    if bucket == "yaml_other":
+                        if len(buckets["yaml_other"]) < _MAX_OTHER_YAML_FILES:
+                            buckets["yaml_other"].append(rel)
+                    else:
                         buckets[bucket].append(rel)
-                        total_found += 1
+                        primary_found += 1
                 elif entry.is_dir(follow_symlinks=False):
                     if entry.name.lower() in _SKIP_DIRS or (entry.name.startswith(".") and entry.name != ".github"):
                         continue
@@ -263,19 +312,23 @@ def _extract_env_keys_from_block(block: Any) -> list[str]:
     return keys
 
 
-def _join_dockerfile_lines(text: str) -> list[str]:
-    joined: list[str] = []
+def _join_dockerfile_lines(text: str) -> list[tuple[int, str]]:
+    joined: list[tuple[int, str]] = []
     buf = ""
-    for raw in text.splitlines():
+    start_line: int | None = None
+    for idx, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.rstrip()
+        if start_line is None:
+            start_line = idx
         if stripped.endswith("\\") and not stripped.lstrip().startswith("#"):
             buf += stripped[:-1] + " "
         else:
             buf += stripped
-            joined.append(buf)
+            joined.append((start_line, buf))
             buf = ""
-    if buf:
-        joined.append(buf)
+            start_line = None
+    if buf and start_line is not None:
+        joined.append((start_line, buf))
     return joined
 
 
@@ -283,17 +336,22 @@ def _extract_dockerfile_env_keys(rest: str, directive: str) -> list[str]:
     keys: list[str] = []
     if directive == "ARG":
         key = rest.split("=", 1)[0].strip().split()[0] if rest.strip() else ""
-        if key:
+        if key and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             keys.append(key)
         return keys
-    if "=" in rest:
-        for tok in re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*=", rest):
-            if tok not in keys:
-                keys.append(tok)
-    else:
-        parts = rest.strip().split()
-        if parts and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", parts[0]):
-            keys.append(parts[0])
+    try:
+        tokens = shlex.split(rest, posix=True)
+    except ValueError:
+        tokens = rest.split()
+    if any("=" in tok for tok in tokens):
+        for tok in tokens:
+            if "=" not in tok:
+                continue
+            cand = tok.split("=", 1)[0].strip()
+            if cand and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", cand) and cand not in keys:
+                keys.append(cand)
+    elif tokens and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tokens[0]):
+        keys.append(tokens[0])
     return keys
 
 
@@ -304,7 +362,7 @@ def _parse_dockerfile(rel: str, text: str) -> dict[str, Any]:
     stages: list[str] = []
     env_key_lines: list[tuple[str, int]] = []
 
-    for lineno, line in enumerate(_join_dockerfile_lines(text), start=1):
+    for lineno, line in _join_dockerfile_lines(text):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -314,12 +372,15 @@ def _parse_dockerfile(rel: str, text: str) -> dict[str, Any]:
         instr, rest = parts[0].upper(), parts[1].strip()
         if instr == "FROM":
             tokens = rest.split()
-            if tokens:
-                img = tokens[0]
+            idx = 0
+            while idx < len(tokens) and tokens[idx].startswith("--"):
+                idx += 1
+            if idx < len(tokens):
+                img = tokens[idx]
                 if img not in images:
                     images.append(img)
-                if len(tokens) >= 3 and tokens[1].upper() == "AS" and tokens[2] not in stages:
-                    stages.append(tokens[2])
+                if idx + 2 < len(tokens) and tokens[idx + 1].upper() == "AS" and tokens[idx + 2] not in stages:
+                    stages.append(tokens[idx + 2])
         elif instr == "EXPOSE":
             for tok in rest.split():
                 clean_port = tok.split("/", 1)[0].strip()
@@ -488,7 +549,7 @@ def _extract_shell_docker_builds(script_text: str) -> list[tuple[str, str | None
     """Phân tích lệnh `docker build ... -t <image> <context>` thuần tĩnh (không thực thi)."""
     builds: list[tuple[str, str | None, str | None, str]] = []
     joined = _join_dockerfile_lines(script_text)
-    for line in joined:
+    for _, line in joined:
         if not _DOCKER_BUILD_CMD_RE.search(line):
             continue
         try:
@@ -570,6 +631,37 @@ def _find_yaml_key_line(lines: list[str], key: str, *, start: int = 0) -> int | 
     return None
 
 
+def _find_yaml_step_lines(lines: list[str], job_line: int | None) -> list[int]:
+    """Trích số dòng 1-based của từng phần tử `- ...` trong block `steps:` của một job GitHub Actions."""
+    if not job_line or job_line < 1 or job_line > len(lines):
+        return []
+    job_raw = lines[job_line - 1]
+    job_indent = len(job_raw) - len(job_raw.lstrip())
+    steps_indent: int | None = None
+    item_indent: int | None = None
+    step_lines: list[int] = []
+    for idx in range(job_line, len(lines)):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if indent <= job_indent:
+            break
+        if steps_indent is None:
+            if stripped == "steps:" or stripped.startswith("steps:"):
+                steps_indent = indent
+            continue
+        if indent <= steps_indent:
+            break
+        if stripped.startswith("- ") or stripped == "-":
+            if item_indent is None:
+                item_indent = indent
+            if indent == item_indent:
+                step_lines.append(idx + 1)
+    return step_lines
+
+
 def _parse_github_workflow(rel: str, text: str) -> dict[str, Any] | None:
     try:
         data = yaml.safe_load(text)
@@ -597,6 +689,7 @@ def _parse_github_workflow(rel: str, text: str) -> dict[str, Any] | None:
                 needs = []
             job_env = _extract_env_keys_from_block(job_cfg.get("env"))
             job_line = _find_yaml_key_line(lines, str(job_id))
+            step_line_nums = _find_yaml_step_lines(lines, job_line)
             steps_out: list[dict[str, Any]] = []
             raw_steps = job_cfg.get("steps")
             if isinstance(raw_steps, list):
@@ -611,6 +704,7 @@ def _parse_github_workflow(rel: str, text: str) -> dict[str, Any] | None:
                     uses_val = str(step["uses"]) if isinstance(step.get("uses"), str) else None
                     has_run = bool(step.get("run"))
                     ci_builds.extend(_extract_step_ci_builds(step, rel, str(job_id)))
+                    step_ln = step_line_nums[idx] if idx < len(step_line_nums) else job_line
                     steps_out.append({
                         "id": f"{job_id}:step:{idx + 1}",
                         "name": step_name,
@@ -618,7 +712,7 @@ def _parse_github_workflow(rel: str, text: str) -> dict[str, Any] | None:
                         "uses": uses_val,
                         "has_run": has_run,
                         "uses_or_run": uses_val or ("run" if has_run else None),
-                        "line": job_line,
+                        "line": step_ln,
                     })
             jobs_out.append({
                 "id": str(job_id),
@@ -789,31 +883,46 @@ def _parse_single_helm_template(
         ns_val_match = _HELM_VALUES_REF_RE.search(raw_ns)
         raw_ns = (_get_dotted_str(values_data, ns_val_match.group(1)) if ns_val_match else None) or "default"
 
+    is_workload = kind in _K8S_WORKLOAD_KINDS
     images: list[str] = []
-    repo_val = _get_dotted_str(values_data, "image.repository")
-    tag_val = _get_dotted_str(values_data, "image.tag")
-    if repo_val and ".Values.image" in txt:
-        images.append(f"{repo_val}:{tag_val}" if tag_val else repo_val)
-    else:
-        images.extend(
-            cand for img_m in re.finditer(r"(?m)^\s*image\s*:\s*['\"]?([^\s'\"#]+)", txt)
-            if "{{" not in (cand := img_m.group(1))
-        )
-
-    env_keys = list(dict.fromkeys(
-        env_m.group(1)
-        for env_m in re.finditer(r"(?m)^\s*-\s*name\s*:\s*([A-Z_][A-Z0-9_]{1,100})\b", txt)
-    ))
+    ports: list[str] = []
+    env_keys: list[str] = []
     env_refs: list[dict[str, Any]] = []
-    for k in _extract_env_keys_from_block(values_data.get("env")):
-        if _ENV_KEY_NAME_RE.fullmatch(k) and k not in env_keys:
-            env_keys.append(k)
-            env_refs.append({
-                "key": k,
-                "source_file": values_file,
-                "line": None,
-                "source_kind": "helm_values",
-            })
+
+    if is_workload:
+        repo_val = _get_dotted_str(values_data, "image.repository")
+        tag_val = _get_dotted_str(values_data, "image.tag")
+        has_pod_include = bool(re.search(r'include\s+"[^"]*(?:pod|container|image|template)', txt, re.IGNORECASE))
+        if repo_val and (".Values.image" in txt or has_pod_include):
+            images.append(f"{repo_val}:{tag_val}" if tag_val else repo_val)
+        else:
+            images.extend(
+                cand for img_m in re.finditer(r"(?m)^\s*image\s*:\s*['\"]?([^\s'\"#]+)", txt)
+                if "{{" not in (cand := img_m.group(1))
+            )
+        env_keys = list(dict.fromkeys(
+            env_m.group(1)
+            for env_m in re.finditer(r"(?m)^\s*-\s*name\s*:\s*([A-Z_][A-Z0-9_]{1,100})\b", txt)
+        ))
+        for k in _extract_env_keys_from_block(values_data.get("env")):
+            if _ENV_KEY_NAME_RE.fullmatch(k) and k not in env_keys:
+                env_keys.append(k)
+                env_refs.append({
+                    "key": k,
+                    "source_file": values_file,
+                    "line": None,
+                    "source_kind": "helm_values",
+                })
+    if kind in (_K8S_WORKLOAD_KINDS | {"Service"}):
+        for pm in re.finditer(r"(?m)^\s*(?:-\s*)?(?:containerPort|port)\s*:\s*([^\n#]+)", txt):
+            raw_p = pm.group(1).strip().strip("'\"")
+            if "{{" in raw_p:
+                vref = _HELM_VALUES_REF_RE.search(raw_p)
+                resolved_p = _get_dotted_str(values_data, vref.group(1)) if vref else None
+                if resolved_p and resolved_p.isdigit() and resolved_p not in ports:
+                    ports.append(resolved_p)
+            elif raw_p.isdigit() and raw_p not in ports:
+                ports.append(raw_p)
 
     ctr = {
         "id": f"k8s:{kind.lower()}:{raw_ns}:{raw_name}",
@@ -823,7 +932,7 @@ def _parse_single_helm_template(
         "namespace": str(raw_ns),
         "file": tmpl_rel,
         "images": images,
-        "ports": [],
+        "ports": ports,
         "depends_on": [],
         "env_keys": env_keys,
     }
@@ -975,12 +1084,12 @@ def _collect_env_usages_from_graph(
         " JOIN canh c ON c.ma_nut_dich = nk.ma_nut"
         " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
         " JOIN tep ts ON ts.ma_tep = ns.ma_tep"
-        " WHERE nk.loai_nut = ? AND c.loai_canh = 'REFERENCES'",
+        " WHERE nk.loai_nut = ? AND c.loai_canh = 'REFERENCES' AND coalesce(ts.la_kiem_thu, 0) = 0",
         (NodeKind.CONFIG_KEY.value,),
     ).fetchall()
     for r in rows:
         src_file = str(r["src_file"])
-        if src_file == EXTERNAL_FILE or _is_forbidden_env_path(src_file):
+        if src_file == EXTERNAL_FILE or "://" in src_file or _is_forbidden_env_path(src_file) or _is_test_path(src_file):
             continue
         if keep_file is not None and not keep_file(src_file):
             continue
@@ -989,12 +1098,12 @@ def _collect_env_usages_from_graph(
             usages[key].add((src_file, int(r["line"] or 1)))
 
     tep_rows = conn.execute(
-        "SELECT duong_dan_tuong_doi, ngon_ngu FROM tep ORDER BY duong_dan_tuong_doi"
+        "SELECT duong_dan_tuong_doi, ngon_ngu FROM tep WHERE coalesce(la_kiem_thu, 0) = 0 ORDER BY duong_dan_tuong_doi"
     ).fetchall()
     for r in tep_rows:
         rel = str(r["duong_dan_tuong_doi"])
         lang = str(r["ngon_ngu"]).lower()
-        if rel == EXTERNAL_FILE or "://" in rel or _is_forbidden_env_path(rel):
+        if rel == EXTERNAL_FILE or "://" in rel or _is_forbidden_env_path(rel) or _is_test_path(rel):
             continue
         if lang in _DOC_OR_ASSET_LANGS or posixpath.splitext(rel)[1].lower() in _DOC_OR_ASSET_EXTS:
             continue
@@ -1002,6 +1111,9 @@ def _collect_env_usages_from_graph(
         if not text:
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped_ln = line.lstrip()
+            if stripped_ln.startswith(("#", "//", "/*", "*")):
+                continue
             for pat in _ENV_USAGE_PATTERNS:
                 for m in pat.finditer(line):
                     usages[m.group(1)].add((rel, lineno))
@@ -1127,6 +1239,26 @@ def _scan_env_examples(
                 raw_env_refs.append({"key": key, "source_file": rel, "line": lineno, "source_kind": "env_example"})
 
 
+def _scan_iac_and_oci(
+    read_bucket: Callable[..., list[tuple[str, str]]],
+    direct_oci: list[dict[str, Any]],
+    files_detected: list[str],
+    infra_files_by_key: dict[str, set[str]],
+    raw_env_refs: list[dict[str, Any]],
+) -> None:
+    for rel, text in read_bucket("oci_manifests", track_detected=False):
+        oci_items = _parse_oci_manifest_json(rel, text)
+        if oci_items:
+            files_detected.append(rel)
+            direct_oci.extend(oci_items)
+    for rel, text in read_bucket("iac_tf"):
+        tf_keys, tf_arts = _parse_iac_tf(rel, text)
+        direct_oci.extend(tf_arts)
+        for k, ln in tf_keys:
+            infra_files_by_key[k].add(rel)
+            raw_env_refs.append({"key": k, "source_file": rel, "line": ln, "source_kind": "iac"})
+
+
 def _scan_infra_artifacts(
     root_path: Path,
     buckets: dict[str, list[str]],
@@ -1141,12 +1273,13 @@ def _scan_infra_artifacts(
     raw_env_refs: list[dict[str, Any]] = []
     files_detected: list[str] = []
 
-    def read_bucket(name: str) -> list[tuple[str, str]]:
+    def read_bucket(name: str, *, track_detected: bool = True) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
         for rel in sorted(buckets[name]):
             txt = _safe_read_text(root_path, rel, max_bytes=MAX_INFRA_FILE_BYTES, keep_file=keep_file)
             if txt is not None:
-                files_detected.append(rel)
+                if track_detected:
+                    files_detected.append(rel)
                 out.append((rel, txt))
         return out
 
@@ -1170,23 +1303,19 @@ def _scan_infra_artifacts(
     for rel, text in read_bucket("composes"):
         for item in _parse_compose(rel, text):
             record_item(containers, rel, item, "compose")
-    for rel, text in read_bucket("yaml_other"):
-        for item in _parse_k8s_yaml(rel, text):
-            record_item(containers, rel, item, "k8s")
+    for rel, text in read_bucket("yaml_other", track_detected=False):
+        k8s_items = _parse_k8s_yaml(rel, text)
+        if k8s_items:
+            files_detected.append(rel)
+            for item in k8s_items:
+                record_item(containers, rel, item, "k8s")
     for rel, text in read_bucket("workflows"):
         if (wf := _parse_github_workflow(rel, text)) is not None:
             record_item(pipelines, rel, wf, "ci_workflow")
     for rel, text in read_bucket("gitlab_ci"):
         if (gl := _parse_gitlab_ci(rel, text)) is not None:
             record_item(pipelines, rel, gl, "ci_workflow")
-    for rel, text in read_bucket("oci_manifests"):
-        direct_oci.extend(_parse_oci_manifest_json(rel, text))
-    for rel, text in read_bucket("iac_tf"):
-        tf_keys, tf_arts = _parse_iac_tf(rel, text)
-        direct_oci.extend(tf_arts)
-        for k, ln in tf_keys:
-            infra_files_by_key[k].add(rel)
-            raw_env_refs.append({"key": k, "source_file": rel, "line": ln, "source_kind": "iac"})
+    _scan_iac_and_oci(read_bucket, direct_oci, files_detected, infra_files_by_key, raw_env_refs)
 
     helm_links = _merge_helm_scan_results(
         root_path, buckets, keep_file, containers, files_detected, infra_files_by_key, raw_env_refs
@@ -1238,7 +1367,7 @@ def _resolve_entry_node_for_context(
     if not prefix:
         return None
     rows = store.conn.execute(
-        "SELECT n.ma_nut, n.loai_nut, t.duong_dan_tuong_doi AS rel"
+        "SELECT n.id_nut, n.loai_nut, t.duong_dan_tuong_doi AS rel"
         " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
         " WHERE t.duong_dan_tuong_doi LIKE ? OR t.duong_dan_tuong_doi = ?"
         " ORDER BY CASE n.loai_nut WHEN 'route' THEN 0 WHEN 'function' THEN 1 WHEN 'class' THEN 2 WHEN 'file' THEN 3 ELSE 4 END, t.duong_dan_tuong_doi, n.dong_bat_dau",
@@ -1248,7 +1377,7 @@ def _resolve_entry_node_for_context(
         rel = str(r["rel"])
         if keep_file is not None and not keep_file(rel):
             continue
-        return str(r["ma_nut"])
+        return str(r["id_nut"])
     return None
 
 

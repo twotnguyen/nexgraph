@@ -19,15 +19,37 @@ from nexgraph_engine.analysis.arch.delta import (
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
+from nexgraph_engine.indexing.index.discovery import GENERATED_SUFFIXES
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
-_GIT_TIMEOUT = 15
+_GIT_TIMEOUT = 30
 _MAX_COUPLING_FILES_PER_COMMIT = 30
 _MAX_HOTSPOTS = 100
 _MAX_COUPLING_PAIRS = 100
 _MAX_EVIDENCE = 12
 _MAX_AREA_CONTRIBUTORS = 5
 _MAX_AREA_FILES = 50
+_HISTORY_NOISE_FILENAMES = frozenset({
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "cargo.lock",
+    "uv.lock",
+    "poetry.lock",
+    "pipfile.lock",
+    "go.sum",
+    "composer.lock",
+    "gemfile.lock",
+    "pubspec.lock",
+    "flake.lock",
+    "packages.lock.json",
+    "podfile.lock",
+    "parser.c",
+})
+_HISTORY_NOISE_DIRS = frozenset({"vendor", "vendored", "node_modules", "dist", "build", "target"})
 _SHA_HEADER_RE = re.compile(r"^\x1e([0-9a-fA-F]{40,64})$")
 _NUMSTAT_RE = re.compile(r"^\n?(\d+|-)\t(\d+|-)\t(.+)$", re.DOTALL)
 _SAFE_SINCE_RE = re.compile(r"^[A-Za-z0-9 .,:T_+/@-]{1,64}$")
@@ -90,6 +112,8 @@ def _run_git_detailed(root: Path, *args: str) -> tuple[bytes | None, str | None]
         )
     except FileNotFoundError:
         return None, "no_git"
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
     except (OSError, subprocess.SubprocessError):
         return None, "failed"
     if proc.returncode != 0:
@@ -184,12 +208,22 @@ def _normalize_git_path(raw: str) -> str:
     return rel
 
 
+def _is_history_noise_path(rel: str) -> bool:
+    low = rel.lower()
+    if low.endswith(GENERATED_SUFFIXES):
+        return True
+    parts = low.split("/")
+    if parts[-1] in _HISTORY_NOISE_FILENAMES:
+        return True
+    return bool(set(parts[:-1]) & _HISTORY_NOISE_DIRS)
+
+
 def _is_allowed_path(
     rel: str,
     policy: SourcePolicy,
     keep_file: Callable[[str], bool] | None,
 ) -> bool:
-    if not rel or rel == EXTERNAL_FILE or not policy.allows(rel):
+    if not rel or rel == EXTERNAL_FILE or _is_history_noise_path(rel) or not policy.allows(rel):
         return False
     return keep_file is None or keep_file(rel)
 
@@ -480,8 +514,8 @@ def _build_change_coupling(commits: list[_CommitRecord]) -> list[dict[str, Any]]
                 "commits_b": cb,
                 "max_denom": max_denom,
                 "coupling_max": coupling_max,
-                # Tỉ lệ đồng biến động (tương thích ngược): số lần sửa cùng nhau / số commit của tệp ít thay đổi hơn.
-                "coupling_pct": round(count * 100.0 / max(1, min(ca, cb)), 1),
+                # Đồng nhất với `changes/coupling.py`: co_changes / max(commits_a, commits_b) * 100.
+                "coupling_pct": round(coupling_max * 100.0, 1),
                 "shared_commits": pair_commits[(a, b)],
             }
         )
@@ -609,6 +643,16 @@ def build_git_history(
     ])
     raw_log, log_err = _run_git_detailed(root_path, *log_args)
     if raw_log is None:
+        if log_err == "timeout":
+            res = _empty_git_history(
+                reason="timeout",
+                shallow_clone=is_shallow,
+                scope=scope_label,
+                window=window_label,
+            )
+            res["has_git"] = True
+            res["head_sha"] = head_sha
+            return res
         return _empty_git_history(
             reason=log_err or "not_repo",
             shallow_clone=is_shallow,

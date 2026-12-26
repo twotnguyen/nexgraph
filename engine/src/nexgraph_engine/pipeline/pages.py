@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Literal
 
 from nexgraph_engine.analysis.export import run as export_run
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path, open_graph_db
 from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
@@ -68,10 +69,18 @@ def _replace_shared(src: Path, dest: Path) -> None:
         delay = min(delay * 2, 0.05)
 
 
+def _seq_key(out: Path) -> Path:
+    try:
+        return Path(out).resolve()
+    except OSError:
+        return Path(out)
+
+
 def next_seq(out: Path) -> int:
+    key = _seq_key(out)
     with _EXPORT_LOCK:
-        seq = _EXPORT_SEQ.get(out, 0) + 1
-        _EXPORT_SEQ[out] = seq
+        seq = _EXPORT_SEQ.get(key, 0) + 1
+        _EXPORT_SEQ[key] = seq
         return seq
 
 
@@ -108,7 +117,7 @@ def mark_pages_stale(out_dir: Path, reason: str) -> None:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     marker = out / PAGES_STALE_MARKER
-    if marker.is_symlink():
+    if is_reparse_or_symlink(marker):
         return
     try:
         marker.write_text(f"{reason.strip()[:2000]}\n", encoding="utf-8")
@@ -118,7 +127,7 @@ def mark_pages_stale(out_dir: Path, reason: str) -> None:
 
 def clear_pages_stale(out_dir: Path) -> None:
     marker = Path(out_dir) / PAGES_STALE_MARKER
-    if marker.is_symlink():
+    if is_reparse_or_symlink(marker):
         return
     try:
         marker.unlink(missing_ok=True)
@@ -210,7 +219,7 @@ def export_project_pages(
     out.mkdir(parents=True, exist_ok=True)
     seq = next_seq(out)
     state_dir = out / PAGES_STATE_DIR
-    if state_dir.is_symlink() or state_dir.exists() and not state_dir.is_dir():
+    if is_reparse_or_symlink(state_dir) or (state_dir.exists() and not state_dir.is_dir()):
         return mark_publish_failed(out, seq, "Thư mục thế hệ trang không hợp lệ")
     state_dir.mkdir(parents=True, exist_ok=True)
     stage_dir = Path(tempfile.mkdtemp(prefix=".stage-", dir=state_dir))
@@ -237,8 +246,9 @@ def export_project_pages(
 def mark_publish_failed(out: Path, seq: int, reason: str) -> list[str]:
     from nexgraph_engine.pipeline.refresh import mark_graph_json_stale
 
+    key = _seq_key(out)
     with _EXPORT_LOCK:
-        if seq != _EXPORT_SEQ.get(out):
+        if seq != _EXPORT_SEQ.get(key):
             return []
         mark_pages_stale(out, reason)
         with suppress(OSError):
@@ -254,8 +264,9 @@ def commit_staged_pages(out: Path, seq: int, stage: Path, names: list[str]) -> t
     state_dir = out / PAGES_STATE_DIR
     generation = uuid.uuid4().hex
     generation_dir = state_dir / generation
+    key = _seq_key(out)
     with _EXPORT_LOCK:
-        if seq != _EXPORT_SEQ.get(out):
+        if seq != _EXPORT_SEQ.get(key):
             return [], False
         try:
             # Cả hai đường dựng đều tạo staging ngay trong .pages, cùng hệ thống tệp.
@@ -343,7 +354,7 @@ class PageRebuilder:
             from nexgraph_engine.pipeline.refresh import is_graph_json_stale
 
             legacy = built_with_legacy(info.path, out_dir=storage_dir)
-            out = storage_dir if storage_dir is not None else info.path / ".nexgraph"
+            out = storage_dir if storage_dir is not None else ensure_safe_nexgraph_path(info.path)
             if not legacy and not is_graph_json_stale(out):
                 return
             with closing(open_graph_db(info.graph_db, read_only=True)) as conn:

@@ -18,6 +18,7 @@ import re
 import sqlite3
 import subprocess
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,9 +37,17 @@ _MAX_SYMBOL_DIFF_FILES = 120
 _SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/^~@{}][A-Za-z0-9._/^~@{}-]{0,127}$")
 _SAFE_SCOPE_PREFIX_RE = re.compile(r"^[A-Za-z0-9._/-]{1,256}$")
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
-_PY_IMPORT_RE = re.compile(r"(?m)^\s*(?:from\s+(\.{0,3}[\w.]*)\s+import|import\s+([\w.]+))")
-_JS_IMPORT_RE = re.compile(r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)""")
+_PY_IMPORT_RE = re.compile(r"(?m)^\s*(?:from\s+(\.{0,3}[\w.]*)\s+import|import\s+([\w.,\s]+))")
+_JS_IMPORT_RE = re.compile(
+    r"""(?:import|export)\s+[\s\S]*?\bfrom\s+['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\(\s*['"]([^'"]+)['"]\s*\)"""
+)
 _DART_IMPORT_RE = re.compile(r"""(?m)^\s*import\s+['"]([^'"]+)['"]""")
+_GO_SINGLE_IMPORT_RE = re.compile(r"""(?m)^\s*import\s+(?:[A-Za-z0-9_.]+\s+)?"([^"]+)"\s*$""")
+_GO_BLOCK_IMPORT_RE = re.compile(r"""import\s*\(([\s\S]*?)\)""")
+_RUST_USE_RE = re.compile(r"(?m)^\s*(?:pub\s+)?use\s+(crate|super|self)::([A-Za-z0-9_:]+)")
+_RUST_MOD_RE = re.compile(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+_JVM_IMPORT_RE = re.compile(r"(?m)^\s*import\s+(?:static\s+)?([A-Za-z0-9_.]+)")
+_CS_USING_RE = re.compile(r"(?m)^\s*using\s+(?:static\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?([A-Za-z0-9_.]+)\s*;")
 _GENERIC_SYM_RE = re.compile(
     r"(?m)^\s*(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|enum|def|func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\([^)]*\))?"
 )
@@ -429,7 +438,7 @@ def resolve_git_commit(root: Path, ref: str = "HEAD") -> str | None:
 
 
 def _is_code_file(path: str) -> bool:
-    if not path or path.endswith(GENERATED_SUFFIXES):
+    if not path or "://" in path or path.endswith(GENERATED_SUFFIXES):
         return False
     parts = path.split("/")
     if set(parts[:-1]) & SKIP_DIRS:
@@ -453,12 +462,53 @@ def _block_key_for_path(path: str, prefix: str) -> tuple[str, str, str]:
     return f"file:{path}", posixpath.basename(path), "file"
 
 
-def _extract_import_targets(path: str, content: str, all_files_set: set[str], stem_index: dict[str, str]) -> list[str]:
+def _resolve_js_spec(cur_dir: str, spec: str, all_files_set: set[str]) -> str | None:
+    if not spec.startswith("."):
+        return None
+    resolved = posixpath.normpath(posixpath.join(cur_dir, spec))
+    candidates = [resolved]
+    # ESM TypeScript imports often specify `.js`/`.jsx`/`.mjs` pointing to `.ts`/`.tsx`/`.mts`
+    for src_ext, alt_exts in ((".js", (".ts", ".tsx")), (".jsx", (".tsx",)), (".mjs", (".mts",)), (".cjs", (".cts",))):
+        if resolved.endswith(src_ext):
+            base = resolved[: -len(src_ext)]
+            candidates.extend(base + alt for alt in alt_exts)
+    for base in candidates:
+        for ext in (
+            "",
+            ".ts",
+            ".tsx",
+            ".mts",
+            ".cts",
+            ".js",
+            ".jsx",
+            ".mjs",
+            ".cjs",
+            ".svelte",
+            ".vue",
+            "/index.ts",
+            "/index.tsx",
+            "/index.js",
+            "/index.jsx",
+        ):
+            if base + ext in all_files_set:
+                return base + ext
+    return None
+
+
+def _extract_py_imports(
+    cur_dir: str,
+    content: str,
+    all_files_set: set[str],
+    stem_index: dict[str, str],
+) -> list[str]:
     targets: list[str] = []
-    cur_dir = posixpath.dirname(path)
-    if path.endswith(".py"):
-        for m in _PY_IMPORT_RE.finditer(content):
-            mod = (m.group(1) or m.group(2) or "").strip()
+    for m in _PY_IMPORT_RE.finditer(content):
+        if m.group(1):
+            mods = [m.group(1).strip()]
+        else:
+            raw_imp = (m.group(2) or "").split("#", 1)[0]
+            mods = [part.strip().split()[0] for part in raw_imp.split(",") if part.strip()]
+        for mod in mods:
             if not mod:
                 continue
             if mod.startswith("."):
@@ -480,25 +530,109 @@ def _extract_import_targets(path: str, content: str, all_files_set: set[str], st
                 tail = cand.rsplit("/", 1)[-1]
                 if tail in stem_index:
                     targets.append(stem_index[tail])
-    elif path.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):
-        for m in _JS_IMPORT_RE.finditer(content):
-            spec = (m.group(1) or m.group(2) or "").strip()
-            if not spec.startswith("."):
-                continue
-            resolved = posixpath.normpath(posixpath.join(cur_dir, spec))
-            for ext in ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js"):
-                if resolved + ext in all_files_set:
-                    targets.append(resolved + ext)
-                    break
-    elif path.endswith(".dart"):
-        for m in _DART_IMPORT_RE.finditer(content):
-            spec = m.group(1).strip()
-            if spec.startswith("dart:") or spec.startswith("package:"):
-                continue
-            resolved = posixpath.normpath(posixpath.join(cur_dir, spec))
-            if resolved in all_files_set:
-                targets.append(resolved)
     return targets
+
+
+def _extract_rust_imports(path: str, cur_dir: str, content: str, all_files_set: set[str]) -> list[str]:
+    targets: list[str] = []
+    src_root = cur_dir
+    if "/src/" in f"/{path}":
+        idx = f"/{path}".rfind("/src/")
+        src_root = f"/{path}"[1 : idx + len("/src")]
+    elif path.startswith("src/"):
+        src_root = "src"
+    for m in _RUST_MOD_RE.finditer(content):
+        mod_name = m.group(1)
+        for cand in (
+            posixpath.normpath(posixpath.join(cur_dir, f"{mod_name}.rs")),
+            posixpath.normpath(posixpath.join(cur_dir, mod_name, "mod.rs")),
+        ):
+            if cand in all_files_set:
+                targets.append(cand)
+                break
+    for m in _RUST_USE_RE.finditer(content):
+        scope_kw, rest_path = m.group(1), m.group(2)
+        base_dir = src_root if scope_kw == "crate" else (posixpath.dirname(cur_dir) if scope_kw == "super" else cur_dir)
+        segs = [s for s in rest_path.split("::") if s]
+        for end in range(len(segs), 0, -1):
+            rel_p = "/".join(segs[:end])
+            hit_rs = next(
+                (
+                    cand
+                    for cand in (
+                        posixpath.normpath(posixpath.join(base_dir, f"{rel_p}.rs")),
+                        posixpath.normpath(posixpath.join(base_dir, rel_p, "mod.rs")),
+                    )
+                    if cand in all_files_set
+                ),
+                None,
+            )
+            if hit_rs:
+                targets.append(hit_rs)
+                break
+    return targets
+
+
+def _extract_dir_suffix_imports(raw_paths: list[str], dir_index: dict[str, list[str]], *, sep: str) -> list[str]:
+    targets: list[str] = []
+    for raw in raw_paths:
+        parts = [p for p in raw.strip(sep).split(sep) if p]
+        for start in range(len(parts)):
+            suffix = "/".join(parts[start:])
+            hit = dir_index.get(suffix) or dir_index.get(suffix.lower())
+            if hit:
+                targets.append(hit[0])
+                break
+    return targets
+
+
+def _extract_import_targets(
+    path: str,
+    content: str,
+    all_files_set: set[str],
+    stem_index: dict[str, str],
+    dir_index: dict[str, list[str]] | None = None,
+) -> list[str]:
+    cur_dir = posixpath.dirname(path)
+    if path.endswith(".py"):
+        return _extract_py_imports(cur_dir, content, all_files_set, stem_index)
+    if path.endswith((".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".vue")):
+        targets: list[str] = []
+        for m in _JS_IMPORT_RE.finditer(content):
+            spec = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            hit = _resolve_js_spec(cur_dir, spec, all_files_set)
+            if hit:
+                targets.append(hit)
+        return targets
+    if path.endswith(".dart"):
+        return [
+            resolved
+            for m in _DART_IMPORT_RE.finditer(content)
+            if not m.group(1).strip().startswith(("dart:", "package:"))
+            and (resolved := posixpath.normpath(posixpath.join(cur_dir, m.group(1).strip()))) in all_files_set
+        ]
+    if path.endswith(".go") and dir_index:
+        go_paths: list[str] = list(_GO_SINGLE_IMPORT_RE.findall(content))
+        for blk in _GO_BLOCK_IMPORT_RE.findall(content):
+            go_paths.extend(re.findall(r'"([^"]+)"', blk))
+        return _extract_dir_suffix_imports(go_paths, dir_index, sep="/")
+    if path.endswith(".rs"):
+        return _extract_rust_imports(path, cur_dir, content, all_files_set)
+    if path.endswith((".java", ".kt", ".kts")):
+        jvm_targets: list[str] = []
+        for m in _JVM_IMPORT_RE.finditer(content):
+            parts = [p for p in m.group(1).strip().split(".") if p]
+            if len(parts) < 2:
+                continue
+            cls_path = "/".join(parts)
+            if cls_path in stem_index:
+                jvm_targets.append(stem_index[cls_path])
+            elif parts[-1] in stem_index:
+                jvm_targets.append(stem_index[parts[-1]])
+        return jvm_targets
+    if path.endswith(".cs") and dir_index:
+        return _extract_dir_suffix_imports([m.group(1).strip() for m in _CS_USING_RE.finditer(content)], dir_index, sep=".")
+    return []
 
 
 def _community_map_from_store(store: GraphStore | None) -> tuple[dict[str, str], dict[str, str]]:
@@ -604,6 +738,7 @@ def build_view_from_git(
     scope_mode: str = "folder",
     scope_prefix: str | None = None,
     store: GraphStore | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> tuple[ArchView | None, str | None]:
     """Fast read-only fallback: reconstruct an `ArchView` at `ref` via `git ls-tree` + `git show`."""
     sha = resolve_git_commit(root, ref)
@@ -614,7 +749,10 @@ def build_view_from_git(
         return None, sha
     files = sorted(
         p for p in tree_out.split("\0")
-        if p and _is_code_file(p) and _matches_scope_prefix(p, scope_prefix)
+        if p
+        and _is_code_file(p)
+        and _matches_scope_prefix(p, scope_prefix)
+        and (keep_file is None or keep_file(p))
     )
     if not files:
         return ArchView(parent=None, blocks=[], links=[]), sha
@@ -625,10 +763,20 @@ def build_view_from_git(
 
     all_files_set = set(files)
     stem_index: dict[str, str] = {}
+    dir_index: dict[str, list[str]] = defaultdict(list)
     for f in files:
         stem = f.rsplit(".", 1)[0]
         stem_index[stem] = f
         stem_index.setdefault(posixpath.basename(stem), f)
+        fdir = posixpath.dirname(f)
+        if fdir:
+            dir_index[fdir].append(f)
+            dir_index[fdir.lower()].append(f)
+            parts = fdir.split("/")
+            for start in range(1, len(parts)):
+                sub = "/".join(parts[start:])
+                dir_index[sub].append(f)
+                dir_index[sub.lower()].append(f)
 
     edge_counts: Counter[tuple[str, str]] = Counter()
     for f in files[:_MAX_FALLBACK_FILES]:
@@ -636,7 +784,7 @@ def build_view_from_git(
         if not content:
             continue
         src_b = file_to_block[f]
-        for dst_f in _extract_import_targets(f, content, all_files_set, stem_index):
+        for dst_f in _extract_import_targets(f, content, all_files_set, stem_index, dir_index):
             dst_b = file_to_block.get(dst_f)
             if dst_b and dst_b != src_b:
                 edge_counts[(src_b, dst_b)] += 1
@@ -659,14 +807,17 @@ def _build_scoped_view_from_store(
     scope_mode: str,
     scope_prefix: str | None,
     commit_sha: str | None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> ArchView:
-    if scope_mode == "folder" and scope_prefix is None:
+    if scope_mode == "folder" and scope_prefix is None and keep_file is None:
         return build_view(conn, None, root=root, commit_sha=commit_sha)
 
     files = [
         str(r[0])
         for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep ORDER BY duong_dan_tuong_doi")
-        if _is_code_file(str(r[0])) and _matches_scope_prefix(str(r[0]), scope_prefix)
+        if _is_code_file(str(r[0]))
+        and _matches_scope_prefix(str(r[0]), scope_prefix)
+        and (keep_file is None or keep_file(str(r[0])))
     ]
     if not files:
         return ArchView(parent=None, blocks=[], links=[], commit_sha=commit_sha)
@@ -747,7 +898,11 @@ def _extract_file_symbols(path: str, content: str) -> dict[str, tuple[str, str]]
     return syms
 
 
-def _parse_diff_tree_z(raw: str, scope_prefix: str | None) -> tuple[list[tuple[str, str, str]], list[str], list[str], list[str]]:
+def _parse_diff_tree_z(
+    raw: str,
+    scope_prefix: str | None,
+    keep_file: Callable[[str], bool] | None = None,
+) -> tuple[list[tuple[str, str, str]], list[str], list[str], list[str]]:
     tokens = [t for t in raw.split("\0") if t]
     git_renames: list[tuple[str, str, str]] = []
     added: list[str] = []
@@ -767,6 +922,7 @@ def _parse_diff_tree_z(raw: str, scope_prefix: str | None) -> tuple[list[tuple[s
                 code == "R"
                 and (_is_code_file(old_p) or _is_code_file(new_p))
                 and (_matches_scope_prefix(old_p, scope_prefix) or _matches_scope_prefix(new_p, scope_prefix))
+                and (keep_file is None or (keep_file(old_p) and keep_file(new_p)))
             ):
                 git_renames.append((status, old_p, new_p))
         else:
@@ -775,6 +931,8 @@ def _parse_diff_tree_z(raw: str, scope_prefix: str | None) -> tuple[list[tuple[s
             path = tokens[idx]
             idx += 1
             if not _is_code_file(path) or not _matches_scope_prefix(path, scope_prefix):
+                continue
+            if keep_file is not None and not keep_file(path):
                 continue
             if code == "A":
                 added.append(path)
@@ -989,6 +1147,7 @@ def _detect_renames_and_symbols(
     head_sha: str,
     *,
     scope_prefix: str | None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     diff_raw = _git_output(
         root,
@@ -1004,7 +1163,7 @@ def _detect_renames_and_symbols(
     )
     if diff_raw is None:
         return [], []
-    git_renames, added, deleted, modified = _parse_diff_tree_z(diff_raw, scope_prefix)
+    git_renames, added, deleted, modified = _parse_diff_tree_z(diff_raw, scope_prefix, keep_file=keep_file)
 
     base_syms_by_file: dict[str, dict[str, tuple[str, str]]] = {}
     head_syms_by_file: dict[str, dict[str, tuple[str, str]]] = {}
@@ -1135,9 +1294,10 @@ def _resolve_head_side(
     scope_mode: str,
     scope_prefix: str | None,
     scope_label: str | None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> tuple[ArchView | None, str | None, str, dict[str, Any] | None]:
     conn = store.conn
-    default_folder = scope_mode == "folder" and scope_prefix is None and parent is None
+    default_folder = scope_mode == "folder" and scope_prefix is None and parent is None and keep_file is None
     if head is not None:
         resolved_head = resolve_git_commit(root_path, head) if git_status == "ok" else None
         snap = _load_snapshot_by_sha(conn, resolved_head or head)
@@ -1158,7 +1318,12 @@ def _resolve_head_side(
         if current_git_head is not None and resolved_head == current_git_head and parent is None:
             return (
                 _build_scoped_view_from_store(
-                    conn, root_path, scope_mode=scope_mode, scope_prefix=scope_prefix, commit_sha=resolved_head,
+                    conn,
+                    root_path,
+                    scope_mode=scope_mode,
+                    scope_prefix=scope_prefix,
+                    commit_sha=resolved_head,
+                    keep_file=keep_file,
                 ),
                 resolved_head,
                 "current",
@@ -1167,14 +1332,24 @@ def _resolve_head_side(
         if parent is not None and (current_git_head is None or resolved_head == current_git_head):
             return build_view(conn, parent, root=root_path, commit_sha=resolved_head), resolved_head, "current", None
         hv, _ = build_view_from_git(
-            root_path, resolved_head, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+            root_path,
+            resolved_head,
+            scope_mode=scope_mode,
+            scope_prefix=scope_prefix,
+            store=store,
+            keep_file=keep_file,
         )
         return hv, resolved_head, "git_show", None
 
     if git_status == "ok" and current_git_head is not None:
         hv = (
             _build_scoped_view_from_store(
-                conn, root_path, scope_mode=scope_mode, scope_prefix=scope_prefix, commit_sha=current_git_head,
+                conn,
+                root_path,
+                scope_mode=scope_mode,
+                scope_prefix=scope_prefix,
+                commit_sha=current_git_head,
+                keep_file=keep_file,
             )
             if parent is None
             else build_view(conn, parent, root=root_path, commit_sha=current_git_head)
@@ -1182,7 +1357,7 @@ def _resolve_head_side(
         return hv, current_git_head, "current", None
 
     latest = _load_previous_snapshot(conn, None)
-    if latest is not None and scope_mode == "folder" and scope_prefix is None:
+    if latest is not None and default_folder:
         return latest[0], latest[1], "snapshot", None
     if git_status != "ok":
         return None, None, "unavailable", _fail_closed_delta(
@@ -1210,9 +1385,10 @@ def _resolve_base_side(
     scope_mode: str,
     scope_prefix: str | None,
     scope_label: str | None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> tuple[ArchView | None, str | None, str, dict[str, Any] | None]:
     conn = store.conn
-    default_folder = scope_mode == "folder" and scope_prefix is None and parent is None
+    default_folder = scope_mode == "folder" and scope_prefix is None and parent is None and keep_file is None
     if base is not None:
         resolved_base = resolve_git_commit(root_path, base) if git_status == "ok" else None
         snap = _load_snapshot_by_sha(conn, resolved_base or base)
@@ -1243,7 +1419,12 @@ def _resolve_base_side(
                 scope=scope_label,
             )
         gv, gsha = build_view_from_git(
-            root_path, resolved_base, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+            root_path,
+            resolved_base,
+            scope_mode=scope_mode,
+            scope_prefix=scope_prefix,
+            store=store,
+            keep_file=keep_file,
         )
         if gv is None:
             return None, None, "unavailable", _fail_closed_delta(
@@ -1276,7 +1457,12 @@ def _resolve_base_side(
         )
     parent_ref = f"{head_commit}~1" if head_commit and _is_safe_git_ref(head_commit) else "HEAD~1"
     gv, gsha = build_view_from_git(
-        root_path, parent_ref, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
+        root_path,
+        parent_ref,
+        scope_mode=scope_mode,
+        scope_prefix=scope_prefix,
+        store=store,
+        keep_file=keep_file,
     )
     if gv is None:
         return None, None, "unavailable", _fail_closed_delta(
@@ -1297,6 +1483,7 @@ def arch_delta_for_project(
     head: str | None = None,
     parent: str | None = None,
     scope: str | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Compute Architecture Delta for a project using saved snapshots or fast `git show` fallback."""
     root_path = Path(root)
@@ -1324,6 +1511,7 @@ def arch_delta_for_project(
         scope_mode=scope_mode,
         scope_prefix=scope_prefix,
         scope_label=scope_label,
+        keep_file=keep_file,
     )
     if head_err is not None:
         return head_err
@@ -1347,6 +1535,7 @@ def arch_delta_for_project(
         scope_mode=scope_mode,
         scope_prefix=scope_prefix,
         scope_label=scope_label,
+        keep_file=keep_file,
     )
     if base_err is not None:
         return base_err
@@ -1363,7 +1552,7 @@ def arch_delta_for_project(
         and resolve_git_commit(root_path, head_commit)
     ):
         renames, symbol_changes = _detect_renames_and_symbols(
-            root_path, base_commit, head_commit, scope_prefix=scope_prefix,
+            root_path, base_commit, head_commit, scope_prefix=scope_prefix, keep_file=keep_file,
         )
 
     delta = compute_arch_delta(

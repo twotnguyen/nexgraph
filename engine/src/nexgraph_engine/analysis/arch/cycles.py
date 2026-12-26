@@ -47,7 +47,24 @@ _RUNTIME_SUBTYPES = frozenset({"runtime", "value", "part", "export", "ast.direct
 _RUNTIME_EDGE_TYPES = frozenset({"CALLS", "INHERITS", "IMPLEMENTS", "COMPOSES", "HTTP_CALLS", "HANDLES"})
 _KIND_PRIORITY = {"type_only": 0, "deferred": 1, "unknown": 2, "runtime": 3}
 _TS_JS_EXTENSIONS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
-_TS_TYPE_IMPORT_RE = re.compile(r"^\s*(?:import\s+type\b|import\s*\{[^}]*\btype\b|export\s+type\b)")
+_TS_WHOLE_TYPE_IMPORT_RE = re.compile(r"^\s*(?:import|export)\s+type\b")
+_TS_BRACE_IMPORT_RE = re.compile(r"^\s*(?:import|export)\s*\{([^}]*)\}\s*from\b", re.DOTALL)
+_CYCLE_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs", "__mocks__", "fixtures", "__fixtures__"})
+_CYCLE_TEST_FILE_RE = re.compile(
+    r"(^test[_-].*\.(?:py|ts|tsx|js|jsx|mjs)$|_tests?\.(?:py|go|dart|rb|rs)$|^(?:tests?|spec)\.(?:rs|js|ts)$|\.(?:test|spec)\.[^.]+$|Tests?\.(?:java|cs|kt|php)$)",
+    re.IGNORECASE,
+)
+
+
+def _is_test_cycle_file(rel: str | None, is_test_flag: int = 0) -> bool:
+    if is_test_flag:
+        return True
+    if not rel:
+        return False
+    parts = rel.split("/")
+    if any(p.lower() in _CYCLE_TEST_DIRS for p in parts[:-1]):
+        return True
+    return bool(_CYCLE_TEST_FILE_RE.search(parts[-1]))
 
 
 def _resolve_relations(relations: Iterable[str] | str | None) -> tuple[str, ...]:
@@ -196,7 +213,10 @@ def is_type_only_import_line(
     source: SourcePolicy | None = None,
     line_cache: dict[str, list[str] | None] | None = None,
 ) -> bool:
-    """Kiểm tra an toàn trên đĩa xem dòng `IMPORTS` TS/JS có phải `import type` / `export type` hay không."""
+    """Kiểm tra an toàn trên đĩa xem câu lệnh `IMPORTS` TS/JS (1 hoặc nhiều dòng) có thuần `type` hay không.
+
+    Lưu ý: `import { type Foo, bar } from './b'` có cả giá trị runtime `bar` nên trả `False` (runtime).
+    """
     if not source_file or source_file == EXTERNAL_FILE or line is None or line < 1:
         return False
     if posixpath.splitext(source_file)[1].lower() not in _TS_JS_EXTENSIONS:
@@ -204,7 +224,27 @@ def is_type_only_import_line(
     lines = _read_source_lines(source_file, root=root, source=source, line_cache=line_cache)
     if lines is None or line > len(lines):
         return False
-    return _TS_TYPE_IMPORT_RE.match(lines[line - 1]) is not None
+    first = lines[line - 1]
+    if _TS_WHOLE_TYPE_IMPORT_RE.match(first):
+        return True
+    # Gom câu lệnh multi-line cho tới khi gặp `from` hoặc `;` (tối đa 24 dòng)
+    stmt_lines = [first]
+    idx = line
+    while idx < len(lines) and len(stmt_lines) < 24:
+        joined_so_far = "\n".join(stmt_lines)
+        if "}" in joined_so_far and "from" in joined_so_far:
+            break
+        if ";" in first and "{" not in first:
+            break
+        stmt_lines.append(lines[idx])
+        idx += 1
+    stmt = "\n".join(stmt_lines)
+    m_brace = _TS_BRACE_IMPORT_RE.match(stmt)
+    if not m_brace:
+        return False
+    inner = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", " ", m_brace.group(1))
+    specs = [s.strip() for s in inner.split(",") if s.strip()]
+    return bool(specs) and all(re.match(r"^type\s+", s) is not None for s in specs)
 
 
 def is_type_only_edge(
@@ -469,7 +509,7 @@ def _load_filtered_edges(
     excluded_ids: set[int],
     excluded_pairs: set[tuple[str, str]],
     source: SourcePolicy | None,
-    root: Path | None = None,
+    include_tests: bool = False,
 ) -> list[dict[str, Any]]:
     if not edge_types:
         return []
@@ -478,7 +518,8 @@ def _load_filtered_edges(
         "SELECT c.ma_canh, c.loai_canh, c.loai_con, c.muc_tin_cay, c.nguon_goc,"
         " c.dong_bang_chung, c.cot_bang_chung, c.giai_thich,"
         " ns.id_nut AS src_id, nd.id_nut AS dst_id,"
-        " ts.duong_dan_tuong_doi AS src_file, td.duong_dan_tuong_doi AS dst_file"
+        " ts.duong_dan_tuong_doi AS src_file, td.duong_dan_tuong_doi AS dst_file,"
+        " coalesce(ts.la_kiem_thu, 0) AS src_is_test, coalesce(td.la_kiem_thu, 0) AS dst_is_test"
         " FROM canh c"
         " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
         " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
@@ -491,8 +532,6 @@ def _load_filtered_edges(
 
     out: list[dict[str, Any]] = []
     seen_edge_keys: set[tuple[str, str, int]] = set()
-    line_cache: dict[str, list[str] | None] = {}
-    effective_root = root or (source.root if source is not None else None)
     for r in rows:
         eid = int(r["ma_canh"])
         if eid in excluded_ids:
@@ -500,6 +539,13 @@ def _load_filtered_edges(
         src_file = r["src_file"]
         dst_file = r["dst_file"]
         if src_file == EXTERNAL_FILE or dst_file == EXTERNAL_FILE:
+            continue
+        if (src_file and "://" in str(src_file)) or (dst_file and "://" in str(dst_file)):
+            continue
+        if not include_tests and (
+            _is_test_cycle_file(str(src_file) if src_file else None, int(r["src_is_test"] or 0))
+            or _is_test_cycle_file(str(dst_file) if dst_file else None, int(r["dst_is_test"] or 0))
+        ):
             continue
         if source is not None:
             if src_file and not source.allows(str(src_file)):
@@ -537,6 +583,7 @@ def _load_filtered_edges(
         confidence = str(r["muc_tin_cay"])
         origin = str(r["nguon_goc"])
         rationale = str(r["giai_thich"]) if r["giai_thich"] is not None else None
+        # Chưa đọc đĩa trước SCC: chỉ phân loại theo metadata đồ thị, sau Tarjan SCC mới đọc đĩa cho cạnh trong chu trình!
         dep_kind = classify_cycle_edge(
             etype,
             subtype,
@@ -544,10 +591,10 @@ def _load_filtered_edges(
             origin,
             ev_line,
             rationale,
-            source_file=ev_file,
-            root=effective_root,
-            source=source,
-            line_cache=line_cache,
+            source_file=None,
+            root=None,
+            source=None,
+            line_cache=None,
         )
         missing_reason = (
             None
@@ -569,11 +616,45 @@ def _load_filtered_edges(
             "confidence": confidence,
             "origin": origin,
             "file": display_file,
+            "_raw_file": ev_file,
+            "_rationale": rationale,
             "line": ev_line,
             "col": ev_col,
             "missing_reason": missing_reason,
         })
     return out
+
+
+def _refine_scc_edges_from_disk(
+    scc_edges: list[dict[str, Any]],
+    *,
+    root: Path | None,
+    source: SourcePolicy | None,
+    line_cache: dict[str, list[str] | None],
+) -> list[dict[str, Any]]:
+    effective_root = root or (source.root if source is not None else None)
+    refined: list[dict[str, Any]] = []
+    for e in scc_edges:
+        raw_file = e.get("_raw_file")
+        rationale = e.get("_rationale")
+        dep_kind = e["dependency_kind"]
+        if effective_root is not None and dep_kind != "type_only" and e["type"] == "IMPORTS":
+            dep_kind = classify_cycle_edge(
+                e["type"],
+                e["subtype"],
+                e["confidence"],
+                e["origin"],
+                e["line"],
+                rationale,
+                source_file=raw_file,
+                root=effective_root,
+                source=source,
+                line_cache=line_cache,
+            )
+        clean_e = {k: v for k, v in e.items() if not k.startswith("_")}
+        clean_e["dependency_kind"] = dep_kind
+        refined.append(clean_e)
+    return refined
 
 
 def import_cycles(
@@ -587,6 +668,7 @@ def import_cycles(
     root: Path | None = None,
     partial_scan: bool | None = None,
     include_details: bool = False,
+    include_tests: bool = False,
 ) -> dict[str, Any]:
     """Phát hiện SCC chu trình trên tập cạnh đã lọc.
 
@@ -608,7 +690,7 @@ def import_cycles(
         excluded_ids=excluded_ids,
         excluded_pairs=excluded_pairs,
         source=source,
-        root=root,
+        include_tests=include_tests,
     )
 
     nodes_set: set[str] = set()
@@ -644,13 +726,20 @@ def import_cycles(
     is_partial, partial_reasons = _detect_partial_scan(conn, partial_scan=partial_scan, source=source)
     cycles_out: list[dict[str, Any]] = []
     all_cuts: list[dict[str, Any]] = []
+    line_cache: dict[str, list[str] | None] = {}
 
     for members in comps[:limit]:
         member_set = set(members)
-        scc_edges = [
+        raw_scc_edges = [
             e for e in filtered_edges
             if e["source"] in member_set and e["target"] in member_set
         ]
+        scc_edges = _refine_scc_edges_from_disk(
+            raw_scc_edges,
+            root=root,
+            source=source,
+            line_cache=line_cache,
+        )
         # Khử cạnh trùng giữa cùng cặp (u, v) theo ưu tiên phân loại rõ nhất, vẫn giữ danh sách gốc nếu cần.
         scc_edges.sort(
             key=lambda e: (
@@ -714,6 +803,7 @@ def analyze_cycles(
     source: SourcePolicy | None = None,
     root: Path | None = None,
     partial_scan: bool | None = None,
+    include_tests: bool = False,
 ) -> dict[str, Any]:
     """Bản đầy đủ B05 của `import_cycles` (kèm chuỗi cạnh thật, phân loại cạnh, điểm cắt và cảnh báo quét một phần)."""
     return import_cycles(
@@ -726,4 +816,5 @@ def analyze_cycles(
         root=root,
         partial_scan=partial_scan,
         include_details=True,
+        include_tests=include_tests,
     )

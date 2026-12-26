@@ -1,4 +1,5 @@
 """engine — moved verbatim from graphify/extract.py."""
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
 
 import hashlib
@@ -24,6 +25,32 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from tree_sitter import Node
+
+
+# Per-file AST traversal memo (scoped to one _extract_generic call via try/finally)
+# so repeated scope/destructuring lookups stay O(N) instead of O(N^2) on large JS/TS files.
+_AST_MEMO_TLS = threading.local()
+
+_TS_CLASS_KINDS: dict[str, str] = {
+    "class_declaration": "class",
+    "abstract_class_declaration": "abstract_class",
+    "interface_declaration": "interface",
+    "enum_declaration": "enum",
+    "type_alias_declaration": "type_alias",
+}
+
+_C_TYPE_KINDS: dict[str, str] = {
+    "struct_specifier": "struct",
+    "enum_specifier": "enum",
+    "union_specifier": "union",
+}
+
+
+def _active_ast_memo(source: bytes) -> dict | None:
+    memo = getattr(_AST_MEMO_TLS, "memo", None)
+    if memo is not None and memo.get("source") is source:
+        return memo
+    return None
 
 
 def _csharp_namespace_id(dotted_name: str) -> str:
@@ -3732,6 +3759,12 @@ def _js_local_bound_names(func_node, source: bytes) -> set[str]:
     those into `extra_locals` for exactly its own block/loop subtree
     instead, the same mechanism already used for `catch (e)` bindings.
     """
+    memo = _active_ast_memo(source)
+    cache_key = (func_node.start_byte, func_node.end_byte, func_node.type)
+    if memo is not None:
+        cached = memo["js_local_bound"].get(cache_key)
+        if cached is not None:
+            return set(cached)
     bound: set[str] = set()
     params = func_node.child_by_field_name("parameters")
     if params is not None:
@@ -3768,6 +3801,8 @@ def _js_local_bound_names(func_node, source: bytes) -> set[str]:
     body = func_node.child_by_field_name("body")
     if body is not None:
         walk(body)
+    if memo is not None:
+        memo["js_local_bound"][cache_key] = frozenset(bound)
     return bound
 
 
@@ -3780,6 +3815,12 @@ def _js_direct_lexical_names(node, source: bytes) -> frozenset[str]:
     a `statement_block` or a C-style `for_statement`, both of which have any
     `lexical_declaration` they directly own as a plain child.
     """
+    memo = _active_ast_memo(source)
+    cache_key = (node.start_byte, node.end_byte, node.type)
+    if memo is not None:
+        cached = memo["js_direct_lexical"].get(cache_key)
+        if cached is not None:
+            return cached
     names: set[str] = set()
     for child in node.children:
         if child.type != "lexical_declaration":
@@ -3794,7 +3835,10 @@ def _js_direct_lexical_names(node, source: bytes) -> frozenset[str]:
                 name = declarator.child_by_field_name("name")
                 if name is not None:
                     _js_collect_pattern_idents(name, source, names)
-    return frozenset(names)
+    result = frozenset(names)
+    if memo is not None:
+        memo["js_direct_lexical"][cache_key] = result
+    return result
 
 def _js_enclosing_bound_names(node, source: bytes) -> set[str]:
     """Names bound by every scope that ENCLOSES ``node``, up to (not including)
@@ -5477,6 +5521,40 @@ _TS_FUNCTION_NODES = frozenset({
 })
 
 
+def _ts_this_destructured_map(func_node, source: bytes) -> dict[str, str]:
+    """Collect `{local_name: this_field}` once for a TS/JS function body."""
+    memo = _active_ast_memo(source)
+    cache_key = (func_node.start_byte, func_node.end_byte)
+    if memo is not None:
+        cached = memo["ts_this_destructured"].get(cache_key)
+        if cached is not None:
+            return cached
+    mapping: dict[str, str] = {}
+    body = func_node.child_by_field_name("body")
+    stack = [body] if body is not None else []
+    while stack:
+        n = stack.pop()
+        if n.type == "variable_declarator":
+            pattern, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+            if (pattern is not None and pattern.type == "object_pattern"
+                    and value is not None and value.type == "this"):
+                for p in pattern.named_children:
+                    if p.type == "shorthand_property_identifier_pattern":
+                        ident_name = _read_text(p, source)
+                        if ident_name:
+                            mapping.setdefault(ident_name, ident_name)
+                    elif p.type == "pair_pattern":
+                        key, val = p.child_by_field_name("key"), p.child_by_field_name("value")
+                        if key is not None and val is not None and val.type == "identifier":
+                            val_name = _read_text(val, source)
+                            if val_name:
+                                mapping.setdefault(val_name, _read_text(key, source))
+        stack.extend(c for c in n.children if c.type not in _TS_FUNCTION_NODES)
+    if memo is not None:
+        memo["ts_this_destructured"][cache_key] = mapping
+    return mapping
+
+
 def _ts_field_destructured_from_this(ident, name: str, source: bytes) -> str | None:
     """The `this` field that ``name`` was destructured from, or None.
 
@@ -5488,23 +5566,9 @@ def _ts_field_destructured_from_this(ident, name: str, source: bytes) -> str | N
     node = ident.parent
     while node is not None:
         if node.type in _TS_FUNCTION_NODES:
-            body = node.child_by_field_name("body")
-            stack = [body] if body is not None else []
-            while stack:
-                n = stack.pop()
-                if n.type == "variable_declarator":
-                    pattern, value = n.child_by_field_name("name"), n.child_by_field_name("value")
-                    if (pattern is not None and pattern.type == "object_pattern"
-                            and value is not None and value.type == "this"):
-                        for p in pattern.named_children:
-                            if p.type == "shorthand_property_identifier_pattern" and _read_text(p, source) == name:
-                                return name
-                            if p.type == "pair_pattern":
-                                key, val = p.child_by_field_name("key"), p.child_by_field_name("value")
-                                if (key is not None and val is not None and val.type == "identifier"
-                                        and _read_text(val, source) == name):
-                                    return _read_text(key, source)
-                stack.extend(c for c in n.children if c.type not in _TS_FUNCTION_NODES)
+            hit = _ts_this_destructured_map(node, source).get(name)
+            if hit is not None:
+                return hit
             if node.type != "arrow_function":
                 return None
         node = node.parent
@@ -5759,14 +5823,20 @@ def _scan_python_nested_function_declarations(
     local_bound_names: dict | None, function_bodies: list,
     scope_parents: dict[str, str] | None = None,
     lexical_nids_by_scope: dict[str, dict[str, str]] | None = None,
+    edges: list | None = None,
+    file_nid: str | None = None,
+    stem: str = "",
+    str_path: str = "",
+    scope_stack: list[str] | None = None,
+    scan_root: Path | None = None,
+    walk_fn=None,
 ) -> None:
-    """Emit a node + `contains` edge for every function lexically nested inside
-    *container_node*, scoped under *parent_nid*, track its body, and record lexical
-    scope hierarchy so calls resolve to local definitions instead of falling through
-    to corpus-wide resolution (#3405).
+    """Emit a node + `contains` edge for every function/class lexically nested inside
+    *container_node*, preserve function-scoped Python imports, track nested bodies,
+    and record lexical scope hierarchy (#3405).
 
     Recurses through Python statements (including blocks, if/while/for/try/with),
-    unwrapping `decorated_definition` when it wraps a `function_definition`.
+    unwrapping `decorated_definition` when it wraps a function or class definition.
     """
     if container_node is None:
         return
@@ -5776,6 +5846,15 @@ def _scan_python_nested_function_declarations(
             inner = target.child_by_field_name("definition")
             if inner is not None:
                 target = inner
+        if target.type in config.import_types:
+            if config.import_handler is not None and edges is not None and file_nid is not None:
+                config.import_handler(
+                    target, source, file_nid, stem, edges, str_path, scope_stack, scan_root
+                )
+            continue
+        if target.type == "class_definition" and walk_fn is not None:
+            walk_fn(target, parent_class_nid=parent_nid)
+            continue
         if target.type == "function_definition":
             name_node = target.child_by_field_name(config.name_field)
             if name_node is None:
@@ -5809,6 +5888,13 @@ def _scan_python_nested_function_declarations(
                         function_bodies=function_bodies,
                         scope_parents=scope_parents,
                         lexical_nids_by_scope=lexical_nids_by_scope,
+                        edges=edges,
+                        file_nid=file_nid,
+                        stem=stem,
+                        str_path=str_path,
+                        scope_stack=scope_stack,
+                        scan_root=scan_root,
+                        walk_fn=walk_fn,
                     )
         else:
             _scan_python_nested_function_declarations(
@@ -5819,6 +5905,13 @@ def _scan_python_nested_function_declarations(
                 function_bodies=function_bodies,
                 scope_parents=scope_parents,
                 lexical_nids_by_scope=lexical_nids_by_scope,
+                edges=edges,
+                file_nid=file_nid,
+                stem=stem,
+                str_path=str_path,
+                scope_stack=scope_stack,
+                scan_root=scan_root,
+                walk_fn=walk_fn,
             )
 
 
@@ -8038,6 +8131,24 @@ def _extract_generic(
     still keying nodes/edges off ``path``. Lets container formats (e.g. Vue SFCs)
     mask the wrapper and parse just the embedded ``<script>``.
     """
+    prev_memo = getattr(_AST_MEMO_TLS, "memo", None)
+    try:
+        return _extract_generic_body(
+            path,
+            config,
+            source_override=source_override,
+            scan_root=scan_root,
+            preserve_call_sites=preserve_call_sites,
+        )
+    finally:
+        _AST_MEMO_TLS.memo = prev_memo
+
+
+def _extract_generic_body(
+    path: Path, config: LanguageConfig, *, source_override: bytes | None = None,
+    scan_root: Path | None = None,
+    preserve_call_sites: bool = False,
+) -> dict:
     parser, parser_error = _get_parser(config.ts_module, config.ts_language_fn)
     if parser_error is not None:
         return {"nodes": [], "edges": [], "error": parser_error}
@@ -8056,6 +8167,13 @@ def _extract_generic(
         root = tree.root_node
     except Exception as e:
         return {"nodes": [], "edges": [], "error": str(e)}
+
+    _AST_MEMO_TLS.memo = {
+        "source": source,
+        "js_local_bound": {},
+        "js_direct_lexical": {},
+        "ts_this_destructured": {},
+    }
 
     stem = _file_stem(path)
     str_path = str(path)
@@ -8504,6 +8622,9 @@ def _extract_generic(
 
         # Class types
         if t in config.class_types:
+            # Plain C: skip forward/parameter struct/enum/union references without a body.
+            if config.ts_module == "tree_sitter_c" and node.child_by_field_name("body") is None:
+                return
             # Resolve class name
             name_node = node.child_by_field_name(config.name_field)
             if name_node is None:
@@ -8607,13 +8728,26 @@ def _extract_generic(
                 ):
                     metadata = dict(metadata or {})
                     metadata["python_opaque_bases"] = True
-            class_nid = decl_node(class_nid, class_name, "type", class_name, line,
-                                  metadata=metadata)
+            if config.ts_module == "tree_sitter_typescript" and t in _TS_CLASS_KINDS:
+                metadata = dict(metadata or {})
+                metadata["language"] = "typescript"
+                metadata["kind"] = _TS_CLASS_KINDS[t]
+            if config.ts_module == "tree_sitter_c" and t in _C_TYPE_KINDS:
+                metadata = dict(metadata or {})
+                metadata["language"] = "c"
+                metadata["kind"] = _C_TYPE_KINDS[t]
             parent_path = type_paths.get(parent_class_nid or "")
             type_path = (
                 f"{parent_path}.{class_name_for_id}"
                 if parent_path and not ruby_segments else class_name_for_id
             )
+            display_label = (
+                f"{parent_path}.{class_name}"
+                if config.ts_module == "tree_sitter_python" and parent_path
+                else class_name
+            )
+            class_nid = decl_node(class_nid, class_name, "type", display_label, line,
+                                  metadata=metadata)
             type_paths[class_nid] = type_path
             class_node = next(n for n in nodes if n["id"] == class_nid)
             class_node["metadata"] = sanitize_metadata({
@@ -10800,6 +10934,13 @@ def _extract_generic(
                         function_bodies=function_bodies,
                         scope_parents=scope_parents,
                         lexical_nids_by_scope=lexical_nids_by_scope,
+                        edges=edges,
+                        file_nid=file_nid,
+                        stem=stem,
+                        str_path=str_path,
+                        scope_stack=scope_stack,
+                        scan_root=scan_root,
+                        walk_fn=walk,
                     )
                 if config.ts_module == "tree_sitter_php":
                     # Manually walk the body to find nested closures, passing the 
@@ -11008,13 +11149,14 @@ def _extract_generic(
                                  ensure_named_node):
                 return
 
-        # C++ enumerators (`Red`, `Green = 2`) inside an enum / enum class body.
-        if config.ts_module == "tree_sitter_cpp":
-            if _cpp_extra_walk(node, source, file_nid, stem, str_path,
-                               nodes, edges, seen_ids, function_bodies,
-                               parent_class_nid, add_node, add_edge,
-                               decl_node_fn=decl_node):
-                return
+        # C and C++ enumerators (`Red`, `Green = 2`) and `typedef` / `using` aliases.
+        if config.ts_module in ("tree_sitter_cpp", "tree_sitter_c") and _cpp_extra_walk(
+            node, source, file_nid, stem, str_path,
+            nodes, edges, seen_ids, function_bodies,
+            parent_class_nid, add_node, add_edge,
+            decl_node_fn=decl_node,
+        ):
+            return
 
         if config.ts_module == "tree_sitter_ruby":
             if _ruby_extra_walk(node, source, file_nid, stem, str_path,
@@ -13266,6 +13408,31 @@ def _extract_generic(
     for owner_nid, init_node in initializer_nodes:
         walk_calls(init_node, owner_nid)
 
+    # Top-level JS/TS module calls (e.g. CLI registration `registerCmd(program)`,
+    # Express setup `app.use(router)`, `main()`): walk module-level statements not
+    # owned by a function or class declaration and attribute direct calls to file_nid.
+    if config.ts_module in ("tree_sitter_javascript", "tree_sitter_typescript"):
+        js_top_bound = _js_module_bound_names(root, source)
+        _JS_TOP_SKIP_DECLS = frozenset({
+            "import_statement",
+            "class_declaration",
+            "abstract_class_declaration",
+            "interface_declaration",
+            "enum_declaration",
+            "type_alias_declaration",
+            "function_declaration",
+            "generator_function_declaration",
+        })
+        for top_stmt in root.children:
+            if top_stmt.type in _JS_TOP_SKIP_DECLS:
+                continue
+            if top_stmt.type == "export_statement":
+                if any(c.type in _JS_TOP_SKIP_DECLS for c in top_stmt.children):
+                    continue
+                if any(c.type == "string" for c in top_stmt.children):
+                    continue  # re-export `export ... from '...'`
+            walk_calls(top_stmt, file_nid, None, js_top_bound)
+
     # ── Event listener pass ───────────────────────────────────────────────────
     seen_listen_pairs: set[tuple[str, str]] = set()
     for event_name, listener_name, line in pending_listen_edges:
@@ -13370,12 +13537,15 @@ def _extract_generic(
     # fold them in so the cross-file resolver sees them (#1668).
     if _ruby_mixin_calls:
         raw_calls.extend(_ruby_mixin_calls)
+    python_attr_reads: list[dict] = []
     if config.ts_module == "tree_sitter_python":
-        raw_calls.extend(_python_property_reads(
+        python_attr_reads = _python_property_reads(
             function_bodies, source, str_path, python_var_types, python_attr_types, method_owner,
-        ))
+        )
     raw_calls.extend(csharp_ctor_records)
     result = {"nodes": nodes, "edges": clean_edges, "raw_calls": raw_calls}
+    if python_attr_reads:
+        result["python_attr_reads"] = python_attr_reads
     # Export the per-file field->type tables for the corpus member-call
     # resolvers (#3151): a field declared on a superclass in ANOTHER file can
     # only be typed once the whole graph is visible. Keyed by class label +

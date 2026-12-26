@@ -22,6 +22,7 @@ from nexgraph_engine.core.paths import read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.routes.canonical import canonicalize_path
+from nexgraph_engine.indexing.routes.lang_php import extract_php_server_routes
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node
 
@@ -267,6 +268,20 @@ def _select_php_files(
     return tep_rows
 
 
+def _fallback_php_action_routes(php_texts: dict[str, str]) -> dict[tuple[str, str], str]:
+    routes_map: dict[tuple[str, str], str] = {}
+    for rel, text in sorted(php_texts.items()):
+        if rel.lower().endswith(".blade.php"):
+            continue
+        if "Route::" not in text and "routes/" not in rel.lower():
+            continue
+        for h in extract_php_server_routes(rel, text):
+            if h.handler_owner and h.handler_name and h.canon_path:
+                owner_leaf = h.handler_owner.rsplit("\\", 1)[-1].lower()
+                routes_map.setdefault((owner_leaf, h.handler_name), h.canon_path)
+    return routes_map
+
+
 def _collect_blade_references(
     idx: _PhpIndex,
     php_texts: dict[str, str],
@@ -275,6 +290,7 @@ def _collect_blade_references(
     rendered_views: set[str] = set()
     included_views: set[str] = set()
     view_routes: dict[str, str] = {}
+    fallback_routes = {} if idx.route_path_by_handler_id else _fallback_php_action_routes(php_texts)
 
     for rel, text in sorted(php_texts.items()):
         if rel.lower().endswith(".blade.php"):
@@ -287,6 +303,7 @@ def _collect_blade_references(
             continue
 
         func_ranges = _php_func_ranges(text)
+        cls_leaf = Path(rel).stem.lower()
         for m in _ROUTE_VIEW_RE.finditer(text):
             vname = _normalize_view_ref(m.group(2))
             rendered_views.add(vname)
@@ -296,9 +313,15 @@ def _collect_blade_references(
         for m in _CTRL_VIEW_RE.finditer(text):
             vname = _normalize_view_ref(m.group(1))
             rendered_views.add(vname)
-            src_id, _ = idx.enclosing_source(rel, _line_of(text, m.start()), func_ranges)
-            if src_id and src_id in idx.route_path_by_handler_id:
-                view_routes.setdefault(vname, idx.route_path_by_handler_id[src_id])
+            lineno = _line_of(text, m.start())
+            src_id, _ = idx.enclosing_source(rel, lineno, func_ranges)
+            rpath = idx.route_path_by_handler_id.get(src_id) if src_id else None
+            if rpath is None and fallback_routes:
+                enc_fn = next((fn for fn, fs, fe in func_ranges if fs <= lineno <= fe), None)
+                if enc_fn:
+                    rpath = fallback_routes.get((cls_leaf, enc_fn))
+            if rpath:
+                view_routes.setdefault(vname, rpath)
 
     return rendered_views, included_views, view_routes
 

@@ -401,7 +401,7 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         def body(s: GraphStore) -> dict:
             policy = SourcePolicy(rt.root, s.last_exclude())
             pid = s.project_id() or rt.project_id()
-            vpath = vectors_db_path(rt.data_dir, pid) if (rt.data_dir is not None and pid) else Path("__no_vectors__.db")
+            vpath = vectors_db_path(rt.data_dir, pid) if (rt.data_dir is not None and pid) else (rt.graph_db.parent / "__no_vectors__.db")
             want_chunks = view == "chunks" or (
                 isinstance(sections, str) and "chunks" in {p.strip().lower() for p in sections.split(",") if p.strip()}
             )
@@ -537,11 +537,14 @@ def _register_query_and_section(mcp: FastMCP, rt: McpRuntime) -> None:
 
             def body(s: GraphStore) -> dict:
                 policy = SourcePolicy(rt.root, s.last_exclude())
-                file_part = node.split("::", 1)[0].removesuffix("#file")
+                norm_node = node.replace("\\", "/")
+                file_part = norm_node.split("::", 1)[0].removesuffix("#file")
+                while file_part.startswith("./"):
+                    file_part = file_part[2:]
                 if ("/" in file_part or "." in file_part) and not policy.allows(file_part):
                     raise protected_source()
                 res = section_json(
-                    s, rt.root, node, source=policy,
+                    s, rt.root, norm_node, source=policy,
                     max_chars=clamped_chars, sources_dir=rt.src(s),
                 )
                 if not include_contributions:

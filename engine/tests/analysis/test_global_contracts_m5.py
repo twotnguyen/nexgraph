@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
-import shutil
 import threading
 
 import pytest
@@ -31,11 +30,6 @@ from nexgraph_engine.pipeline.legacy_indexer import Indexer
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node
 from nexgraph_engine.storage.store.projects import ProjectRegistry
-
-_WORKSPACE_ROOT = Path(__file__).resolve().parents[4]
-_ECOMMERCE_REPO = _WORKSPACE_ROOT / "repo-for-testting" / "ecommerce-backend-nestjs"
-_COURSES_REPO = _WORKSPACE_ROOT / "repo-for-testting" / "online_courses-backend-nestjs"
-_HAS_NEST_REPOS = _ECOMMERCE_REPO.is_dir() and _COURSES_REPO.is_dir()
 
 
 def _varint(value: int) -> bytes:
@@ -483,21 +477,44 @@ def test_negative_control_colliding_nestjs_backends_never_match(tmp_path: Path):
     assert all(it["consumer_project_ids"] == [] for it in res["items"])
 
 
-@pytest.mark.skipif(not _HAS_NEST_REPOS, reason="Không có repo-for-testting NestJS trên máy này")
-def test_negative_control_real_ecommerce_and_online_courses_nestjs(tmp_path: Path):
-    """Đối chứng âm trực tiếp trên bản sao tạm ecommerce-backend-nestjs + online_courses-backend-nestjs."""
+def test_negative_control_independent_indexed_nestjs_backends(tmp_path: Path):
+    """Đối chứng âm trên hai kho NestJS đầy đủ độc lập trùng controller/route nhưng khác gói, không import nhau."""
     data_dir = tmp_path / "appdata"
     data_dir.mkdir(parents=True, exist_ok=True)
     registry = ProjectRegistry(data_dir)
-    ignore = shutil.ignore_patterns(".git", "node_modules", "dist", "coverage", ".nexgraph")
 
-    eco_copy = tmp_path / "ecommerce-backend-nestjs"
-    crs_copy = tmp_path / "online_courses-backend-nestjs"
-    shutil.copytree(_ECOMMERCE_REPO, eco_copy, ignore=ignore)
-    shutil.copytree(_COURSES_REPO, crs_copy, ignore=ignore)
-
-    eco_id = _create_and_index_repo(registry, eco_copy, {})
-    crs_id = _create_and_index_repo(registry, crs_copy, {})
+    eco_id = _create_and_index_repo(
+        registry,
+        tmp_path / "ecommerce-backend-sim",
+        {
+            "package.json": json.dumps({"name": "ecommerce-backend-sim", "version": "1.0.0"}),
+            "src/orders/orders.controller.ts": (
+                "@Controller('orders')\n"
+                "export class OrdersController {\n"
+                "  @Get()\n"
+                "  findAll() { return []; }\n"
+                "  @Post()\n"
+                "  create() { return { ok: true }; }\n"
+                "}\n"
+            ),
+        },
+    )
+    crs_id = _create_and_index_repo(
+        registry,
+        tmp_path / "courses-backend-sim",
+        {
+            "package.json": json.dumps({"name": "courses-backend-sim", "version": "1.0.0"}),
+            "src/orders/orders.controller.ts": (
+                "@Controller('orders')\n"
+                "export class OrdersController {\n"
+                "  @Get()\n"
+                "  findAll() { return []; }\n"
+                "  @Post()\n"
+                "  create() { return { ok: true }; }\n"
+                "}\n"
+            ),
+        },
+    )
 
     gs = GlobalStore(data_dir)
     gs.add(eco_id)

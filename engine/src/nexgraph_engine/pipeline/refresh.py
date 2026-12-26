@@ -520,7 +520,7 @@ def _apply_updated_files_in_store(
         store.remove_file(p)
     for p in updated_files:
         f = disk[p]
-        mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
+        mtime = f.mtime if abs(now - f.mtime) >= RACY_SECONDS else 0
         sha = hashes.get(p) or _safe_sha256(f.location(root)) or ("0" * 64)
         rec = FileRec(p, f.language, f.size, mtime, sha, f.is_test)
         if p not in existing:
@@ -529,6 +529,14 @@ def _apply_updated_files_in_store(
         stats = replace_file_selective_fts(store, run_id, rec, nodes_by_file[p], [], [], {}, errors)
         fts_updated += stats["updated"]
         fts_skipped += stats["skipped_unchanged"]
+    if added or removed:
+        from nexgraph_engine.pipeline.legacy_refresh import _link_directories, _prune_directories
+
+        for p in added:
+            if store.file_record(p) is not None:
+                _link_directories(store, p)
+        if removed:
+            _prune_directories(store, removed)
 
     edges_to_add, unresolved_refs = _collect_edges_for_updated(
         store, parsed_nodes, raw_edges, raw_node_by_gid, updated_files,
@@ -558,9 +566,17 @@ def _apply_updated_files_in_store(
         apply_call_order_to_store(store, root, files=call_order_files)
     if updated_files or removed:
         derive_tested_by(store)
-        link_http_routes_in_store(store, root)
-        link_config_and_orm(store, root, updated_files)
-        link_framework_patterns(store, root)
+        for sp_name, linker_fn in (
+            ("refresh_fw", lambda: link_framework_patterns(store, root)),
+            ("refresh_http", lambda: link_http_routes_in_store(store, root)),
+            ("refresh_cfg", lambda: link_config_and_orm(store, root, updated_files)),
+        ):
+            try:
+                store.savepoint(sp_name)
+                linker_fn()
+                store.release(sp_name)
+            except Exception:
+                store.rollback_to(sp_name)
     return fts_updated, fts_skipped
 
 
@@ -590,14 +606,15 @@ def refresh_pipeline(
     started = time.perf_counter()
 
     excludes = [*DEFAULT_EXCLUDES, *store.last_exclude()]
-    disk = {f.rel_path: f for f in discover(root, exclude=excludes)}
+    include_globs = store.last_include_globs()
+    disk = {f.rel_path: f for f in discover(root, exclude=excludes, include_globs=include_globs or None)}
     known = real_file_records(store)
     now = time.time()
     added, removed, modified, touched, hashes = _diff_disk_vs_store(root, disk, known, now)
 
     def _touch_touched() -> None:
         for f in touched:
-            mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
+            mtime = f.mtime if abs(now - f.mtime) >= RACY_SECONDS else 0
             rec = known[f.rel_path]
             store.touch_file(FileRec(f.rel_path, f.language, f.size, mtime, rec.sha256, f.is_test))
 
@@ -618,9 +635,14 @@ def refresh_pipeline(
     resolution_digest = compute_resolution_inputs_digest(root)
 
     changing_base = [*added, *removed, *modified]
+    vanished_pks = [pk for p in (*removed, *modified) for pk in store.node_ids_of_file(p).values()]
+    incoming_dependents = (
+        (store.files_with_edges_into(vanished_pks) & set(disk)) if vanished_pks else set()
+    )
     extra_dependents = sorted(
         (
-            expand_1hop_barrel_dependents(store.conn, changing_base, disk.keys(), root=root)
+            incoming_dependents
+            | expand_1hop_barrel_dependents(store.conn, changing_base, disk.keys(), root=root)
             | python_init_importer_dependents(store.conn, root, changing_base, disk.keys())
             | go_same_package_dependents(root, changing_base, disk.keys())
         )
@@ -684,13 +706,16 @@ def refresh_pipeline(
         )
 
     if any(is_db_relevant_file(p) for p in (*added, *removed, *applied_modified)) and (
-        db_warning := build_database_schema_safely(store, root, exclude=store.last_exclude())
+        db_warning := build_database_schema_safely(
+            store, root, exclude=store.last_exclude(), include_globs=include_globs or None
+        )
     ) is not None:
         warnings.append(db_warning)
-    if run_global and change_kind == "STRUCTURAL" and (flow_warning := rebuild_flows_safely(store, root)) is not None:
-        warnings.append(flow_warning)
-    if run_global and change_kind == "STRUCTURAL" and (snap_warning := capture_arch_snapshot_safely(store, root)):
-        warnings.append(snap_warning)
+    if run_global and change_kind == "STRUCTURAL":
+        if (flow_warning := rebuild_flows_safely(store, root)) is not None:
+            warnings.append(flow_warning)
+        if snap_warning := capture_arch_snapshot_safely(store, root):
+            warnings.append(snap_warning)
 
     if added or removed or applied_modified:
         try:

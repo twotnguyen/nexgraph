@@ -20,15 +20,18 @@ from pathlib import Path
 from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.paths import read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+from nexgraph_engine.indexing.cross_layer.framework_resolvers import _is_nextjs_project_root
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
-from nexgraph_engine.indexing.routes.canonical import canonicalize_route
-from nexgraph_engine.indexing.routes.client_http import HttpCallSite, extract_client_http_calls
+from nexgraph_engine.indexing.routes.canonical import canonicalize_route, is_external_http_url
+from nexgraph_engine.indexing.routes.client_http import HttpCallSite, _split_plus_expr, extract_client_http_calls
 from nexgraph_engine.indexing.routes.server_http import (
     HttpRouteHandler,
-    route_middleware_signature,
     extract_go_project_routes,
+    extract_python_project_routes,
     extract_server_http_routes,
+    route_middleware_signature,
 )
+from nexgraph_engine.indexing.routes.ts_source import strip_comments
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node
 
@@ -108,10 +111,14 @@ def _enclosing_node(
 
 
 def _clear_previous_http_links(store: GraphStore) -> None:
-    """Dọn cạnh HTTP_CALLS/HANDLES cũ (trên toàn kho hoặc trước khi dựng lại toàn phần) và nút route mồ côi."""
-    store.conn.execute("DELETE FROM canh WHERE loai_canh IN ('HTTP_CALLS', 'HANDLES')")
+    """Dọn cạnh HTTP_CALLS và cạnh HANDLES thuộc bộ nối HTTP (giữ nguyên route do framework_resolvers tạo)."""
+    store.conn.execute("DELETE FROM canh WHERE loai_canh = 'HTTP_CALLS'")
+    store.conn.execute(
+        "DELETE FROM canh WHERE loai_canh = 'HANDLES' AND (loai_con IS NULL OR loai_con LIKE 'http.%')"
+    )
     store.conn.execute(
         "DELETE FROM nut WHERE loai_nut = 'route' AND ten_day_du LIKE '__route__%'"
+        " AND NOT EXISTS (SELECT 1 FROM canh c WHERE c.ma_nut_dich = nut.ma_nut AND c.loai_canh = 'HANDLES')"
     )
 
 
@@ -150,7 +157,7 @@ def _balanced_delim_span(text: str, open_idx: int, open_ch: str, close_ch: str, 
 
 
 _TS_CONST_RE = re.compile(
-    r"""^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*string)?\s*=\s*(['"`])([^'"`\n]+)\2""",
+    r"""^[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?::[ \t]*string)?[ \t]*=[ \t]*(['"`])([^'"`\n]+)\2""",
     re.MULTILINE,
 )
 _FETCH_HEAD_RE = re.compile(r"\bfetch\s*\(")
@@ -164,7 +171,7 @@ def _fold_simple_ts_url(expr: str, consts: dict[str, str]) -> str | None:
     raw = expr.strip()
     if not raw:
         return None
-    parts = [p.strip() for p in raw.split("+")]
+    parts = _split_plus_expr(raw)
     chunks: list[str] = []
     for part in parts:
         if len(part) >= 2 and part[0] == part[-1] and part[0] in ("'", '"', "`"):
@@ -238,6 +245,7 @@ def _scan_fetch_calls_refined(
             route_key=canon.key,
             raw_url=url,
             library="fetch",
+            is_external=is_external_http_url(url),
         )
 
 
@@ -272,16 +280,19 @@ def _scan_axios_calls_refined(
             route_key=canon.key,
             raw_url=url,
             library="axios",
+            is_external=is_external_http_url(url),
         )
 
 
 def _extract_ts_client_calls_refined(rel_path: str, text: str) -> list[HttpCallSite]:
     """Bổ sung trích literal `method` cho `fetch(url, { headers: {...}, method: 'POST' })` và `axios({ ... })`."""
+    ts_lang = "tsx" if rel_path.endswith((".tsx", ".jsx")) else "typescript"
+    clean = strip_comments(text, ts_lang)
     base_calls = extract_client_http_calls(rel_path, text, "typescript")
-    consts = {m.group(1): m.group(3) for m in _TS_CONST_RE.finditer(text)}
+    consts = {m.group(1): m.group(3) for m in _TS_CONST_RE.finditer(clean)}
     refined_by_line_path: dict[tuple[int, str], HttpCallSite] = {}
-    _scan_fetch_calls_refined(rel_path, text, consts, refined_by_line_path)
-    _scan_axios_calls_refined(rel_path, text, consts, refined_by_line_path)
+    _scan_fetch_calls_refined(rel_path, clean, consts, refined_by_line_path)
+    _scan_axios_calls_refined(rel_path, clean, consts, refined_by_line_path)
 
     merged: list[HttpCallSite] = []
     seen: set[tuple[int, str]] = set()
@@ -382,6 +393,13 @@ _JVM_IMPL_METHOD_RE = re.compile(
 _JVM_CLASS_RE = re.compile(r"\bclass\s+(\w+)[^{]*\bimplements\s+([\w\s,<>.]+?)\s*\{|\bclass\s+(\w+)[^{]*:\s*([\w\s,<>.()]+?)\s*\{")
 
 
+def _strip_dot_slash(path: str) -> str:
+    """Bỏ tiền tố `./` an toàn mà không ăn mất dấu chấm của `.github`/`.env`."""
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
 def _discover_openapi_specs(root: Path, known: set[str]) -> list[tuple[str, str]]:
     """Tệp `openapi*.yml|json` / `swagger*` của dự án (contract-first) dù bộ lập chỉ mục không đưa YAML vào bảng tệp."""
     found: list[tuple[str, str]] = []
@@ -389,7 +407,7 @@ def _discover_openapi_specs(root: Path, known: set[str]) -> list[tuple[str, str]
         rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
         dirnames[:] = [
             d for d in dirnames
-            if d not in _SPEC_SKIP_DIRS and not d.startswith(".") and f"{rel_dir}/{d}".lstrip("./") not in _SPEC_SKIP_DIRS
+            if d not in _SPEC_SKIP_DIRS and not d.startswith(".") and _strip_dot_slash(f"{rel_dir}/{d}") not in _SPEC_SKIP_DIRS
         ]
         for name in filenames:
             m = _OPENAPI_SPEC_NAME_RE.search(name)
@@ -433,30 +451,40 @@ def _bind_openapi_operations(
 
 
 def _collect_http_sites(
-    root: Path, files: list[tuple[str, str]]
+    root: Path, files: list[tuple[str, str, bool]]
 ) -> tuple[list[HttpRouteHandler], list[HttpCallSite]]:
-    """Trích handler server + lời gọi client của mọi tệp; route Go được phân giải trên toàn dự án."""
+    """Trích handler server (chỉ tệp production, bỏ `la_kiem_thu=1`) + lời gọi client của mọi tệp."""
     server_handlers: list[HttpRouteHandler] = []
     client_calls: list[HttpCallSite] = []
     go_files: list[tuple[str, str]] = []
+    py_files: list[tuple[str, str]] = []
     jvm_files: list[tuple[str, str]] = []
-    files = [*files, *_discover_openapi_specs(root, {rel for rel, _ in files})]
-    for rel, lang in files:
+    all_files = [*files, *((rel, lang, False) for rel, lang in _discover_openapi_specs(root, {rel for rel, _, _ in files}))]
+    is_nextjs = _is_nextjs_project_root(root, [(r, l) for r, l, _ in files])
+    for rel, lang, is_test in all_files:
         text = _read_text_safe(root, rel)
         if not text:
             continue
-        if lang in ("java", "kotlin"):
-            jvm_files.append((rel, text))
-        if lang == "go":
-            go_files.append((rel, text))  # cần ngữ cảnh toàn dự án (prefix truyền qua hàm đăng ký)
-        else:
-            server_handlers.extend(extract_server_http_routes(rel, text, lang))
+        if not is_test:
+            if lang in ("java", "kotlin"):
+                jvm_files.append((rel, text))
+            if lang == "go":
+                go_files.append((rel, text))  # cần ngữ cảnh toàn dự án (prefix truyền qua hàm đăng ký)
+            elif lang == "python":
+                py_files.append((rel, text))  # cần ngữ cảnh toàn dự án (`include_router(prefix=...)`)
+            else:
+                extracted = extract_server_http_routes(rel, text, lang)
+                if not is_nextjs:
+                    extracted = [h for h in extracted if h.framework != "nextjs"]
+                server_handlers.extend(extracted)
         if lang in ("typescript", "javascript"):
             client_calls.extend(_extract_ts_client_calls_refined(rel, text))
         else:
             client_calls.extend(extract_client_http_calls(rel, text, lang))
     if go_files:
         server_handlers.extend(extract_go_project_routes(go_files))
+    if py_files:
+        server_handlers.extend(extract_python_project_routes(py_files))
     if any(h.framework == "openapi" for h in server_handlers):
         server_handlers = _bind_openapi_operations(server_handlers, jvm_files)
     return server_handlers, client_calls
@@ -469,103 +497,57 @@ def _service_scope(rel_path: str) -> str:
     return parts[0] if len(parts) >= 2 else ""
 
 
-def link_http_routes_in_store(
+_ROUTE_QNAME_SPLIT_RE = re.compile(r"^__route__([A-Z]+)__(.+)$")
+
+
+def _preload_existing_server_routes(
     store: GraphStore,
-    root: Path,
-    rel_paths: Iterable[str] | None = None,
-) -> int:
-    """Quét client/server HTTP trong `store`, tạo nút `route` chuẩn hoá và nối `HTTP_CALLS` + `HANDLES`."""
-    del rel_paths  # luôn đồng bộ toàn đồ thị HTTP của kho (rất nhanh ~vài ms) để không đứt ghép client↔server
-    root = Path(root).resolve()
-    files = [
-        (str(r[0]), str(r[1]))
-        for r in store.conn.execute("SELECT duong_dan_tuong_doi, ngon_ngu FROM tep ORDER BY duong_dan_tuong_doi")
-        if str(r[1]) in _HTTP_SCAN_LANGS and "://" not in str(r[0]) and str(r[0]) != "<external>"
-    ]
-    if not files:
-        return 0
-
-    server_handlers, client_calls = _collect_http_sites(root, files)
-
-    _clear_previous_http_links(store)
-    if not server_handlers and not client_calls:
-        return 0
-
-    node_cache: dict[str, tuple[str | None, list[tuple[str, str, int, int]]]] = {}
-
-    def _lookup_file(rel: str) -> tuple[str | None, list[tuple[str, str, int, int]]]:
-        if rel not in node_cache:
-            node_cache[rel] = _file_nodes_by_line(store, rel)
-        return node_cache[rel]
-
-    new_nodes: list[Node] = []
-    created_route_ids: set[str] = set()
-    routes_by_key: dict[str, list[str]] = defaultdict(list)
-    routes_by_path: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    routes_by_method_segs: dict[str, list[tuple[list[str], str, str]]] = defaultdict(list)
-    edges_to_add: list[Edge] = []
-
-    # 1. Tạo nút `route` và cạnh `HANDLES` cho các handler server
-    need_ctrl_idx = any(h.handler_owner for h in server_handlers)
-    ctrl_methods, ctrl_classes = _cross_file_controller_index(store) if need_ctrl_idx else ({}, {})
-    server_route_node_by_key: dict[str, str] = {}
-    server_handler_count: dict[str, int] = defaultdict(int)
-    declared_mws: dict[str, list[str]] = defaultdict(list)
-    for h in server_handlers:
-        server_handler_count[h.route_key] += 1
-        for mw in h.middlewares:
-            if mw not in declared_mws[h.route_key]:
-                declared_mws[h.route_key].append(mw)
-
-    for h in server_handlers:
-        src_id, ev_line = _resolve_server_handler_source(h, ctrl_methods, ctrl_classes, _lookup_file)
-        if src_id is None:
+    created_route_ids: set[str],
+    routes_by_key: dict[str, list[str]],
+    routes_by_path: dict[str, list[tuple[str, str]]],
+    routes_by_method_segs: dict[str, list[tuple[list[str], str, str]]],
+    server_route_node_by_scope_key: dict[tuple[str, str], str],
+    server_handler_count: dict[str, int],
+) -> None:
+    """Nạp sẵn các nút route server do `framework_resolvers` tạo (vd Next.js `app/**/route.ts`)."""
+    for r in store.conn.execute(
+        "SELECT DISTINCT n.id_nut, n.ten_day_du, t.duong_dan_tuong_doi"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " JOIN canh c ON c.ma_nut_dich = n.ma_nut AND c.loai_canh = 'HANDLES'"
+        " WHERE n.loai_nut = 'route' AND n.ten_day_du LIKE '__route__%'"
+    ):
+        rid, rkey, rfile = str(r[0]), str(r[1]), str(r[2])
+        m_rk = _ROUTE_QNAME_SPLIT_RE.match(rkey)
+        if not m_rk:
             continue
-        if h.route_key not in server_route_node_by_key:
-            rid = node_id(h.file, h.route_key, NodeKind.ROUTE)
-            server_route_node_by_key[h.route_key] = rid
-            if rid not in created_route_ids:
-                created_route_ids.add(rid)
-                new_nodes.append(
-                    Node(
-                        id=rid,
-                        kind=NodeKind.ROUTE,
-                        label=f"{h.method} {h.canon_path}"[:255],
-                        qualified_name=h.route_key,
-                        file=h.file,
-                        line_start=max(1, h.line),
-                        line_end=max(1, h.line),
-                        origin=Origin.AST,
-                        signature=route_middleware_signature(declared_mws.get(h.route_key, [])),
-                        id_graphify=compute_id_graphify(h.file, h.route_key, NodeKind.ROUTE),
-                    )
-                )
-                edges_to_add.append(
-                    Edge(source=file_node_id(h.file), target=rid, type=EdgeType.DEFINES, origin=Origin.AST)
-                )
-                routes_by_key[h.route_key].append(rid)
-                routes_by_path[h.canon_path].append((h.method, rid))
-                routes_by_method_segs[h.method].append(
-                    ([s for s in h.canon_path.split("/") if s], rid, _service_scope(h.file))
-                )
-        rid = server_route_node_by_key[h.route_key]
-        edges_to_add.append(
-            Edge(
-                source=src_id,
-                target=rid,
-                type=EdgeType.HANDLES,
-                subtype=f"http.{h.framework}",
-                confidence=Confidence.EXTRACTED,
-                confidence_score=1.0,
-                origin=Origin.AST,
-                line=ev_line,
-            )
-        )
+        rmeth, rpath = m_rk.group(1), m_rk.group(2)
+        scope = _service_scope(rfile)
+        created_route_ids.add(rid)
+        server_route_node_by_scope_key[(scope, rkey)] = rid
+        server_handler_count[rkey] += 1
+        if rid not in routes_by_key[rkey]:
+            routes_by_key[rkey].append(rid)
+        routes_by_path[rpath].append((rmeth, rid))
+        routes_by_method_segs[rmeth].append(([s for s in rpath.split("/") if s], rid, scope))
 
-    # 2. Nối lời gọi client (`HTTP_CALLS`) tới nút route của server (hoặc nút route client-owned cho Global Graph)
+
+def _link_client_http_calls(
+    client_calls: list[HttpCallSite],
+    lookup_file,
+    routes_by_key: dict[str, list[str]],
+    routes_by_path: dict[str, list[tuple[str, str]]],
+    routes_by_method_segs: dict[str, list[tuple[list[str], str, str]]],
+    server_handler_count: dict[str, int],
+    test_files: set[str],
+    created_route_ids: set[str],
+    new_nodes: list[Node],
+    edges_to_add: list[Edge],
+) -> None:
+    """Nối lời gọi client (`HTTP_CALLS`) tới nút route server (không tạo route giả cho URL ngoài hoặc tệp test)."""
+    has_local_server = bool(routes_by_key)
     client_route_by_key: dict[str, str] = {}
     for c in client_calls:
-        fid, callables = _lookup_file(c.file)
+        fid, callables = lookup_file(c.file)
         src_id, ev_line = _enclosing_node(fid, callables, c.line)
         if src_id is None:
             continue
@@ -578,7 +560,6 @@ def link_http_routes_in_store(
         )
         if matches:
             for rid, conf, score, subtype in matches:
-                # Nếu nhiều handler server cùng khai báo một route_key, hạ tin cậy xuống AMBIGUOUS.
                 if server_handler_count.get(c.route_key, 0) > 1:
                     conf = Confidence.AMBIGUOUS
                     score = round(min(score, 0.9 / server_handler_count[c.route_key]), 4)
@@ -595,7 +576,7 @@ def link_http_routes_in_store(
                         line=ev_line,
                     )
                 )
-        else:
+        elif not c.is_external and not has_local_server and c.file not in test_files:
             client_rid = client_route_by_key.get(c.route_key)
             if client_rid is None:
                 client_rid = node_id(c.file, c.route_key, NodeKind.ROUTE)
@@ -630,6 +611,134 @@ def link_http_routes_in_store(
                     line=ev_line,
                 )
             )
+
+
+def link_http_routes_in_store(
+    store: GraphStore,
+    root: Path,
+    rel_paths: Iterable[str] | None = None,
+) -> int:
+    """Quét client/server HTTP trong `store`, tạo nút `route` chuẩn hoá và nối `HTTP_CALLS` + `HANDLES`."""
+    del rel_paths  # luôn đồng bộ toàn đồ thị HTTP của kho (rất nhanh ~vài ms) để không đứt ghép client↔server
+    root = Path(root).resolve()
+    files = [
+        (str(r[0]), str(r[1]), bool(r[2]))
+        for r in store.conn.execute(
+            "SELECT duong_dan_tuong_doi, ngon_ngu, la_kiem_thu FROM tep ORDER BY duong_dan_tuong_doi"
+        )
+        if str(r[1]) in _HTTP_SCAN_LANGS and "://" not in str(r[0]) and str(r[0]) != "<external>"
+    ]
+    if not files:
+        return 0
+    test_files = {rel for rel, _lang, is_test in files if is_test}
+
+    server_handlers, client_calls = _collect_http_sites(root, files)
+
+    _clear_previous_http_links(store)
+
+    node_cache: dict[str, tuple[str | None, list[tuple[str, str, int, int]]]] = {}
+
+    def _lookup_file(rel: str) -> tuple[str | None, list[tuple[str, str, int, int]]]:
+        if rel not in node_cache:
+            node_cache[rel] = _file_nodes_by_line(store, rel)
+        return node_cache[rel]
+
+    new_nodes: list[Node] = []
+    created_route_ids: set[str] = set()
+    routes_by_key: dict[str, list[str]] = defaultdict(list)
+    routes_by_path: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    routes_by_method_segs: dict[str, list[tuple[list[str], str, str]]] = defaultdict(list)
+    edges_to_add: list[Edge] = []
+
+    server_route_node_by_scope_key: dict[tuple[str, str], str] = {}
+    server_handler_count: dict[str, int] = defaultdict(int)
+    _preload_existing_server_routes(
+        store,
+        created_route_ids,
+        routes_by_key,
+        routes_by_path,
+        routes_by_method_segs,
+        server_route_node_by_scope_key,
+        server_handler_count,
+    )
+
+    if not server_handlers and not client_calls:
+        return 0
+
+    # 1. Tạo nút `route` và cạnh `HANDLES` cho các handler server
+    need_ctrl_idx = any(h.handler_owner for h in server_handlers)
+    ctrl_methods, ctrl_classes = _cross_file_controller_index(store) if need_ctrl_idx else ({}, {})
+    declared_mws: dict[str, list[str]] = defaultdict(list)
+    for h in server_handlers:
+        if h.framework == "nextjs" and (_service_scope(h.file), h.route_key) in server_route_node_by_scope_key:
+            continue
+        server_handler_count[h.route_key] += 1
+        for mw in h.middlewares:
+            if mw not in declared_mws[h.route_key]:
+                declared_mws[h.route_key].append(mw)
+
+    for h in server_handlers:
+        scope = _service_scope(h.file)
+        # Nếu `framework_resolvers` đã tạo sẵn `framework.nextjs.route` cho đúng route này thì dùng lại nút đó.
+        if h.framework == "nextjs" and (scope, h.route_key) in server_route_node_by_scope_key:
+            continue
+        src_id, ev_line = _resolve_server_handler_source(h, ctrl_methods, ctrl_classes, _lookup_file)
+        if src_id is None:
+            continue
+        scope_key = (scope, h.route_key)
+        if scope_key not in server_route_node_by_scope_key:
+            rid = node_id(h.file, h.route_key, NodeKind.ROUTE)
+            server_route_node_by_scope_key[scope_key] = rid
+            if rid not in created_route_ids:
+                created_route_ids.add(rid)
+                new_nodes.append(
+                    Node(
+                        id=rid,
+                        kind=NodeKind.ROUTE,
+                        label=f"{h.method} {h.canon_path}"[:255],
+                        qualified_name=h.route_key,
+                        file=h.file,
+                        line_start=max(1, h.line),
+                        line_end=max(1, h.line),
+                        origin=Origin.AST,
+                        signature=route_middleware_signature(declared_mws.get(h.route_key, [])),
+                        id_graphify=compute_id_graphify(h.file, h.route_key, NodeKind.ROUTE),
+                    )
+                )
+                edges_to_add.append(
+                    Edge(source=file_node_id(h.file), target=rid, type=EdgeType.DEFINES, origin=Origin.AST)
+                )
+                routes_by_key[h.route_key].append(rid)
+                routes_by_path[h.canon_path].append((h.method, rid))
+                routes_by_method_segs[h.method].append(
+                    ([s for s in h.canon_path.split("/") if s], rid, scope)
+                )
+        rid = server_route_node_by_scope_key[scope_key]
+        edges_to_add.append(
+            Edge(
+                source=src_id,
+                target=rid,
+                type=EdgeType.HANDLES,
+                subtype="framework.nextjs.route" if h.framework == "nextjs" else f"http.{h.framework}",
+                confidence=Confidence.EXTRACTED,
+                confidence_score=1.0,
+                origin=Origin.AST,
+                line=ev_line,
+            )
+        )
+
+    _link_client_http_calls(
+        client_calls,
+        _lookup_file,
+        routes_by_key,
+        routes_by_path,
+        routes_by_method_segs,
+        server_handler_count,
+        test_files,
+        created_route_ids,
+        new_nodes,
+        edges_to_add,
+    )
 
     if new_nodes:
         store.add_nodes(new_nodes)

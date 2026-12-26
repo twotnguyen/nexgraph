@@ -9,7 +9,7 @@ from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicaliz
 from nexgraph_engine.indexing.routes.ts_source import CallSite, find_calls, strip_comments
 
 _RUST_CONST_STR_RE = re.compile(
-    r"""^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*&?(?:static\s+)?str\s*=\s*(r#*"[^"]*"#*|"[^"\n]*")""",
+    r"""^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:const|static)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*&?(?:static[ \t]+)?str[ \t]*=[ \t]*(r#*"[^"]*"#*|"[^"\n]*")""",
     re.MULTILINE,
 )
 _RUST_LET_STR_RE = re.compile(
@@ -34,7 +34,7 @@ _ACTIX_HINT_RE = re.compile(r"\bactix_web\b|\bweb\s*::\s*(?:scope|resource|get|p
 _ACTIX_ATTR_RE = re.compile(
     r"""^\s*#\[(?:actix_web\s*::\s*)?(get|post|put|patch|delete|head|options|route)\s*\(([^\]]*)\)\s*\]"""
 )
-_ACTIX_METHOD_ATTR_RE = re.compile(r"""\bmethod\s*=\s*"([A-Za-z]+)" """)
+_ACTIX_METHOD_ATTR_RE = re.compile(r"""\bmethod\s*=\s*"([A-Za-z]+)" """.rstrip())
 _RUST_FN_DEF_RE = re.compile(
     r"""^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\()"""
 )
@@ -328,6 +328,37 @@ def _parse_axum_method_router(expr: str, base_line: int) -> list[tuple[str, str 
     return out
 
 
+def _resolve_axum_subrouter(
+    clean: str,
+    inner_expr: str,
+    search_from: int,
+    end_pos: int,
+    var_routes: dict[str, list[_RawRoute]],
+    fn_routes: dict[str, list[_RawRoute]],
+    consumed_vars: set[str],
+    consumed_fns: set[str],
+    consumed_spans: list[tuple[int, int]],
+) -> list[_RawRoute]:
+    if search_from != -1 and _ROUTER_INIT_RE.search(inner_expr):
+        rel_off = clean.find("Router", search_from)
+        if rel_off != -1 and rel_off < end_pos:
+            inline_routes, _ = _collect_axum_routes_from_expr(
+                clean, rel_off, var_routes, fn_routes, consumed_vars, consumed_fns, consumed_spans
+            )
+            if inline_routes:
+                return inline_routes
+    if _RUST_IDENT_RE.match(inner_expr) and inner_expr in var_routes:
+        consumed_vars.add(inner_expr)
+        return var_routes[inner_expr]
+    m_call = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_:]*)\s*\([^()]*\)", inner_expr)
+    if m_call:
+        fn_leaf = m_call.group(1).rsplit("::", 1)[-1]
+        if fn_leaf in fn_routes:
+            consumed_fns.add(fn_leaf)
+            return fn_routes[fn_leaf]
+    return []
+
+
 def _collect_axum_routes_from_expr(
     clean: str,
     expr_start: int,
@@ -358,31 +389,21 @@ def _collect_axum_routes_from_expr(
             prefix = _unquote_rust_str(args[0])
             if prefix is None:
                 continue
-            inner_expr = args[1].strip()
-            inner_routes: list[_RawRoute] = []
-            # Tìm vị trí thật của đối số thứ 2 trong `clean` để ghi nhận `consumed_spans` chính xác
-            first_comma = clean.find(",", open_p + 1)
-            if first_comma != -1 and _ROUTER_INIT_RE.search(inner_expr):
-                rel_off = clean.find("Router", first_comma)
-                if rel_off != -1 and rel_off < end_pos:
-                    inner_routes, _ = _collect_axum_routes_from_expr(
-                        clean, rel_off, var_routes, fn_routes, consumed_vars, consumed_fns, consumed_spans
-                    )
-            if not inner_routes:
-                if _RUST_IDENT_RE.match(inner_expr) and inner_expr in var_routes:
-                    consumed_vars.add(inner_expr)
-                    inner_routes = var_routes[inner_expr]
-                else:
-                    m_call = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_:]*)\s*\([^()]*\)", inner_expr)
-                    if m_call:
-                        fn_leaf = m_call.group(1).rsplit("::", 1)[-1]
-                        if fn_leaf in fn_routes:
-                            consumed_fns.add(fn_leaf)
-                            inner_routes = fn_routes[fn_leaf]
+            inner_routes = _resolve_axum_subrouter(
+                clean, args[1].strip(), clean.find(",", open_p + 1), end_pos,
+                var_routes, fn_routes, consumed_vars, consumed_fns, consumed_spans,
+            )
             for r in inner_routes:
                 routes.append(
                     _RawRoute(r.line, r.method, join_route_prefix(prefix, r.path), r.handler_owner, r.handler_name, "axum")
                 )
+        elif mname == "merge" and len(args) >= 1:
+            inner_routes = _resolve_axum_subrouter(
+                clean, args[0].strip(), open_p + 1, end_pos,
+                var_routes, fn_routes, consumed_vars, consumed_fns, consumed_spans,
+            )
+            for r in inner_routes:
+                routes.append(_RawRoute(r.line, r.method, r.path, r.handler_owner, r.handler_name, "axum"))
     return routes, end_pos
 
 

@@ -17,6 +17,7 @@ import os
 from contextlib import suppress
 from pathlib import Path
 
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.core.schema.db import UnsafeDatabasePathError, ensure_safe_nexgraph_path
 from nexgraph_engine.indexing.index.pipeline_state import (
     GRAPHIFY_COMPAT as GRAPHIFY_COMPAT,
@@ -34,13 +35,13 @@ def _out_path(root: Path, *parts: str, out_dir: Path | None = None) -> Path:
     if out_dir is None:
         return ensure_safe_nexgraph_path(root, *parts)
     base = Path(out_dir)
-    if base.is_symlink():
-        raise UnsafeDatabasePathError(f"Từ chối thư mục đầu ra symlink không an toàn: {base}")
+    if is_reparse_or_symlink(base):
+        raise UnsafeDatabasePathError(f"Từ chối thư mục đầu ra symlink/junction không an toàn: {base}")
     current = base
     for part in parts:
         current = current / part
-        if current.is_symlink():
-            raise UnsafeDatabasePathError(f"Từ chối đường dẫn symlink không an toàn: {current}")
+        if is_reparse_or_symlink(current):
+            raise UnsafeDatabasePathError(f"Từ chối đường dẫn symlink/junction không an toàn: {current}")
     return current
 
 

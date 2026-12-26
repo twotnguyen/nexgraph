@@ -72,11 +72,74 @@ _CS_TYPE_MAP = {
 }
 
 
-def extract_efcore_cs(text: str, rel_path: str | None, out: DbSchemaExtraction) -> None:
-    if not any(k in text for k in ("[Table", "DbSet<", "HasForeignKey", "[Key]")):
+def _parse_efcore_properties(
+    cls_name: str,
+    schema: str,
+    body: str,
+    open_b: int,
+    text: str,
+    rel_path: str | None,
+    table: ParsedTable,
+    dbset_names: dict[str, str],
+    out: DbSchemaExtraction,
+) -> None:
+    for pm in _CS_PROP_RE.finditer(body):
+        prop_attrs = pm.group("attrs") or ""
+        raw_type = pm.group("type")
+        prop_name = pm.group("name")
+        if raw_type.startswith(("ICollection<", "List<", "IEnumerable<", "HashSet<", "DbSet<")):
+            continue
+        nullable = raw_type.endswith("?")
+        base_type = raw_type.rstrip("?").rsplit(".", 1)[-1]
+        sql_type = _CS_TYPE_MAP.get(base_type.lower())
+        if sql_type is None and "[ForeignKey" not in prop_attrs and "[Column" not in prop_attrs:
+            continue
+        col_m = re.search(r'\[Column\(\s*"([^"]+)"', prop_attrs)
+        col_name = col_m.group(1) if col_m else prop_name
+        type_m = re.search(r'TypeName\s*=\s*"([^"]+)"', prop_attrs)
+        final_type = type_m.group(1) if type_m else (sql_type or base_type.lower())
+        is_pk = "[Key]" in prop_attrs or prop_name in ("Id", f"{cls_name}Id")
+        is_req = "[Required]" in prop_attrs or is_pk or (not nullable and base_type.lower() != "string")
+        is_fk = "[ForeignKey" in prop_attrs
+        table.upsert_column(
+            ParsedColumn(
+                name=col_name,
+                data_type=final_type,
+                is_pk=is_pk,
+                is_fk=is_fk,
+                is_nullable=not is_req,
+            )
+        )
+        fk_m = re.search(r'\[ForeignKey\(\s*"([^"]+)"\s*\)\]', prop_attrs)
+        if fk_m:
+            target_hint = fk_m.group(1)
+            out.foreign_keys.append(
+                ParsedForeignKey(
+                    source_table=table.full_name,
+                    source_column=col_name,
+                    target_table=make_full_name(schema, dbset_names.get(target_hint, target_hint)),
+                    target_column=None,
+                    on_delete="NO ACTION",
+                    file=rel_path,
+                    line=_line_of(text, open_b) + body[:pm.start()].count("\n"),
+                    source="orm",
+                )
+            )
+
+
+def extract_efcore_cs(
+    text: str,
+    rel_path: str | None,
+    out: DbSchemaExtraction,
+    *,
+    project_dbsets: dict[str, str] | None = None,
+) -> None:
+    if not project_dbsets and not any(k in text for k in ("[Table", "DbSet<", "HasForeignKey", "[Key]")):
         return
 
-    dbset_names: dict[str, str] = {m.group("entity"): m.group("prop") for m in _CS_DBSET_RE.finditer(text)}
+    dbset_names: dict[str, str] = dict(project_dbsets or {})
+    for m in _CS_DBSET_RE.finditer(text):
+        dbset_names[m.group("entity")] = m.group("prop")
     cls_to_table: dict[str, ParsedTable] = {}
 
     for m in _CS_CLASS_RE.finditer(text):
@@ -102,7 +165,6 @@ def extract_efcore_cs(text: str, rel_path: str | None, out: DbSchemaExtraction) 
             line_end=_line_of(text, close_b),
             model_name=cls_name,
         )
-        # Class-level [Index(nameof(Prop), IsUnique = true)]
         for idx_m in re.finditer(r"\[Index\(([^)]+)\)\]", attrs):
             cols = re.findall(r'(?:nameof\(([A-Za-z_]\w*)\)|"([^"]+)")', idx_m.group(1))
             flat_cols = [a or b for a, b in cols if a or b]
@@ -111,50 +173,7 @@ def extract_efcore_cs(text: str, rel_path: str | None, out: DbSchemaExtraction) 
                 table.indexes.append(
                     ParsedIndex(name=f"idx_{table_name}_{'_'.join(flat_cols)}", columns=flat_cols, is_unique=is_uq)
                 )
-
-        for pm in _CS_PROP_RE.finditer(body):
-            prop_attrs = pm.group("attrs") or ""
-            raw_type = pm.group("type")
-            prop_name = pm.group("name")
-            if raw_type.startswith(("ICollection<", "List<", "IEnumerable<", "HashSet<", "DbSet<")):
-                continue
-            nullable = raw_type.endswith("?")
-            base_type = raw_type.rstrip("?").rsplit(".", 1)[-1]
-            sql_type = _CS_TYPE_MAP.get(base_type.lower())
-            if sql_type is None and "[ForeignKey" not in prop_attrs and "[Column" not in prop_attrs:
-                continue  # navigation property (ví dụ `public Order Order { get; set; }`)
-            col_m = re.search(r'\[Column\(\s*"([^"]+)"', prop_attrs)
-            col_name = col_m.group(1) if col_m else prop_name
-            type_m = re.search(r'TypeName\s*=\s*"([^"]+)"', prop_attrs)
-            final_type = type_m.group(1) if type_m else (sql_type or base_type.lower())
-            is_pk = "[Key]" in prop_attrs or prop_name in ("Id", f"{cls_name}Id")
-            is_req = "[Required]" in prop_attrs or is_pk or (not nullable and base_type.lower() != "string")
-            is_fk = "[ForeignKey" in prop_attrs
-            table.upsert_column(
-                ParsedColumn(
-                    name=col_name,
-                    data_type=final_type,
-                    is_pk=is_pk,
-                    is_fk=is_fk,
-                    is_nullable=not is_req,
-                )
-            )
-            fk_m = re.search(r'\[ForeignKey\(\s*"([^"]+)"\s*\)\]', prop_attrs)
-            if fk_m:
-                target_hint = fk_m.group(1)
-                out.foreign_keys.append(
-                    ParsedForeignKey(
-                        source_table=table.full_name,
-                        source_column=col_name,
-                        target_table=make_full_name(schema, dbset_names.get(target_hint, target_hint)),
-                        target_column=None,
-                        on_delete="NO ACTION",
-                        file=rel_path,
-                        line=_line_of(text, open_b) + body[:pm.start()].count("\n"),
-                        source="orm",
-                    )
-                )
-
+        _parse_efcore_properties(cls_name, schema, body, open_b, text, rel_path, table, dbset_names, out)
         if table.columns:
             out.add_table(table)
             cls_to_table[cls_name] = table
@@ -214,6 +233,28 @@ def extract_efcore_cs(text: str, rel_path: str | None, out: DbSchemaExtraction) 
                     source="orm",
                 )
             )
+
+
+def collect_efcore_dbsets(text: str) -> dict[str, str]:
+    """Thu thập `DbSet<Entity> PropName` từ tệp DbContext để phục vụ trích xuất EF Core xuyên tệp."""
+    if "DbSet<" not in text:
+        return {}
+    return {m.group("entity"): m.group("prop") for m in _CS_DBSET_RE.finditer(text)}
+
+
+def resolve_csharp_foreign_keys(out: DbSchemaExtraction) -> None:
+    """Pha 2 xuyên tệp cho EF Core: ánh xạ `target_table` theo `model_name` khi `[ForeignKey]` trỏ tên lớp ở tệp khác."""
+    by_model: dict[str, ParsedTable] = {}
+    for tbl in out.tables.values():
+        if tbl.model_name:
+            by_model.setdefault(tbl.model_name.lower(), tbl)
+    for fk in out.foreign_keys:
+        if fk.source != "orm" or out.find_table(fk.target_table) is not None:
+            continue
+        _, bare = fk.target_table.split(".", 1) if "." in fk.target_table else ("public", fk.target_table)
+        hit = by_model.get(bare.lower())
+        if hit is not None:
+            fk.target_table = hit.full_name
 
 
 # ── 2. Dart Drift & Flutter `sqflite` inline DDL ──────────────────────────────────────────────

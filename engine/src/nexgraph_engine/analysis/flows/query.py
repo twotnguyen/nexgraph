@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nexgraph_engine.analysis.flows.build import MAX_DEPTH, TraceBoundary, load_adjacency, trace_with_boundaries
-from nexgraph_engine.analysis.policy import SourcePolicy
+from nexgraph_engine.analysis.policy import SourcePolicy, protected_source
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
@@ -1413,6 +1413,9 @@ def flow_json(
     row = store.conn.execute("SELECT * FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
     if not row:
         raise ApiError(404, "unknown_flow", f"Không có luồng {flow_id}")
+    entry_node_check = store.nodes_by_pk([row["ma_nut_vao"]])[0]
+    if source is not None and entry_node_check.file and entry_node_check.file != EXTERNAL_FILE and not source.allows(entry_node_check.file):
+        raise protected_source()
 
     if depth is not None:
         entry_node = store.nodes_by_pk([row["ma_nut_vao"]])[0]
@@ -1472,7 +1475,20 @@ def flow_json(
     for r in step_rows:
         cpk = int(r["ma_nut_goi"]) if r["ma_nut_goi"] is not None else None
         npk = int(r["ma_nut"])
+        node_obj = nodes_by_pk[npk]
+        if source is not None and node_obj.file and node_obj.file != EXTERNAL_FILE and not source.allows(node_obj.file):
+            continue
         caller_obj = nodes_by_pk.get(cpk) if cpk is not None else None
+        caller_blocked = (
+            source is not None
+            and caller_obj is not None
+            and caller_obj.file is not None
+            and caller_obj.file != EXTERNAL_FILE
+            and not source.allows(caller_obj.file)
+        )
+        if caller_blocked:
+            caller_obj = None
+            cpk = None
         em = edge_meta.get((cpk, npk)) if cpk is not None else None
         call_sites = None
         rev_mismatch = False
@@ -1480,7 +1496,7 @@ def flow_json(
         if inspector is not None and cpk is not None:
             call_sites, rev_mismatch = inspector.step_sites(
                 caller_obj,
-                nodes_by_pk[npk],
+                node_obj,
                 em,
                 include_guards=include_guards,
                 include_effects=include_effects,
@@ -1508,16 +1524,16 @@ def flow_json(
             _step_payload(
                 order=r["thu_tu"],
                 depth=r["do_sau"],
-                node_obj=nodes_by_pk[npk],
-                display_label=_display_label(nodes_by_pk[npk].label, owners.get(npk)),
-                caller_id=r["caller_id"],
+                node_obj=node_obj,
+                display_label=_display_label(node_obj.label, owners.get(npk)),
+                caller_id=None if caller_blocked else r["caller_id"],
                 caller_label=(
                     _display_label(r["caller_nhan"], owners.get(cpk))
-                    if r["caller_nhan"] and cpk is not None
+                    if (not caller_blocked and r["caller_nhan"] and cpk is not None)
                     else None
                 ),
                 caller_file=caller_obj.file if caller_obj is not None else None,
-                line=r["dong_bang_chung"],
+                line=None if caller_blocked else r["dong_bang_chung"],
                 edge_meta=em,
                 call_sites=call_sites,
                 revision_mismatch=rev_mismatch,
@@ -1574,6 +1590,97 @@ def flow_json(
             out, store, root=root, flow_id=flow_id, run_id=run_id, run_ids=run_ids, source=source,
         )
     return out
+
+
+def _is_node_blocked(node_obj: Any, source: SourcePolicy | None) -> bool:
+    return bool(
+        source is not None
+        and node_obj is not None
+        and node_obj.file
+        and node_obj.file != EXTERNAL_FILE
+        and not source.allows(node_obj.file)
+    )
+
+
+def _collect_trace_steps(
+    raw_steps: list[Any],
+    nodes_map: dict[int, Any],
+    owners: dict[int, str],
+    edge_meta: dict[tuple[int, int], Any],
+    *,
+    inspector: _CallerSourceInspector | None,
+    root: Path | None,
+    source: SourcePolicy | None,
+    include_guards: bool,
+    include_effects: bool,
+) -> tuple[list[dict[str, Any]], list[tuple[int, int | None, int]], list[dict[str, Any]]]:
+    steps: list[dict[str, Any]] = []
+    step_pairs: list[tuple[int, int | None, int]] = []
+    missing_reasons: list[dict[str, Any]] = []
+    for idx, s in enumerate(raw_steps):
+        node_obj = nodes_map[s.pk]
+        if _is_node_blocked(node_obj, source):
+            continue
+        caller_obj = nodes_map.get(s.caller_pk) if s.caller_pk is not None else None
+        eff_caller_pk = s.caller_pk
+        caller_blocked = _is_node_blocked(caller_obj, source)
+        if caller_blocked:
+            caller_obj = None
+            eff_caller_pk = None
+        em = edge_meta.get((eff_caller_pk, s.pk)) if eff_caller_pk is not None else None
+        call_sites = None
+        rev_mismatch = False
+        step_missing_reason: str | None = None
+        if inspector is not None and eff_caller_pk is not None:
+            call_sites, rev_mismatch = inspector.step_sites(
+                caller_obj,
+                node_obj,
+                em,
+                include_guards=include_guards,
+                include_effects=include_effects,
+            )
+            if include_guards or include_effects:
+                mr = inspector.file_missing_reason(caller_obj.file if caller_obj is not None else None)
+                if mr is not None:
+                    step_missing_reason = mr[0]
+                    missing_reasons.append({
+                        "step_order": idx,
+                        "file": caller_obj.file if caller_obj is not None else None,
+                        "reason": mr[0],
+                        "detail": mr[1],
+                    })
+        elif (include_guards or include_effects) and eff_caller_pk is not None and root is None:
+            step_missing_reason = "source_unavailable"
+            missing_reasons.append({
+                "step_order": idx,
+                "file": caller_obj.file if caller_obj is not None else None,
+                "reason": "source_unavailable",
+                "detail": "Không có đường dẫn gốc dự án để đọc AST tại chỗ.",
+            })
+        step_pairs.append((idx, eff_caller_pk, s.pk))
+        steps.append(
+            _step_payload(
+                order=idx,
+                depth=s.depth,
+                node_obj=node_obj,
+                display_label=_display_label(node_obj.label, owners.get(s.pk)),
+                caller_id=caller_obj.id if caller_obj is not None else None,
+                caller_label=(
+                    _display_label(caller_obj.label, owners.get(eff_caller_pk))
+                    if caller_obj is not None and eff_caller_pk is not None
+                    else None
+                ),
+                caller_file=caller_obj.file if caller_obj is not None else None,
+                line=None if caller_blocked else s.line,
+                edge_meta=em,
+                call_sites=call_sites,
+                revision_mismatch=rev_mismatch,
+                include_guards=include_guards,
+                include_effects=include_effects,
+                missing_reason=step_missing_reason,
+            )
+        )
+    return steps, step_pairs, missing_reasons
 
 
 def trace_from_json(
@@ -1634,6 +1741,8 @@ def trace_from_json(
     if any(tb.reason == "max_depth" for tb in trace_bounds):
         cut = True
     target_node = store.nodes_by_pk([node_pk])[0]
+    if _is_node_blocked(target_node, source):
+        raise protected_source()
 
     step_pks = [s.pk for s in raw_steps]
     caller_pks = [s.caller_pk for s in raw_steps if s.caller_pk is not None]
@@ -1661,64 +1770,17 @@ def trace_from_json(
     inspector_files = {f for pk in all_needed_pks if pk in nodes_map and (f := nodes_map[pk].file) is not None}
     inspector = _CallerSourceInspector(store, root, inspector_files, source=source) if root is not None else None
 
-    steps: list[dict[str, Any]] = []
-    step_pairs: list[tuple[int, int | None, int]] = []
-    missing_reasons: list[dict[str, Any]] = []
-    for idx, s in enumerate(raw_steps):
-        caller_obj = nodes_map.get(s.caller_pk) if s.caller_pk is not None else None
-        em = edge_meta.get((s.caller_pk, s.pk)) if s.caller_pk is not None else None
-        call_sites = None
-        rev_mismatch = False
-        step_missing_reason: str | None = None
-        if inspector is not None and s.caller_pk is not None:
-            call_sites, rev_mismatch = inspector.step_sites(
-                caller_obj,
-                nodes_map[s.pk],
-                em,
-                include_guards=include_guards,
-                include_effects=include_effects,
-            )
-            if include_guards or include_effects:
-                mr = inspector.file_missing_reason(caller_obj.file if caller_obj is not None else None)
-                if mr is not None:
-                    step_missing_reason = mr[0]
-                    missing_reasons.append({
-                        "step_order": idx,
-                        "file": caller_obj.file if caller_obj is not None else None,
-                        "reason": mr[0],
-                        "detail": mr[1],
-                    })
-        elif (include_guards or include_effects) and s.caller_pk is not None and root is None:
-            step_missing_reason = "source_unavailable"
-            missing_reasons.append({
-                "step_order": idx,
-                "file": caller_obj.file if caller_obj is not None else None,
-                "reason": "source_unavailable",
-                "detail": "Không có đường dẫn gốc dự án để đọc AST tại chỗ.",
-            })
-        step_pairs.append((idx, s.caller_pk, s.pk))
-        steps.append(
-            _step_payload(
-                order=idx,
-                depth=s.depth,
-                node_obj=nodes_map[s.pk],
-                display_label=_display_label(nodes_map[s.pk].label, owners.get(s.pk)),
-                caller_id=caller_obj.id if caller_obj is not None else None,
-                caller_label=(
-                    _display_label(caller_obj.label, owners.get(s.caller_pk))
-                    if caller_obj is not None and s.caller_pk is not None
-                    else None
-                ),
-                caller_file=caller_obj.file if caller_obj is not None else None,
-                line=s.line,
-                edge_meta=em,
-                call_sites=call_sites,
-                revision_mismatch=rev_mismatch,
-                include_guards=include_guards,
-                include_effects=include_effects,
-                missing_reason=step_missing_reason,
-            )
-        )
+    steps, step_pairs, missing_reasons = _collect_trace_steps(
+        raw_steps,
+        nodes_map,
+        owners,
+        edge_meta,
+        inspector=inspector,
+        root=root,
+        source=source,
+        include_guards=include_guards,
+        include_effects=include_effects,
+    )
 
     out: dict[str, Any] = {
         "flow": summary,

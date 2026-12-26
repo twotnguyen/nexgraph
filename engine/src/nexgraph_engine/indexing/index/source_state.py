@@ -63,7 +63,9 @@ _RESOLUTION_CONFIG_NAMES = frozenset({
 })
 _RESOLUTION_SKIP_DIRS = frozenset({
     ".git", ".nexgraph", "build", ".dart_tool", "node_modules", "dist",
-    "__pycache__", ".venv", "venv", "vendor", "third_party",
+    "__pycache__", ".venv", "venv", "vendor", "vendored", "third_party",
+    "target", "coverage", "htmlcov", "__snapshots__", "Pods", "DerivedData",
+    "storybook-static", "_build", "obj", "zig-out",
 })
 
 
@@ -101,7 +103,6 @@ def compute_resolution_inputs_digest(root: Path) -> str | None:
 
     def walk(directory: Path, rel_dir: str) -> None:
         nonlocal scandir_failed
-        canonical_dir = directory.resolve()
         try:
             dir_entries = sorted(os.scandir(directory), key=lambda e: e.name)
         except OSError:
@@ -109,24 +110,26 @@ def compute_resolution_inputs_digest(root: Path) -> str | None:
             scandir_failed = True
             return
         for entry in dir_entries:
-            if entry.is_symlink() or "\\" in entry.name:
+            is_junc = getattr(entry, "is_junction", None)
+            if entry.is_symlink() or (callable(is_junc) and is_junc()) or "\\" in entry.name:
                 continue
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = not is_dir and entry.is_file(follow_symlinks=False)
-                resolved = Path(entry.path).resolve()
             except OSError:
                 continue
-            if not resolved.is_relative_to(canonical_root):
-                continue
             if is_dir:
-                if resolved != canonical_dir / entry.name:
-                    continue
                 if entry.name in _RESOLUTION_SKIP_DIRS or entry.name.startswith("."):
                     continue
                 walk(Path(entry.path), rel)
             elif is_file and _is_resolution_config_name(entry.name):
+                try:
+                    resolved = Path(entry.path).resolve()
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(canonical_root):
+                    continue
                 digest = _sha256_safe_file(resolved)
                 if digest is not None:
                     entries.append((rel, digest))

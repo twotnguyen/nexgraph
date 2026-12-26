@@ -1,4 +1,5 @@
 """graphify CLI - `graphify install` sets up the Claude Code skill."""
+# Modified by NexGraph contributors, 2026
 
 from __future__ import annotations
 import contextlib
@@ -299,7 +300,7 @@ def _refresh_stale_skills() -> None:
     # 'claude'/'windows' and 'antigravity'/'antigravity-windows' write one
     # directory and differ only in the host shell; keep the variant a plain
     # `graphify install` picks on this OS rather than calling the pair ambiguous.
-    if platform.system() == "Windows":
+    if sys.platform == "win32":
         other_os = {"claude", "antigravity"}
     else:
         other_os = {"windows", "antigravity-windows"}
@@ -849,18 +850,28 @@ def _run_cli() -> None:
         or sys.argv[1] in {"-v", "--version", "version", *_help_flags}
         or (sys.argv[1] not in _FREE_TEXT_CMDS and any(a in _help_flags for a in sys.argv[2:]))
     )
-    if not any(arg in _silent_cmds for arg in sys.argv):
+    _no_auto_refresh = os.environ.get("GRAPHIFY_NO_AUTO_REFRESH", "").strip().lower() in ("1", "true", "yes")
+    if not _no_auto_refresh and not any(arg in _silent_cmds for arg in sys.argv):
         # A package upgrade leaves every installed skill at the old version;
         # refresh them first, so the check below only fires for copies the
         # refresh could not or must not touch (#1805).
         if not _informational:
             _refresh_stale_skills()
             _refresh_v1_opencode_plugins()
-        # Resolve each platform's real user-scope destination so per-platform
-        # overrides (gemini, opencode, devin, antigravity, amp) check the dir
-        # they actually install into, not the bare cfg['skill_dst'].
-        for skill_dst in {_platform_skill_destination(name) for name in _skill_platforms()}:
-            _check_skill_version(skill_dst)
+        # Resolve each platform's real user-scope destination ONCE so per-platform
+        # overrides (gemini, opencode, devin, antigravity, amp) avoid O(N^2) lookups.
+        dest_to_names: dict[Path, list[str]] = {}
+        for name in _skill_platforms():
+            try:
+                dst = _platform_skill_destination(name)
+            except Exception:
+                continue
+            dest_to_names.setdefault(dst, []).append(name)
+        for skill_dst, names in dest_to_names.items():
+            try:
+                _check_skill_version(skill_dst, names)
+            except TypeError:
+                _check_skill_version(skill_dst)
 
     if len(sys.argv) >= 2 and sys.argv[1] in ("-v", "--version", "version"):
         print(f"graphify {__version__}")

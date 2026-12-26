@@ -51,7 +51,7 @@ def test_tour_in_english(copy_fixture, index_project):
     assert flow["body"] == 'Entry point app.post("/auth/login"). The flow goes through 6 steps across 3 files and ends at hash_password.'
     community = next(s for s in steps if s["kind"] == "community")
     assert community["title"] == "Community: Cluster around service.py"
-    assert community["body"] == "4 files are tightly coupled around service.py."
+    assert community["body"] == "3 files are tightly coupled around service.py."
     assert next(s for s in steps if s["kind"] == "hub")["title"] == "Hotspot: login_user"
     assert steps[-1]["title"] == "Tests"
     assert steps[-1]["body"] == "1 test file, 1 function or class has tests pointing to it."

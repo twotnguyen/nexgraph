@@ -764,6 +764,19 @@ def _load_code_lines(record, path: Path, file: str, *, transcript_dir: Path | No
     return raw_bytes.decode("utf-8", errors="replace").splitlines(), raw_bytes
 
 
+def normalize_rel_file_path(file: str) -> str:
+    """Chuẩn hoá dấu `\\` của Windows thành `/` cho đường dẫn tương đối trong dự án; từ chối ổ đĩa/UNC."""
+    if not isinstance(file, str):
+        raise ApiError(400, "bad_path", "Đường dẫn phải là đường dẫn tương đối nằm trong dự án")
+    raw = file.strip()
+    if raw.startswith(("\\\\", "//")) or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()):
+        raise ApiError(400, "bad_path", "Đường dẫn phải là đường dẫn tương đối nằm trong dự án")
+    norm = raw.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
 def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: int | None, *,
               transcript_dir: Path | None = None, source: SourcePolicy | None = None,
               sources_dir: Path | None = None, redact_documents: bool = False) -> dict:
@@ -861,7 +874,7 @@ def _node_degrees(store: GraphStore, node_ids: Iterable[str]) -> dict[str, int]:
 def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourcePolicy | None = None,
                 mode: str = "keyword", data_dir: Path | None = None,
                 project_id: str | None = None, any_terms: bool = False,
-                explain: bool = False) -> list[dict]:
+                explain: bool = False, root: Path | None = None) -> list[dict]:
     if not q.strip():
         raise ApiError(400, "bad_param", "Cần ít nhất một từ để tìm kiếm")
     if mode not in ("keyword", "semantic", "hybrid"):
@@ -919,8 +932,8 @@ def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourceP
             raise ApiError(400, "bad_param", "Tìm kiếm ngữ nghĩa cần thư mục dữ liệu engine")
         try:
             vector_hits, weight = semantic_hits_weighted(
-                store, Path("."), q, data_dir=Path(data_dir), project_id=project_id, source=source,
-                limit=max(limit, 20), kinds=wanted)
+                store, Path(root) if root is not None else Path("."), q, data_dir=Path(data_dir),
+                project_id=project_id, source=source, limit=max(limit, 20), kinds=wanted)
         except SemanticSearchUnavailable as exc:
             raise ApiError(400, "semantic_disabled", str(exc)) from exc
         if mode == "semantic":

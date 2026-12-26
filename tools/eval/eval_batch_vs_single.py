@@ -1,13 +1,14 @@
 """Đo đối chứng cặp `batch_query` vs gọi đơn lẻ tuần tự qua HTTP layer (`G041` / `D06`).
 
 Chạy từ `nexgraph/engine` (không sửa repo mẫu):
-    uv run --locked python -X utf8 ..\\tools\\eval\\eval_batch_vs_single.py --project ..\\..\\repo-for-testting\\online_courses-backend-nestjs --json
+    uv run --locked python -X utf8 ..\\tools\\eval\\eval_batch_vs_single.py --project <path-to-sample-project> --json
 """
 from __future__ import annotations
 
 import argparse
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -653,9 +654,16 @@ def run_paired_evaluation(
 
 
 def main(argv: list[str] | None = None) -> int:
-    default_proj = Path(__file__).resolve().parents[3] / "repo-for-testting" / "online_courses-backend-nestjs"
+    env_proj = os.environ.get("NEXGRAPH_EVAL_PROJECT", "").strip()
+    default_proj = Path(env_proj) if env_proj else None
     parser = argparse.ArgumentParser(description="Đo đối chứng cặp batch_query vs gọi đơn lẻ (G041)")
-    parser.add_argument("--project", type=Path, default=default_proj)
+    parser.add_argument(
+        "--project",
+        type=Path,
+        default=default_proj,
+        required=default_proj is None,
+        help="Đường dẫn thư mục dự án mẫu (hoặc đặt biến môi trường NEXGRAPH_EVAL_PROJECT)",
+    )
     parser.add_argument("--no-compact", action="store_true", help="Tắt compact để đo payload đầy đủ 1:1")
     parser.add_argument("--repeats", type=int, default=1, help="Số lần lặp mỗi tác vụ")
     parser.add_argument("--json", dest="as_json", action="store_true")

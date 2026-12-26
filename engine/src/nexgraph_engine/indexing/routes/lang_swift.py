@@ -39,8 +39,8 @@ _HTTP_METHOD_ENUM_RE = re.compile(r"^\.?(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)
 
 # Swift client HTTP patterns
 _SWIFT_CONST_STR_RE = re.compile(
-    r"""^\s*(?:public\s+|private\s+|internal\s+|fileprivate\s+)?(?:static\s+)?(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\??)?\s*=\s*"([^"\n]+)" """,
-    re.MULTILINE | re.VERBOSE,
+    r'''^[ \t]*(?:public[ \t]+|private[ \t]+|internal[ \t]+|fileprivate[ \t]+)?(?:static[ \t]+)?(?:let|var)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[ \t]*String\??)?[ \t]*=[ \t]*"([^"\n]+)"''',
+    re.MULTILINE,
 )
 _URL_VAR_RE = re.compile(
     r"""\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*URL\s*\(\s*string\s*:\s*"([^"\n]+)"\s*\)"""
@@ -425,8 +425,9 @@ def _extract_vapor_builder_routes(clean: str) -> list[SwiftRouteMatch]:
             if tail.lstrip(" \t").startswith("{") and opens > closes:
                 m_param = _CLOSURE_PARAM_RE.match(tail)
                 base_pref = _active_prefix(mgc.group(1), group_vars, closure_scopes)
+                new_depth = max(0, brace_depth + opens - closes)
                 closure_scopes.append(
-                    (brace_depth + opens, m_param.group(1) if m_param else None, join_route_prefix(base_pref, _extract_group_subpath(args)))
+                    (new_depth, m_param.group(1) if m_param else None, join_route_prefix(base_pref, _extract_group_subpath(args)))
                 )
 
         brace_depth = max(0, brace_depth + opens - closes)

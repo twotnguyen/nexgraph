@@ -1,4 +1,5 @@
 """Structural extraction for Solidity source files."""
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
 
 import os
@@ -8,7 +9,13 @@ from typing import Any
 
 from tree_sitter import Node
 
-from graphify.extractors.base import _file_stem, _make_id, _read_source_bytes, _read_text
+from graphify.extractors.base import (
+    _file_stem,
+    _make_id,
+    _read_source_bytes,
+    _read_text,
+    active_scan_root,
+)
 from graphify.extractors.engine import _underscore_salted_nid
 
 
@@ -822,15 +829,40 @@ def extract_solidity(path: Path) -> dict:
         relative = _unquote(_read_text(source_node, source))
         if not relative or relative.startswith(("http:", "https:")):
             continue
-        # `../utils/Errors.sol` must name the real file, not `proxy/utils/Errors.sol`.
-        target = Path(os.path.normpath(path.parent / relative))
-        add_edge(
-            file_id,
-            _make_id(str(target)),
-            "imports_from",
-            declaration,
-            target_file=str(target),
-        )
+        if relative.startswith("."):
+            # `../utils/Errors.sol` must name the real file, not `proxy/utils/Errors.sol`.
+            target = Path(os.path.normpath(path.parent / relative))
+            if target.is_file():
+                add_edge(
+                    file_id,
+                    _make_id(str(target)),
+                    "imports_from",
+                    declaration,
+                    target_file=str(target),
+                )
+            else:
+                scan_root = active_scan_root()
+                rel_spec: str | None = None
+                if scan_root is not None:
+                    try:
+                        rel_spec = target.resolve().relative_to(scan_root.resolve()).as_posix()
+                    except (ValueError, OSError, RuntimeError):
+                        rel_spec = None
+                add_edge(
+                    file_id,
+                    _make_id(rel_spec or relative),
+                    "imports_from",
+                    declaration,
+                )
+        else:
+            # Package/remapped specifier (e.g. `@openzeppelin/...`, `forge-std/...`):
+            # never join onto `path.parent`, which would leak host paths if unresolved.
+            add_edge(
+                file_id,
+                _make_id(relative),
+                "imports_from",
+                declaration,
+            )
 
     # `contract Pair` / `contract _Pair` in one file would share an id too.
     type_groups = _collision_groups([

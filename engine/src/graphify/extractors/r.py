@@ -1,12 +1,20 @@
 """Structural extraction for R source files."""
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 from tree_sitter import Node
 
-from graphify.extractors.base import _file_stem, _make_id, _read_source_bytes, _read_text
+from graphify.extractors.base import (
+    _file_stem,
+    _make_id,
+    _read_source_bytes,
+    _read_text,
+    active_scan_root,
+)
 
 
 _CLASS_CONSTRUCTORS = frozenset({"R6Class", "setRefClass", "ggproto"})
@@ -291,14 +299,33 @@ def extract_r(path: Path) -> dict:
         if call_name == "source" and args:
             relative = string_or_identifier(argument_value(args[0]))
             if relative and "$" not in relative and "(" not in relative:
-                target = path.parent / relative
-                add_edge(
-                    file_id,
-                    _make_id(str(target)),
-                    "imports_from",
-                    node.start_point[0] + 1,
-                    target_file=str(target),
-                )
+                rel_path = Path(relative)
+                is_abs = rel_path.is_absolute() or relative.startswith(("/", "\\"))
+                target = Path(os.path.normpath(path.parent / relative)) if not is_abs else None
+                if target is not None and target.is_file():
+                    add_edge(
+                        file_id,
+                        _make_id(str(target)),
+                        "imports_from",
+                        node.start_point[0] + 1,
+                        target_file=str(target),
+                    )
+                else:
+                    scan_root = active_scan_root()
+                    rel_spec: str | None = None
+                    if target is not None and scan_root is not None:
+                        try:
+                            rel_spec = target.resolve().relative_to(scan_root.resolve()).as_posix()
+                        except (ValueError, OSError, RuntimeError):
+                            rel_spec = None
+                    if rel_spec is None:
+                        rel_spec = rel_path.name if is_abs else relative
+                    add_edge(
+                        file_id,
+                        _make_id(rel_spec),
+                        "imports_from",
+                        node.start_point[0] + 1,
+                    )
             return True
         if call_name in {"setClass", "setRefClass"} and args:
             name = string_or_identifier(argument_value(args[0]))

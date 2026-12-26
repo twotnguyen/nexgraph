@@ -279,6 +279,96 @@ def _scan_pr_file_for_rule(
     return _run_rule_on_text(code, rule, lang)
 
 
+def _hunks_already_applied(base_lines: list[str], hunks: list[Any]) -> bool:
+    """True nếu tệp trên đĩa đã ở nhánh head (mọi hunk khớp nội dung mới thay vì nội dung cũ)."""
+    saw_check = False
+    for h in hunks:
+        new_seq = [raw[1:] for raw in h.raw_lines if raw.startswith(("+", " "))]
+        old_seq = [raw[1:] for raw in h.raw_lines if raw.startswith(("-", " "))]
+        if not new_seq or new_seq == old_seq:
+            continue
+        saw_check = True
+        n_start = max(0, h.new_start - 1)
+        o_start = max(0, h.old_start - 1)
+        matches_new = base_lines[n_start : n_start + len(new_seq)] == new_seq
+        matches_old = bool(old_seq) and base_lines[o_start : o_start + len(old_seq)] == old_seq
+        if not matches_new or matches_old:
+            return False
+    return saw_check
+
+
+def _apply_hunks_to_base_text(base_text: str | None, f: DiffFile) -> str | None:
+    """Dựng nội dung phía PR từ `f.hunks` (hoặc `f.added` với tệp mới), ưu tiên diff của PR thay vì chỉ đĩa nhánh gốc."""
+    if not f.hunks:
+        if f.status == "A" and f.added:
+            return "\n".join(f.added) + "\n"
+        return base_text
+    if f.status == "A" or base_text is None:
+        out_lines: list[str] = []
+        for h in sorted(f.hunks, key=lambda item: item.new_start):
+            target_idx = max(0, h.new_start - 1)
+            if len(out_lines) < target_idx:
+                out_lines.extend([""] * (target_idx - len(out_lines)))
+            for raw in h.raw_lines:
+                if raw.startswith(("+", " ")):
+                    out_lines.append(raw[1:])
+        return "\n".join(out_lines) + "\n" if out_lines else base_text
+
+    base_lines = base_text.split("\n")
+    if _hunks_already_applied(base_lines, f.hunks):
+        return base_text
+    rebuilt: list[str] = []
+    cursor = 0
+    for h in sorted(f.hunks, key=lambda item: item.old_start):
+        start_idx = max(cursor, h.old_start - 1)
+        if start_idx > len(base_lines):
+            start_idx = len(base_lines)
+        rebuilt.extend(base_lines[cursor:start_idx])
+        old_pos = start_idx
+        for raw in h.raw_lines:
+            if raw.startswith("+"):
+                rebuilt.append(raw[1:])
+            elif raw.startswith("-"):
+                old_pos += 1
+            elif raw.startswith(" "):
+                rebuilt.append(raw[1:])
+                old_pos += 1
+        cursor = max(old_pos, start_idx + max(h.old_lines, 0))
+    rebuilt.extend(base_lines[cursor:])
+    return "\n".join(rebuilt)
+
+
+def _pr_file_text_for_rules(root: Path, f: DiffFile, source: SourcePolicy | None) -> str | None:
+    if source is not None and not source.allows(f.path):
+        return None
+    base_path = f.old_path or f.path
+    base_text: str | None = None
+    if f.status != "A":
+        if source is not None:
+            if not source.allows(base_path):
+                return None
+            base_text = model_ast_text(source, base_path)
+            if base_text is None:
+                # Fail-closed khi tệp tồn tại trên đĩa nhưng `model_ast_text` từ chối (TOCTOU / vượt MAX_MODEL_SOURCE_BYTES / symlink).
+                disk_path = Path(root) / base_path
+                if disk_path.exists() or disk_path.is_symlink():
+                    return None
+        else:
+            path = Path(root) / base_path
+            try:
+                if path.is_file():
+                    base_text = path.read_text("utf-8", "replace")
+            except OSError:
+                base_text = None
+    rebuilt = _apply_hunks_to_base_text(base_text, f)
+    if source is not None and rebuilt is not None:
+        from nexgraph_engine.analysis import policy as _policy
+
+        if len(rebuilt.encode("utf-8")) > _policy.MAX_MODEL_SOURCE_BYTES:
+            return None
+    return rebuilt
+
+
 def rule_findings_report(
     store: GraphStore,
     root: Path,
@@ -306,18 +396,9 @@ def rule_findings_report(
         lang = lang_for_path(f.path)
         if lang is None:
             continue
-        if source is not None:
-            code = model_ast_text(source, f.path)
-            if code is None:
-                continue
-        else:
-            path = Path(root) / f.path
-            try:
-                if not path.is_file():
-                    continue
-                code = path.read_text("utf-8", "replace")
-            except OSError:
-                continue
+        code = _pr_file_text_for_rules(root, f, source)
+        if code is None:
+            continue
         files_scanned += 1
         for rule in rules:
             if rule.get("language") and rule["language"] != lang:

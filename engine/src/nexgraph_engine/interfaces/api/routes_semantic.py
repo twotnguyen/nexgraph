@@ -196,18 +196,21 @@ def semantic_estimate(project_id: str, body: EstimateBody, request: Request) -> 
         store = GraphStore(conn)
         if not store.has_published_graph():
             raise ApiError(409, "not_indexed", "Dự án chưa được lập chỉ mục")
-        return estimate(
-            plan(
-                body.targets,
+        try:
+            return estimate(
+                plan(
+                    body.targets,
+                    store,
+                    _sources(services, info),
+                    _prs(body, store, info),
+                    code_semantic_mode=body.code_semantic_mode,
+                    code_semantic_consent=body.code_semantic_consent,
+                ),
                 store,
-                _sources(services, info),
-                _prs(body, store, info),
-                code_semantic_mode=body.code_semantic_mode,
-                code_semantic_consent=body.code_semantic_consent,
-            ),
-            store,
-            no_cache=body.no_cache,
-        )
+                no_cache=body.no_cache,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
 
 
 @router.post("/projects/{project_id}/semantic", status_code=202)

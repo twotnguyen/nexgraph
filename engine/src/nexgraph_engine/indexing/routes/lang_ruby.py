@@ -471,10 +471,11 @@ def extract_ruby_server_routes(rel_path: str, text: str) -> list[RubyRouteMatch]
     seen: set[tuple[int, str]] = set()
     stack: list[_ScopeFrame] = [_ScopeFrame(prefix="", modules=(), controller=None)]
 
-    all_lines = clean.splitlines()
+    raw_lines = clean.splitlines(keepends=True)
+    all_lines = [ln.rstrip("\r\n") for ln in raw_lines]
     line_start = 0
-    for lineno, line in enumerate(all_lines, 1):
-        offset, line_start = line_start, line_start + len(line) + 1
+    for lineno, (raw_line, line) in enumerate(zip(raw_lines, all_lines, strict=True), 1):
+        offset, line_start = line_start, line_start + len(raw_line)
         if not line.strip():
             continue
         if view.in_string(offset + len(line) - len(line.lstrip())):

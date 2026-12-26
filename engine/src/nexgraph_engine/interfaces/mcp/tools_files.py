@@ -25,9 +25,20 @@ def register_file_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def read_code(file: str, start: int | None = None, end: int | None = None) -> dict:
         """Đọc mã của tệp đã lập chỉ mục (đường dẫn tương đối trong dự án), tối đa 2.000 dòng."""
-        return await rt.run("read_code", lambda s: read_code_json(
-            s, rt.root, file, start, end, source=SourcePolicy(rt.root, s.last_exclude()), sources_dir=rt.src(s),
-            redact_documents=True))
+        return await rt.run(
+            "read_code",
+            lambda store: read_code_json(
+                store,
+                rt.root,
+                file,
+                start,
+                end,
+                source=SourcePolicy(rt.root, store.last_exclude()),
+                sources_dir=rt.src(store),
+                redact_documents=True,
+            ),
+            mark_consulted=False,
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def read_file(

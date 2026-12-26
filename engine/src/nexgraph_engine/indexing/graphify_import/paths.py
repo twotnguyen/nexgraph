@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
+from nexgraph_engine.core.paths import is_reparse_or_symlink
+
 
 def root_realpath(root: Path) -> Path:
     """Đích thật của gốc dự án (gọi một lần cho mỗi lần nạp)."""
@@ -28,8 +30,9 @@ def is_posix_absolute(text: str) -> bool:
 
 
 def is_windows_absolute(text: str) -> bool:
-    """Dạng Windows tuyệt đối (`C:\\…`, `C:/…`, UNC `\\\\server\\share\\…`), nhận dạng theo chuỗi trên mọi nền tảng."""
-    return PureWindowsPath(text).is_absolute()
+    """Dạng Windows tuyệt đối (`C:\\…`, `C:/…`, UNC `\\\\server\\share\\…`, hoặc tương đối theo ổ đĩa `C:foo`)."""
+    p = PureWindowsPath(text)
+    return p.is_absolute() or bool(p.drive)
 
 
 def is_absolute_source(text: str) -> bool:
@@ -90,11 +93,20 @@ def resolve_inside_root(root_real: Path, rel_path: str) -> Path | None:
     """
     if not rel_path or has_nul(rel_path) or is_absolute_source(rel_path):
         return None
+    cursor = root_real
+    for part in rel_path.replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            return None
+        cursor = cursor / part
+        if is_reparse_or_symlink(cursor):
+            return None
     try:
         candidate = (root_real / rel_path).resolve()
     except (OSError, RuntimeError, ValueError):
         return None
-    if candidate == root_real:
+    if candidate == root_real or is_reparse_or_symlink(candidate):
         return None
     try:
         candidate.relative_to(root_real)

@@ -735,14 +735,14 @@ def kiem_thu_ca_nhan():
           f"tables={sorted(tables)}, triggers={sorted(triggers)}")
 
     ma_da = str(uuid.uuid4())
-    chen(con, "du_an_da_mo", ma_du_an=ma_da, duong_dan_tuyet_doi="/Users/tinh/bookstore_app", ten="bookstore_app",
+    chen(con, "du_an_da_mo", ma_du_an=ma_da, duong_dan_tuyet_doi="/workspace/bookstore_app", ten="bookstore_app",
          noi_luu="trong_du_an", mo_lan_cuoi=1)
     chen(con, "ai_theo_du_an", ma_du_an=ma_da, bat=1, kieu_ket_noi="direct", ten_model="gpt-4o-mini")
 
     duong(P, "Dữ liệu mẫu nạp được (du_an_da_mo + ai_theo_du_an)",
           con.execute("select count(*) from du_an_da_mo").fetchone()[0] == 1
           and con.execute("select bat from ai_theo_du_an where ma_du_an=?", (ma_da,)).fetchone()[0] == 1)
-    for dd in ["C:\\Users\\tinh\\app", "C:/Users/tinh/app", "\\\\server\\share\\app"]:
+    for dd in ["C:\\workspace\\demo_app", "C:/workspace/demo_app", "\\\\server\\share\\app"]:
         duong_chay(P, f"RB24 đường dẫn tuyệt đối hợp lệ: {dd}", con,
                    "insert into du_an_da_mo (ma_du_an, duong_dan_tuyet_doi, ten, noi_luu, mo_lan_cuoi) values (?, ?, 'x', 'thu_muc_app', 1)",
                    (str(uuid.uuid4()), dd))
@@ -844,7 +844,7 @@ def kiem_thu_ca_nhan():
     ca = [
         ("RB24 noi_luu không hợp lệ", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/a", ten="x", noi_luu="x", mo_lan_cuoi=1)), CHECK),
         ("RB24 đường dẫn tương đối", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="a/b", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1)), CHECK),
-        ("RB24 đường dẫn trùng", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/Users/tinh/bookstore_app", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1)), UNIQUE),
+        ("RB24 đường dẫn trùng", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/workspace/bookstore_app", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1)), UNIQUE),
         ("RB24 ma_du_an sai độ dài", *ins("du_an_da_mo", D(ma_du_an="short", duong_dan_tuyet_doi="/b", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1)), CHECK),
         ("RB24 ten rỗng", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/c", ten="", noi_luu="thu_muc_app", mo_lan_cuoi=1)), CHECK),
         ("v2 da_go = 2 không hợp lệ", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/d", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1, da_go=2)), CHECK),

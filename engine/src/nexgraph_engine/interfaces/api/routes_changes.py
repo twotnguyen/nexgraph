@@ -56,7 +56,9 @@ def _sanitize_rel_files(files: list[str] | None, source: SourcePolicy | None) ->
         return None
     out: list[str] = []
     for raw in files:
-        cleaned = str(raw).strip().replace("\\", "/").lstrip("./")
+        cleaned = str(raw).strip().replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
         if not cleaned or cleaned == "." or cleaned.startswith("/") or "\0" in cleaned or ".." in cleaned.split("/"):
             raise ApiError(400, "bad_param", f"Đường dẫn tệp không hợp lệ: {raw}")
         if source is not None and not source.allows(cleaned):
@@ -152,16 +154,17 @@ def changes(
         except UnknownProject as exc:
             raise ApiError(404, "unknown_project", f"Không có dự án {project_id}") from exc
     with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         cs = read_changes(info.path, store)
         report = analyze(store.conn, cs, include_http=include_http)
         risk = summarize_risk(store.conn, report, has_git=(cs.base == "git_head"))
         touched_paths = [f.path for f in cs.files]
-        coupling = git_coupling_json(info.path, target_files=touched_paths) if touched_paths else []
+        coupling = git_coupling_json(info.path, target_files=touched_paths, source=source) if touched_paths else []
         cached_delta = get_last_delta(info.graph_db)
         if cached_delta is not None:
             structural_delta: dict | None = cached_delta
         elif touched_paths:
-            structural_delta = fallback_live_delta(store.conn, cs.files).to_dict()
+            structural_delta = fallback_live_delta(store.conn, cs.files, source=source).to_dict()
         else:
             structural_delta = None
         payload: dict[str, Any] = {
@@ -178,13 +181,13 @@ def changes(
             "risk_summary": risk.to_dict(),
             "git_coupling": coupling,
         }
-        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         if include_cochange:
             raw_co = git_coupling_report(
                 info.path,
                 target_files=touched_paths or None,
                 scope=scope,
                 window=window,
+                source=source,
             )
             filtered_co = _filter_cochange_result(raw_co, source)
             payload["cochange"] = filtered_co
@@ -229,6 +232,7 @@ def get_cochange(
             min_co_changes=min_co_changes,
             min_coupling=min_coupling,
             limit=limit,
+            source=source,
         )
         return model_payload(request, store, info, _filter_cochange_result(raw, source))
 
@@ -252,6 +256,7 @@ def post_cochange(
             min_co_changes=req.min_co_changes,
             min_coupling=req.min_coupling,
             limit=req.limit,
+            source=source,
         )
         return model_payload(request, store, info, _filter_cochange_result(raw, source))
 

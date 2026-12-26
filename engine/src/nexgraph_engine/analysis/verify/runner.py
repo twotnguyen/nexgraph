@@ -256,7 +256,7 @@ def run_verify(
     layer_lsp = _normalize_lsp_items(lsp_diagnostics, touched_set if files is not None else None)
     layer_arch = _compute_layer3_arch(store, root, delta_dict, touched_set)
 
-    impact_report = analyze(conn, cs, include_http=include_http)
+    impact_report = analyze(conn, cs, include_http=include_http, root=root, source=source)
     risk = summarize_risk(conn, impact_report, has_git=(cs.base == "git_head"))
     l4_status: LayerStatus = "warn" if impact_report.test_gaps else "pass"
     layer_tests = {

@@ -15,7 +15,11 @@ _GIT_SENSITIVE_ENV = frozenset({"NEXGRAPH_TOKEN", "NEXGRAPH_MCP_KEY", "GH_TOKEN"
 def safe_git_env(extra: dict[str, str] | None = None, *, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Biến môi trường an toàn cho git trên kho không tin cậy: bỏ token nhạy cảm và tắt optional locks."""
     source = os.environ if base is None else base
-    env = {k: v for k, v in source.items() if k not in _GIT_SENSITIVE_ENV}
+    if os.name == "nt":
+        blocked_upper = {k.upper() for k in _GIT_SENSITIVE_ENV}
+        env = {k: v for k, v in source.items() if k.upper() not in blocked_upper}
+    else:
+        env = {k: v for k, v in source.items() if k not in _GIT_SENSITIVE_ENV}
     env["GIT_OPTIONAL_LOCKS"] = "0"
     if extra:
         env.update(extra)
@@ -74,11 +78,13 @@ def run_captured(
     # Git for Windows can spawn a child that keeps inherited handles open.
     # With pipes, subprocess.run() kills the wrapper on timeout and then waits
     # for EOF. File handles let that cleanup finish without waiting for the child.
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with TemporaryFile() as stdout, TemporaryFile() as stderr:
         if input_bytes is None:
             result = subprocess.run(
                 argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                 stdout=stdout, stderr=stderr, timeout=timeout,
+                creationflags=creationflags,
             )
         else:
             with TemporaryFile() as stdin_f:
@@ -87,6 +93,7 @@ def run_captured(
                 result = subprocess.run(
                     argv, cwd=cwd, env=env, stdin=stdin_f,
                     stdout=stdout, stderr=stderr, timeout=timeout,
+                    creationflags=creationflags,
                 )
         stdout.seek(0)
         stderr.seek(0)

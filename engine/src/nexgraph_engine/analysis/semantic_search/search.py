@@ -462,6 +462,48 @@ def _score_single_mode(
     return scored
 
 
+_PAGINATED_MODES = frozenset({"keyword", "semantic", "hybrid", "entity", "topic", "text"})
+_ENTITY_SKIP_KINDS = frozenset({NodeKind.FILE, NodeKind.DIRECTORY, NodeKind.REPOSITORY, NodeKind.DOCUMENT})
+
+
+def _build_scope_predicate(store: GraphStore, scope: str | None) -> Any:
+    if not scope:
+        return None
+    cleaned = scope.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.strip("/")
+    if not cleaned or cleaned.lower() in ("all", "project"):
+        return None
+    if cleaned.startswith("com:") and cleaned[4:].isdigit():
+        cid = int(cleaned[4:])
+        allowed_ids = {
+            str(r[0]) for r in store.conn.execute("SELECT id_nut FROM nut WHERE ma_khoi = ?", (cid,))
+        }
+        return lambda node: node.id in allowed_ids
+    prefix = cleaned
+    return lambda node: bool(node.file) and (node.file == prefix or node.file.startswith(prefix + "/"))
+
+
+def _build_compact_tree(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        node = item.get("node") or {}
+        rel = str(node.get("file") or "(other)")
+        grouped.setdefault(rel, []).append({
+            "id": item.get("id") or node.get("id"),
+            "label": node.get("label"),
+            "kind": node.get("kind"),
+            "line_start": node.get("line_start"),
+            "score": item.get("score"),
+        })
+    out: list[dict[str, Any]] = []
+    for rel in sorted(grouped):
+        entries = sorted(grouped[rel], key=lambda x: (x.get("line_start") or 0, str(x.get("id") or "")))
+        out.append({"file": rel, "count": len(entries), "nodes": entries})
+    return out
+
+
 def paginated_search(
     store: GraphStore,
     root: Path,
@@ -487,7 +529,7 @@ def paginated_search(
     """Tìm kiếm có phân trang cursor ổn định, gắn vào `revision`, `scope`, `SourcePolicy` và `index_fingerprint` (D09)."""
     if not query or not query.strip():
         raise ApiError(400, "bad_param", "Cần ít nhất một từ để tìm kiếm")
-    if mode not in ("keyword", "semantic", "hybrid"):
+    if mode not in _PAGINATED_MODES:
         raise ApiError(400, "bad_param", f"Chế độ tìm kiếm không hợp lệ: {mode}")
     try:
         wanted = {NodeKind(k) for k in kinds if k} if kinds else None
@@ -498,7 +540,8 @@ def paginated_search(
     pid = project_id or store.project_id()
     rev = graph_revision(store)
     pol_dig = policy_digest(active_source)
-    idx_fp = index_fingerprint_for(data_dir, pid, mode=mode, store=store)
+    retrieval_mode = mode if mode in ("semantic", "hybrid") else "keyword"
+    idx_fp = index_fingerprint_for(data_dir, pid, mode=retrieval_mode, store=store)
     norm_scope = normalize_scope(scope, kinds=kinds)
     opts_dig = options_digest(
         kinds=kinds,
@@ -523,12 +566,13 @@ def paginated_search(
             source=active_source,
         )
 
-    if mode == "keyword":
-        raw_pairs = _score_single_mode(
-            _collect_keyword_hits(store, query, wanted, active_source, limit_pool),
-            query=query,
-            is_vector=False,
-        )
+    if retrieval_mode == "keyword":
+        kw_raw = _collect_keyword_hits(store, query, wanted, active_source, limit_pool)
+        if mode == "entity" and wanted is None:
+            symbol_hits = [(n, s) for n, s in kw_raw if n.kind not in _ENTITY_SKIP_KINDS]
+            if symbol_hits:
+                kw_raw = symbol_hits
+        raw_pairs = _score_single_mode(kw_raw, query=query, is_vector=False)
     else:
         if data_dir is None:
             raise ApiError(400, "bad_param", "Tìm kiếm ngữ nghĩa cần thư mục dữ liệu engine")
@@ -536,7 +580,7 @@ def paginated_search(
             store, Path(root), query,
             data_dir=Path(data_dir), project_id=pid, source=active_source, limit=limit_pool, kinds=wanted,
         )
-        if mode == "semantic":
+        if retrieval_mode == "semantic":
             raw_pairs = _score_single_mode(vec_hits, query=query, is_vector=True)
         else:
             kw_hits = _collect_keyword_hits(store, query, wanted, active_source, limit_pool)
@@ -551,9 +595,13 @@ def paginated_search(
             )
             raw_pairs = [(n, float(sc)) for n, sc in merged]  # type: ignore[misc]
 
+    scope_pred = _build_scope_predicate(store, scope)
     skipped_count = 0
     filtered_items: list[dict[str, Any]] = []
     for node, score in raw_pairs:
+        if scope_pred is not None and not scope_pred(node):
+            skipped_count += 1
+            continue
         if node.is_test and not include_tests:
             skipped_count += 1
             continue
@@ -566,7 +614,7 @@ def paginated_search(
             "score": round(float(score), 6),
         })
 
-    return paginate_with_cursor(
+    result = paginate_with_cursor(
         filtered_items,
         query=query,
         mode=mode,
@@ -581,3 +629,6 @@ def paginated_search(
         source=active_source,
         skipped_count=skipped_count,
     )
+    if compact_tree:
+        result["tree"] = _build_compact_tree(list(result.get("items") or []))
+    return result

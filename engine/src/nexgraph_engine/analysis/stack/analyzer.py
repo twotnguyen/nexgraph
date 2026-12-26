@@ -7,7 +7,7 @@ import re
 import threading
 import tomllib
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -35,71 +35,90 @@ _STACK_SECTIONS = frozenset({"usage", "deprecations", "release_manifest"})
 
 _CATEGORY_PACKAGES: dict[str, frozenset[str]] = {
     "web": frozenset({
-        "express", "fastify", "hono", "koa", "@nestjs/core", "@nestjs/common", "@nestjs/platform-express",
-        "@nestjs/platform-fastify", "next", "nuxt", "fastapi", "starlette", "uvicorn", "gunicorn",
+        "express", "fastify", "hono", "@hono/node-server", "elysia", "koa",
+        "@nestjs/core", "@nestjs/common", "@nestjs/platform-express", "@nestjs/platform-fastify",
+        "next", "nuxt", "fastapi", "starlette", "sse-starlette", "uvicorn", "gunicorn",
         "django", "djangorestframework", "flask", "aiohttp", "sanic", "tornado", "litestar",
-        "axios", "got", "node-fetch", "undici", "httpx", "requests", "urllib3",
+        "axios", "got", "ky", "ofetch", "node-fetch", "undici", "httpx", "requests", "urllib3",
+        "@trpc/server", "@trpc/client", "trpc",
         "github.com/gin-gonic/gin", "github.com/gofiber/fiber", "github.com/labstack/echo",
-        "github.com/go-chi/chi", "axum", "actix-web", "rocket", "warp", "reqwest",
+        "github.com/go-chi/chi", "axum", "actix-web", "rocket", "warp", "reqwest", "hyper", "tower",
         "laravel/framework", "symfony/http-foundation", "rails", "sinatra", "puma", "vapor",
         "dio", "http", "shelf", "retrofit", "okhttp",
     }),
     "orm_db": frozenset({
         "prisma", "@prisma/client", "typeorm", "drizzle-orm", "drizzle-kit", "sequelize",
-        "mongoose", "knex", "pg", "mysql2", "sqlite3", "better-sqlite3", "ioredis", "redis",
+        "mongoose", "knex", "pg", "mysql2", "sqlite3", "better-sqlite3", "bun:sqlite", "node:sqlite",
+        "@libsql/client", "libsql", "@effect/sql", "@effect/sql-sqlite-bun", "ioredis", "redis",
         "sqlalchemy", "alembic", "sqlmodel", "tortoise-orm", "peewee", "psycopg", "psycopg2",
-        "psycopg2-binary", "asyncpg", "pymongo", "motor", "beanie",
-        "gorm.io/gorm", "diesel", "sqlx", "sea-orm", "sqflite", "drift", "hive", "isar",
+        "psycopg2-binary", "asyncpg", "pymongo", "motor", "beanie", "duckdb",
+        "neo4j", "kuzu", "falkordb", "lancedb", "pymilvus", "pgvector", "python-arango", "arango",
+        "rusqlite", "sqlite-vec", "gorm.io/gorm", "diesel", "sqlx", "sea-orm",
+        "sqflite", "drift", "hive", "isar",
         "microsoft.entityframeworkcore", "dapper", "npgsql", "activerecord",
     }),
     "ui": frozenset({
         "react", "react-dom", "react-router", "react-router-dom", "vue", "vue-router",
-        "svelte", "@sveltejs/kit", "@angular/core", "solid-js", "preact", "electron",
-        "@tauri-apps/api", "tailwindcss", "lucide-react", "@radix-ui/react-dialog",
+        "svelte", "@sveltejs/kit", "@angular/core", "solid-js", "@solidjs/router", "@solidjs/start",
+        "@solidjs/meta", "astro", "preact", "electron", "@tauri-apps/api", "gpui",
+        "tailwindcss", "lucide-react", "@radix-ui/react-dialog", "class-variance-authority",
+        "clsx", "tailwind-merge", "framer-motion", "motion", "@xyflow/react", "reactflow",
         "@mui/material", "antd", "chakra-ui", "shadcn-ui", "flutter", "cupertino_icons",
         "go_router", "flutter_svg", "cached_network_image", "jinja2", "markupsafe",
     }),
     "state": frozenset({
         "redux", "@reduxjs/toolkit", "react-redux", "zustand", "mobx", "mobx-react",
         "recoil", "jotai", "valtio", "pinia", "vuex", "xstate", "@tanstack/react-query",
-        "swr", "bloc", "flutter_bloc", "riverpod", "flutter_riverpod", "hooks_riverpod",
+        "@tanstack/solid-query", "@tanstack/vue-query", "nanostores", "swr",
+        "bloc", "flutter_bloc", "riverpod", "flutter_riverpod", "hooks_riverpod",
         "provider", "get", "mobx_codegen",
     }),
     "test": frozenset({
         "jest", "vitest", "mocha", "chai", "supertest", "playwright", "@playwright/test",
-        "cypress", "@testing-library/react", "@testing-library/jest-dom", "pytest", "pytest-cov",
-        "pytest-xdist", "pytest-asyncio", "unittest2", "hypothesis", "coverage", "tox",
+        "cypress", "@testing-library/react", "@testing-library/jest-dom", "msw", "happy-dom", "jsdom",
+        "pytest", "pytest-cov", "pytest-xdist", "pytest-asyncio", "pytest-mock", "testcontainers",
+        "unittest2", "hypothesis", "coverage", "tox", "respx", "responses",
         "flutter_test", "mocktail", "mockito", "bloc_test", "xunit", "nunit", "moq",
         "fluentassertions", "coverlet.collector", "microsoft.net.test.sdk",
         "github.com/stretchr/testify", "phpunit/phpunit", "rspec", "rspec-rails", "tokio-test",
+        "insta", "proptest", "criterion",
     }),
     "build_cli": frozenset({
-        "typescript", "ts-node", "tsx", "vite", "webpack", "rollup", "esbuild", "parcel",
+        "typescript", "ts-node", "tsx", "bun", "vite", "webpack", "rollup", "esbuild", "parcel",
         "turbo", "tsup", "swc", "@swc/core", "babel", "@babel/core", "eslint", "prettier",
-        "stylelint", "ruff", "mypy", "pyright", "black", "isort", "flake8", "hatchling",
-        "setuptools", "poetry-core", "build", "pyinstaller", "commander", "yargs", "chalk",
+        "biome", "@biomejs/biome", "oxlint", "stylelint", "ruff", "mypy", "pyright", "black",
+        "isort", "flake8", "hatchling", "setuptools", "poetry-core", "flit-core", "maturin",
+        "pyo3", "nuitka", "build", "pyinstaller", "commander", "yargs", "chalk",
         "click", "typer", "rich", "argparse", "cobra", "clap", "flutter_lints", "build_runner",
         "nodemon", "concurrently", "cross-env", "rimraf",
+        "zod", "valibot", "pydantic", "pydantic-settings", "effect", "@effect/cli",
+        "@effect/platform", "tokio", "serde", "serde_json", "serde-json", "anyhow", "thiserror",
+        "rayon", "tree-sitter", "ast-grep-py", "@bufbuild/protobuf", "protobuf",
+        "vitepress", "mkdocs", "mkdocs-material",
     }),
     "security_auth": frozenset({
         "jsonwebtoken", "jose", "passport", "passport-jwt", "bcrypt", "bcryptjs", "argon2",
         "helmet", "cors", "csurf", "express-rate-limit", "@nestjs/jwt", "@nestjs/passport",
         "pyjwt", "python-jose", "passlib", "cryptography", "authlib", "itsdangerous",
-        "oauthlib", "pyotp", "keycloak", "next-auth", "lucia", "clerk", "firebase-auth",
-        "devise", "tymon/jwt-auth", "sanctum",
+        "oauthlib", "pyotp", "keycloak", "next-auth", "better-auth", "@auth/core", "lucia",
+        "clerk", "firebase-auth", "devise", "tymon/jwt-auth", "sanctum", "pynacl", "bandit",
     }),
     "ai_ml": frozenset({
         "openai", "@anthropic-ai/sdk", "anthropic", "langchain", "@langchain/core", "llamaindex",
         "transformers", "torch", "pytorch", "tensorflow", "keras", "scikit-learn", "numpy",
         "pandas", "scipy", "xgboost", "lightgbm", "chromadb", "pinecone", "qdrant-client",
-        "tiktoken", "sentence-transformers", "ollama", "google-generativeai", "@google/genai",
+        "tiktoken", "sentence-transformers", "fastembed", "ollama", "google-generativeai",
+        "google-genai", "@google/genai", "ai", "@ai-sdk/openai", "@ai-sdk/anthropic",
+        "@ai-sdk/google", "@ai-sdk/react", "@ai-sdk/core", "pydantic-ai", "litellm",
+        "cohere", "voyageai", "huggingface-hub", "huggingface_hub", "tokenizers", "onnxruntime",
         "faster-whisper", "rapidfuzz", "jieba", "mcp", "@modelcontextprotocol/sdk", "fastmcp",
+        "networkx", "igraph", "leidenalg", "graspologic",
     }),
     "observability": frozenset({
         "@opentelemetry/api", "@opentelemetry/sdk-node", "opentelemetry-api", "opentelemetry-sdk",
         "prom-client", "prometheus-client", "winston", "pino", "morgan", "loguru", "structlog",
         "@sentry/node", "@sentry/react", "sentry-sdk", "datadog", "ddtrace", "newrelic",
-        "elastic-apm", "bunyan",
+        "elastic-apm", "bunyan", "tracing", "tracing-subscriber", "langfuse", "langsmith",
     }),
 }
 
@@ -117,8 +136,18 @@ _IMPORT_ALIASES: dict[str, tuple[str, ...]] = {
     "attrs": ("attr",),
     "python-dateutil": ("dateutil",),
     "python-multipart": ("multipart",),
+    "python-arango": ("arango",),
     "google-generativeai": ("google.generativeai", "google"),
+    "google-genai": ("google.genai", "google"),
     "djangorestframework": ("rest_framework",),
+    "llama-github": ("llama_github",),
+    "tree-sitter": ("tree_sitter",),
+    "pydantic-settings": ("pydantic_settings",),
+    "pydantic-ai": ("pydantic_ai",),
+    "qdrant-client": ("qdrant_client",),
+    "sse-starlette": ("sse_starlette",),
+    "huggingface-hub": ("huggingface_hub",),
+    "mem0ai": ("mem0",),
     "@nestjs/core": ("@nestjs/core",),
     "@nestjs/common": ("@nestjs/common",),
 }
@@ -185,8 +214,35 @@ _WHEEL_TAG_RE = re.compile(r"([a-z0-9_.]+)-(cp\d+|py[23]|pp\d+)-([a-z0-9_]+)-([a
 _GRADLE_CAP_RE = re.compile(r"""requireCapability\s*\(\s*['"]([^'"]+)['"]\s*\)""")
 
 
+_PKG_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+
+_CATEGORY_SCOPE_PREFIXES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("@opentelemetry/", "opentelemetry-", "@sentry/"), "observability"),
+    (("@auth/", "@clerk/"), "security_auth"),
+    (("@prisma/", "@effect/sql", "@libsql/"), "orm_db"),
+    (("@langchain/", "@anthropic-ai/", "@ai-sdk/", "@modelcontextprotocol/"), "ai_ml"),
+    (("@reduxjs/", "@tanstack/"), "state"),
+    (("@testing-library/", "@playwright/", "@vitest/", "pytest-"), "test"),
+    (("@biomejs/", "@swc/", "@babel/", "@ast-grep/", "@bufbuild/", "@effect/", "tree-sitter-"), "build_cli"),
+    (("@radix-ui/", "@mui/", "@angular/", "@sveltejs/", "@solidjs/", "@astrojs/", "@tauri-apps/", "@headlessui/", "@mantine/", "@chakra-ui/"), "ui"),
+    (("@nestjs/", "@hono/", "@trpc/", "spring-boot-starter-web"), "web"),
+)
+
+_CATEGORY_TOKENS: tuple[tuple[frozenset[str], str], ...] = (
+    (frozenset({"opentelemetry", "sentry", "prometheus", "winston", "pino", "loguru", "structlog", "ddtrace", "tracing", "telemetry", "langfuse", "langsmith"}), "observability"),
+    (frozenset({"auth", "oauth", "oauth2", "jwt", "pyjwt", "bcrypt", "bcryptjs", "argon2", "passport", "crypto", "cryptography", "security", "keycloak", "clerk", "lucia", "sanctum", "devise"}), "security_auth"),
+    (frozenset({"prisma", "typeorm", "sequelize", "mongoose", "sqlalchemy", "sqlmodel", "gorm", "efcore", "entityframework", "entityframeworkcore", "drizzle", "sqlite", "sqlite3", "rusqlite", "postgres", "postgresql", "psycopg", "psycopg2", "asyncpg", "redis", "ioredis", "pymongo", "neo4j", "kuzu", "falkordb", "lancedb", "pymilvus", "milvus", "pgvector", "duckdb", "libsql", "arango"}), "orm_db"),
+    (frozenset({"openai", "anthropic", "langchain", "llamaindex", "llama", "torch", "pytorch", "tensorflow", "keras", "whisper", "huggingface", "rag", "lightrag", "vector", "qdrant", "chromadb", "pinecone", "tiktoken", "transformers", "fastembed", "genai", "litellm", "cohere", "voyageai", "mcp", "fastmcp", "ollama"}), "ai_ml"),
+    (frozenset({"redux", "zustand", "riverpod", "bloc", "pinia", "vuex", "jotai", "recoil", "mobx", "xstate", "valtio", "nanostores"}), "state"),
+    (frozenset({"pytest", "vitest", "jest", "junit", "xunit", "nunit", "rspec", "phpunit", "playwright", "cypress", "testify", "mocktail", "mockito", "testcontainers", "hypothesis", "coverage"}), "test"),
+    (frozenset({"eslint", "prettier", "webpack", "vite", "babel", "rollup", "esbuild", "ruff", "mypy", "pyright", "gradle", "maven", "lint", "linter", "biome", "oxlint", "typer", "click", "clap", "cobra", "maturin", "pyo3", "nuitka", "pyinstaller", "tsup", "swc", "turbo", "protobuf", "zod", "valibot", "pydantic", "tokio", "serde", "bun"}), "build_cli"),
+    (frozenset({"react", "vue", "svelte", "angular", "solid", "solidjs", "astro", "flutter", "tailwind", "tailwindcss", "radix", "mui", "antd", "chakra", "shadcn", "ui", "lucide", "mantine", "headlessui"}), "ui"),
+    (frozenset({"express", "fastapi", "starlette", "nestjs", "django", "flask", "aiohttp", "sanic", "tornado", "litestar", "hono", "fastify", "koa", "ktor", "axum", "actix", "fiber", "laravel", "rails", "vapor", "http", "httpx", "axios", "reqwest", "uvicorn", "gunicorn", "trpc"}), "web"),
+)
+
+
 def categorize_package(name: str, *, is_dev: bool = False) -> str:
-    """Phân loại thư viện vào đúng 10 nhóm chuẩn."""
+    """Phân loại thư viện vào đúng 10 nhóm chuẩn (so khớp theo gói chính xác, prefix scope hoặc token độc lập)."""
     low = name.strip().lower()
     if low.startswith(("@types/", "types-")):
         return "build_cli"
@@ -195,26 +251,18 @@ def categorize_package(name: str, *, is_dev: bool = False) -> str:
         if low in pkg_set:
             return cat
 
-    if any(tok in low for tok in ("opentelemetry", "sentry", "prometheus", "winston", "pino", "loguru", "structlog")):
-        return "observability"
-    if any(tok in low for tok in ("auth", "jwt", "oauth", "bcrypt", "argon2", "passport", "crypto", "security")):
-        return "security_auth"
-    if any(tok in low for tok in ("prisma", "typeorm", "sequelize", "mongoose", "sqlalchemy", "gorm", "efcore", "entityframework", "drizzle", "sqlite", "postgres", "redis")):
-        return "orm_db"
-    if any(tok in low for tok in ("openai", "anthropic", "langchain", "llama", "torch", "tensor", "whisper", "huggingface", "rag", "vector")):
-        return "ai_ml"
-    if any(tok in low for tok in ("redux", "zustand", "riverpod", "bloc", "pinia", "vuex", "jotai", "recoil", "mobx")):
-        return "state"
-    if any(tok in low for tok in ("pytest", "vitest", "jest", "junit", "xunit", "nunit", "rspec", "phpunit", "playwright", "cypress", "testing-library", "testify")):
-        return "test"
-    if any(tok in low for tok in ("eslint", "prettier", "webpack", "vite", "babel", "rollup", "esbuild", "ruff", "mypy", "gradle", "maven", "build_runner", "lint")):
-        return "build_cli"
-    if any(tok in low for tok in ("react", "vue", "svelte", "angular", "flutter", "tailwind", "radix", "mui", "antd", "ui")):
-        return "ui"
-    if any(tok in low for tok in ("express", "fastapi", "nestjs", "django", "flask", "spring-boot-starter-web", "ktor", "axum", "actix", "gin-gonic", "fiber", "laravel", "rails", "vapor", "http")):
-        return "web"
+    for prefixes, cat in _CATEGORY_SCOPE_PREFIXES:
+        if low.startswith(prefixes):
+            return cat
 
-    return "test" if is_dev and "test" in low else "other"
+    tokens = frozenset(t for t in _PKG_TOKEN_SPLIT_RE.split(low) if t)
+    for tok_set, cat in _CATEGORY_TOKENS:
+        if tokens & tok_set:
+            return cat
+
+    if is_dev and (tokens & {"test", "tests", "testing", "spec", "mock"}):
+        return "test"
+    return "other"
 
 
 def _is_implicit_or_tooling(name: str, category: str, is_dev: bool) -> bool:
@@ -263,6 +311,11 @@ def _canonical_import_tokens(raw_target: str) -> set[str]:
     if "." in low:
         first_dot = low.split(".", 1)[0]
         tokens.add(first_dot)
+    for tok in list(tokens):
+        if "/" not in tok and "." not in tok and "_" in tok:
+            head_under = tok.split("_", 1)[0]
+            if len(head_under) >= 3:
+                tokens.add(head_under)
     extra = set()
     for tok in tokens:
         extra.add(tok.replace("_", "-"))
@@ -295,13 +348,15 @@ def _package_candidate_tokens(name: str, ecosystem: str) -> set[str]:
 def _collect_import_index(
     store: GraphStore,
     keep_file: Callable[[str], bool] | None,
+    *,
+    workspace_pkg_dirs: dict[str, str] | None = None,
 ) -> tuple[dict[str, set[str]], int]:
     """Lập chỉ mục `{token_import -> set[rel_file]}` từ `tep`, `canh`, và `tham_chieu_chua_phan_giai`."""
     conn = store.conn
     allowed_files: dict[int, str] = {}
     for row in conn.execute("SELECT ma_tep, duong_dan_tuong_doi FROM tep"):
         rel = str(row["duong_dan_tuong_doi"])
-        if rel == EXTERNAL_FILE or (keep_file is not None and not keep_file(rel)):
+        if rel == EXTERNAL_FILE or "://" in rel or (keep_file is not None and not keep_file(rel)):
             continue
         allowed_files[int(row["ma_tep"])] = rel
 
@@ -321,6 +376,11 @@ def _collect_import_index(
         for tok in _canonical_import_tokens(str(row["ten_tham_chieu"])):
             by_token[tok].add(src_rel)
 
+    ws_dirs_sorted = sorted(
+        ((d.rstrip("/") + "/", pkg_name) for d, pkg_name in (workspace_pkg_dirs or {}).items() if d),
+        key=lambda kv: -len(kv[0]),
+    )
+
     edge_rows = conn.execute(
         "SELECT ts.ma_tep AS src_tep, nd.nhan AS dst_label, nd.ten_day_du AS dst_qname, td.duong_dan_tuong_doi AS dst_file"
         " FROM canh c"
@@ -334,17 +394,38 @@ def _collect_import_index(
         src_rel = allowed_files.get(int(row["src_tep"]))
         if src_rel is None:
             continue
-        if row["dst_file"] == EXTERNAL_FILE or row["dst_file"] is None:
+        dst_file = str(row["dst_file"]) if row["dst_file"] is not None else None
+        if dst_file == EXTERNAL_FILE or dst_file is None:
             for candidate in (row["dst_label"], row["dst_qname"]):
                 if candidate:
                     for tok in _canonical_import_tokens(str(candidate)):
                         by_token[tok].add(src_rel)
+        elif ws_dirs_sorted:
+            for dir_prefix, pkg_name in ws_dirs_sorted:
+                if dst_file.startswith(dir_prefix) and not src_rel.startswith(dir_prefix):
+                    for tok in _canonical_import_tokens(pkg_name):
+                        by_token[tok].add(src_rel)
+                    break
 
     return by_token, len(allowed_files)
 
 
 _RUST_SCAN_MAX_BYTES = 512 * 1024
 _RUST_SCAN_MAX_FILES = 4000
+_RUST_CRATE_IDENT_RE = re.compile(
+    r"(?:\bextern\s+crate\s+(?P<ext>[A-Za-z_][A-Za-z0-9_]*)\s*;"
+    r"|\buse\s+(?P<use_id>[A-Za-z_][A-Za-z0-9_]*)\s*(?:;|as\b)"
+    r"|(?<![\w:])(?P<path>[A-Za-z_][A-Za-z0-9_]*)::)"
+)
+
+
+def _should_cancel(
+    cancel_event: threading.Event | None,
+    is_cancelled: Callable[[], bool] | None,
+) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        return True
+    return bool(is_cancelled is not None and is_cancelled())
 
 
 def _rust_crate_usage(
@@ -352,32 +433,36 @@ def _rust_crate_usage(
     root: Path,
     keep_file: Callable[[str], bool] | None,
     crate_names: set[str],
+    *,
+    cancel_event: threading.Event | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, set[str]]:
-    """`{tên_crate -> tệp .rs dùng nó}` bằng cách quét đường dẫn `crate::…` / `extern crate` trong mã."""
+    """`{tên_crate -> tệp .rs dùng nó}` bằng quét 1 regex tuyến tính + tra cứu set O(1)."""
     idents = {name.lower().replace("-", "_"): name.lower() for name in crate_names if name}
     if not idents:
         return {}
-    pattern = re.compile(
-        r"(?:\bextern\s+crate\s+|(?<![\w:]))(" + "|".join(re.escape(i) for i in sorted(idents)) + r")(?:::|\s*;)"
-    )
     usage: dict[str, set[str]] = defaultdict(set)
     rows = store.conn.execute(
         "SELECT duong_dan_tuong_doi FROM tep WHERE duong_dan_tuong_doi LIKE '%.rs' ORDER BY duong_dan_tuong_doi"
     ).fetchall()
     for row in rows[:_RUST_SCAN_MAX_FILES]:
+        if _should_cancel(cancel_event, is_cancelled):
+            break
         rel = str(row["duong_dan_tuong_doi"])
-        if keep_file is not None and not keep_file(rel):
+        if "://" in rel or (keep_file is not None and not keep_file(rel)):
             continue
         try:
             _, text = read_contained_text(root, rel, max_bytes=_RUST_SCAN_MAX_BYTES)
         except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
             continue
-        for m in pattern.finditer(text):
-            usage[idents[m.group(1)]].add(rel)
+        for m in _RUST_CRATE_IDENT_RE.finditer(text):
+            ident = m.group("ext") or m.group("use_id") or m.group("path")
+            if ident and ident in idents:
+                usage[idents[ident]].add(rel)
     return usage
 
 
-_JVM_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*)", re.MULTILINE)
+_JVM_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?(?:_root_\.)?([A-Za-z_][\w.]*)", re.MULTILINE)
 
 
 def _jvm_group_usage(
@@ -385,19 +470,25 @@ def _jvm_group_usage(
     root: Path,
     keep_file: Callable[[str], bool] | None,
     groups: set[str],
+    *,
+    cancel_event: threading.Event | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, set[str]]:
-    """`{groupId -> tệp .java/.kt import gói dưới groupId đó}`."""
+    """`{groupId -> tệp .java/.kt/.kts/.scala import gói dưới groupId đó}`."""
     norm = {g: g.replace("-", ".").replace("_", ".") for g in groups if g.count(".") >= 1}
     if not norm:
         return {}
     usage: dict[str, set[str]] = defaultdict(set)
     rows = store.conn.execute(
         "SELECT duong_dan_tuong_doi FROM tep WHERE duong_dan_tuong_doi LIKE '%.java' "
-        "OR duong_dan_tuong_doi LIKE '%.kt' OR duong_dan_tuong_doi LIKE '%.kts' ORDER BY duong_dan_tuong_doi"
+        "OR duong_dan_tuong_doi LIKE '%.kt' OR duong_dan_tuong_doi LIKE '%.kts' "
+        "OR duong_dan_tuong_doi LIKE '%.scala' ORDER BY duong_dan_tuong_doi"
     ).fetchall()
     for row in rows[:_RUST_SCAN_MAX_FILES]:
+        if _should_cancel(cancel_event, is_cancelled):
+            break
         rel = str(row["duong_dan_tuong_doi"])
-        if keep_file is not None and not keep_file(rel):
+        if "://" in rel or (keep_file is not None and not keep_file(rel)):
             continue
         try:
             _, text = read_contained_text(root, rel, max_bytes=_RUST_SCAN_MAX_BYTES)
@@ -643,6 +734,36 @@ def _scan_source_usage_details(
     }
 
 
+_JS_MULTILINE_IMPORT_RE = re.compile(
+    r"""(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?[\s\S]{0,600}?\bfrom\s+['"]([^'"]+)['"]"""
+)
+_PY_MULTI_IMPORT_RE = re.compile(r"""^\s*import\s+([^\n#;]+)""")
+
+
+def _scan_js_multiline_imports(
+    rel: str,
+    lines: list[str],
+    matched_lines: set[int],
+    direct_sites: dict[str, list[dict[str, Any]]],
+    reexport_sites: dict[str, list[dict[str, Any]]],
+) -> None:
+    full_text = "\n".join(lines)
+    if "\n" not in full_text or ("import" not in full_text and "export" not in full_text):
+        return
+    for m_ml in _JS_MULTILINE_IMPORT_RE.finditer(full_text):
+        spec = m_ml.group(1)
+        if spec.startswith("."):
+            continue
+        start_line = full_text.count("\n", 0, m_ml.start()) + (2 if m_ml.group(0).startswith("\n") else 1)
+        end_line = full_text.count("\n", 0, m_ml.end()) + 1
+        if start_line in matched_lines or end_line in matched_lines:
+            continue
+        is_reexp = m_ml.group(0).lstrip().startswith("export")
+        bucket = reexport_sites if is_reexp else direct_sites
+        for tok in _canonical_import_tokens(spec):
+            bucket[tok].append({"file": rel, "line": start_line, "symbol": spec, "via_reexport": is_reexp})
+
+
 def _scan_js_file_usage(
     rel: str,
     lines: list[str],
@@ -653,24 +774,23 @@ def _scan_js_file_usage(
 ) -> None:
     imported_names: dict[str, tuple[str, int]] = {}
     exported_names: set[str] = set()
+    matched_lines: set[int] = set()
     for lineno, line in enumerate(lines, start=1):
-        m_re = _JS_REEXPORT_RE.match(line)
-        if m_re:
+        if m_re := _JS_REEXPORT_RE.match(line):
             spec = m_re.group(1)
+            matched_lines.add(lineno)
             for tok in _canonical_import_tokens(spec):
                 reexport_sites[tok].append({"file": rel, "line": lineno, "symbol": spec, "via_reexport": True})
             continue
-        m_imp = _JS_IMPORT_RE.match(line)
-        if m_imp:
+        if m_imp := _JS_IMPORT_RE.match(line):
             spec = m_imp.group(1)
+            matched_lines.add(lineno)
             if not spec.startswith("."):
                 for tok in _canonical_import_tokens(spec):
                     direct_sites[tok].append({"file": rel, "line": lineno, "symbol": spec, "via_reexport": False})
-                m_named = re.search(r"\{([^}]+)\}", line)
-                if m_named:
+                if m_named := re.search(r"\{([^}]+)\}", line):
                     for item in m_named.group(1).split(","):
-                        ident = item.strip().split()[-1]
-                        if ident:
+                        if ident := item.strip().split()[-1]:
                             imported_names[ident] = (spec, lineno)
         for m_req in _JS_REQUIRE_LITERAL_RE.finditer(line):
             spec = m_req.group(1)
@@ -682,10 +802,10 @@ def _scan_js_file_usage(
             if not spec.startswith("."):
                 for tok in _canonical_import_tokens(spec):
                     dynamic_sites[tok].append({"file": rel, "line": lineno, "symbol": spec, "via_reexport": False})
-        m_exp_local = re.match(r"^\s*export\s*\{([^}]+)\}\s*;?\s*$", line)
-        if m_exp_local:
-            for item in m_exp_local.group(1).split(","):
-                exported_names.add(item.strip().split()[0])
+        if m_exp_local := re.match(r"^\s*export\s*\{([^}]+)\}\s*;?\s*$", line):
+            exported_names.update(item.strip().split()[0] for item in m_exp_local.group(1).split(","))
+
+    _scan_js_multiline_imports(rel, lines, matched_lines, direct_sites, reexport_sites)
 
     for ident in exported_names & set(imported_names):
         spec, ln = imported_names[ident]
@@ -722,11 +842,13 @@ def _scan_py_file_usage(
             for tok in _canonical_import_tokens(mod):
                 target_bucket[tok].append({"file": rel, "line": lineno, "symbol": mod, "via_reexport": is_reexp})
             continue
-        m_imp = _PY_IMPORT_RE.match(line)
-        if m_imp:
-            mod = m_imp.group(1)
-            for tok in _canonical_import_tokens(mod):
-                direct_sites[tok].append({"file": rel, "line": lineno, "symbol": mod, "via_reexport": False})
+        m_multi = _PY_MULTI_IMPORT_RE.match(line)
+        if m_multi:
+            for part in m_multi.group(1).split(","):
+                mod = part.strip().split(" as ", 1)[0].strip()
+                if mod and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", mod):
+                    for tok in _canonical_import_tokens(mod):
+                        direct_sites[tok].append({"file": rel, "line": lineno, "symbol": mod, "via_reexport": False})
         for m_dyn in _PY_DYNAMIC_LIT_RE.finditer(line):
             mod = m_dyn.group(1)
             for tok in _canonical_import_tokens(mod):
@@ -828,13 +950,13 @@ def _build_deprecation_notice(
 
     file_nodes: dict[str, str] = {}
     for row in store.conn.execute(
-        "SELECT n.ma_nut, t.duong_dan_tuong_doi AS rel"
+        "SELECT n.id_nut, t.duong_dan_tuong_doi AS rel"
         " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
         " WHERE n.loai_nut = 'file'"
     ).fetchall():
         rel = str(row["rel"])
         if keep_file is None or keep_file(rel):
-            file_nodes[rel] = str(row["ma_nut"])
+            file_nodes[rel] = str(row["id_nut"])
 
     callers: list[dict[str, Any]] = []
     seen_callers: set[tuple[str, int | None]] = set()
@@ -910,6 +1032,41 @@ def _append_lockfile_only_usage(
         })
 
 
+def _deduplicate_dependencies(deps: Iterable[ManifestDependency]) -> list[tuple[ManifestDependency, list[str]]]:
+    """Gộp các phụ thuộc trùng `(ecosystem, name)` trên nhiều manifest để không nhân đôi đếm/radar."""
+    merged: dict[tuple[str, str], tuple[ManifestDependency, list[str]]] = {}
+    order: list[tuple[str, str]] = []
+    for dep in deps:
+        key = (dep.ecosystem, dep.name.strip().lower())
+        if key not in merged:
+            merged[key] = (dep, [dep.manifest_file])
+            order.append(key)
+            continue
+        cur, mfiles = merged[key]
+        if dep.manifest_file not in mfiles:
+            mfiles.append(dep.manifest_file)
+        # Ưu tiên bản runtime (không phải dev), bản ở manifest nông hơn, hoặc bản có version/resolved/license đầy đủ hơn
+        cur_depth = cur.manifest_file.count("/")
+        dep_depth = dep.manifest_file.count("/")
+        better_primary = (
+            (cur.is_dev and not dep.is_dev)
+            or (cur.is_dev == dep.is_dev and dep_depth < cur_depth)
+        )
+        primary = dep if better_primary else cur
+        fallback = cur if better_primary else dep
+        combined = ManifestDependency(
+            name=primary.name,
+            version=primary.version or fallback.version,
+            ecosystem=primary.ecosystem,
+            manifest_file=primary.manifest_file,
+            is_dev=cur.is_dev and dep.is_dev,
+            resolved_version=primary.resolved_version or fallback.resolved_version,
+            license=primary.license or fallback.license,
+        )
+        merged[key] = (combined, mfiles)
+    return [merged[k] for k in order]
+
+
 def build_tech_stack(
     store: GraphStore,
     root: Path,
@@ -929,7 +1086,14 @@ def build_tech_stack(
 
     root_path = Path(root)
     scan = scan_manifests(root_path, keep_file=keep_file)
-    import_index, indexed_files_count = _collect_import_index(store, keep_file)
+    workspace_pkg_dirs = {
+        posixpath.dirname(m.path): m.name
+        for m in scan.manifests
+        if m.name and posixpath.dirname(m.path)
+    }
+    import_index, indexed_files_count = _collect_import_index(
+        store, keep_file, workspace_pkg_dirs=workspace_pkg_dirs
+    )
 
     deps_out: list[dict[str, Any]] = []
     categories_breakdown: Counter[str] = Counter()
@@ -938,12 +1102,30 @@ def build_tech_stack(
     runtime_deps = 0
     dev_deps = 0
 
-    cargo_names = {d.name for d in scan.dependencies if d.ecosystem == "cargo"}
-    rust_usage = _rust_crate_usage(store, root_path, keep_file, cargo_names) if cargo_names else {}
+    deduped_deps = _deduplicate_dependencies(scan.dependencies)
+
+    cargo_names = {d.name for d, _ in deduped_deps if d.ecosystem == "cargo"}
+    rust_usage = (
+        _rust_crate_usage(
+            store, root_path, keep_file, cargo_names,
+            cancel_event=cancel_event, is_cancelled=is_cancelled,
+        )
+        if cargo_names
+        else {}
+    )
     jvm_groups = {
-        d.name.lower().split(":", 1)[0] for d in scan.dependencies if d.ecosystem in ("maven", "gradle") and ":" in d.name
+        d.name.lower().split(":", 1)[0]
+        for d, _ in deduped_deps
+        if d.ecosystem in ("maven", "gradle") and ":" in d.name
     }
-    jvm_usage = _jvm_group_usage(store, root_path, keep_file, jvm_groups) if jvm_groups else {}
+    jvm_usage = (
+        _jvm_group_usage(
+            store, root_path, keep_file, jvm_groups,
+            cancel_event=cancel_event, is_cancelled=is_cancelled,
+        )
+        if jvm_groups
+        else {}
+    )
 
     source_usage = _scan_source_usage_details(store, root_path, keep_file) if (want_usage or want_deprecations) else None
     workspaces, dep_kinds, _ = _extract_manifest_metadata(root_path, scan, keep_file) if (want_usage or want_deprecations) else ({}, {}, [])
@@ -953,7 +1135,7 @@ def build_tech_stack(
     deprecations_out: list[dict[str, Any]] = []
     declared_keys: set[tuple[str, str]] = set()
 
-    for dep in scan.dependencies:
+    for dep, manifest_files in deduped_deps:
         category = categorize_package(dep.name, is_dev=dep.is_dev)
         importing_files = _match_importing_files(dep.name, dep.ecosystem, import_index)
         if dep.ecosystem == "cargo":
@@ -994,6 +1176,7 @@ def build_tech_stack(
             "license": dep.license,
             "ecosystem": dep.ecosystem,
             "manifest_file": dep.manifest_file,
+            "manifest_files": manifest_files,
             "is_dev": dep.is_dev,
             "category": category,
             "import_files_count": import_count,

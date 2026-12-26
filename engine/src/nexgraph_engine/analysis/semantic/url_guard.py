@@ -69,7 +69,10 @@ def validate_provider_url(url: str) -> str:
         literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(host)
     except ValueError:
         literal = None
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("base_url có cổng không hợp lệ") from exc
     addresses = [literal] if literal is not None else _resolve(host, port)
     if not addresses:
         raise ValueError(f"Không phân giải được host {host}")

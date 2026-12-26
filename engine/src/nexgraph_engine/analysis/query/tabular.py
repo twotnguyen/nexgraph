@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-from nexgraph_engine.analysis.policy import SourcePolicy, safe_project_path
+from nexgraph_engine.analysis.policy import SourcePolicy, protected_source, safe_project_path
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.paths import resolve_contained_path
 from nexgraph_engine.core.schema.db import (
@@ -1296,17 +1296,16 @@ def inspect_tabular_file(
     if sort_dir not in ("asc", "desc"):
         raise ApiError(400, "bad_param", f"sort_dir không hợp lệ: {sort_dir}")
 
-    norm_path = path.strip()
-    while norm_path.startswith("./"):
-        norm_path = norm_path[2:]
-    safe_project_path(root, norm_path)
-    fmt = detect_tabular_format(norm_path, format)
+    safe_project_path(root, path)
+    if source is not None and not source.allows(path):
+        raise protected_source()
+    fmt = detect_tabular_format(path, format)
     capped_limit = min(limit, MAX_LIMIT)
 
     if fmt in ("csv", "tsv"):
         return _inspect_delimited(
             root,
-            norm_path,
+            path,
             fmt,
             source=source,
             columns=columns,
@@ -1325,7 +1324,7 @@ def inspect_tabular_file(
 
     return _inspect_sqlite(
         root,
-        norm_path,
+        path,
         source=source,
         table=table,
         columns=columns,

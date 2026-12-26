@@ -17,7 +17,13 @@ from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
 from nexgraph_engine.core.text.fusion import rrf
 from nexgraph_engine.analysis.flows.query import flow_json, flows_for_nodes
-from nexgraph_engine.analysis.query.contracts import node_dicts, node_json, partial_extraction_for_file, read_code
+from nexgraph_engine.analysis.query.contracts import (
+    node_dicts,
+    node_json,
+    normalize_rel_file_path,
+    partial_extraction_for_file,
+    read_code,
+)
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.project_files import grep as project_grep, read_source_text
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
@@ -666,6 +672,7 @@ def build_context(store: GraphStore, root: Path, question: str, budget: int = 40
 
 
 def locate_json(store: GraphStore, file: str, line: int, *, source: SourcePolicy | None = None) -> dict:
+    file = normalize_rel_file_path(file)
     if source is not None and not source.allows(file):
         raise protected_source()
     if store.file_record(file) is None:

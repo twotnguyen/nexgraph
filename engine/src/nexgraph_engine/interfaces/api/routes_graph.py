@@ -276,6 +276,9 @@ def get_node(
             if isinstance(profile_payload.get("node"), dict) and profile_payload["node"].get("id"):
                 resolved_id = str(profile_payload["node"]["id"])
 
+        if model is not None and resolved_id != node_id and not model.allows_node(resolved_id):
+            raise protected_source()
+
         out = get_node_json(store, resolved_id, source=source)
         out["sections"] = requested
         if profile_payload is not None:
@@ -286,9 +289,21 @@ def get_node(
             out["twin"] = build_semantic_twin(store, resolved_id, root=info.path, source=source)
         if "calls" in requested:
             call_types = {EdgeType.CALLS, EdgeType.HTTP_CALLS, EdgeType.HANDLES}
+            callers_data = neighbors_json(store, resolved_id, call_types, "in", 1, 200, source=source)
+            callees_data = neighbors_json(store, resolved_id, call_types, "out", 1, 200, source=source)
+            caller_ids = {
+                str(e["source"]) for e in (callers_data.get("edges") or [])
+                if e.get("target") == resolved_id and e.get("source")
+            }
+            callee_ids = {
+                str(e["target"]) for e in (callees_data.get("edges") or [])
+                if e.get("source") == resolved_id and e.get("target")
+            }
             out["calls"] = {
-                "callers": neighbors_json(store, resolved_id, call_types, "in", 1, 200, source=source),
-                "callees": neighbors_json(store, resolved_id, call_types, "out", 1, 200, source=source),
+                "callers": callers_data,
+                "callees": callees_data,
+                "bidirectional_ids": sorted((caller_ids & callee_ids) - {resolved_id}),
+                "self_recursive": resolved_id in caller_ids or resolved_id in callee_ids,
             }
         if "lesson" in requested:
             keep = source.allows if source is not None else None
@@ -584,5 +599,5 @@ def search_nodes(project_id: str, request: Request, q: str = Query(...), kinds: 
         hits = search_json(store, q, kinds.split(",") if kinds else None, limit,
                            source=_model_source(request, store, info), mode=mode,
                            data_dir=request.app.state.services.data_dir, project_id=project_id,
-                           explain=explain)
+                           explain=explain, root=info.path)
         return model_payload(request, store, info, hits)

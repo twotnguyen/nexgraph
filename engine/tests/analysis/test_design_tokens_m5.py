@@ -3,17 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.screens import list_screens
 from nexgraph_engine.analysis.screens.design_tokens import MAX_ALIAS_DEPTH, extract_design_tokens
 from nexgraph_engine.core.ids import node_id
 from nexgraph_engine.core.schema.enums import NodeKind, Origin
 from nexgraph_engine.storage.store.models import Node
-
-WORKSPACE_ROOT = Path(__file__).resolve().parents[4]
-REPO_FOR_TESTING = WORKSPACE_ROOT / "repo-for-testting"
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -375,10 +370,23 @@ def test_tokens_css_stylesheet_allowed_while_secret_files_blocked(tmp_path: Path
     assert "--leaked-secret-design" not in names
 
 
-def test_smoke_poseclub_studio_photobooth_design_tokens() -> None:
-    repo = REPO_FOR_TESTING / "poseclub-studio-photobooth"
-    if not repo.is_dir():
-        pytest.skip("repo-for-testting/poseclub-studio-photobooth không có trong bản checkout độc lập")
+def test_smoke_tailwind_editorial_studio_design_tokens(tmp_path: Path) -> None:
+    repo = tmp_path / "studio_photobooth"
+    _write(
+        repo,
+        "tailwind.config.js",
+        (
+            "module.exports = {\n"
+            "  theme: {\n"
+            "    extend: {\n"
+            "      colors: { studio: { 950: '#070707' } },\n"
+            "      fontFamily: { editorial: ['Georgia', 'serif'] },\n"
+            "      letterSpacing: { widestx2: '0.25em' },\n"
+            "    },\n"
+            "  },\n"
+            "};\n"
+        ),
+    )
 
     policy = SourcePolicy(repo)
     res = extract_design_tokens(None, repo, keep_file=policy.allows)
@@ -393,10 +401,25 @@ def test_smoke_poseclub_studio_photobooth_design_tokens() -> None:
     assert "letterSpacing.widestx2" in by_name
 
 
-def test_smoke_flutter_music_app_design_tokens() -> None:
-    repo = REPO_FOR_TESTING / "Flutter_Music_App-main"
-    if not repo.is_dir():
-        pytest.skip("repo-for-testting/Flutter_Music_App-main không có trong bản checkout độc lập")
+def test_smoke_flutter_music_app_design_tokens(tmp_path: Path) -> None:
+    repo = tmp_path / "flutter_music_app"
+    _write(
+        repo,
+        "lib/theme/app_theme.dart",
+        (
+            "import 'package:flutter/material.dart';\n"
+            "class AppSpacing { static const double m = 16.0; }\n"
+            "class AppRadius { static const double full = 999.0; }\n"
+            "class AppTheme {\n"
+            "  static const Color primary = Color(0xFF1DB954);\n"
+            "  static ThemeData get darkTheme => ThemeData(\n"
+            "    primaryColor: primary,\n"
+            "    colorScheme: const ColorScheme.dark(surface: Color(0xFF181818)),\n"
+            "    textTheme: const TextTheme(headlineLarge: TextStyle(fontSize: 32)),\n"
+            "  );\n"
+            "}\n"
+        ),
+    )
 
     policy = SourcePolicy(repo)
     res = extract_design_tokens(None, repo, keep_file=policy.allows)

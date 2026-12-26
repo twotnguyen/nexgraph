@@ -10,6 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from nexgraph_engine.core.schema.enums import Confidence, NodeKind
+from nexgraph_engine.indexing.index.discovery import is_test_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 
@@ -23,15 +24,37 @@ _UI_SCAN_LANGS = frozenset({
     "swift",
     "xml",
 })
+_LANG_FAMILY_BY_EXT: dict[str, str] = {
+    ".ts": "web", ".tsx": "web", ".mts": "web", ".cts": "web",
+    ".js": "web", ".jsx": "web", ".mjs": "web", ".cjs": "web",
+    ".vue": "web", ".svelte": "web", ".astro": "web",
+    ".dart": "dart",
+    ".kt": "jvm", ".kts": "jvm", ".java": "jvm", ".xml": "jvm",
+    ".swift": "swift",
+}
+_NON_UI_LANGS = frozenset({
+    "rust", "r", "pascal", "solidity", "c", "cpp", "go", "python", "ruby", "php", "csharp", "sql", "prisma", "shell",
+})
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 _SKIP_DIR_NAMES = frozenset({".git", ".nexgraph", "node_modules", "build", "dist", ".dart_tool", ".next"})
 
 _JS_IMPORT_RE = re.compile(
-    r"""import\s+(?:type\s+)?(?:\{([^}]+)\}|([A-Za-z_$][A-Za-z0-9_$]*))\s+from\s+['"]([^'"]+)['"]"""
+    r"""import\s+(?:type\s+)?(?:([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*\{([^}]+)\}|\{([^}]+)\}|([A-Za-z_$][A-Za-z0-9_$]*))\s+from\s+['"]([^'"]+)['"]"""
 )
 _JS_LAZY_IMPORT_RE = re.compile(
     r"""(?:const|let|var)\s+([A-Z][A-Za-z0-9_$]*)\s*=\s*(?:React\.)?lazy\s*\(\s*\(\)\s*=>\s*import\s*\(\s*['"]([^'"]+)['"]"""
 )
+
+
+def _lang_family(rel: str) -> str | None:
+    ext = posixpath.splitext(rel)[1].lower()
+    return _LANG_FAMILY_BY_EXT.get(ext)
+
+
+def _looks_like_props_type(name: str, kind: str) -> bool:
+    if kind == NodeKind.TYPE.value:
+        return True
+    return name == "Props" or (name.endswith("Props") and kind in (NodeKind.CLASS.value, NodeKind.TYPE.value))
 
 @dataclass(frozen=True)
 class _Sym:
@@ -228,22 +251,26 @@ class _SymbolIndex:
         self.all_files: set[str] = set()
 
         rows = store.conn.execute(
-            "SELECT n.id_nut, n.loai_nut, n.nhan, n.dong_bat_dau, n.dong_ket_thuc, t.duong_dan_tuong_doi"
+            "SELECT n.id_nut, n.loai_nut, n.nhan, n.dong_bat_dau, n.dong_ket_thuc, t.duong_dan_tuong_doi, t.ngon_ngu"
             " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
-            " WHERE t.duong_dan_tuong_doi NOT LIKE '%://%' AND t.duong_dan_tuong_doi != '<external>'"
+            " WHERE t.la_kiem_thu = 0 AND n.la_kiem_thu = 0"
+            "   AND t.duong_dan_tuong_doi NOT LIKE '%://%' AND t.duong_dan_tuong_doi != '<external>'"
             " ORDER BY n.id_nut"
         ).fetchall()
 
         temp_syms: dict[str, list[_Sym]] = defaultdict(list)
         for r in rows:
-            nid, kind, raw_label, start, end, rel = (
+            nid, kind, raw_label, start, end, rel, lang = (
                 str(r[0]),
                 str(r[1]),
                 str(r[2]),
                 r[3],
                 r[4],
                 str(r[5]),
+                str(r[6]).lower(),
             )
+            if is_test_path(rel) or lang in _NON_UI_LANGS:
+                continue
             self.all_files.add(rel)
             if kind == NodeKind.FILE.value:
                 self.file_ids[rel] = nid
@@ -260,8 +287,7 @@ class _SymbolIndex:
                 NodeKind.WIDGET.value,
                 NodeKind.FUNCTION.value,
                 NodeKind.METHOD.value,
-                NodeKind.TYPE.value,
-            ):
+            ) and not _looks_like_props_type(clean, kind):
                 self.by_name[clean].append(sym)
 
         for rel in set(self.file_ids) | set(temp_syms):
@@ -283,6 +309,12 @@ class _SymbolIndex:
         cands = self.by_name.get(short, [])
         if not cands:
             return None
+        from_fam = _lang_family(from_rel)
+        if from_fam is not None:
+            same_fam = [c for c in cands if _lang_family(c.rel) == from_fam]
+            if not same_fam:
+                return None
+            cands = same_fam
         if prefer_kinds:
             filtered = [c for c in cands if c.kind in prefer_kinds]
             if filtered:
@@ -407,18 +439,28 @@ class _UiCollector:
         return key
 
     def _resolve_js_import_path(self, from_rel: str, spec: str) -> str | None:
-        if not spec.startswith("."):
+        bases: list[str] = []
+        if spec.startswith("."):
+            base_dir = posixpath.dirname(from_rel)
+            bases.append(posixpath.normpath(posixpath.join(base_dir, spec)))
+        elif spec.startswith(("@/", "~/")):
+            tail = spec[2:]
+            bases.extend([f"src/{tail}", tail])
+            # Monorepo: `apps/web/src/...` hoặc `packages/ui/src/...`
+            parts = from_rel.split("/")
+            if len(parts) >= 2 and parts[0] in ("apps", "packages", "services"):
+                bases.extend([f"{parts[0]}/{parts[1]}/src/{tail}", f"{parts[0]}/{parts[1]}/{tail}"])
+        else:
             return None
-        base_dir = posixpath.dirname(from_rel)
-        joined = posixpath.normpath(posixpath.join(base_dir, spec))
-        candidates = [
-            joined,
-            *(f"{joined}{ext}" for ext in (".tsx", ".ts", ".jsx", ".js", ".vue", ".mts", ".mjs")),
-            *(f"{joined}/index{ext}" for ext in (".tsx", ".ts", ".jsx", ".js")),
-        ]
-        for cand in candidates:
-            if cand in self.sym_index.all_files:
-                return cand
+        for joined in bases:
+            candidates = [
+                joined,
+                *(f"{joined}{ext}" for ext in (".tsx", ".ts", ".jsx", ".js", ".vue", ".svelte", ".mts", ".mjs")),
+                *(f"{joined}/index{ext}" for ext in (".tsx", ".ts", ".jsx", ".js")),
+            ]
+            for cand in candidates:
+                if cand in self.sym_index.all_files:
+                    return cand
         return None
 
     def index_js_imports(self, rel: str, text: str) -> dict[str, str]:
@@ -426,16 +468,22 @@ class _UiCollector:
             return self.js_imports[rel]
         mapping: dict[str, str] = {}
         for m in _JS_IMPORT_RE.finditer(text):
-            target = self._resolve_js_import_path(rel, m.group(3))
+            target = self._resolve_js_import_path(rel, m.group(5))
             if not target:
                 continue
             if m.group(1):
-                for part in m.group(1).split(","):
-                    ident = part.strip().split(" as ")[-1].strip()
+                mapping[m.group(1)] = target
+            named_block = m.group(2) or m.group(3)
+            if named_block:
+                for part in named_block.split(","):
+                    cleaned = part.strip()
+                    if cleaned.startswith("type "):
+                        continue
+                    ident = cleaned.split(" as ")[-1].strip()
                     if ident:
                         mapping[ident] = target
-            elif m.group(2):
-                mapping[m.group(2)] = target
+            if m.group(4):
+                mapping[m.group(4)] = target
         for m in _JS_LAZY_IMPORT_RE.finditer(text):
             target = self._resolve_js_import_path(rel, m.group(2))
             if target:

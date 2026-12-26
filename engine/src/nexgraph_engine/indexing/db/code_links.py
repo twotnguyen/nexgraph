@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
@@ -436,6 +437,9 @@ def _scan_jvm_dao_and_repos(
         ev_line = _safe_evidence_line(enclosing, lineno) if enclosing is not None else lineno
         for ref in refs:
             emit(src_id, ref.tid, "reads_table", ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+            # Spring Data JpaRepository/CrudRepository cung cấp sẵn `save`/`delete`: phát thêm `writes_table` trên các lời gọi ghi trong tệp hoặc nếu repo có method xóa/cập nhật tùy biến.
+            if re.search(r"\b(?:@Modifying|deleteBy|removeBy|save|update)\b", text):
+                emit(src_id, ref.tid, "writes_table", ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
 
     if "@Dao" in text:
         # Khớp @Insert/@Update/@Delete với tham số entity (`fun insert(note: NoteEntity)` hoặc `void insert(NoteEntity note)`)
@@ -1238,6 +1242,69 @@ def _scan_rust_db_refs(
         _scan_rust_sqlx_refs(text, lines, fid, spans, func_ranges, index, emit)
 
 
+_PY_SA_READ_CALL_RE = re.compile(
+    r"\b(?:select|func\.count|session\.get|db\.get|session\.query|db\.query)\s*\(\s*([A-Z][A-Za-z0-9_]*)\b"
+)
+_PY_SA_WRITE_CALL_RE = re.compile(
+    r"\b(?:insert|update|delete)\s*\(\s*([A-Z][A-Za-z0-9_]*)\b"
+)
+_PY_SA_SESSION_ADD_RE = re.compile(
+    r"\b(?:session|db|self\.session|self\.db|async_session)\s*\.\s*(?:add|merge|delete)\s*\(\s*([A-Z][A-Za-z0-9_]*)\s*\("
+)
+_PY_SA_VAR_MODEL_RE = re.compile(
+    r"^[ \t]*([a-z_][a-z0-9_]*)[ \t]*(?::[ \t]*([A-Z][A-Za-z0-9_]*))?[ \t]*=[ \t]*([A-Z][A-Za-z0-9_]*)[ \t]*\(",
+    re.MULTILINE,
+)
+_PY_SA_SESSION_VAR_WRITE_RE = re.compile(
+    r"\b(?:session|db|self\.session|self\.db|async_session)\s*\.\s*(?:add|merge|delete)\s*\(\s*([a-z_][a-z0-9_]*)\s*\)"
+)
+
+
+def _scan_python_sqlalchemy_refs(
+    text: str,
+    lines: Sequence[str],
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    """Quét lời gọi SQLAlchemy 2.0 (`select(Model)`, `insert/update/delete(Model)`, `session.add(Model(...))`)."""
+    if not any(k in text for k in ("sqlalchemy", "select(", "session.", "db.", "Session", "AsyncSession")):
+        return
+    var_models: dict[str, str] = {}
+    for vm in _PY_SA_VAR_MODEL_RE.finditer(text):
+        var_models[vm.group(1)] = vm.group(3)
+    for lineno, line_text in enumerate(lines, 1):
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith("#") or len(line_text) > _MAX_SCAN_LINE_LEN:
+            continue
+        found: dict[str, str] = {}
+        for m in _PY_SA_WRITE_CALL_RE.finditer(line_text):
+            refs, _ = _lookup_accessor(index, m.group(1), True)
+            for ref in refs:
+                found[ref.tid] = "writes_table"
+        for m in _PY_SA_SESSION_ADD_RE.finditer(line_text):
+            refs, _ = _lookup_accessor(index, m.group(1), True)
+            for ref in refs:
+                found[ref.tid] = "writes_table"
+        for m in _PY_SA_SESSION_VAR_WRITE_RE.finditer(line_text):
+            model = var_models.get(m.group(1))
+            if model:
+                refs, _ = _lookup_accessor(index, model, True)
+                for ref in refs:
+                    found[ref.tid] = "writes_table"
+        for m in _PY_SA_READ_CALL_RE.finditer(line_text):
+            refs, _ = _lookup_accessor(index, m.group(1), True)
+            for ref in refs:
+                found.setdefault(ref.tid, "reads_table")
+        if found:
+            enclosing = _enclosing_symbol(spans, lineno)
+            src_id = enclosing.node_id if enclosing is not None else fid
+            ev_line = _safe_evidence_line(enclosing, lineno) if enclosing is not None else lineno
+            for tid, sub in found.items():
+                emit(src_id, tid, sub, ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+
+
 def _scan_file_table_refs(
     root: Path,
     rel_path: str,
@@ -1254,31 +1321,43 @@ def _scan_file_table_refs(
     except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
         return
     lines = text.splitlines()
-    if classes is not None and os.path.splitext(rel_path)[1].lower() in _TS_JS_EXTS:
+    ext = os.path.splitext(rel_path)[1].lower()
+    if classes is not None and ext in _TS_JS_EXTS:
         classes.extend(_collect_class_facts(rel_path, text, lines, spans))
         if consts_by_file is not None:
-            consts = _collect_string_constants(text, tsx=rel_path.lower().endswith((".tsx", ".jsx")))
+            consts = _collect_string_constants(text, tsx=ext in (".tsx", ".jsx"))
             if consts:
                 consts_by_file[rel_path] = consts
     prev = ""
+    in_block_comment = False
     for lineno, line_text in enumerate(lines, 1):
         stripped = line_text.strip()
         prev_line, prev = prev, line_text
+        if in_block_comment:
+            if "*/" in stripped:
+                in_block_comment = False
+            continue
+        if stripped.startswith("/*"):
+            if "*/" not in stripped[2:]:
+                in_block_comment = True
+            continue
         if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
             continue
         _scan_line_table_refs(lineno, line_text, prev_line, fid, spans, index, emit)
 
-    if os.path.splitext(rel_path)[1].lower() in _JVM_EXTS:
+    if ext in _JVM_EXTS:
         _scan_jvm_dao_and_repos(rel_path, text, fid, spans, index, emit)
-    elif os.path.splitext(rel_path)[1].lower() == ".go":
+    elif ext == ".py":
+        _scan_python_sqlalchemy_refs(text, lines, fid, spans, index, emit)
+    elif ext == ".go":
         _scan_go_gorm_refs(text, fid, spans, index, emit)
-    elif os.path.splitext(rel_path)[1].lower() == ".php":
+    elif ext == ".php":
         _scan_php_eloquent_refs(text, fid, spans, index, emit)
-    elif os.path.splitext(rel_path)[1].lower() == ".swift":
+    elif ext == ".swift":
         _scan_swift_db_refs(text, fid, spans, index, emit)
-    elif os.path.splitext(rel_path)[1].lower() == ".rb":
+    elif ext == ".rb":
         _scan_ruby_ar_refs(text, fid, spans, index, emit)
-    elif os.path.splitext(rel_path)[1].lower() == ".rs":
+    elif ext == ".rs":
         _scan_rust_db_refs(text, fid, spans, index, emit)
 
 
@@ -1575,21 +1654,29 @@ def _delegate_members(body: str) -> dict[str, str | None]:
     return out
 
 
+@lru_cache(maxsize=2)
+def _cached_ts_parser(*, tsx: bool):
+    try:
+        import tree_sitter_typescript
+        from tree_sitter import Language, Parser
+    except (ImportError, OSError):
+        return None
+    language = tree_sitter_typescript.language_tsx() if tsx else tree_sitter_typescript.language_typescript()
+    return Parser(Language(language))
+
+
 def _collect_string_constants(text: str, *, tsx: bool) -> dict[str, str]:
     """Hằng chuỗi cấp tệp: `NAME` -> chuỗi, và `OBJ.khoá` / `ENUM.thành_viên` -> chuỗi.
 
     F6: chỉ nhận giá trị literal trọn vẹn; tên trùng giá trị khác trong cùng tệp được đánh dấu
     `_AMBIGUOUS` để bước liên kết không chọn đại một giá trị.
     """
-    try:
-        import tree_sitter_typescript
-        from tree_sitter import Language, Parser
-    except (ImportError, OSError):
+    parser = _cached_ts_parser(tsx=tsx)
+    if parser is None:
         return {}  # Không đoán tên bảng khi hệ điều hành chặn thư viện native.
 
     # Mỗi declarator có initializer riêng, kể cả khi chứa dấu phẩy hoặc trải nhiều dòng.
-    language = tree_sitter_typescript.language_tsx() if tsx else tree_sitter_typescript.language_typescript()
-    tree = Parser(Language(language)).parse(text.encode("utf-8"))
+    tree = parser.parse(text.encode("utf-8"))
     out: dict[str, str] = {}
     for statement in tree.root_node.named_children:
         if statement.type == "export_statement":

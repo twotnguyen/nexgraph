@@ -51,8 +51,14 @@ _TEST_HEADER_RE = re.compile(
 )
 
 _SYMBOL_EXCLUDED = ("file", "directory", "repository")
-# Lan ngược chiều phụ thuộc: người gọi, người import, lớp con... bị ảnh hưởng khi nút đích đổi.
-_REVERSE_TYPES = ("CALLS", "INHERITS", "IMPLEMENTS", "IMPORTS", "REFERENCES", "USES_TYPE")
+# Lan ngược chiều phụ thuộc: người gọi, người import, lớp con, thành phần giao diện... bị ảnh hưởng khi nút đích đổi.
+_REVERSE_TYPES = (
+    "CALLS", "INHERITS", "IMPLEMENTS", "IMPORTS", "REFERENCES", "USES_TYPE",
+    "COMPOSES", "NAVIGATES_TO",
+)
+_GENERIC_BARREL_STEMS = frozenset({
+    "index", "__init__", "main", "mod", "lib", "app", "types", "utils", "helpers", "constants",
+})
 _CHUNK = 400
 
 _TYPE_EXPANDABLE_KINDS = ("class", "type", "mixin", "enum", "extension", "widget")
@@ -120,54 +126,73 @@ def map_to_nodes(conn: sqlite3.Connection, changes: ChangeSet) -> list[Node]:
 
 
 def _neighbors(conn: sqlite3.Connection, pks: list[int], *, include_http: bool = True) -> tuple[list[tuple[int, int, str]], bool]:
-    """(nút xuất phát, nút bị ảnh hưởng, loại cạnh); mỗi nút xuất phát tối đa MAX_FAN_IN cạnh."""
+    """(nút xuất phát, nút bị ảnh hưởng, loại cạnh); ưu tiên caller sản xuất trước khi áp trần MAX_FAN_IN."""
     rows: list[tuple[int, int, str]] = []
     capped = False
     reverse_types = (*_REVERSE_TYPES, "HTTP_CALLS") if include_http else _REVERSE_TYPES
     marks_types = ",".join(f"'{t}'" for t in reverse_types)
-    count: dict[int, int] = {}
+    prod_count: dict[int, int] = {}
+    test_count: dict[int, int] = {}
     for chunk in _chunks(pks):
         marks = ",".join("?" * len(chunk))
         for r in conn.execute(
-                f"SELECT ma_nut_dich, ma_nut_nguon, loai_canh FROM canh WHERE ma_nut_dich IN ({marks})"
-                f" AND loai_canh IN ({marks_types}) ORDER BY ma_canh", chunk):
-            if count.get(r[0], 0) >= params.MAX_FAN_IN:
+                f"SELECT c.ma_nut_dich, c.ma_nut_nguon, c.loai_canh, s.la_kiem_thu, s.loai_nut"
+                f" FROM canh c JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
+                f" WHERE c.ma_nut_dich IN ({marks}) AND c.loai_canh IN ({marks_types})"
+                f" ORDER BY s.la_kiem_thu ASC, c.ma_canh ASC", chunk):
+            src_pk = int(r[0])
+            is_t = bool(r[3]) or str(r[4]) == "test"
+            bucket = test_count if is_t else prod_count
+            if bucket.get(src_pk, 0) >= params.MAX_FAN_IN:
                 capped = True
                 continue
-            count[r[0]] = count.get(r[0], 0) + 1
-            rows.append((r[0], r[1], r[2]))
+            bucket[src_pk] = bucket.get(src_pk, 0) + 1
+            rows.append((src_pk, int(r[1]), str(r[2])))
         for r in conn.execute(
                 f"SELECT ma_nut_nguon, ma_nut_dich, 'TESTED_BY' FROM canh WHERE ma_nut_nguon IN ({marks})"
                 " AND loai_canh = 'TESTED_BY' ORDER BY ma_canh", chunk):
-            if count.get(r[0], 0) >= params.MAX_FAN_IN:
+            src_pk = int(r[0])
+            if test_count.get(src_pk, 0) >= params.MAX_FAN_IN:
                 capped = True
                 continue
-            count[r[0]] = count.get(r[0], 0) + 1
-            rows.append((r[0], r[1], r[2]))
+            test_count[src_pk] = test_count.get(src_pk, 0) + 1
+            rows.append((src_pk, int(r[1]), str(r[2])))
         if include_http:
             # handler --HANDLES--> route: route và caller --HTTP_CALLS--> route đều bị ảnh hưởng khi handler đổi (W2.6)
             for r in conn.execute(
                     f"SELECT ma_nut_nguon, ma_nut_dich, 'HANDLES' FROM canh WHERE ma_nut_nguon IN ({marks})"
                     " AND loai_canh = 'HANDLES' ORDER BY ma_canh", chunk):
-                if count.get(r[0], 0) >= params.MAX_FAN_IN:
+                src_pk = int(r[0])
+                if prod_count.get(src_pk, 0) >= params.MAX_FAN_IN:
                     capped = True
                     continue
-                count[r[0]] = count.get(r[0], 0) + 1
-                rows.append((r[0], r[1], r[2]))
+                prod_count[src_pk] = prod_count.get(src_pk, 0) + 1
+                rows.append((src_pk, int(r[1]), str(r[2])))
             for r in conn.execute(
-                    f"SELECT h.ma_nut_nguon, c.ma_nut_nguon, 'HTTP_CALLS'"
+                    f"SELECT h.ma_nut_nguon, c.ma_nut_nguon, 'HTTP_CALLS', s.la_kiem_thu, s.loai_nut"
                     f" FROM canh h JOIN canh c ON c.ma_nut_dich = h.ma_nut_dich"
+                    f" JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
                     f" WHERE h.loai_canh = 'HANDLES' AND c.loai_canh = 'HTTP_CALLS'"
-                    f" AND h.ma_nut_nguon IN ({marks}) ORDER BY c.ma_canh", chunk):
-                if count.get(r[0], 0) >= params.MAX_FAN_IN:
+                    f" AND h.ma_nut_nguon IN ({marks})"
+                    f" ORDER BY s.la_kiem_thu ASC, c.ma_canh ASC", chunk):
+                src_pk = int(r[0])
+                is_t = bool(r[3]) or str(r[4]) == "test"
+                bucket = test_count if is_t else prod_count
+                if bucket.get(src_pk, 0) >= params.MAX_FAN_IN:
                     capped = True
                     continue
-                count[r[0]] = count.get(r[0], 0) + 1
-                rows.append((r[0], r[1], r[2]))
+                bucket[src_pk] = bucket.get(src_pk, 0) + 1
+                rows.append((src_pk, int(r[1]), str(r[2])))
     return rows, capped
 
 
-def propagate(conn: sqlite3.Connection, seeds: list[str], *, include_http: bool = True) -> tuple[list[Impacted], bool]:
+def propagate(
+    conn: sqlite3.Connection,
+    seeds: list[str],
+    *,
+    include_http: bool = True,
+    source: SourcePolicy | None = None,
+) -> tuple[list[Impacted], bool]:
     """Điểm của đường dài d = (tích trọng số các cạnh) × DECAY^(d-1); nút giữ điểm lớn nhất. Trả (kết quả, bị cắt)."""
     seed_pks: dict[int, str] = {}
     for chunk in _chunks(list(seeds)):
@@ -198,7 +223,11 @@ def propagate(conn: sqlite3.Connection, seeds: list[str], *, include_http: bool 
     ordered = sorted(best.items(), key=lambda kv: (-kv[1][0], kv[1][1], kv[0]))
     pks = [pk for pk, _ in ordered]
     by_pk = dict(zip(pks, _nodes(conn, pks), strict=True)) if pks else {}
-    items = [Impacted(by_pk[pk], round(sc, 6), d) for pk, (sc, d) in ordered]
+    items = [
+        Impacted(by_pk[pk], round(sc, 6), d)
+        for pk, (sc, d) in ordered
+        if _node_allowed_by_source(by_pk[pk], source)
+    ]
     items.sort(key=lambda i: (-i.score, i.hops, i.node.id))
     return items, truncated
 
@@ -384,6 +413,10 @@ def _scan_unindexed_disk_tests(
                     continue
                 stack.append((Path(entry.path), rel))
             elif is_file and is_test_path(rel) and rel not in indexed_files:
+                # Chỉ tính tệp mã kiểm thử thật (bỏ qua `.gitignore`, `README.md`, `package.json`, fixture JSON/YAML...).
+                lang = language_of(rel)
+                if lang is None or lang in DOC_LANGUAGES or lang in _CONFIG_LANGUAGES:
+                    continue
                 unindexed_files.append(rel)
                 top_dir = rel.split("/", 1)[0] if "/" in rel else "."
                 parts_lower = [p.lower() for p in rel.split("/")[:-1]]
@@ -637,7 +670,7 @@ def _walk_reverse_non_test_callers(
     caller_hop: dict[int, int] = {pk: 0 for pk in direct_seed_pks}
     caller_next_edge: dict[int, tuple[int, str, str | None, int | None]] = {}
     frontier = sorted(direct_seed_pks)
-    call_rels = ("CALLS", "HTTP_CALLS", "HANDLES") if include_http else ("CALLS",)
+    call_rels = ("CALLS", "HTTP_CALLS") if include_http else ("CALLS",)
     rel_marks = ",".join(f"'{r}'" for r in call_rels)
 
     for hop in range(1, 3):
@@ -650,7 +683,7 @@ def _walk_reverse_non_test_callers(
                 f" FROM canh c JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
                 f" LEFT JOIN tep t ON t.ma_tep = s.ma_tep"
                 f" WHERE c.loai_canh IN ({rel_marks}) AND c.ma_nut_dich IN ({marks})"
-                f" ORDER BY c.ma_canh LIMIT {params.MAX_FAN_IN}",
+                f" ORDER BY s.la_kiem_thu ASC, c.ma_canh ASC LIMIT {params.MAX_FAN_IN}",
                 chunk,
             ):
                 src_pk, dst_pk = int(r[0]), int(r[1])
@@ -661,6 +694,27 @@ def _walk_reverse_non_test_callers(
                     caller_hop[src_pk] = hop
                     caller_next_edge[src_pk] = (dst_pk, str(r[2]), r[3], r[4])
                     callers.append(src_pk)
+            if include_http:
+                # handler --HANDLES--> route <--HTTP_CALLS-- client: đi ngược 2 cạnh từ handler tới client gọi API.
+                for r in conn.execute(
+                    f"SELECT c.ma_nut_nguon, h.ma_nut_nguon, 'HTTP_CALLS', c.loai_con, c.dong_bang_chung,"
+                    f" s.loai_nut, s.la_kiem_thu, s.chu_ky, t.duong_dan_tuong_doi"
+                    f" FROM canh h JOIN canh c ON c.ma_nut_dich = h.ma_nut_dich"
+                    f" JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
+                    f" LEFT JOIN tep t ON t.ma_tep = s.ma_tep"
+                    f" WHERE h.loai_canh = 'HANDLES' AND c.loai_canh = 'HTTP_CALLS'"
+                    f" AND h.ma_nut_nguon IN ({marks})"
+                    f" ORDER BY s.la_kiem_thu ASC, c.ma_canh ASC LIMIT {params.MAX_FAN_IN}",
+                    chunk,
+                ):
+                    src_pk, dst_pk = int(r[0]), int(r[1])
+                    if _is_test_pk_row(str(r[5]), int(r[6]), r[8], r[7]):
+                        continue
+                    if src_pk not in covered:
+                        covered.add(src_pk)
+                        caller_hop[src_pk] = hop
+                        caller_next_edge[src_pk] = (dst_pk, str(r[2]), r[3], r[4])
+                        callers.append(src_pk)
         frontier = callers
     return covered, caller_hop, caller_next_edge
 
@@ -995,6 +1049,7 @@ def tests_for(
     node_id: str,
     *,
     include_paths: Literal[False] = False,
+    include_http: bool = False,
     root: Path | None = None,
     source: SourcePolicy | None = None,
 ) -> list[Node]: ...
@@ -1006,6 +1061,7 @@ def tests_for(
     node_id: str,
     *,
     include_paths: Literal[True],
+    include_http: bool = False,
     root: Path | None = None,
     source: SourcePolicy | None = None,
 ) -> dict[str, Any]: ...
@@ -1016,6 +1072,7 @@ def tests_for(
     node_id: str,
     *,
     include_paths: bool = False,
+    include_http: bool = False,
     root: Path | None = None,
     source: SourcePolicy | None = None,
 ) -> list[Node] | dict[str, Any]:
@@ -1042,7 +1099,9 @@ def tests_for(
         }
 
     target_pk: int = int(row[0])
-    raw_paths, node_by_id, scope_traversed = _collect_evidence_paths_for_node(conn, target_pk, source=source)
+    raw_paths, node_by_id, scope_traversed = _collect_evidence_paths_for_node(
+        conn, target_pk, include_http=include_http, source=source,
+    )
     consolidated = _consolidate_test_paths(raw_paths, node_by_id)
 
     if not include_paths:
@@ -1146,8 +1205,15 @@ def _read_test_file_text(
 def _target_symbol(target_node: Node) -> str:
     raw_label = (target_node.label or "").removesuffix("()").strip()
     if target_node.kind == NodeKind.FILE:
-        return Path(raw_label).stem.split(".")[0].strip()
+        stem = Path(raw_label).stem.split(".")[0].strip()
+        if stem.lower() in _GENERIC_BARREL_STEMS:
+            return ""
+        return stem
     return raw_label.rsplit(".", 1)[-1].strip()
+
+
+def _symbol_token_pattern(symbol: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w-]){re.escape(symbol)}(?![\w-])")
 
 
 def _find_match_line_in_text(text: str, pattern: re.Pattern[str]) -> int | None:
@@ -1176,7 +1242,7 @@ def _search_spec_test_files(
     if len(symbol) < 2:
         return []
 
-    pattern = re.compile(rf"(?<!\w){re.escape(symbol)}(?!\w)")
+    pattern = _symbol_token_pattern(symbol)
     ctor_pattern = re.compile(_NEW_CTOR_RE_TEMPLATE.format(sym=re.escape(symbol)))
     rows = store.conn.execute(
         "SELECT ma_tep, duong_dan_tuong_doi, ngon_ngu"
@@ -1300,7 +1366,7 @@ def _tests_for_plain_dict(
         ]
     if graph_tests:
         symbol = _target_symbol(target)
-        pattern = re.compile(rf"(?<!\w){re.escape(symbol)}(?!\w)") if len(symbol) >= 2 else None
+        pattern = _symbol_token_pattern(symbol) if len(symbol) >= 2 else None
         items: list[dict[str, Any]] = []
         for n in graph_tests:
             item = _node_json(n)
@@ -1331,7 +1397,7 @@ def _tests_for_paths_dict(
     path_res = tests_for(store.conn, node_id, include_paths=True, root=root, source=source)
     graph_items: list[dict[str, Any]] = []
     symbol = _target_symbol(target)
-    pattern = re.compile(rf"(?<!\w){re.escape(symbol)}(?!\w)") if len(symbol) >= 2 else None
+    pattern = _symbol_token_pattern(symbol) if len(symbol) >= 2 else None
 
     for raw_item in path_res["tests"]:
         if _filter_path_by_source(raw_item, source) is None:
@@ -1564,14 +1630,19 @@ def analyze(
     *,
     include_http: bool = True,
     root: Path | None = None,
+    source: SourcePolicy | None = None,
 ) -> ImpactReport:
-    changed = map_to_nodes(conn, changes)
-    truncated = len(changed) >= params.MAX_CHANGED_NODES
+    raw_changed = map_to_nodes(conn, changes)
+    truncated = len(raw_changed) >= params.MAX_CHANGED_NODES
+    changed = [n for n in raw_changed if _node_allowed_by_source(n, source)]
     # Nút tệp làm hạt giống khi có ký hiệu bị đổi hoặc tệp bị xoá (xoá tệp không ký hiệu vẫn ảnh hưởng người import).
-    touched_files = {n.file for n in changed} | {f.path for f in changes.files if f.status == "D"}
+    touched_files = {n.file for n in changed} | {
+        f.path for f in changes.files
+        if f.status == "D" and (source is None or source.allows(f.path))
+    }
     file_seeds = [f"{p}#file" for p in sorted(f for f in touched_files if f)]
     seeds = [n.id for n in changed] + file_seeds
-    propagated, cut = propagate(conn, seeds, include_http=include_http) if seeds else ([], False)
+    propagated, cut = propagate(conn, seeds, include_http=include_http, source=source) if seeds else ([], False)
     truncated |= cut
 
     # Ghi nhận phân loại đường dẫn test TRƯỚC khi lọc bỏ các nút test khỏi `impacted`!
@@ -1584,15 +1655,21 @@ def analyze(
         impacted, truncated = impacted[:params.MAX_IMPACTED], True
 
     all_raw_paths: list[dict[str, Any]] = list(prop_raw_paths)
-    all_nodes: dict[str, Node] = dict(prop_nodes)
+    all_nodes: dict[str, Node] = {
+        nid: n for nid, n in prop_nodes.items() if _node_allowed_by_source(n, source)
+    }
 
     for n in changed:
         row = conn.execute("SELECT ma_nut FROM nut WHERE id_nut = ?", (n.id,)).fetchone()
         if row is None:
             continue
-        n_paths, n_nodes, _ = _collect_evidence_paths_for_node(conn, int(row[0]), include_http=include_http)
+        n_paths, n_nodes, _ = _collect_evidence_paths_for_node(
+            conn, int(row[0]), include_http=include_http, source=source,
+        )
         all_raw_paths.extend(n_paths)
-        all_nodes.update(n_nodes)
+        for nid, nd in n_nodes.items():
+            if _node_allowed_by_source(nd, source):
+                all_nodes[nid] = nd
 
     # Với nút bị ảnh hưởng trong phạm vi ≤ 2 hop (IMPORTS tệp, INHERITS/IMPLEMENTS, CALLS), chỉ tra
     # TESTED_BY trực tiếp trên chính nút đó để tránh lan vượt quá 2 hop.
@@ -1606,7 +1683,8 @@ def analyze(
                 imp_pks.append(int(r[0]))
         imp_test_pks = _direct_tested_by(conn, imp_pks)
         for t in _nodes(conn, sorted(imp_test_pks)):
-            all_nodes[t.id] = t
+            if _node_allowed_by_source(t, source):
+                all_nodes[t.id] = t
         for chunk in _chunks(imp_pks):
             marks = ",".join("?" * len(chunk))
             for r in conn.execute(
@@ -1631,16 +1709,22 @@ def analyze(
                     "hops": 1 + (imp_obj.hops if imp_obj is not None else 1),
                 })
 
-    consolidated_paths = _consolidate_test_paths(all_raw_paths, all_nodes)
+    filtered_raw_paths = [
+        p for p in all_raw_paths
+        if p.get("test_id") in all_nodes and _node_allowed_by_source(all_nodes[p["test_id"]], source)
+    ]
+    consolidated_paths = _consolidate_test_paths(filtered_raw_paths, all_nodes)
     tests_list = sorted(
         [all_nodes[item["test_id"]] for item in consolidated_paths if item["test_id"] in all_nodes],
         key=lambda n: (n.file or "", n.line_start or 0, n.id),
     )
     gaps = [
         n for n in changed
-        if n.kind in (NodeKind.METHOD, NodeKind.FUNCTION) and not _is_test_node(n) and not tests_for(conn, n.id)
+        if n.kind in (NodeKind.METHOD, NodeKind.FUNCTION)
+        and not _is_test_node(n)
+        and not tests_for(conn, n.id, include_http=include_http, source=source)
     ]
-    coverage = assess_test_coverage(conn, root=root)
+    coverage = assess_test_coverage(conn, root=root, source=source)
     if tests_list:
         test_status = "linked_tests"
     elif coverage["status"] == "insufficient_test_index":

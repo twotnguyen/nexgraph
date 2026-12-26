@@ -24,6 +24,7 @@ from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, wr
 from nexgraph_engine.analysis.arch.delta import persist_arch_snapshot
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.paths import is_reparse_or_symlink
 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
 from nexgraph_engine.pipeline.legacy_indexer import ProgressEvent
 from nexgraph_engine.pipeline.applied import forget_applied, is_compat_build
@@ -42,8 +43,12 @@ _FILE_IN_LINE = re.compile(r"([\w][\w./\\-]*\.[A-Za-z0-9]{1,8})\b")
 #: thư mục đầu ra của chính pipeline nên vendor đã bỏ.
 logger = logging.getLogger(__name__)
 
-DEFAULT_EXCLUDES = ("build", ".dart_tool", "node_modules", "dist", "__pycache__", ".venv", "venv",
-                    "vendor", "third_party")
+DEFAULT_EXCLUDES = (
+    "build", ".dart_tool", "node_modules", "dist", "__pycache__", ".venv", "venv",
+    "vendor", "vendored", "third_party", "target", "coverage", "htmlcov", "__snapshots__",
+    "Pods", "DerivedData", "storybook-static", "_build", "obj", "zig-out",
+    ".next", ".nuxt", ".turbo", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+)
 
 #: Câu trạng thái tiếng Việt sạch cho từng bước của `FULL_STEPS` (không để lọt log thô của vendor ra UI).
 STEP_MESSAGES: tuple[str, ...] = (
@@ -183,14 +188,20 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
     """
     import tempfile
 
-    from nexgraph_engine.pipeline.pages import PAGES_STATE_DIR, commit_staged_pages, mark_publish_failed, next_seq
+    from nexgraph_engine.pipeline.pages import (
+        PAGES_STATE_DIR,
+        _replace_shared,
+        commit_staged_pages,
+        mark_publish_failed,
+        next_seq,
+    )
 
     stage = Path(stage_dir)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     seq = next_seq(out)
     entries = sorted(stage.iterdir(), key=lambda p: p.name)
-    files = [entry for entry in entries if entry.is_file() and not entry.is_symlink()]
+    files = [entry for entry in entries if entry.is_file() and not is_reparse_or_symlink(entry)]
     page_names = {"graph.json", "graph.html", "GRAPH_TREE.html"}
     staged_names = {entry.name for entry in files}
     staged_callflows = {name for name in staged_names if name.endswith("-callflow.html")}
@@ -202,30 +213,36 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
 
     # Tệp/thư mục không phải trang (manifest, cache…) công bố như trước.
     for entry in entries:
-        if entry.is_symlink():
+        if is_reparse_or_symlink(entry):
             continue
         if entry.is_file() and entry.name in page_entries:
             continue
         dest = out / entry.name
-        if dest.is_symlink():
+        if is_reparse_or_symlink(dest):
             continue
         if entry.is_file():
-            os.replace(entry, dest)
+            _replace_shared(entry, dest)
         elif entry.is_dir():
             if dest.exists():
                 backup = out / f".{entry.name}.old-{uuid.uuid4().hex}"
-                os.replace(dest, backup)
+                _replace_shared(dest, backup)
                 try:
-                    os.replace(entry, dest)
-                finally:
-                    shutil.rmtree(backup, ignore_errors=True)
+                    _replace_shared(entry, dest)
+                except OSError:
+                    if not dest.exists() and backup.exists():
+                        try:
+                            _replace_shared(backup, dest)
+                        except OSError:
+                            logger.warning("Không khôi phục được thư mục cũ %s sau khi swap lỗi", dest, exc_info=True)
+                    raise
+                shutil.rmtree(backup, ignore_errors=True)
             else:
-                os.replace(entry, dest)
+                _replace_shared(entry, dest)
     if not complete:
         mark_publish_failed(out, seq, "Bộ trang Graphify chưa đầy đủ; giữ bộ hoàn chỉnh gần nhất")
         return
     state_dir = out / PAGES_STATE_DIR
-    if state_dir.is_symlink() or (state_dir.exists() and not state_dir.is_dir()):
+    if is_reparse_or_symlink(state_dir) or (state_dir.exists() and not state_dir.is_dir()):
         mark_publish_failed(out, seq, "Thư mục thế hệ trang không hợp lệ")
         return
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -338,6 +355,7 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         if include_globs:
             import_kwargs["include_globs"] = include_globs
         report = import_graph_json(store, root, graph_json, **import_kwargs)
+        store.set_include_globs(include_globs)
         # Trích xuất lược đồ DB từ đĩa (`.sql`/`.prisma`/ORM/SQLite) cả trên đường Graphify trước khi công bố.
         db_warning = build_database_schema_safely(
             store, root, exclude=exclude, include_globs=include_globs, cancel=cancel,

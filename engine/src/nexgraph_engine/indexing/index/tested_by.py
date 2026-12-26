@@ -36,7 +36,10 @@ _JS_TS_ARROW_TEST_RE = re.compile(
     r"(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=>{;\n]+)?=>",
 )
 
-_DIRECT_CALL_PREDICATE = "(c.loai_canh = 'CALLS' OR (c.loai_canh = 'REFERENCES' AND c.loai_con = 'instantiates'))"
+_DIRECT_CALL_PREDICATE = (
+    "(c.loai_canh = 'CALLS'"
+    " OR (c.loai_canh = 'REFERENCES' AND c.loai_con IN ('instantiates', 'graphify.instantiates')))"
+)
 
 _CALL_PAIRS = (
     "CREATE TEMP TABLE _tb_call_pairs AS"
