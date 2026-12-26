@@ -8,6 +8,7 @@ export function LessonsSection({ projectId, revision = 0, onOpenNode }: { projec
   useEffect(() => {
     void revision
     let alive = true
+    setData(null)
     window.nexgraph.memory.lessons(projectId).then((r) => alive && setData(r)).catch(() => alive && setData(null))
     return () => { alive = false }
   }, [projectId, revision])

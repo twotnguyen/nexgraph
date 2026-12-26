@@ -7,12 +7,13 @@ import type {
 
 export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 
-import {type AgentActivityEventInput, type AgentActivityTimeline,
+import {
+  type AgentActivityEventInput, type AgentActivityTimeline,
   type AgentCheckpointInfo, type AgentContextItem, type AgentContextItemM5Extension, type AgentContextUsage,
   type AgentEvent, type AgentExecutionPolicy,
-  type AgentExecutionSettings, type AgentMode, type AgentPromptOptions,type AgentRollbackResult,type AgentSessionInfo, type AgentSessionSnapshot,
+  type AgentExecutionSettings, type AgentMode, type AgentPromptOptions, type AgentRollbackResult, type AgentSessionInfo, type AgentSessionSnapshot,
   type AgentTask, type AgentToolRun, type AgentUsage, type AiConsentTarget, type ApprovalRequest,
-  type BranchPreviewResult,
+  type BranchPreviewResult, type CompactionPreviewResult,
   createEmptyActivityTimeline, type DeliveryQueueItem, type DeliveryQueueKind, type ForkSessionRequest,
   type HunkRollbackPreview, type HunkRollbackResult, normalizeConsentTarget,
   type SessionDeliveryState, type SessionRewindResult, sameConsentTarget
@@ -27,6 +28,7 @@ import {
 import { ARTIFACT_THRESHOLD_BYTES, defaultArtifactStore } from './artifacts'
 import { assertCodeRollbackAllowed, buildConversationOnlyRewindResult, CheckpointStore } from './checkpoints'
 import { evaluateCitations, refreshCitationHashes, snapCitationsToSymbols } from './citations'
+import type { CompactionSourceMessage } from './compaction'
 import { prepareAgentContext } from './context'
 import { contextTooSmall, smallContextMessage } from './context-window'
 import { formatDeliveryStateForNex, MidTurnSteerTracker, type ReconcileDeliveryResult, SessionDeliveryQueue } from './delivery-queue'
@@ -45,12 +47,13 @@ import {
   type InvestigationStoreAdapter,
   proposeInvestigationUpdate
 } from './investigation'
+import { ToolLoopMonitor, type ToolLoopWarning } from './loop-guard'
 import { NexHttpError } from './nex/client'
 import type { NexProvider } from './nex/config'
 import { TaskExecution } from './process-tools'
 import type { NexGraphSessionLog } from './session-log'
 import { type SessionLineageInfo, type SessionScope, SessionStore, type StoredSession } from './session-store'
-import { addUsage, emptyUsage, messageText, replayHistory, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
+import { addUsage, emptyUsage, messageText, replayHistory, transcript, transcriptUsage, transcriptUsageEvents, type UsageEventInput, usageFromMessage } from './session-transcript'
 import { modeInstruction } from './skill'
 import { previewWrite, toolsFor } from './tool-profiles'
 
@@ -115,6 +118,7 @@ export type SessionSpec = {
   getPolicy?: () => AgentExecutionPolicy
   getTask?: () => TaskExecution | null
   assertEditable?: (file: string) => void
+  sourceExcludes?: () => Promise<string[]>
   onCheckpoint?: () => void
   beforeModelTurn?(): void
   /** Lỗi do app phát hiện trước khi gửi (cửa sổ ngữ cảnh, HTTP 4xx): main biết mã chính xác. */
@@ -147,6 +151,18 @@ export type AgentDeps = {
   createSession?: (spec: SessionSpec) => Promise<AgentSession>
   editorState?(projectId: string): { file: string; dirty: boolean }[]
   getToolPolicyText?(projectId: string): Promise<string> | string
+  getRuntimeCapabilitiesText?(projectId: string): Promise<string> | string
+  getSessionUsageText?(projectId: string, sessionId?: string): Promise<string> | string
+  getContextCompactionText?(projectId: string, sessionId?: string): Promise<string> | string
+  getSessionDeliveryText?(projectId: string, sessionId?: string): Promise<string> | string
+  getBranchPreviewText?(
+    projectId: string,
+    item: Extract<AgentContextItem, { kind: 'branch_preview' }>
+  ): Promise<string> | string
+  getDiagramPlanData?(
+    projectId: string,
+    item: Extract<AgentContextItem, { kind: 'diagram_plan' }>
+  ): Promise<Record<string, unknown>>
   getDiagramReviewText?(
     projectId: string,
     item: Extract<AgentContextItem, { kind: 'diagram_review' }>
@@ -361,6 +377,7 @@ export class AgentService {
   private readonly store: SessionStore
   private readonly deliveryQueue = new SessionDeliveryQueue()
   private readonly steerTracker = new MidTurnSteerTracker()
+  private readonly loopMonitor = new ToolLoopMonitor()
   private readonly preservedRollbackPreviews = new Map<string, HunkRollbackPreview>()
 
   constructor(private readonly deps: AgentDeps) {
@@ -871,7 +888,11 @@ export class AgentService {
     const stored = await this.store.open(this.scope(projectId, root, recipient), recipient.model.id, undefined, true)
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
     defaultArtifactStore.openSession(projectId, stored.record.id)
-    this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
+    try {
+      this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
+    } catch {
+      /* Lỗi phát thông báo sự kiện không làm hỏng thao tác phiên đã hoàn tất. */
+    }
     return this.snapshot(projectId)
   }
 
@@ -1018,7 +1039,11 @@ export class AgentService {
     const stored = await this.store.open(scope, recipient.model.id, id)
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
     defaultArtifactStore.openSession(projectId, stored.record.id)
-    this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
+    try {
+      this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
+    } catch {
+      /* Lỗi phát thông báo sự kiện không làm hỏng thao tác phiên đã hoàn tất. */
+    }
     return this.snapshot(projectId)
   }
 
@@ -1046,7 +1071,77 @@ export class AgentService {
     defaultArtifactStore.closeSession(projectId, id)
     this.deliveryQueue.clearSession(id)
     this.steerTracker.clearSession(id)
+    this.loopMonitor.clearSession(id)
     this.store.remove(this.scope(projectId, root, recipient), id)
+  }
+
+  getLoopWarnings(sessionId: string): ToolLoopWarning[] {
+    return this.loopMonitor.getWarnings(sessionId)
+  }
+
+  async getUsageEvents(projectId: string, requestedSessionId?: string): Promise<UsageEventInput[]> {
+    const entry = this.entries.get(projectId)
+    if (entry && (!requestedSessionId || entry.stored.record.id === requestedSessionId)) {
+      return transcriptUsageEvents(entry.stored)
+    }
+    const recipient = await this.recipient()
+    if (!recipient) return []
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    const scope = this.scope(projectId, root, recipient)
+    if (!recipient.isCurrent()) return []
+    const targetId = requestedSessionId ?? this.store.activeSessionId(scope)
+    if (!targetId || !this.store.list(scope).some((item) => item.id === targetId)) return []
+    const stored = await this.store.open(scope, recipient.model.id, targetId)
+    return transcriptUsageEvents(stored)
+  }
+
+  async commitCompaction(
+    projectId: string,
+    input: {
+      sessionId: string
+      preview: CompactionPreviewResult
+      retainedMessages: CompactionSourceMessage[]
+      summaryText: string
+    }
+  ): Promise<void> {
+    this.assertIdle(projectId)
+    const recipient = await this.recipient()
+    if (!recipient) throw new AgentError('ai_not_configured', 'Chọn mô hình trước khi nén ngữ cảnh')
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    const scope = this.scope(projectId, root, recipient)
+    if (!recipient.isCurrent()) throw providerChanged()
+    const targetSessionId = input.sessionId
+      || this.entries.get(projectId)?.stored.record.id
+      || this.store.activeSessionId(scope)
+    if (!targetSessionId || !this.store.list(scope).some((item) => item.id === targetSessionId)) {
+      throw new AgentError('session_not_found', 'Hội thoại cần nén không thuộc tài khoản và dự án đang chọn')
+    }
+    const existingEntry = this.entries.get(projectId)
+    const stored = existingEntry?.stored.record.id === targetSessionId
+      ? existingEntry.stored
+      : await this.store.open(scope, recipient.model.id, targetSessionId)
+    if (stored.readOnly) {
+      throw new AgentError('session_readonly', 'Hội thoại chỉ đọc, không thể ghi kết quả nén ngữ cảnh')
+    }
+    stored.manager.appendCustomEntry('nexgraph_compaction', {
+      summary: cleanAgentText(input.summaryText, 32_000),
+      goalSummary: input.preview.goalSummary,
+      remainingTasks: input.preview.remainingTasks,
+      retainedMessageIds: input.retainedMessages.map((m) => m.id).filter(Boolean),
+      retainedMessageCount: input.preview.retainedMessageCount,
+      droppedMessageCount: input.preview.droppedMessageCount,
+      compactedAt: Date.now()
+    })
+    // Đặt lại ocId và giải phóng phiên live để lượt kế tiếp tạo phiên OpenCode mới nạp từ bản nén + tin giữ lại.
+    this.store.setOcId(stored, null)
+    if (existingEntry?.stored.record.id === targetSessionId) {
+      await this.release(projectId)
+    }
+    try {
+      this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
+    } catch {
+      /* Lỗi phát thông báo sự kiện không làm hỏng thao tác phiên đã hoàn tất. */
+    }
   }
 
   // =========================================================================
@@ -1420,6 +1515,12 @@ export class AgentService {
       })
       try {
         const getToolPolicyText = this.deps.getToolPolicyText
+        const getRuntimeCapabilitiesText = this.deps.getRuntimeCapabilitiesText
+        const getSessionUsageText = this.deps.getSessionUsageText
+        const getContextCompactionText = this.deps.getContextCompactionText
+        const getSessionDeliveryText = this.deps.getSessionDeliveryText
+        const getBranchPreviewText = this.deps.getBranchPreviewText
+        const getDiagramPlanData = this.deps.getDiagramPlanData
         const getDiagramReviewText = this.deps.getDiagramReviewText
         const getExportPreviewText = this.deps.getExportPreviewText
         const getSessionFormText = this.deps.getSessionFormText
@@ -1431,12 +1532,18 @@ export class AgentService {
           projectId,
           items: options?.context ?? [],
           ...(getToolPolicyText ? { getToolPolicyText: () => getToolPolicyText(projectId) } : {}),
+          ...(getRuntimeCapabilitiesText ? { getRuntimeCapabilitiesText: () => getRuntimeCapabilitiesText(projectId) } : {}),
+          ...(getSessionUsageText ? { getSessionUsageText: (sessionId) => getSessionUsageText(projectId, sessionId) } : {}),
+          ...(getContextCompactionText ? { getContextCompactionText: (sessionId) => getContextCompactionText(projectId, sessionId) } : {}),
+          ...(getSessionDeliveryText ? { getSessionDeliveryText: (sessionId) => getSessionDeliveryText(projectId, sessionId) } : {}),
+          ...(getBranchPreviewText ? { getBranchPreviewText: (item) => getBranchPreviewText(projectId, item) } : {}),
+          ...(getDiagramPlanData ? { getDiagramPlanData: (item) => getDiagramPlanData(projectId, item) } : {}),
           ...(getDiagramReviewText ? { getDiagramReviewText: (item) => getDiagramReviewText(projectId, item) } : {}),
           ...(getExportPreviewText ? { getExportPreviewText: (item) => getExportPreviewText(projectId, item) } : {}),
           ...(getSessionFormText ? { getSessionFormText: (item) => getSessionFormText(projectId, item) } : {}),
           ...(getTasksStatusText ? { getTasksStatusText: (item) => getTasksStatusText(projectId, item) } : {}),
           ...(getComposerDraftText ? { getComposerDraftText: (item) => getComposerDraftText(projectId, item) } : {}),
-          getApprovalPreviewText: (requestId, feedback) => this.previewApprovalForContext(projectId, requestId, feedback)
+          getApprovalPreviewText: (requestId, feedback, opts) => this.previewApprovalForContext(projectId, requestId, feedback, opts)
         })
         this.assertTaskCurrent(projectId, entry)
         const promptStartedAt = Date.now()
@@ -1506,8 +1613,13 @@ export class AgentService {
       } finally {
         if (entry.execution?.checkpoints.list().length) await this.refreshGraph(projectId)
         this.steerTracker.completeMainTurn(entry.stored.record.id, task.id)
+        const shouldDrainQueue = task.status === 'completed' && !entry.stopped && active()
+        const sessionIdToDrain = entry.stored.record.id
         entry.busy = false
         entry.execution = undefined
+        if (shouldDrainQueue) {
+          this.scheduleDeliveryDrain(projectId, sessionIdToDrain, recipient.target)
+        }
       }
     } catch (error) {
       if (active()) throw error
@@ -1564,9 +1676,10 @@ export class AgentService {
         await this.clearExpiredKey(model, failureEvent)
         return failureEvent
       }
-      const evaluated = await evaluateCitations(this.deps.api, projectId, entry.text)
+      const modelApi = typeof this.deps.api.forModel === 'function' ? this.deps.api.forModel() : this.deps.api
+      const evaluated = await evaluateCitations(modelApi, projectId, entry.text)
       const snapped = snapCitationsToSymbols(evaluated.citations)
-      const citations = await refreshCitationHashes(this.deps.api, projectId, snapped)
+      const citations = await refreshCitationHashes(modelApi, projectId, snapped)
       const claims = evaluated.claims
       return closed() ? CANCELLED : { type: 'done', text: entry.text, citations, ...(claims.length > 0 ? { claims } : {}) }
     } catch (error) {
@@ -1757,6 +1870,7 @@ export class AgentService {
       getPolicy: () => entry.execution?.policy ?? 'review',
       getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,
       assertEditable: (file) => this.assertEditable(projectId, file, root),
+      sourceExcludes: async () => (await this.loadSourceExcludes(projectId)).patterns ?? [],
       onCheckpoint: () => this.persistTask(projectId, entry),
       modelRuntime: recipient.modelRuntime, model: recipient.model,
       beforeModelTurn: () => {
@@ -1843,6 +1957,13 @@ export class AgentService {
         }
         tool.status = event.isError ? 'failed' : 'completed'
         tool.durationMs = Date.now() - tool.startedAt
+        this.loopMonitor.recordCall({
+          sessionId: entry.stored.record.id,
+          toolName: tool.name,
+          args: tool.input,
+          output: tool.output,
+          isError: event.isError
+        })
         this.recordActivity(entry, {
           sessionId: entry.stored.record.id,
           turnId: entry.task?.id ?? entry.stored.record.id,
@@ -1856,7 +1977,11 @@ export class AgentService {
           timestamp: Date.now()
         })
       } else {
-        tool.output = cleanAgentText(rawOutput, 32_000)
+        const requiresExcludes = typeof this.deps.api?.aiSourceExcludes === 'function'
+        const excludesReady = !requiresExcludes || (!entry.excludePatternsFailed && Array.isArray(entry.excludePatterns))
+        tool.output = excludesReady
+          ? cleanAgentText(rawOutput, 32_000)
+          : '[Đã ẩn đầu ra công cụ vì không xác minh được phạm vi loại trừ nguồn AI]'
       }
       emit({ type: 'tool_detail', tool: { ...tool } })
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
@@ -1906,6 +2031,28 @@ export class AgentService {
     // closes the project or changes accounts. Latest per-task totals avoid replay duplication.
     if (entry.task) entry.stored.manager.appendCustomEntry('nexgraph_usage', { ...entry.taskUsage, taskId: entry.task.id })
     this.deps.emit(projectId, { type: 'usage', usage: transcriptUsage(entry.stored) })
+  }
+
+  private scheduleDeliveryDrain(projectId: string, sessionId: string, target: AiConsentTarget): void {
+    const next = this.deliveryQueue.getState(sessionId).items.find((item) => item.status === 'queued')
+    if (!next) return
+    const turnId = randomUUID()
+    try {
+      this.beginDeliverySend(projectId, sessionId, next.id, turnId)
+    } catch {
+      return
+    }
+    queueMicrotask(() => {
+      const entry = this.entries.get(projectId)
+      if (!entry || entry.stopped || entry.busy || entry.stored.record.id !== sessionId) return
+      void this.prompt(projectId, next.text, target)
+        .then(() => {
+          try { this.acknowledgeDelivery(projectId, sessionId, next.id, turnId) } catch { /* đã xử lý trước đó */ }
+        })
+        .catch(() => {
+          /* Lỗi mạng đã đánh dấu ack_lost trong prompt(); lỗi khác giữ nguyên trạng thái an toàn không tự gửi lại. */
+        })
+    })
   }
 
   private recordActivity(entry: Entry, event: AgentActivityEventInput): void {

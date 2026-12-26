@@ -10,7 +10,7 @@ import type {
   PrTriageResult,
   ReadPrHunkInput
 } from '@nexgraph/contracts/m4-review'
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
@@ -242,14 +242,16 @@ const PRS_VIEW_CSS = `
 
 .prs-breakdown-head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-wrap: nowrap;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .prs-breakdown-score {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -271,7 +273,8 @@ const PRS_VIEW_CSS = `
   background: var(--color-surface);
   font-size: 11px;
   max-width: 100%;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .prs-matrix-grid {
@@ -337,6 +340,21 @@ const PRS_VIEW_CSS = `
 `
 
 const loc = (n: GraphNode) => (n.file ? (n.line_start ? `${n.file}:${n.line_start}` : n.file) : '')
+
+const UNMEASURED_FACTOR_LABELS: Record<string, string> = {
+  coverage: 'Độ phủ kiểm thử (coverage)',
+  ci: 'Trạng thái CI',
+  tests: 'Kiểm thử',
+  security: 'Bảo mật',
+  ownership: 'Chủ sở hữu'
+}
+
+function formatUnmeasuredFactor(factor: string, breakdown?: readonly PrRiskBreakdownItem[]): string {
+  const fromBreakdown = breakdown?.find((b) => b.factor === factor)?.label
+  if (fromBreakdown) return `${fromBreakdown} (${factor})`
+  const mapped = UNMEASURED_FACTOR_LABELS[factor.trim().toLowerCase()]
+  return mapped ? tr(mapped) : factor
+}
 
 function availabilityMessage(availability: PrAvailability): string {
   switch (availability.reason) {
@@ -577,31 +595,42 @@ function Review({
   const [archDelta, setArchDelta] = useState<ExtendedArchDelta | null>(null)
   const [deltaBusy, setDeltaBusy] = useState(false)
   const [deltaErr, setDeltaErr] = useState<Message | null>(null)
+  const deltaReqRef = useRef(0)
+  const hasArchDeltaApi = typeof window.nexgraph.arch?.delta === 'function'
   const sel = d.test_selection
   const copy = () => void navigator.clipboard.writeText(d.comment).then(() => setCopied(msg('Đã sao chép'))).catch(() => setCopied(msg('Không truy cập được clipboard')))
 
   useEffect(() => {
     void projectId
     void d.pr.number
+    deltaReqRef.current += 1
+    setCopied(null)
     setShowDelta(false)
     setArchDelta(null)
+    setDeltaBusy(false)
     setDeltaErr(null)
   }, [projectId, d.pr.number])
 
   const loadDelta = async () => {
-    if (!window.nexgraph.arch?.delta) return
+    const deltaFn = window.nexgraph.arch?.delta
+    if (typeof deltaFn !== 'function') return
+    const req = ++deltaReqRef.current
     setDeltaBusy(true)
     setDeltaErr(null)
     try {
-      setArchDelta((await window.nexgraph.arch.delta(projectId, { base: d.pr.base })) as ExtendedArchDelta)
+      const next = (await deltaFn(projectId, { base: d.pr.base })) as ExtendedArchDelta
+      if (req !== deltaReqRef.current) return
+      setArchDelta(next)
     } catch (e) {
+      if (req !== deltaReqRef.current) return
       setDeltaErr(errorMsg(e))
     } finally {
-      setDeltaBusy(false)
+      if (req === deltaReqRef.current) setDeltaBusy(false)
     }
   }
 
   const toggleDelta = async () => {
+    if (!hasArchDeltaApi) return
     if (showDelta) {
       setShowDelta(false)
       return
@@ -617,13 +646,15 @@ function Review({
     <section aria-label={vi.prs.review(d.pr.number)} className="prs-review-block">
       <header className="report-head">
         <h3>{vi.prs.review(d.pr.number)}</h3>
-        <button type="button" onClick={() => void toggleDelta()}>
-          {showDelta ? tr('Ẩn khác biệt kiến trúc') : tr('So với nhánh gốc')}
-        </button>
+        {hasArchDeltaApi && (
+          <button type="button" onClick={() => void toggleDelta()}>
+            {showDelta ? tr('Ẩn khác biệt kiến trúc') : tr('So với nhánh gốc')}
+          </button>
+        )}
         <button type="button" onClick={copy}>{vi.prs.copy}</button>
         {copied && <span role="status" className="muted small">{msgText(copied)}</span>}
       </header>
-      {showDelta && (
+      {showDelta && hasArchDeltaApi && (
         <div className="arch-delta-bar" role="region" aria-label={tr('Khác biệt kiến trúc PR')}>
           {deltaBusy && <span className="muted">{tr('Đang so sánh kiến trúc…')}</span>}
           {deltaErr && <span role="alert" className="error">{msgText(deltaErr)}</span>}
@@ -834,24 +865,16 @@ export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenC
     setBaseFilter(baseDraft.trim())
   }
 
+  // Tải chi tiết PR chỉ khi đổi dự án hoặc đổi PR; không làm mới/gỡ Review khi đổi mục tiêu tour đọc diff.
   useEffect(() => {
     if (picked == null) return
-    void tourRetry
     let alive = true
     const prsApi = window.nexgraph.prs as ExtendedPrsBridge
-    const hasImpact = typeof prsApi.impact === 'function'
-    const hasDiffTour = typeof prsApi.diffTour === 'function'
     setDetail(null)
     setDetailError(null)
-    setImpactLoading(hasImpact)
-    setImpactError(null)
-    setTour(null)
-    setTourLoading(hasDiffTour)
-    setTourError(null)
     setMarkError(null)
 
-    const detailReq = prsApi.detail(projectId, picked)
-    detailReq
+    prsApi.detail(projectId, picked)
       .then((r) => {
         if (!alive) return
         setDetail((prev) => mergeDetailKeepingImpact(prev, r))
@@ -859,6 +882,24 @@ export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenC
       .catch((e) => {
         if (alive) setDetailError(errorMsg(e))
       })
+
+    return () => { alive = false }
+  }, [projectId, picked])
+
+  // Tải impact & tour đọc diff theo mục tiêu (goal) hoặc khi bấm Thử lại.
+  useEffect(() => {
+    if (picked == null) return
+    void tourRetry
+    let alive = true
+    const prsApi = window.nexgraph.prs as ExtendedPrsBridge
+    const hasImpact = typeof prsApi.impact === 'function'
+    const hasDiffTour = typeof prsApi.diffTour === 'function'
+    setImpactLoading(hasImpact)
+    setImpactError(null)
+    setTour(null)
+    setTourLoading(hasDiffTour)
+    setTourError(null)
+    setMarkError(null)
 
     if (hasImpact) {
       prsApi
@@ -1087,7 +1128,7 @@ export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenC
                 </div>
                 {item.unmeasured_factors.length > 0 && (
                   <div className="muted small">
-                    {tr('Yếu tố chưa đo được')}: {item.unmeasured_factors.join(', ')}
+                    {tr('Yếu tố chưa đo được')}: {item.unmeasured_factors.map((f) => formatUnmeasuredFactor(f, item.risk_breakdown)).join(', ')}
                   </div>
                 )}
                 <RiskBreakdownList

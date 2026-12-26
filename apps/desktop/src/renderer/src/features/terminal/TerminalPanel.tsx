@@ -100,10 +100,40 @@ type Controls = {
 }
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-const xtermTheme = () => ({ background: css('--color-surface') || '#1e1e1e', foreground: css('--color-text') || '#d4d4d4', cursor: css('--color-text') || '#d4d4d4', selectionBackground: css('--accent-soft') || '#264f78' })
+/** xterm.js chỉ nhận hex/rgb/rgba; giải mã color-mix() từ các Wu theme sang rgb() thực qua computed color. */
+function resolveXtermColor(raw: string, fallback: string): string {
+  if (!raw) return fallback
+  if (/^(?:#[0-9a-f]{3,8}|rgba?\([^)]+\))$/i.test(raw)) return raw
+  if (typeof document === 'undefined' || !document.body) return fallback
+  try {
+    const probe = document.createElement('span')
+    probe.style.color = raw
+    probe.style.display = 'none'
+    document.body.appendChild(probe)
+    const computed = getComputedStyle(probe).color
+    probe.remove()
+    return /^rgba?\(/i.test(computed) ? computed : fallback
+  } catch {
+    return fallback
+  }
+}
+const xtermTheme = () => ({
+  background: resolveXtermColor(css('--color-surface'), '#1e1e1e'),
+  foreground: resolveXtermColor(css('--color-text'), '#d4d4d4'),
+  cursor: resolveXtermColor(css('--color-text'), '#d4d4d4'),
+  selectionBackground: resolveXtermColor(css('--accent-soft'), '#264f78')
+})
 const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 const modified = (event: MouseEvent | KeyboardEvent) => mac ? event.metaKey : event.ctrlKey
 const knownSessions = new Set<number>()
+
+function clampMenuCoords(x: number, y: number, estWidth = 170, estHeight = 136): { x: number; y: number } {
+  const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
+  const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
+  const left = Math.max(8, Math.min(x, Math.max(8, vw - estWidth - 8)))
+  const top = y + estHeight <= vh - 8 ? y : Math.max(8, y - estHeight - 28)
+  return { x: left, y: top }
+}
 
 function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, split, controls, onSelect, onClose, onReady, onExit, onError, onOpenFile }: {
   projectId: string
@@ -220,7 +250,7 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
           const path = match[0].slice(0, match[0].length - match[1].length - (match[2]?.length ?? 0) - (match[2] ? 2 : 1))
           const line = Number(match[1])
           const column = Number(match[2] ?? 1)
-          if (/^(?:[A-Za-z]:|[\\/])/.test(path) || line < 1 || column < 1 || !Number.isSafeInteger(line) || !Number.isSafeInteger(column)) continue
+          if (!path || line < 1 || column < 1 || !Number.isSafeInteger(line) || !Number.isSafeInteger(column)) continue
           matches.push({
             text: match[0], range: { start: start.start, end: end.end },
             activate(event) {
@@ -341,7 +371,8 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
 }) {
   const next = useRef(2)
   const [state, dispatch] = useReducer(reducer, undefined, () => {
-    const saved = savedTabs.get(projectId)?.[0]
+    const isTaskOrCmd = Boolean(taskRequest?.task || taskRequest?.command)
+    const saved = isTaskOrCmd ? undefined : savedTabs.get(projectId)?.[0]
     const tab: Tab = { key: 1, shell: 'Terminal', cwd: saved?.cwd ?? projectPath, customTitle: saved?.customTitle,
       task: taskRequest?.task, command: taskRequest?.command,
       taskState: taskRequest?.task ? { type: 'running' } : undefined }
@@ -457,18 +488,23 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
         return
       }
       const target = event.target instanceof Element ? event.target : null
-      if (!target?.closest('.terminal-view, .terminal-search') || !modified(event) || event.shiftKey || event.altKey) return
-      switch (event.key.toLowerCase()) {
+      if (!target?.closest('.terminal-view, .terminal-search') || !modified(event) || event.altKey) return
+      const key = event.key.toLowerCase()
+      // Trên Windows/Linux, giữ nguyên Ctrl+D (EOF) và Ctrl+K (xoá dòng); dùng Ctrl+Shift+D / Ctrl+Shift+K cho chia & xoá màn hình.
+      const paneShortcut = mac ? !event.shiftKey : event.shiftKey
+      switch (key) {
         case 'd':
-          if (!target.closest('.terminal-view')) return
+          if (!paneShortcut || !target.closest('.terminal-view')) return
           event.preventDefault(); event.stopPropagation()
           splitTerminal('right')
           break
         case 'f':
+          if (event.shiftKey) return
           event.preventDefault(); event.stopPropagation()
           openSearch(!!target.closest('.terminal-view'))
           break
         case 'k':
+          if (!paneShortcut) return
           event.preventDefault(); event.stopPropagation()
           activeControls()?.clear()
           break
@@ -512,7 +548,12 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
                   else if (event.key === 'Escape') { event.preventDefault(); cancelRename.current = true; event.currentTarget.blur(); controls.current.get(tab.key)?.focus() }
                 }} /> : <button type="button" role="tab" aria-selected={tab.key === state.active} title={status ? `${title} — ${status}` : title}
                   onClick={() => dispatch({ type: 'select', key: tab.key })} onDoubleClick={() => toggleRename(tab)}
-                  onContextMenu={(event) => { event.preventDefault(); dispatch({ type: 'select', key: tab.key }); setTabMenu({ kind: 'tab', key: tab.key, x: event.clientX, y: event.clientY }) }}>
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    dispatch({ type: 'select', key: tab.key })
+                    const pos = clampMenuCoords(event.clientX, event.clientY, 150, 112)
+                    setTabMenu({ kind: 'tab', key: tab.key, ...pos })
+                  }}>
                   <TaskIcon state={tab.taskState} /><span className="terminal-tab-title">{title}</span>
                   {status && <span className="terminal-task-status" data-status={tab.taskState?.type === 'exited' ? (tab.taskState.code === 0 ? 'success' : 'failed') : tab.taskState?.type}>{status}</span>}
                 </button>}
@@ -521,8 +562,12 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
           })}
         </div>
         <button type="button" className="terminal-icon" aria-label={tr('Terminal mới')} title={tr('Terminal mới ({key})', { key: formatKey(bindingFor('terminal.new') || 'ctrl+shift+`') })} onClick={newTerminal}><Icon name="plus" size={14} /></button>
-        <button type="button" className="terminal-icon" aria-label={tr('Chia terminal')} title={tr('Chia terminal ({key})', { key: formatKey('mod+d') })} disabled={state.visible.length >= 2}
-          onClick={(event) => { const box = event.currentTarget.getBoundingClientRect(); setTabMenu({ kind: 'split', x: box.left, y: box.bottom }) }}><Icon name="panelRight" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={tr('Chia terminal')} title={tr('Chia terminal ({key})', { key: formatKey(mac ? 'mod+d' : 'ctrl+shift+d') })} disabled={state.visible.length >= 2}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect()
+            const pos = clampMenuCoords(box.left, box.bottom, 160, 140)
+            setTabMenu({ kind: 'split', ...pos })
+          }}><Icon name="panelRight" size={14} /></button>
         <span className="terminal-count" aria-label={tr('Số terminal')} title={tr('Số terminal')}>{state.tabs.length}</span>
         <span className="terminal-spacer" />
         <button type="button" className="terminal-icon" aria-label={tr('Đổi tên terminal')} title={tr('Đổi tên terminal')} disabled={!activeTab} onClick={() => { if (activeTab) toggleRename(activeTab) }}><Icon name="pencil" size={14} /></button>

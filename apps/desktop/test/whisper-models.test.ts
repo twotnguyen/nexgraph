@@ -236,4 +236,17 @@ describe('whisper-models: tải theo yêu cầu đủ bộ tệp', () => {
     await expect(mgr.download('small')).rejects.toMatchObject({ code: 'checksum_mismatch' })
     expect(existsSync(join(userDir, 'small'))).toBe(false)
   })
+
+  it('P0-01: listAsync xác minh hash streaming bất đồng bộ và download gộp yêu cầu trùng (single-flight)', async () => {
+    const userDir = mkTmp('ng-whisper-sf-')
+    const fetchImpl = fakeModelFetch(SMALL_FILES)
+    const mgr = new WhisperModelManager({ userModelsDir: userDir, catalog: [pinnedSmall()], fetchImpl: asFetch(fetchImpl) })
+    const [a, b] = await Promise.all([mgr.download('small'), mgr.download('small')])
+    expect(a.installed).toBe(true)
+    expect(b.installed).toBe(true)
+    expect(fetchImpl.mock.calls.length).toBe(4)
+
+    const listed = await mgr.listAsync()
+    expect(listed[0]).toMatchObject({ name: 'small', installed: true, path: join(userDir, 'small'), sha256: sha(SMALL_FILES['model.bin']) })
+  })
 })

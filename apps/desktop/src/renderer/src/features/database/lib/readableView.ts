@@ -7,8 +7,8 @@
 export const READABLE_ZOOM = 0.9
 export const READABLE_MAX_ZOOM = 2
 
-/** Nút khung chứa (nhóm schema) không phải bảng nên không được chọn làm đích. */
-const CONTAINER_TYPES: ReadonlySet<string> = new Set(['dbGroup'])
+/** Nút khung chứa / phụ trợ không phải bảng hay thực thể chính nên không được chọn làm đích phóng đọc. */
+const CONTAINER_TYPES: ReadonlySet<string> = new Set(['dbGroup', 'depBand', 'chenRelation', 'umlEnum'])
 
 export interface ReadableNode {
   id: string

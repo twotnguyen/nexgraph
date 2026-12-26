@@ -13,6 +13,10 @@ export function McpCard({ project }: { project: ProjectSummary }) {
 
   useEffect(() => {
     let alive = true
+    setHttp(null)
+    setShowKey(false)
+    setCopied(null)
+    setError(null)
     // Đang chạy từ trước: start trả lại đúng phiên cũ (cùng URL, cùng key).
     window.nexgraph.mcp.httpStatus(project.project_id)
       .then((s) => (s ? window.nexgraph.mcp.startHttp(project.project_id) : null))
@@ -39,6 +43,14 @@ export function McpCard({ project }: { project: ProjectSummary }) {
       const { stdio } = await window.nexgraph.mcp.globalConfig()
       await navigator.clipboard.writeText(stdio)
       setCopied('global')
+    } catch (e) {
+      setError(errorMsg(e))
+    }
+  }
+  const copyHttpKey = async (key: string) => {
+    setError(null)
+    try {
+      await navigator.clipboard.writeText(key)
     } catch (e) {
       setError(errorMsg(e))
     }
@@ -85,7 +97,7 @@ export function McpCard({ project }: { project: ProjectSummary }) {
           <dd className="mono">
             {showKey ? http.key : '••••••••••••'}
             <button type="button" className="link" onClick={() => setShowKey((v) => !v)}>{showKey ? vi.overview.hideKey : vi.overview.showKey}</button>
-            <button type="button" className="link" onClick={() => void navigator.clipboard.writeText(http.key)}>{vi.overview.copyKey}</button>
+            <button type="button" className="link" onClick={() => void copyHttpKey(http.key)}>{vi.overview.copyKey}</button>
           </dd>
         </dl>
       )}

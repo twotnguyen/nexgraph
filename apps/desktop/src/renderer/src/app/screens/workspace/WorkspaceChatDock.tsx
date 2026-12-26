@@ -9,13 +9,13 @@ import type { EditorContextGetter } from '../../../features/editor/EditorTab'
 import { AgentPanel } from '../../../features/agent/AgentPanel'
 import { ChatDock } from '../../layout/ChatDock'
 import { ErrorBoundary } from '../../../shared/ui/ErrorBoundary'
-import { tr, vi } from '../../../i18n/strings'
+import { vi } from '../../../i18n/strings'
 import type { OpenFile } from './types'
 import {
   getOrCreateStableChatContainer,
   openPreviewOverlay,
   registerDockChatSlot,
-  releaseProjectOverlayStore,
+  setChatPlacement,
   toggleChatPlacement,
   useChatPlacement
 } from './useWorkspaceDockAndTasks'
@@ -27,12 +27,14 @@ interface WorkspaceChatDockProps {
   projectName: string
   chatDock: 'left' | 'right'
   chatOpen: boolean
+  zoomHidden?: boolean
   chatFile?: OpenFile
   activeFile?: string
   editorContexts: MutableRefObject<Map<string, EditorContextGetter>>
   graphContext?: AgentContextItem
   ask: AgentAskRequest | null
   beforePrompt: () => Promise<void>
+  onOpenChat?: () => void
   onClose: () => void
   onConnectOpenCode: () => void
   onInspect: (inspection: AgentInspection) => void
@@ -52,12 +54,14 @@ export function WorkspaceChatDock({
   projectName,
   chatDock,
   chatOpen,
+  zoomHidden = false,
   chatFile,
   activeFile,
   editorContexts,
   graphContext,
   ask,
   beforePrompt,
+  onOpenChat,
   onClose,
   onConnectOpenCode,
   onInspect,
@@ -76,9 +80,6 @@ export function WorkspaceChatDock({
   useEffect(() => {
     const container = getOrCreateStableChatContainer(projectId)
     setStableContainer((cur) => (cur === container ? cur : container))
-    return () => {
-      releaseProjectOverlayStore(projectId)
-    }
   }, [projectId])
 
   useLayoutEffect(() => {
@@ -86,49 +87,51 @@ export function WorkspaceChatDock({
     return () => registerDockChatSlot(projectId, null)
   }, [projectId])
 
+  const handleTogglePlacement = () => {
+    const next = toggleChatPlacement(projectId)
+    if (next === 'center') onOpenChat?.()
+  }
+
+  const handleClose = () => {
+    if (placement === 'center') setChatPlacement(projectId, 'dock')
+    onClose()
+  }
+
+  const panelHidden = placement === 'center' ? !chatOpen : (!chatOpen || zoomHidden)
+
   const panelContent = (
-    <>
-      <div className="ws-chat-placement-bar">
-        <button
-          type="button"
-          className="ws-chat-placement-btn"
-          aria-label={placement === 'center' ? tr('Đưa chat về thanh bên') : tr('Mở chat ở vùng giữa')}
-          onClick={() => toggleChatPlacement(projectId)}
-        >
-          {placement === 'center' ? tr('Đưa về thanh bên') : tr('Mở ở vùng giữa')}
-        </button>
-      </div>
-      <ErrorBoundary name={vi.chat.title} resetKey={projectId} className="chat">
-        <AgentPanel
-          id={chatId}
-          hidden={!chatOpen}
-          lazy
-          projectId={projectId}
-          projectName={projectName}
-          activeFile={chatFile}
-          onClose={onClose}
-          onConnectOpenCode={onConnectOpenCode}
-          getEditorContext={() => activeFile ? editorContexts.current.get(activeFile)?.() ?? null : null}
-          graphContext={graphContext}
-          beforePrompt={beforePrompt}
-          onInspect={onInspect}
-          onCloseInspect={onCloseInspect}
-          onPreview={(req) => { openPreviewOverlay(projectId, req) }}
-          ask={ask}
-          onOpenCode={onOpenCode}
-          onHighlight={onHighlight}
-          onOpenSettings={onOpenSettings}
-          dock={chatDock}
-          onToggleDock={onToggleDock}
-          onDiagramPinned={onDiagramPinned}
-          onOpenStudyInvestigation={onOpenStudyInvestigation}
-        />
-      </ErrorBoundary>
-    </>
+    <ErrorBoundary name={vi.chat.title} resetKey={projectId} className="chat">
+      <AgentPanel
+        id={chatId}
+        hidden={panelHidden}
+        lazy
+        projectId={projectId}
+        projectName={projectName}
+        activeFile={chatFile}
+        onClose={handleClose}
+        onConnectOpenCode={onConnectOpenCode}
+        getEditorContext={() => activeFile ? editorContexts.current.get(activeFile)?.() ?? null : null}
+        graphContext={graphContext}
+        beforePrompt={beforePrompt}
+        onInspect={onInspect}
+        onCloseInspect={onCloseInspect}
+        onPreview={(req) => { openPreviewOverlay(projectId, req) }}
+        ask={ask}
+        onOpenCode={onOpenCode}
+        onHighlight={onHighlight}
+        onOpenSettings={onOpenSettings}
+        dock={chatDock}
+        placement={placement}
+        onTogglePlacement={handleTogglePlacement}
+        onToggleDock={onToggleDock}
+        onDiagramPinned={onDiagramPinned}
+        onOpenStudyInvestigation={onOpenStudyInvestigation}
+      />
+    </ErrorBoundary>
   )
 
   return (
-    <ChatDock side={chatDock} hidden={!chatOpen || placement === 'center'}>
+    <ChatDock side={chatDock} hidden={!chatOpen || placement === 'center' || zoomHidden}>
       <div ref={dockSlotRef} className="ws-dock-slot">
         {stableContainer ? createPortal(panelContent, stableContainer) : panelContent}
       </div>

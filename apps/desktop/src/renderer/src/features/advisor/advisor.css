@@ -133,12 +133,12 @@
 .advisor-view button.adv-btn.adv-btn-primary {
   border-color: var(--violet);
   background: var(--violet);
-  color: var(--on-primary);
+  color: var(--on-accent);
+  font-weight: 600;
 }
 
 .advisor-view button.adv-btn.adv-btn-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--violet) 86%, #000);
-  border-color: color-mix(in srgb, var(--violet) 86%, #000);
+  filter: brightness(0.92);
 }
 
 .advisor-view button.adv-btn.adv-btn-cancel {

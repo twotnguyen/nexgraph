@@ -252,6 +252,7 @@ export function ReportView({
   const [subView, setSubView] = useState<'overview' | 'drift'>(initialSubView)
   const [report, setReport] = useState<GraphReport | null>(null)
   const [health, setHealth] = useState<ExtendedHealthScore | null>(null)
+  const [healthError, setHealthError] = useState<Message | null>(null)
   const [selectedAxis, setSelectedAxis] = useState<HealthAxisKey | null>(null)
   const [deadCode, setDeadCode] = useState<DeadCodeData | null>(null)
   const [deadCodeError, setDeadCodeError] = useState<Message | null>(null)
@@ -283,6 +284,7 @@ export function ReportView({
     let alive = true
     setReport(null)
     setHealth(null)
+    setHealthError(null)
     setDeadCode(null)
     setDeadCodeError(null)
     setError(null)
@@ -291,8 +293,16 @@ export function ReportView({
       .then((r) => alive && setReport(r))
       .catch((e: unknown) => alive && setError(errorMsg(e)))
     window.nexgraph.report?.health?.(projectId)
-      .then((h) => alive && setHealth(h))
-      .catch(() => {})
+      .then((h) => {
+        if (!alive) return
+        setHealth(h)
+        setHealthError(null)
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        setHealth(null)
+        setHealthError(errorMsg(e))
+      })
     window.nexgraph.report?.deadCode?.(projectId, { mode: 'full', include_exempted: true, include_clones: true })
       .then((d) => {
         if (!alive) return
@@ -353,11 +363,6 @@ export function ReportView({
       window.clearTimeout(timeoutId)
     }
   }, [projectId, revision, retry, docDriftRetry])
-
-  if (subView !== 'drift') {
-    if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
-    if (!report) return <CanvasState kind="loading" message={vi.report.loading} />
-  }
 
   const maxDegree = Math.max(1, ...(report?.god_nodes ?? []).map((g) => g.degree))
   const driftCount = docDrift?.items.length ?? 0
@@ -420,9 +425,13 @@ export function ReportView({
             )
           }
         />
-      ) : report ? (
+      ) : error ? (
+        <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
+      ) : !report ? (
+        <CanvasState kind="loading" message={vi.report.loading} />
+      ) : (
         <>
-      <div className="report-kpis" aria-hidden="true">
+      <div className="report-kpis">
         <div className="report-kpi" style={{ '--kpi-tone': 'var(--blue)' } as CSSProperties}>
           <strong><AnimatedNumber value={report.god_nodes.length} /></strong>
           <span>{tr('Node trung tâm')}</span>
@@ -710,6 +719,14 @@ export function ReportView({
         </section>
       )}
 
+      {healthError && !health && (
+        <section aria-label={tr('Điểm sức khoẻ kiến trúc')}>
+          <h3>{tr('Điểm sức khoẻ kiến trúc')}</h3>
+          <p role="status" className="muted small">
+            {tr('Không tải được điểm sức khoẻ kiến trúc: {err}', { err: msgText(healthError) })}
+          </p>
+        </section>
+      )}
       {health && (health.metrics.total_files > 0 || health.metrics.total_symbols > 0 || health.anti_patterns.length > 0) && (
         <section aria-label={tr('Điểm sức khoẻ kiến trúc')}>
           <h3>{tr('Điểm sức khoẻ kiến trúc')}</h3>
@@ -746,7 +763,8 @@ export function ReportView({
           </div>
           <div className="report-health-axes" role="group" aria-label={tr('Phân rã 5 chiều sức khỏe')}>
             {HEALTH_AXIS_KEYS.map((axisKey) => {
-              const axis = health.breakdown[axisKey]
+              const axis = health.breakdown?.[axisKey]
+              if (!axis) return null
               const active = selectedAxis === axisKey
               return (
                 <button
@@ -762,7 +780,7 @@ export function ReportView({
               )
             })}
           </div>
-          {selectedAxis && (() => {
+          {selectedAxis && health.breakdown?.[selectedAxis] && (() => {
             const axis = health.breakdown[selectedAxis]
             const files = axis.files ?? []
             const items = axis.items ?? []
@@ -904,7 +922,7 @@ export function ReportView({
         onAsk={onAsk}
       />
         </>
-      ) : null}
+      )}
     </div>
   )
 }

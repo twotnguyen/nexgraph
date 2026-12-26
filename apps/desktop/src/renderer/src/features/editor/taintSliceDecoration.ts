@@ -294,9 +294,11 @@ export function createTaintSliceDecorator(target: TaintSliceDecorationTarget): T
   let activeFile: string | null = null
   let enabled = false
   let lastPlan: TaintSliceLinePlan | null = null
+  let activeDecorationCount = 0
   let disposed = false
 
   const applyDecorations = (next: TaintModelDeltaDecoration[]): void => {
+    activeDecorationCount = next.length
     if (collection) {
       if (next.length === 0) collection.clear()
       else collection.set(next)
@@ -389,7 +391,7 @@ export function createTaintSliceDecorator(target: TaintSliceDecorationTarget): T
     getState: () => ({
       activeFile,
       enabled,
-      decorationCount: lastPlan?.active ? buildTaintSliceDecorations(lastPlan, null).length : 0,
+      decorationCount: activeDecorationCount,
       plan: lastPlan
     })
   }

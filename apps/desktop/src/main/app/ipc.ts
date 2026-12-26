@@ -1,4 +1,5 @@
 import { app, dialog, Menu } from 'electron'
+import { realpathSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
 import { isMenuLocale, pickFileTitle } from './app-menu-labels'
 import { getMenuLocale, setMenuLocale } from './app-menu-locale'
@@ -45,9 +46,13 @@ export function registerAppIpc(ctx: IpcContext): void {
     let relativePath: string | undefined
     if (projectId) {
       try {
-        const rel = relative(await rootOf(projectId), path)
-        if (rel && !rel.startsWith('..') && !isAbsolute(rel)) relativePath = rel.split(sep).join('/')
-      } catch { /* dự án không hợp lệ: trả về đường dẫn tuyệt đối */ }
+        const realRoot = realpathSync.native(await rootOf(projectId))
+        const realPath = realpathSync.native(path)
+        const rel = relative(realRoot, realPath)
+        if (rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) {
+          relativePath = rel.split(sep).join('/')
+        }
+      } catch { /* dự án không hợp lệ hoặc tệp không tồn tại: trả về đường dẫn tuyệt đối */ }
     }
     return { path, relative: relativePath }
   })

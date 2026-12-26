@@ -328,8 +328,10 @@ export function MultiBufferView({
     setPageOffset(0)
   }, [])
 
+  const effectiveFetchExcerptPage = fetchExcerptPage ?? request.fetchExcerptPage
+
   const handleFetchNextPage = () => {
-    if (!fetchExcerptPage) {
+    if (!effectiveFetchExcerptPage) {
       if (nexPreview.nextOffset !== null) setPageOffset(nexPreview.nextOffset)
       return
     }
@@ -339,7 +341,7 @@ export function MultiBufferView({
     const ticket = ++pageReqIdRef.current
     setLoadingPage(true)
     setLoadError(null)
-    void fetchExcerptPage(excerpts.length, controller.signal)
+    void effectiveFetchExcerptPage(excerpts.length, controller.signal)
       .then((more) => {
         if (controller.signal.aborted || ticket !== pageReqIdRef.current) return
         if (more && more.length > 0) setExtraExcerpts((prev) => [...prev, ...more])
@@ -364,12 +366,12 @@ export function MultiBufferView({
       }}
       style={{ position: 'absolute', inset: 0, display: active ? 'flex' : 'none', flexDirection: 'column', overflow: 'auto' }}
     >
-      {(onShareToNex || fetchExcerptPage) && (
+      {(onShareToNex || effectiveFetchExcerptPage) && (
         <div className="multi-buffer-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px', borderBottom: '1px solid var(--color-border)', fontSize: 12 }}>
           <button type="button" aria-pressed={previewOpen} onClick={() => setPreviewOpen((v) => !v)}>
             {tr('Xem trước gửi Nex')}
           </button>
-          {fetchExcerptPage && (
+          {effectiveFetchExcerptPage && (
             <button type="button" disabled={loadingPage} onClick={handleFetchNextPage}>
               {loadingPage ? tr('Đang tải trang…') : tr('Tải trang tiếp')}
             </button>

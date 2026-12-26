@@ -126,8 +126,16 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
 
   function changeMembership(action: () => Promise<unknown>) {
     setError(null)
-    void action().then(() => { if (mounted.current) setMembersVersion((v) => v + 1) },
-      (err) => { if (mounted.current) setError(openError(err)) })
+    void action().then(
+      async (res) => {
+        const jobId = (res as { jobId?: unknown } | null | undefined)?.jobId
+        if (typeof jobId === 'string' && jobId) {
+          await waitJob(jobId)
+        }
+        if (mounted.current) setMembersVersion((v) => v + 1)
+      },
+      (err) => { if (mounted.current) setError(openError(err)) }
+    )
   }
 
   const memberIds = new Set(members.map((m) => m.project_id))
@@ -186,9 +194,14 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
         cloneJob.current = jobId
         const job = await waitJob(jobId, (j) => { if (mounted.current && j.message) setCloneStatus(j.message) })
         if (!mounted.current) return
+        const opened = job.result?.project as ProjectSummary | undefined
+        if (!opened) {
+          setError(msg('Tải mã nguồn hoàn tất nhưng không nhận được thông tin dự án.'))
+          return
+        }
         setCloneUrl(null)
         setCloneBranch('')
-        onOpened(job.result?.project as ProjectSummary)
+        onOpened(opened)
       } finally {
         cloneJob.current = null
         if (mounted.current) setCloneStatus(null)
@@ -205,6 +218,8 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
       }
       if (!mounted.current) return
       setRecent((projects) => projects.filter((item) => item.project_id !== project.project_id))
+      setMembers((list) => list.filter((m) => m.project_id !== project.project_id))
+      setPicked((ids) => ids.filter((id) => id !== project.project_id))
       setNotice(msg('Đã gỡ {name} khỏi danh sách gần đây.', { name: project.name }))
       window.requestAnimationFrame(() => openButton.current?.focus())
     })
@@ -292,14 +307,14 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
               <div className="row">
                 <button type="submit" className="primary" disabled={!engineReady || pending !== null || !cloneUrl.trim()}>{vi.sources.cloneSubmit}</button>
                 {pending === 'clone'
-                  ? <button type="button" onClick={() => { if (cloneJob.current) void window.nexgraph.index.cancel(cloneJob.current) }}>{vi.sources.cancel}</button>
+                  ? <button type="button" onClick={() => { if (cloneJob.current) void window.nexgraph.index.cancel(cloneJob.current).catch(() => {}) }}>{vi.sources.cancel}</button>
                   : <button type="button" onClick={() => { setCloneUrl(null); setCloneBranch('') }}>{vi.sources.close}</button>}
               </div>
             </form>
           )}
         </section>
 
-        {!engineReady && <p role="status" className="inline-message">{vi.projects.engineWaiting}</p>}
+        {!engineReady && engineStatus?.state !== 'error' && <p role="status" className="inline-message">{vi.projects.engineWaiting}</p>}
         {engineStatus?.state === 'error' && (
           <div role="alert" className="inline-message error projects-engine-alert">
             <div className="projects-engine-alert-copy">

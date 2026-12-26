@@ -258,7 +258,8 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [diagError, setDiagError] = useState<Message | null>(null)
   // Dải "chỉ mục cũ" tắt theo phiên và theo dự án; mở lại app thì nhắc lại.
   const [dismissedFor, setDismissedFor] = useState<string | null>(null)
-  const [ddlWarningsOpen, setDdlWarningsOpen] = useState(true)
+  // Thu gọn mặc định cảnh báo DDL để khung vẽ ERD luôn đủ chiều cao ngay cả khi dự án có nhiều cảnh báo (L2-P0-02).
+  const [ddlWarningsOpen, setDdlWarningsOpen] = useState(false)
   const [e04Open, setE04Open] = useState(false)
   const [e04Filter, setE04Filter] = useState<E04Filter>('all')
   const [e04Matrix, setE04Matrix] = useState<DbCrudMatrix | null>(null)
@@ -748,7 +749,10 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
       if (entry.ref.transaction) withTransaction += 1
       if (entry.ref.schema_ambiguous) ambiguousSchema += 1
     }
-    const unresolvedDynamic = e04Matrix?.unresolved_dynamic_count ?? e04UnresolvedQueries.length
+    const hasQuery = query.trim().length > 0
+    const unresolvedDynamic = hasQuery
+      ? e04UnresolvedQueries.length
+      : (e04Matrix?.unresolved_dynamic_count ?? e04UnresolvedQueries.length)
     return {
       total: e04Entries.length + unresolvedDynamic,
       staticOps,
@@ -758,7 +762,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
       ambiguousSchema,
       unresolvedDynamic
     }
-  }, [e04Entries, e04Matrix, e04UnresolvedQueries.length])
+  }, [e04Entries, e04Matrix, e04UnresolvedQueries.length, query])
 
   const e04ShowUnresolvedDynamic = (e04Filter === 'all' || e04Filter === 'dynamic') && e04Counts.unresolvedDynamic > 0
 

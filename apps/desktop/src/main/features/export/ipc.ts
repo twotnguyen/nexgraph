@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto'
 import { app, dialog, screen, shell, type BrowserWindow, type Rectangle } from 'electron'
 import { lstatSync } from 'node:fs'
-import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { ExportFormat, ExportOptions, ExportScope, PushRequest } from '@nexgraph/contracts/graph-types'
 import type { OfflineExportFormat } from '@nexgraph/contracts/m3-analysis'
@@ -12,7 +13,7 @@ import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
 import { UserError } from '../../platform/user-error'
 import { graphPagesLibsDir } from '../graph-pages/libs-dir'
-import { bundleOfflineLibs } from './offline-libs'
+import { bundleSelfContainedOfflineExport } from './offline-libs'
 import { exportReportPdf } from './pdf-report'
 import {
   ALL_EXPORT_FORMATS,
@@ -94,9 +95,10 @@ async function captureHiResPng(win: BrowserWindow, rect: Rectangle, shrink: numb
       dbg.attach('1.3')
       try {
         const zoom = win.webContents.getZoomFactor()
+        // CDP Page.captureScreenshot clip.scale là hệ số nhân tuyệt đối theo điểm ảnh CSS (không chia cho display scaleFactor).
         const shot = (await dbg.sendCommand('Page.captureScreenshot', {
           format: 'png',
-          clip: { x: rect.x * zoom, y: rect.y * zoom, width: rect.width * zoom, height: rect.height * zoom, scale: target / density }
+          clip: { x: rect.x * zoom, y: rect.y * zoom, width: rect.width * zoom, height: rect.height * zoom, scale: target }
         })) as { data: string }
         return Buffer.from(shot.data, 'base64')
       } finally {
@@ -187,7 +189,7 @@ function sanitizeQualityRequestOpts(raw: unknown): {
     direction = rec.direction
   }
   const fontSize =
-    typeof rec.fontSize === 'number' && Number.isSafeInteger(rec.fontSize) && rec.fontSize >= 8 && rec.fontSize <= 24
+    typeof rec.fontSize === 'number' && Number.isSafeInteger(rec.fontSize) && rec.fontSize >= 10 && rec.fontSize <= 20
       ? rec.fontSize
       : undefined
   const labelLimit =
@@ -398,19 +400,22 @@ export function registerExportIpc(ctx: IpcContext): void {
       if (controller.signal.aborted) {
         return { files: [], truncated: false }
       }
-      // HTML mở được khi không có mạng (MIN-P1a, CH-19): thư viện chép kèm thay cho CDN (gồm cả `tree_html` và `handout`).
-      // Phần phụ: lỗi ở đây không làm hỏng lần xuất, tệp giữ URL CDN như trước.
-      if (format === 'html' || format === 'handout' || format === 'callflow_html' || format === 'tree_html' || format === 'static_site') {
+      // HTML mở được khi không có mạng (0 CDN / 0 @import): nhúng nội bộ thư viện vào tệp HTML/SVG.
+      if (format === 'html' || format === 'handout' || format === 'callflow_html' || format === 'tree_html' || format === 'static_site' || format === 'svg' || format === 'svg_deterministic') {
         try {
           if (controller.signal.aborted) {
             return { files: [], truncated: false }
           }
           // Chỉ sửa tệp nằm trong thư mục xuất đã chọn, không tin danh sách engine trả về.
           const htmlFiles = await collectHtmlFiles(result.files.filter((file) => isWithin(dir, file)))
+          const svgFiles = result.files.filter((file) => isWithin(dir, file) && file.toLowerCase().endsWith('.svg'))
+          const targets = [...new Set([...htmlFiles, ...svgFiles])]
           if (controller.signal.aborted) {
             return { files: [], truncated: false }
           }
-          await bundleOfflineLibs(htmlFiles, graphPagesLibsDir())
+          if (targets.length > 0) {
+            await bundleSelfContainedOfflineExport(targets, graphPagesLibsDir(), { signal: controller.signal })
+          }
         } catch (error) {
           console.warn('[export] không chép được thư viện offline', error)
         }
@@ -515,18 +520,20 @@ export function registerExportIpc(ctx: IpcContext): void {
           destination_preserved: true
         }
       }
-      const htmlOutputs = result.results
-        .filter((entry) => entry.format === 'html' || entry.format === 'handout')
+      const offlineAssetOutputs = result.results
+        .filter((entry) => entry.format === 'html' || entry.format === 'handout' || entry.format === 'svg')
         .flatMap((entry) => entry.output_paths)
         .filter((filePath) => isWithin(containedDir, filePath))
-      if (htmlOutputs.length > 0 && !controller.signal.aborted) {
+      if (offlineAssetOutputs.length > 0 && !controller.signal.aborted) {
         try {
-          const htmlFiles = await collectHtmlFiles(htmlOutputs)
-          if (!controller.signal.aborted) {
-            await bundleOfflineLibs(htmlFiles, graphPagesLibsDir())
+          const htmlFiles = await collectHtmlFiles(offlineAssetOutputs)
+          const svgFiles = offlineAssetOutputs.filter((filePath) => filePath.toLowerCase().endsWith('.svg'))
+          const targets = [...new Set([...htmlFiles, ...svgFiles])]
+          if (!controller.signal.aborted && targets.length > 0) {
+            await bundleSelfContainedOfflineExport(targets, graphPagesLibsDir(), { signal: controller.signal })
           }
         } catch (error) {
-          console.warn('[export] không chép được thư viện offline cho gói ngoại tuyến', error)
+          console.warn('[export] không nhúng được thư viện tự chứa cho gói ngoại tuyến', error)
         }
       }
       return result
@@ -588,11 +595,23 @@ export function registerExportIpc(ctx: IpcContext): void {
         : (await (region ? win.webContents.capturePage(region) : win.webContents.capturePage())).toPNG()
     const r = await dialog.showSaveDialog(win, {
       title: 'Lưu ảnh đồ thị',
-      defaultPath: join(savedExportDir(pid) ?? app.getPath('downloads'), name),
+      defaultPath: join(validExportDir(savedExportDir(pid)) ?? safeDownloadsDir(), name),
       filters: [{ name: 'PNG', extensions: ['png'] }]
     })
     if (r.canceled || !r.filePath) return null
-    await writeFile(r.filePath, png)
+    const existing = await lstat(r.filePath).catch(() => null)
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw new FsError('outside_project', `Đường dẫn tệp PNG không an toàn: ${r.filePath}`)
+    }
+    const dir = dirname(r.filePath)
+    await mkdir(dir, { recursive: true })
+    const tmpFile = join(dir, `.${basename(r.filePath)}.${randomBytes(6).toString('hex')}.tmp`)
+    try {
+      await writeFile(tmpFile, png)
+      await rename(tmpFile, r.filePath)
+    } finally {
+      await unlink(tmpFile).catch(() => {})
+    }
     return r.filePath
   })
   on('export:reveal', async (pid: string, path: string) => {

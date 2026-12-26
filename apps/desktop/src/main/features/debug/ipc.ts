@@ -145,7 +145,7 @@ function isSecretKey(key: string): boolean {
   return SECRET_KEY_MARKERS.some((marker) => lowered.includes(marker))
 }
 
-function readTraceFileSafely(root: string, relPath: string): { text: string; bytes: Buffer } {
+function readTraceFileBytesSafely(root: string, relPath: string): Buffer {
   const abs = resolveInside(root, relPath)
   const st = lstatSync(abs, { bigint: true })
   if (st.isSymbolicLink()) {
@@ -171,20 +171,45 @@ function readTraceFileSafely(root: string, relPath: string): { text: string; byt
       if (n === 0) break
       offset += n
     }
-    const slice = buffer.subarray(0, offset)
-    let text: string
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(slice)
-    } catch {
-      throw new FsError('not_text', 'Tệp runtime trace không phải UTF-8 hợp lệ')
-    }
-    if (text.includes('\0')) {
-      throw new FsError('not_text', 'Tệp runtime trace chứa ký tự null không hợp lệ')
-    }
-    return { text, bytes: slice }
+    return buffer.subarray(0, offset)
   } finally {
     closeSync(fd)
   }
+}
+
+function decodeTraceUtf8(slice: Buffer): string {
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(slice)
+  } catch {
+    throw new FsError('not_text', 'Tệp runtime trace không phải UTF-8 hợp lệ')
+  }
+  if (text.includes('\0')) {
+    throw new FsError('not_text', 'Tệp runtime trace chứa ký tự null không hợp lệ')
+  }
+  return text
+}
+
+function detectBinaryTraceFormat(
+  relPath: string,
+  bytes: Buffer,
+  explicit?: RuntimeTraceFormat
+): RuntimeTraceFormat | null {
+  const lower = relPath.toLowerCase()
+  const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+  const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+  if (explicit === 'pprof') {
+    if (isGzip || lower.endsWith('.pb') || lower.endsWith('.pb.gz') || lower.endsWith('.gz')) return 'pprof'
+    const trimmed = bytes.subarray(0, Math.min(bytes.length, 64)).toString('utf8').trimStart()
+    if (!trimmed.startsWith('{')) return 'pprof'
+  }
+  if (lower.endsWith('.pb') || lower.endsWith('.pb.gz') || lower.endsWith('.gz') || isGzip) {
+    return explicit ?? 'pprof'
+  }
+  if (isZip || lower.endsWith('.zip')) {
+    return explicit ?? null
+  }
+  return null
 }
 
 /**
@@ -583,15 +608,34 @@ export function createRuntimeTraceAndTracebackService(
         throw new FsError('bad_param', 'Định dạng vết chạy không hợp lệ')
       }
       const root = await deps.rootOf(projectId)
-      const { text, bytes } = readTraceFileSafely(root, opts.filePath.trim())
+      const relPath = opts.filePath.trim()
+      const bytes = readTraceFileBytesSafely(root, relPath)
       const fingerprint = createHash('sha256').update(bytes).digest('hex')
-      const { sanitized, redactedSecretCount } = sanitizeTraceJsonPayload(text)
-      const localPreview = buildLocalTracePreview(sanitized, fingerprint, {
-        format: opts.format,
-        redactedSecretCount,
-        currentHeadSha: opts.headCommitSha ?? null,
-        runId: opts.runId
-      })
+      const binaryFormat = detectBinaryTraceFormat(relPath, bytes, opts.format)
+      const localPreview: TracePreviewSummary = binaryFormat
+        ? {
+            format: binaryFormat,
+            signal_type: signalTypeForFormat(binaryFormat),
+            source_fingerprint: fingerprint,
+            commit_sha: null,
+            observation_count: 0,
+            matched_nodes: 0,
+            skipped_items: [],
+            sample_observations: [],
+            redacted_secret_count: 0,
+            commit_mismatch: false,
+            current_head_sha: opts.headCommitSha?.trim() || null
+          }
+        : (() => {
+            const text = decodeTraceUtf8(bytes)
+            const { sanitized, redactedSecretCount } = sanitizeTraceJsonPayload(text)
+            return buildLocalTracePreview(sanitized, fingerprint, {
+              format: opts.format,
+              redactedSecretCount,
+              currentHeadSha: opts.headCommitSha ?? null,
+              runId: opts.runId
+            })
+          })()
 
       try {
         const remote = await requestEngineJson<Partial<TracePreviewSummary>>(
@@ -599,7 +643,7 @@ export function createRuntimeTraceAndTracebackService(
           'POST',
           `/v1/projects/${encodeURIComponent(projectId)}/flows/runtime-trace/preview`,
           {
-            file_path: opts.filePath.trim(),
+            file_path: relPath,
             ...(opts.format ? { format: opts.format } : {}),
             ...(opts.runId ? { run_id: opts.runId } : {})
           },
@@ -607,6 +651,7 @@ export function createRuntimeTraceAndTracebackService(
         )
         return {
           ...localPreview,
+          ...(typeof remote.observation_count === 'number' && binaryFormat ? { observation_count: remote.observation_count } : {}),
           ...(typeof remote.matched_nodes === 'number' ? { matched_nodes: remote.matched_nodes } : {}),
           ...(Array.isArray(remote.sample_observations) && remote.sample_observations.length > 0
             ? { sample_observations: remote.sample_observations }
@@ -645,8 +690,12 @@ export function createRuntimeTraceAndTracebackService(
       }
       const root = await deps.rootOf(projectId)
       const relPath = req.file_path.trim()
-      const { text } = readTraceFileSafely(root, relPath)
-      sanitizeTraceJsonPayload(text)
+      const bytes = readTraceFileBytesSafely(root, relPath)
+      const binaryFormat = detectBinaryTraceFormat(relPath, bytes, req.format)
+      if (!binaryFormat) {
+        const text = decodeTraceUtf8(bytes)
+        sanitizeTraceJsonPayload(text)
+      }
 
       return requestEngineJson<RuntimeTraceImportResult>(
         deps.handle(),
@@ -832,9 +881,9 @@ export function registerDebugIpc(ctx: IpcContext): void {
     if (!adapterInstalled(adaptersBase, kind)) throw new FsError('bad_param', 'Chưa cài debug adapter')
   }
   /** Python attach nối thẳng vào adapter do tiến trình đích tự chạy (`debugpy.listen`) nên không cần debugpy tải về. */
-  const runSpec = (owner: WebContents, root: string, spec: DebugSpec, breakpoints: DebugBreakpoints): Promise<void> => {
+  const runSpec = (owner: WebContents, pid: string, root: string, spec: DebugSpec, breakpoints: DebugBreakpoints): Promise<void> => {
     if (spec.kind === 'node' || spec.request === 'launch') needAdapter(spec.kind)
-    return managerFor(owner).run(root, spec, breakpoints)
+    return managerFor(owner).run(root, spec, breakpoints, { projectId: pid })
   }
   on('debug:adapter-status', async () => ({ node: adapterInstalled(adaptersBase, 'node'), python: adapterInstalled(adaptersBase, 'python') }))
   on('debug:install-adapter', async (kind: string) => installAdapter(adaptersBase, debugKind(kind)))
@@ -842,7 +891,7 @@ export function registerDebugIpc(ctx: IpcContext): void {
     const root = await rootOf(pid)
     const clean = cleanBreakpoints(root, breakpoints)
     needAdapter(debugKind(kind))
-    return managerFor(owner).start(debugKind(kind), root, file, clean)
+    return managerFor(owner).start(debugKind(kind), root, file, clean, { projectId: pid })
   })
   on('debug:configs', async (pid: string) => listConfigs(await rootOf(pid)))
   on('debug:config-file', async (pid: string) => ensureConfigFile(await rootOf(pid)))
@@ -850,12 +899,12 @@ export function registerDebugIpc(ctx: IpcContext): void {
     if (!config || typeof config.source !== 'string' || typeof config.name !== 'string' || (file !== null && typeof file !== 'string')) throw new FsError('bad_param', 'Cấu hình gỡ lỗi không hợp lệ')
     const root = await rootOf(pid)
     const clean = cleanBreakpoints(root, breakpoints)
-    return runSpec(owner, root, await resolveConfig(root, config.source, config.name, file ?? undefined), clean)
+    return runSpec(owner, pid, root, await resolveConfig(root, config.source, config.name, file ?? undefined), clean)
   })
   onFrom('debug:attach', async (owner, pid: string, kind: string, host: unknown, port: unknown, breakpoints: DebugBreakpoints) => {
     const root = await rootOf(pid)
     const clean = cleanBreakpoints(root, breakpoints)
-    return runSpec(owner, root, attachSpec(debugKind(kind), host, port), clean)
+    return runSpec(owner, pid, root, attachSpec(debugKind(kind), host, port), clean)
   })
   onFrom('debug:set-breakpoints', async (owner, file: string, points: unknown) => managerFor(owner).setBreakpoints(file, breakpointList(points)))
   onFrom('debug:step', async (owner, action: string, threadId: number) => {

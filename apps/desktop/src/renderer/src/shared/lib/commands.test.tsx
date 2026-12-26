@@ -127,6 +127,31 @@ describe('khớp mờ', () => {
   it('định dạng phím theo nền tảng', () => {
     expect(formatKey('mod+shift+p', true)).toBe('⌘⇧P')
     expect(formatKey('mod+k mod+t', false)).toBe('Ctrl+K Ctrl+T')
+    expect(formatKey('mod+ctrl+i', false)).toBe('Ctrl+I')
     expect(eventToStroke({ key: 'Π', code: 'KeyP', metaKey: false, ctrlKey: true, altKey: true, shiftKey: false })).toBe('mod+alt+p')
+  })
+
+  it('bảng lệnh tìm được lệnh minimap bằng từ khoá tiếng Anh và không chặn Alt+ArrowLeft trong ô nhập', () => {
+    const toggleMinimap = vi.fn()
+    const navBack = vi.fn()
+    const offMinimap = registerHandler('editor.toggle_minimap', toggleMinimap)
+    const offNav = registerHandler('navigation.back', navBack)
+    const uninstallMap = installKeymap()
+    try {
+      render(<><CommandPaletteHost /><input aria-label="Ô nhập thử" /></>)
+      const box = screen.getByLabelText('Ô nhập thử')
+      fireEvent.keyDown(box, { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true })
+      expect(navBack).not.toHaveBeenCalled()
+
+      fireEvent.keyDown(document.body, { key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true })
+      const paletteInput = screen.getByRole('combobox', { name: 'Bảng lệnh' })
+      fireEvent.change(paletteInput, { target: { value: 'minimap' } })
+      const opts = screen.getAllByRole('option')
+      expect(opts.some((o) => o.dataset.commandId === 'editor.toggle_minimap')).toBe(true)
+    } finally {
+      uninstallMap()
+      offMinimap()
+      offNav()
+    }
   })
 })

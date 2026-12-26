@@ -22,7 +22,7 @@ import {
   Position,
   ReactFlow
 } from '@xyflow/react'
-import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
@@ -524,8 +524,16 @@ function formatNodeMeta(node: C4Node): string | undefined {
 }
 
 function edgeDisplayLabel(edge: C4Edge): string | undefined {
-  const parts = [edge.label, edge.technology || edge.protocol].filter(Boolean)
-  if (parts.length > 0) return parts.join(' · ')
+  const label = edge.label?.trim()
+  const tech = (edge.technology || edge.protocol)?.trim()
+  if (label && tech) {
+    // Tránh lặp kiểu "3 (IMPORTS) · IMPORTS" hoặc "HTTP · HTTP".
+    if (label.toLowerCase().includes(tech.toLowerCase())) return label
+    if (tech.toLowerCase().includes(label.toLowerCase())) return tech
+    return `${label} · ${tech}`
+  }
+  if (label) return label
+  if (tech) return tech
   if (edge.edge_count != null && edge.edge_count > 0) return `${edge.edge_count}`
   return undefined
 }
@@ -623,14 +631,43 @@ export function C4View({
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
+  const mountedRef = useRef(true)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
+  const prevProjectIdRef = useRef(projectId)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return
+    prevProjectIdRef.current = projectId
+    if (injectedData === undefined || loadC4) setFetchedData(null)
+    setLayout(null)
+    setSelectedNodeId(null)
+    setShowExternalsOnly(false)
+    setExpandedProjRows(new Set())
+    setPinned(false)
+    setNotice(null)
+    setActionError(null)
+  }, [projectId, injectedData, loadC4])
 
   // Khi mở/đóng bảng Chiếu (Sequence/Deployment), đợi layout hoàn tất rồi gọi AutoFit để không cắt nút đáy hay đè Controls.
   useEffect(() => {
     void projection
-    const raf1 = requestAnimationFrame(() => {
-      requestAnimationFrame(() => setProjFitTick((n) => n + 1))
+    let raf1 = 0
+    let raf2 = 0
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setProjFitTick((n) => n + 1))
     })
-    return () => cancelAnimationFrame(raf1)
+    return () => {
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+    }
   }, [projection])
 
   useEffect(() => {
@@ -869,12 +906,14 @@ export function C4View({
   const handleExport = useCallback(
     async (format: ViewExportFormat | 'plantuml') => {
       if (!model || !rawModel) return
+      const targetProjectId = projectId
       setBusyAction('export')
       setNotice(null)
       setActionError(null)
       try {
         if (onExport) {
           await onExport(format, rawModel)
+          if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
           setNotice(msg('Đã xuất sơ đồ C4 ({format}).', { format: format.toUpperCase() }))
           return
         }
@@ -893,14 +932,16 @@ export function C4View({
           triggerDownload(`${safeName}-c4-${model.level}.svg`, buildC4Svg(rawModel, layout?.pos, model.level), 'image/svg+xml;charset=utf-8')
           setNotice(msg('Đã xuất SVG sơ đồ C4.'))
         } else if (format === 'png') {
-          const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: `c4-${model.level}`, hiRes: true })
+          const saved = await bridge?.exporter?.png?.(targetProjectId, undefined, { mode: `c4-${model.level}`, hiRes: true })
+          if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
           if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
       } catch (err: unknown) {
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
         setNotice(null)
         setActionError(errorMsg(err))
       } finally {
-        setBusyAction(null)
+        if (mountedRef.current && projectIdRef.current === targetProjectId) setBusyAction(null)
       }
     },
     [layout, model, onExport, projectId, projectName, rawModel]
@@ -908,6 +949,7 @@ export function C4View({
 
   const handlePin = useCallback(async () => {
     if (!model) return
+    const targetProjectId = projectId
     setBusyAction('pin')
     setActionError(null)
     try {
@@ -932,15 +974,17 @@ export function C4View({
         await onPinReport(payload)
       } else {
         const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as C4Bridge | undefined) : undefined
-        await bridge?.report?.pin?.(projectId, payload)
+        await bridge?.report?.pin?.(targetProjectId, payload)
       }
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
       setPinned(true)
       setNotice(msg('Đã ghim sơ đồ C4 vào Báo cáo.'))
     } catch (err: unknown) {
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
       setNotice(null)
       setActionError(errorMsg(err))
     } finally {
-      setBusyAction(null)
+      if (mountedRef.current && projectIdRef.current === targetProjectId) setBusyAction(null)
     }
   }, [model, onPinReport, projectId, projection])
 
@@ -952,7 +996,7 @@ export function C4View({
     [onCrossLink, onOpenTab]
   )
 
-  if (loading) {
+  if (loading && !model) {
     return (
       <ViewShell viewId="c4" title={tr('Kiến trúc C4')}>
         <CanvasState kind="loading" message={tr('Đang dựng mô hình kiến trúc C4…')} />
@@ -1069,7 +1113,12 @@ export function C4View({
       }}
     >
       {model && !isEmpty && (
-        <div className="c4-root">
+        <div className="c4-root" aria-busy={loading}>
+          {loading && (
+            <p className="c4-notice" role="status">
+              {tr('Đang dựng mô hình kiến trúc C4…')}
+            </p>
+          )}
           {actionError && (
             <p
               className="c4-notice"

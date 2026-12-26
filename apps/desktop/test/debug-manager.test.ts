@@ -65,6 +65,50 @@ it('chỉ gọi modules/loadedSources khi adapter hỗ trợ và trả danh sác
   expect(request).not.toHaveBeenCalled()
 })
 
+it('[DBG-03/DBG-05] scopes(frameId) cập nhật khung hoạt động cho snapshot và evaluate chặn khi phiên đang chạy', async () => {
+  const request = vi.fn((command: string) => {
+    if (command === 'stackTrace') {
+      return Promise.resolve({
+        stackFrames: [
+          { id: 101, name: 'outerFn', source: { path: '/proj/src/outer.ts' }, line: 42 },
+          { id: 102, name: 'innerFn', source: { path: '/proj/src/inner.ts' }, line: 17 }
+        ]
+      })
+    }
+    if (command === 'scopes') {
+      return Promise.resolve({ scopes: [{ name: 'Locals', variablesReference: 7, expensive: false }] })
+    }
+    return Promise.resolve({ result: 'ok' })
+  })
+  const manager = new DebugManager('', () => {})
+  const session = {
+    control: { request },
+    root: '/proj',
+    projectId: 'p1',
+    state: 'stopped',
+    activeThreadId: 1,
+    activeFrameId: null,
+    activeFrameName: null,
+    activeSourcePath: null,
+    activeLine: null,
+    generation: 2,
+    stopAbort: new AbortController(),
+    lastStackFrames: new Map()
+  }
+  Reflect.set(manager, 'session', session)
+
+  const frames = await manager.stackTrace(1)
+  expect(frames).toHaveLength(2)
+  await manager.scopes(102)
+  expect(session.activeFrameId).toBe(102)
+  expect(session.activeFrameName).toBe('innerFn')
+  expect(session.activeSourcePath).toBe('src/inner.ts')
+  expect(session.activeLine).toBe(17)
+
+  session.state = 'running'
+  await expect(manager.evaluate('x', 102, 'watch')).rejects.toMatchObject({ code: 'not_stopped' })
+})
+
 // Chạy adapter thật (tải js-debug và debugpy về thư mục tạm): NEXGRAPH_DEBUG_IT=1 pnpm exec vitest run test/debug-manager.test.ts
 describe.skipIf(!process.env.NEXGRAPH_DEBUG_IT)('gỡ lỗi thật với js-debug và debugpy', () => {
   const base = mkdtempSync(join(tmpdir(), 'ng-dbg-adapters-'))

@@ -589,6 +589,7 @@ export function ProjectOverviewTab({
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [statusNotice, setStatusNotice] = useState<Message | null>(null)
+  const [actionError, setActionError] = useState<Message | null>(null)
   const [selectedCoverageGroup, setSelectedCoverageGroup] = useState<CoverageGroupKey | null>(null)
   const [refreshingGraph, setRefreshingGraph] = useState(false)
   const [refreshError, setRefreshError] = useState<Message | null>(null)
@@ -639,13 +640,17 @@ export function ProjectOverviewTab({
     setReadingGoal('learn')
     setTopoFallback(null)
     setTopoError(null)
+    setPinned(false)
+    setStatusNotice(null)
+    setActionError(null)
     if (injectedStats === undefined) setFetchedStats(null)
+    if (injectedData === undefined) setFetched(null)
     return () => {
       statsReqRef.current++
       refreshReqRef.current++
       topoReqRef.current++
     }
-  }, [projectId, injectedStats])
+  }, [projectId, injectedStats, injectedData])
 
   useEffect(() => {
     if (injectedStats !== undefined) return
@@ -653,6 +658,7 @@ export function ProjectOverviewTab({
       const detail = (event as CustomEvent<{ projectId?: string; source?: string }>).detail
       if (!detail || detail.projectId !== projectId || detail.source === instanceId) return
       loadStats()
+      setReloadSeq((n) => n + 1)
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener(GRAPH_REFRESHED_EVENT, onRefreshed)
@@ -676,12 +682,14 @@ export function ProjectOverviewTab({
           setRefreshingGraph(false)
           setRefreshError(null)
           loadStats()
+          setReloadSeq((n) => n + 1)
         }
       } else if (event.type === 'graph_updated') {
         refreshReqRef.current++
         setRefreshingGraph(false)
         setRefreshError(null)
         loadStats()
+        setReloadSeq((n) => n + 1)
       }
     })
     return () => {
@@ -706,6 +714,7 @@ export function ProjectOverviewTab({
       if (req !== refreshReqRef.current) return
       if (res?.status === 'ok') {
         loadStats()
+        setReloadSeq((n) => n + 1)
         emitGraphRefreshed(projectId, instanceId)
       } else if (res?.status === 'skipped') {
         setRefreshError(skippedRefreshMessage(res.reason))
@@ -856,6 +865,7 @@ export function ProjectOverviewTab({
       if (!data) return
       setBusyAction('export')
       setStatusNotice(null)
+      setActionError(null)
       try {
         if (onExport) {
           await onExport(format, data)
@@ -877,6 +887,9 @@ export function ProjectOverviewTab({
           const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'overview', hiRes: true })
           if (saved) setStatusNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
+      } catch (err: unknown) {
+        setStatusNotice(null)
+        setActionError(errorMsg(err))
       } finally {
         setBusyAction(null)
       }
@@ -887,6 +900,7 @@ export function ProjectOverviewTab({
   const handlePin = useCallback(async () => {
     if (!data || !norm) return
     setBusyAction('pin')
+    setActionError(null)
     try {
       const payload: CreatePinnedReportInput = {
         view_id: 'overview',
@@ -908,6 +922,9 @@ export function ProjectOverviewTab({
       }
       setPinned(true)
       setStatusNotice(msg('Đã ghim Tổng quan vào Báo cáo.'))
+    } catch (err: unknown) {
+      setStatusNotice(null)
+      setActionError(errorMsg(err))
     } finally {
       setBusyAction(null)
     }
@@ -1122,7 +1139,13 @@ export function ProjectOverviewTab({
   const hasNarrativeApi = typeof window !== 'undefined' && typeof window.nexgraph?.semantic?.narrative === 'function'
   const canRefreshIndex = typeof window !== 'undefined' && typeof window.nexgraph?.index?.refresh === 'function'
 
-  const headerExtras = !isEmpty && (norm?.health || freshness) ? (
+  // Thanh tiêu đề Workspace luôn hiện huy hiệu `✓ Đồ thị đồng bộ`; ở Overview chỉ hiện FreshnessStatus
+  // khi đồ thị cần chú ý (đã cũ, chưa rõ trạng thái, đang cập nhật hoặc có lỗi) để tránh lặp đôi huy hiệu xanh.
+  const showOverviewFreshness = Boolean(
+    freshness && (freshness.stale || freshness.changed_files === null || refreshingGraph || refreshError)
+  )
+
+  const headerExtras = !isEmpty && (norm?.health || showOverviewFreshness) ? (
     <>
       {norm?.health && (
         <span className="po-health-pill" data-grade={norm.health.grade} title={norm.health.scopeNote}>
@@ -1130,7 +1153,7 @@ export function ProjectOverviewTab({
           <strong>{`${norm.health.score}/100 · ${norm.health.grade}`}</strong>
         </span>
       )}
-      {freshness && (
+      {showOverviewFreshness && freshness && (
         <FreshnessStatus
           freshness={freshness}
           refreshing={refreshingGraph}
@@ -1185,6 +1208,11 @@ export function ProjectOverviewTab({
     >
       {data && norm && !isEmpty && (
         <div className="po-root">
+          {actionError && (
+            <p className="po-error-banner" role="alert">
+              {msgText(actionError)}
+            </p>
+          )}
           {statusNotice && (
             <p className="po-export-notice" role="status">
               {msgText(statusNotice)}
@@ -1480,20 +1508,33 @@ export function ProjectOverviewTab({
 
                 <div className="po-feature-detail" role="region" aria-label={tr('Chi tiết chức năng')}>
                   {(() => {
-                    const entries: FeatureGroupEntryRef[] = [
+                    const rawEntries: FeatureGroupEntryRef[] = [
                       ...(activeFeature.entry ? [activeFeature.entry] : []),
                       ...(activeFeature.entry_points ?? [])
                     ]
-                    const baseFlows: FeatureGroupFlowRef[] = [
+                    const seenEntryKeys = new Set<string>()
+                    const entries: FeatureGroupEntryRef[] = []
+                    for (const ep of rawEntries) {
+                      const k = ep.node_id ?? ep.id ?? `${ep.label}:${ep.file ?? ''}:${ep.line ?? ''}`
+                      if (seenEntryKeys.has(k)) continue
+                      seenEntryKeys.add(k)
+                      entries.push(ep)
+                    }
+                    const rawBaseFlows: FeatureGroupFlowRef[] = [
                       ...(activeFeature.flow ? [activeFeature.flow] : []),
                       ...(activeFeature.flows ?? [])
                     ]
-                    const seenFlowIds = new Set(
-                      baseFlows
-                        .map((fl) => fl.flow_id ?? fl.id)
-                        .filter((id): id is number | string => id !== undefined && id !== null)
-                        .map((id) => String(id))
-                    )
+                    const baseFlows: FeatureGroupFlowRef[] = []
+                    const seenFlowKeys = new Set<string>()
+                    const seenFlowIds = new Set<string>()
+                    for (const fl of rawBaseFlows) {
+                      const fid = fl.flow_id ?? fl.id
+                      const k = fid !== undefined && fid !== null ? `id:${String(fid)}` : `lbl:${fl.name ?? fl.label ?? ''}:${fl.file ?? ''}:${fl.line ?? ''}`
+                      if (seenFlowKeys.has(k)) continue
+                      seenFlowKeys.add(k)
+                      if (fid !== undefined && fid !== null) seenFlowIds.add(String(fid))
+                      baseFlows.push(fl)
+                    }
                     const flows: FeatureGroupFlowRef[] = [
                       ...baseFlows,
                       ...(activeFeature.flow_ids ?? [])
@@ -1502,12 +1543,22 @@ export function ProjectOverviewTab({
                     ]
                     const routes = activeFeature.routes ?? []
                     const screens = activeFeature.screens ?? []
-                    const dbEdges: FeatureGroupDbEdge[] = [
+                    const rawDbEdges: FeatureGroupDbEdge[] = [
                       ...(activeFeature.db_edges ?? []),
                       ...(activeFeature.tables ?? []).map((t) =>
                         typeof t === 'string' ? { table: t, name: t } : t
                       )
                     ]
+                    const seenDbKeys = new Set<string>()
+                    const dbEdges: FeatureGroupDbEdge[] = []
+                    for (const db of rawDbEdges) {
+                      const tblName = db.full_name ?? db.table ?? db.name ?? String(db.id ?? '')
+                      const dbFile = db.source_file ?? db.file ?? ''
+                      const k = `${tblName}:${dbFile}:${db.line ?? 0}`
+                      if (seenDbKeys.has(k)) continue
+                      seenDbKeys.add(k)
+                      dbEdges.push(db)
+                    }
                     const crossRefs = sharedGroupsByFeature.get(activeFeature.id) ?? []
                     const canonicalIds = collectGroupCanonicalIds(activeFeature)
 

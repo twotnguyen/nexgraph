@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { must } from '../../test-utils'
 import { EngineStatusBar, StatusBarItems } from './EngineStatusBar'
+import { ConfirmDialogHost } from './ConfirmDialog'
 import { isStatusItemHidden, setStatusBar, setStatusItemHidden } from '../lib/layoutPrefs'
 import { setLocale } from '../lib/locale'
 import { COMMANDS, registerHandler } from '../lib/commands'
@@ -75,10 +76,15 @@ describe('EngineStatusBar', () => {
     expect(screen.getByText('Engine: error — engine exited (exit 5)')).toBeInTheDocument()
   })
 
-  it('clicking the engine item restarts the engine', async () => {
+  it('bấm khi engine sẵn sàng yêu cầu xác nhận trước khi khởi động lại', async () => {
     const onRestart = vi.fn()
-    render(<EngineStatusBar status={{ state: 'ready', engineVersion: '1', vendorCommit: 'x' }} onRestart={onRestart} />)
+    render(<><ConfirmDialogHost /><EngineStatusBar status={{ state: 'ready', engineVersion: '1', vendorCommit: 'x' }} onRestart={onRestart} /></>)
     await userEvent.click(screen.getByText('Engine: sẵn sàng (v1)'))
+    expect(onRestart).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Hủy' }))
+    expect(onRestart).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByText('Engine: sẵn sàng (v1)'))
+    await userEvent.click(screen.getByRole('button', { name: 'Khởi động lại' }))
     expect(onRestart).toHaveBeenCalledOnce()
   })
 

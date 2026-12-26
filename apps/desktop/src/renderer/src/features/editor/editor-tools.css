@@ -19,6 +19,74 @@
 }
 .editor-outline button { overflow: hidden; padding: 5px 6px; text-overflow: ellipsis; white-space: nowrap; }
 .editor-outline button:hover, .editor-diagnostics button:hover { background: var(--track); }
+.editor-outline .outline-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.editor-outline .outline-filter > input { flex: 1 1 auto; min-width: 0; }
+.editor-outline .outline-filter > button {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  text-align: center;
+}
+.editor-outline .outline-filter > button:disabled { opacity: 0.45; cursor: default; }
+.editor-outline .outline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+.editor-outline .outline-actions > button,
+.editor-outline .editor-codelens-row > button {
+  width: auto;
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--panel, var(--color-surface));
+  color: var(--color-text);
+  font-size: 11px;
+  text-align: center;
+}
+.editor-outline .outline-actions > button[aria-pressed='true'],
+.editor-outline .editor-codelens-row > button[aria-expanded='true'] {
+  border-color: var(--blue);
+  background: var(--accent-soft, var(--track));
+  color: var(--blue);
+}
+.editor-outline .outline-actions > button:disabled { opacity: 0.5; cursor: default; }
+.editor-outline .outline-source-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 10px;
+}
+.editor-outline .editor-line-affordance {
+  margin: 6px 0;
+  padding: 6px 0;
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+}
+.editor-outline .editor-impact-overlay {
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--panel, var(--color-surface));
+}
+.editor-outline .editor-impact-overlay button { width: auto; padding: 2px 6px; }
 .editor-diagnostics h3 { display: flex; align-items: baseline; gap: 4px; min-width: 0; margin: 12px 0 4px; font-size: 12px; }
 .editor-diagnostics h3 .diag-file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-diagnostics h3 small, .editor-diagnostics button small { color: var(--color-muted); font-size: 11px; flex: none; }

@@ -21,7 +21,7 @@ export type CollabState = {
   file: string | null
   peers: number
   share: { addresses: string[]; port: number; code: string; url?: string } | null
-  remote: { name: string; color: string }[]
+  remote: { clientId: number; name: string; color: string }[]
   error: Message | null
 }
 let state: CollabState = { role: null, file: null, peers: 0, share: null, remote: [], error: null }
@@ -47,8 +47,8 @@ function paintRemote(awareness: Awareness, style: HTMLStyleElement) {
     const user = (value as { user?: { name?: string; color?: string } }).user
     const rawColor = user?.color ?? ''
     const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#888888'
-    const name = (user?.name ?? tr('Khách')).replace(/["\\\n]/g, '')
-    remote.push({ name, color })
+    const name = (user?.name ?? tr('Khách')).replace(/["\\\r\n\f]/g, '')
+    remote.push({ clientId, name, color })
     rules.push(`.yRemoteSelection-${clientId}{background:${color}33}`,
       `.yRemoteSelectionHead-${clientId}{position:absolute;height:100%;border-left:2px solid ${color}}`,
       `.yRemoteSelectionHead-${clientId}::after{content:"${name}";position:absolute;top:-1.2em;left:-2px;padding:0 4px;border-radius:3px;background:${color};color:#fff;font-size:10px;white-space:nowrap}`)
@@ -71,9 +71,14 @@ function open(role: 'host' | 'guest'): Live {
   awareness.on('change', () => paintRemote(awareness, style))
   const off = window.nexgraph.collab?.onEvent((event) => {
     if (event.type === 'message') {
+      if (event.data.length < 2) return
       const body = event.data.subarray(1)
-      if (event.data[0] === UPDATE) Y.applyUpdate(doc, body, REMOTE)
-      else if (event.data[0] === AWARENESS) applyAwarenessUpdate(awareness, body, REMOTE)
+      try {
+        if (event.data[0] === UPDATE) Y.applyUpdate(doc, body, REMOTE)
+        else if (event.data[0] === AWARENESS) applyAwarenessUpdate(awareness, body, REMOTE)
+      } catch {
+        /* Bỏ qua gói cập nhật CRDT/awareness hỏng từ peer từ xa */
+      }
     } else if (event.type === 'joined' && role === 'host') {
       // Người mới: gửi toàn bộ tài liệu và con trỏ hiện có.
       send(frame(UPDATE, Y.encodeStateAsUpdate(doc)))

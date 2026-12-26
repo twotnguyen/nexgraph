@@ -80,6 +80,61 @@ export const PAGE_CSP = [
 /** SEC-10: CSP chặt cho tệp `.svg` trên `nxpage://` — tắt hoàn toàn script/tương tác bên trong SVG. */
 export const SVG_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
 
+/** P1-3: CSP chặt cho trang wiki Markdown — không chạy bất kỳ inline script hay JS nào. */
+export const WIKI_CSP = [
+  "default-src 'none'",
+  "script-src 'none'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'none'",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'"
+].join('; ')
+
+function decodeHtmlEntitiesForSchemeCheck(raw: string): string {
+  return raw
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const cp = Number.parseInt(hex, 16)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&#(\d+);?/g, (_, dec: string) => {
+      const cp = Number.parseInt(dec, 10)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n')
+}
+
+function isSafeWikiUrl(rawUrl: string): boolean {
+  const decoded = decodeHtmlEntitiesForSchemeCheck(rawUrl)
+    .replace(/[\u0000-\u0020]+/g, '')
+    .trim()
+  if (!decoded) return false
+  if (decoded.startsWith('#') || decoded.startsWith('/') || decoded.startsWith('./') || decoded.startsWith('../')) {
+    return true
+  }
+  const colonIdx = decoded.indexOf(':')
+  if (colonIdx < 0) return true
+  const scheme = decoded.slice(0, colonIdx).toLowerCase()
+  return scheme === 'http' || scheme === 'https' || scheme === 'mailto'
+}
+
+/** Khử các liên kết `javascript:` / `vbscript:` / `data:` (kể cả dạng mã hoá HTML entity) trong HTML wiki sinh từ Markdown. */
+export function sanitizeWikiHtml(html: string): string {
+  return html.replace(
+    /\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (full, attr: string, dq?: string, sq?: string, bare?: string) => {
+      const val = dq ?? sq ?? bare ?? ''
+      if (isSafeWikiUrl(val)) return full
+      return `${attr}="#"`
+    }
+  )
+}
+
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
@@ -390,6 +445,50 @@ const __nxPos = (function () {
  * tránh 200 vòng forceAtlas2Based chặn luồng 30-60s khiến canvas #graph đen trống hoàn toàn
  * (cả với tệp graph.html đã xuất sẵn trên đĩa mà chưa cần lập chỉ mục lại).
  */
+/**
+ * Bổ sung CSS layout co giãn cho `graph.html` (tránh #graph canvas ép #sidebar bị cắt mép phải ở viewport hẹp
+ * khi đổi theme hoặc đổi kích thước) và tôn trọng `prefers-reduced-motion` cho `network.focus`.
+ */
+export function enhanceServedGraphHtml(html: string): string {
+  const responsiveCss =
+    '<style id="nx-graph-responsive">' +
+    'html,body{width:100%!important;max-width:100vw!important;overflow:hidden!important}' +
+    '#graph{flex:1 1 0!important;min-width:0!important;min-height:0!important;height:100%!important;overflow:hidden!important}' +
+    '#sidebar{width:clamp(210px,30%,280px)!important;flex:0 0 auto!important;max-width:40%!important}' +
+    '</style>'
+  let out = html.includes('id="nx-graph-responsive"')
+    ? html
+    : html.includes('</head>')
+      ? html.replace('</head>', `${responsiveCss}</head>`)
+      : `${responsiveCss}${html}`
+  out = out.replace(
+    /network\.focus\(([^,]+),\s*\{\s*scale:\s*([0-9.]+),\s*animation:\s*true\s*\}\)/g,
+    'network.focus($1, { scale: $2, animation: !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) })'
+  )
+  return out
+}
+
+/**
+ * LIVE-P0-05: `callflow.html` đặt `<script src="/_libs/mermaid-11.min.js">` (3.57 MB) đồng bộ trong `<head>`,
+ * chặn toàn bộ vẽ lần đầu (hiển thị màn hình đen trống khi tải dưới tải CPU cao). Chuyển thẻ script Mermaid
+ * xuống ngay trước khối `<script>` dựng Mermaid ở cuối `<body>` để khung tài liệu, tiêu đề, thanh điều hướng
+ * và bảng hiển thị ngay lập tức trong khi Mermaid khởi tạo nền.
+ */
+export function optimizeCallflowHtml(html: string): string {
+  const mermaidScriptRe = /<script\b[^>]*\bsrc\s*=\s*["']\/_libs\/mermaid-11\.min\.js["'][^>]*>\s*<\/script>/i
+  const match = mermaidScriptRe.exec(html)
+  if (!match) return html
+  const scriptTag = match[0]
+  const headEnd = html.indexOf('</head>')
+  if (headEnd < 0 || match.index > headEnd) return html
+  const withoutHeadScript = html.slice(0, match.index) + html.slice(match.index + scriptTag.length)
+  const bodyClose = withoutHeadScript.lastIndexOf('</body>')
+  if (bodyClose < 0) return html
+  const lastInlineScript = withoutHeadScript.lastIndexOf('<script>', bodyClose)
+  const insertAt = lastInlineScript >= 0 ? lastInlineScript : bodyClose
+  return `${withoutHeadScript.slice(0, insertAt)}${scriptTag}\n${withoutHeadScript.slice(insertAt)}`
+}
+
 export function optimizeLargeGraphHtml(html: string): string {
   if (!GRAPH_HTML_NETWORK_MARKER.test(html)) return html
   let out = html.replace('#graph { flex: 1; }', '#graph { flex: 1; min-width: 0; min-height: 0; height: 100%; }')
@@ -523,8 +622,14 @@ export function rewriteLocalLibUrls(html: string): string {
 export function localLibFor(url: string): string | null {
   try {
     const u = new URL(url)
-    const host = LIB_URLS[u.hostname.toLowerCase()]
-    return host?.[u.pathname] ?? null
+    const hostName = u.hostname.toLowerCase()
+    const host = LIB_URLS[hostName]
+    const exact = host?.[u.pathname]
+    if (exact) return exact
+    if ((hostName === 'cdn.jsdelivr.net' || hostName === 'unpkg.com') && /\/mermaid@(?:10|11)(?:\.[^/]+)?\/dist\/mermaid(?:\.esm)?\.min\.(?:m)?js$/i.test(u.pathname)) {
+      return 'mermaid-11.min.js'
+    }
+    return null
   } catch {
     return null
   }
@@ -639,26 +744,30 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
         }
       })
     }
-    const prepared = name === GRAPH_FILE ? optimizeLargeGraphHtml(rawHtml) : rawHtml
-    const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(prepared)))
+    let prepared = name === GRAPH_FILE ? enhanceServedGraphHtml(optimizeLargeGraphHtml(rawHtml)) : rawHtml
+    prepared = rewriteLocalLibUrls(rebrandHtml(prepared))
+    if (name.endsWith(CALLFLOW_SUFFIX)) {
+      prepared = optimizeCallflowHtml(prepared)
+    }
+    const html = injectCsp(prepared)
     return new Response(html, { status: 200, headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP } })
   }
   if (ext === '.md') {
-    // Bài wiki của engine là Markdown thuần: dựng HTML ngay tại lớp phục vụ. Escape `<` để HTML thô
-    // trong bài không thành script chạy trong trang nhúng; liên kết `.md` giữ nguyên cho điều hướng cùng scheme.
+    // Bài wiki của engine là Markdown thuần: dựng HTML ngay tại lớp phục vụ. Escape `<` + lọc scheme
+    // nguy hiểm (`javascript:`, `vbscript:`, `data:`, kể cả mã hoá entity) + áp `WIKI_CSP` (`script-src 'none'`).
     const md = (await readFile(file, 'utf8')).replace(/</g, '&lt;')
-    const body = String(await marked.parse(md, { async: false }))
+    const body = sanitizeWikiHtml(String(await marked.parse(md, { async: false })))
     const title = file.split(/[\\/]/).at(-1)?.replace(/\.[^.]*$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') ?? 'wiki'
     const doc =
       '<!DOCTYPE html>\n' +
-      `<html lang="vi"><head><meta charset="utf-8"><title>${title}</title>` +
+      `<html lang="vi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${WIKI_CSP.replace(/"/g, '&quot;')}"><title>${title}</title>` +
       '<style>body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:56rem;padding:0 1rem;line-height:1.6}' +
       'code{background:rgba(127,127,127,.18);padding:.1em .3em;border-radius:.3em}pre{overflow:auto}' +
       'table{border-collapse:collapse}td,th{border:1px solid rgba(127,127,127,.4);padding:.2em .5em}</style></head>' +
       `<body>${body}</body></html>`
     return new Response(doc, {
       status: 200,
-      headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP }
+      headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': WIKI_CSP }
     })
   }
   if (ext === '.svg') {
@@ -686,7 +795,19 @@ export function lineFromSourceLocation(value: unknown): number | null {
 
 export interface PageNodeLocation { file: string | null; line: number | null }
 
+const INDEX_CACHE_MAX = 8
 const indexCache = new Map<string, { mtimeMs: number; index: Map<string, PageNodeLocation> }>()
+
+export function clearGraphJsonIndexCache(root?: string): void {
+  if (!root) {
+    indexCache.clear()
+    return
+  }
+  const prefix = root.endsWith(sep) ? root : root + sep
+  for (const key of indexCache.keys()) {
+    if (key.startsWith(prefix)) indexCache.delete(key)
+  }
+}
 /**
  * Chỉ mục id → tệp:dòng đọc từ `<root>/.nexgraph/graph.json`. `graph.html` không xuất
  * `source_location` (spike A3 §6) và id của Graphify khác id graph.db của NexGraph, nên đây là
@@ -710,6 +831,10 @@ export async function readGraphJsonIndex(root: string): Promise<Map<string, Page
         file: typeof node.source_file === 'string' ? node.source_file : null,
         line: lineFromSourceLocation(node.source_location)
       })
+    }
+    if (indexCache.size >= INDEX_CACHE_MAX && !indexCache.has(file)) {
+      const oldest = indexCache.keys().next().value
+      if (oldest !== undefined) indexCache.delete(oldest)
     }
     indexCache.set(file, { mtimeMs: info.mtimeMs, index })
     return index
@@ -1207,10 +1332,17 @@ function showInfo(nodeId) {
 }
 
 function focusNode(nodeId) {
-  network.focus(nodeId, { scale: 1.4, animation: true });
+  const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  network.focus(nodeId, { scale: 1.4, animation: !reduceMotion });
   network.selectNodes([nodeId]);
   showInfo(nodeId);
 }
+
+network.on('click', function (params) {
+  if (params && params.nodes && params.nodes.length > 0) {
+    showInfo(params.nodes[0]);
+  }
+});
 
 document.addEventListener('click', function (e) {
   const el = e.target.closest('.neighbor-link');
@@ -1231,7 +1363,8 @@ searchInput.addEventListener('input', function () {
     el.className = 'search-item';
     el.textContent = n.label;
     el.onclick = function () {
-      network.focus(n.id, { scale: 1.5, animation: true });
+      const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      network.focus(n.id, { scale: 1.5, animation: !reduceMotion });
       network.selectNodes([n.id]);
       showInfo(n.id);
       searchResults.style.display = 'none';

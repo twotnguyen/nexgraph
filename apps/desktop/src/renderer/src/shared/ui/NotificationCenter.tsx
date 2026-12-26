@@ -47,6 +47,11 @@ export function toggleNotifications(): void {
   open = !open
   emit(openListeners)
 }
+export function closeNotifications(): void {
+  if (!open) return
+  open = false
+  emit(openListeners)
+}
 export const useNotifications = (): readonly Notice[] => useSyncExternalStore(subscribeNotifications, noticeSnapshot, noticeSnapshot)
 export const useNotificationCenterOpen = (): boolean => useSyncExternalStore(subscribeOpen, openSnapshot, openSnapshot)
 
@@ -61,10 +66,16 @@ export function NotificationCenter() {
   const items = useNotifications()
   const open = useNotificationCenterOpen()
   const root = useRef<HTMLDivElement>(null)
+  const bellRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) toggleNotifications() }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') toggleNotifications() }
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) closeNotifications() }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeNotifications()
+        bellRef.current?.focus()
+      }
+    }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
     return () => {
@@ -75,7 +86,7 @@ export function NotificationCenter() {
 
   return (
     <div className="notification-center" ref={root}>
-      <button type="button" className="notification-bell" aria-label={tr('Thông báo')} title={tr('Thông báo')}
+      <button ref={bellRef} type="button" className="notification-bell" aria-label={tr('Thông báo')} title={tr('Thông báo')}
         aria-haspopup="dialog" aria-expanded={open} onClick={toggleNotifications}>
         <Bell />
         {items.length > 0 && <span className="notification-badge" aria-hidden="true">{items.length}</span>}
@@ -89,7 +100,7 @@ export function NotificationCenter() {
           {items.length
             ? <ul>{items.map((notice) => (
               <li key={notice.id}>
-                <span role="status">{notice.message}</span>
+                <span className="notification-msg">{notice.message}</span>
                 <button type="button" className="ws-icon-button" aria-label={tr('Đóng thông báo')} title={tr('Đóng thông báo')}
                   onClick={() => dismissNotification(notice.id)}><Icon name="close" size={14} /></button>
               </li>

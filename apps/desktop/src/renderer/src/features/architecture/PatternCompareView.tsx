@@ -8,10 +8,10 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { formatNumber } from '../../shared/lib/locale'
+import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
@@ -178,9 +178,11 @@ export function buildPatternCompareMermaid(rawData: PatternCompareData): string 
   for (const layer of [...data.canonical_layers].sort((a, b) => a.order - b.order)) {
     lines.push(`    can_${safeId(layer.id)}["${escapeMmd(layer.label)}"]`)
   }
+  let canonicalEdgeCount = 0
   for (const layer of data.canonical_layers) {
     for (const target of layer.allowed_targets) {
       lines.push(`    can_${safeId(layer.id)} --> can_${safeId(target)}`)
+      canonicalEdgeCount += 1
     }
   }
   lines.push('  end')
@@ -193,7 +195,7 @@ export function buildPatternCompareMermaid(rawData: PatternCompareData): string 
     const arrow = flow.is_violation ? `-. "${flow.edge_count} (!)" .->` : `-->|"${flow.edge_count}"|`
     lines.push(`    act_${safeId(flow.from_layer)} ${arrow} act_${safeId(flow.to_layer)}`)
     if (flow.is_violation) {
-      lines.push(`    linkStyle ${idx} stroke:#ac2636,stroke-width:2px`)
+      lines.push(`    linkStyle ${canonicalEdgeCount + idx} stroke:#ac2636,stroke-width:2px`)
     }
   })
   lines.push('  end')
@@ -233,6 +235,7 @@ export function PatternCompareView({
   onCrossLink,
   onReindex
 }: PatternCompareViewProps) {
+  useLocale()
   const [fetchedData, setFetchedData] = useState<PatternCompareData | null>(injectedData ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
@@ -243,6 +246,29 @@ export function PatternCompareView({
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const [actionError, setActionError] = useState<Message | null>(null)
+  const mountedRef = useRef(true)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
+  const prevProjectIdRef = useRef(projectId)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return
+    prevProjectIdRef.current = projectId
+    if (injectedData === undefined) setFetchedData(null)
+    setSelectedLayerId(null)
+    setViolationsOnly(false)
+    setPinned(false)
+    setNotice(null)
+    setActionError(null)
+  }, [projectId, injectedData])
 
   useEffect(() => {
     if (injectedData !== undefined) {
@@ -397,11 +423,14 @@ export function PatternCompareView({
   const handleExport = useCallback(
     async (format: ViewExportFormat) => {
       if (!rawCompareData || !compareData) return
+      const targetProjectId = projectId
       setBusyAction('export')
       setNotice(null)
+      setActionError(null)
       try {
         if (onExport) {
           await onExport(format, rawCompareData)
+          if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
           setNotice(msg('Đã xuất báo cáo so sánh mô hình ({format}).', { format: format.toUpperCase() }))
           return
         }
@@ -413,16 +442,22 @@ export function PatternCompareView({
           triggerDownload(`${safeName}-pattern-compare.mmd`, buildPatternCompareMermaid(rawCompareData), 'text/plain;charset=utf-8')
           setNotice(msg('Đã xuất sơ đồ Mermaid (.mmd).'))
         }
+      } catch (err: unknown) {
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
+        setNotice(null)
+        setActionError(errorMsg(err))
       } finally {
-        setBusyAction(null)
+        if (mountedRef.current && projectIdRef.current === targetProjectId) setBusyAction(null)
       }
     },
-    [compareData, onExport, projectName, rawCompareData]
+    [compareData, onExport, projectId, projectName, rawCompareData]
   )
 
   const handlePin = useCallback(async () => {
     if (!compareData) return
+    const targetProjectId = projectId
     setBusyAction('pin')
+    setActionError(null)
     try {
       const payload: CreatePinnedReportInput = {
         view_id: 'pattern-compare',
@@ -439,12 +474,17 @@ export function PatternCompareView({
         await onPinReport(payload)
       } else {
         const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as PatternCompareBridge | undefined) : undefined
-        await bridge?.report?.pin?.(projectId, payload)
+        await bridge?.report?.pin?.(targetProjectId, payload)
       }
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
       setPinned(true)
       setNotice(msg('Đã ghim so sánh mô hình vào Báo cáo.'))
+    } catch (err: unknown) {
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
+      setNotice(null)
+      setActionError(errorMsg(err))
     } finally {
-      setBusyAction(null)
+      if (mountedRef.current && projectIdRef.current === targetProjectId) setBusyAction(null)
     }
   }, [compareData, onPinReport, projectId, rawCompareData])
 
@@ -532,6 +572,11 @@ export function PatternCompareView({
     >
       {compareData && !isEmpty && (
         <div className="pc-root">
+          {actionError && (
+            <p className="pc-notice" role="alert" style={{ borderColor: 'var(--color-error-red)', color: 'var(--color-error-red)' }}>
+              {msgText(actionError)}
+            </p>
+          )}
           {notice && (
             <p className="pc-notice" role="status">
               {msgText(notice)}

@@ -207,8 +207,8 @@ describe('ExportDialog', () => {
     expect(screen.getByLabelText('GEXF')).toBeInTheDocument()
     expect(screen.getByLabelText('Cypher')).toBeInTheDocument()
 
-    // Lọc riêng 7 định dạng ngoại tuyến M3
-    await userEvent.click(screen.getByRole('button', { name: '7 định dạng ngoại tuyến M3' }))
+    // Lọc riêng 7 định dạng ngoại tuyến
+    await userEvent.click(screen.getByRole('button', { name: '7 định dạng ngoại tuyến' }))
     expect(screen.getByLabelText('HTML tương tác')).toBeInTheDocument()
     expect(screen.getByLabelText('Handout học tập')).toBeInTheDocument()
     expect(screen.getByLabelText('PDF vector')).toBeInTheDocument()

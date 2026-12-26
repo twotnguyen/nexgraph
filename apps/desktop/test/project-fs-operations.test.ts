@@ -240,4 +240,16 @@ describe('project filesystem operations', () => {
     if (!result.ok) expect(result.error.message).not.toContain(root)
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('keep')
   })
+
+  it('hỗ trợ đổi tên chỉ đổi chữ hoa/thường và chặn tên thiết bị dành riêng trên Windows', async () => {
+    const fs = operations()
+    writeFileSync(join(root, 'readme.txt'), 'case-only')
+    await fs.rename('p1', 'readme.txt', 'Readme.txt')
+    expect(readdirSync(root)).toContain('Readme.txt')
+    expect(readFileSync(join(root, 'Readme.txt'), 'utf8')).toBe('case-only')
+    if (process.platform === 'win32') {
+      await expect(fs.createFile('p1', 'CON.txt')).rejects.toMatchObject({ code: 'bad_param' })
+      await expect(fs.createFile('p1', 'trail.')).rejects.toMatchObject({ code: 'bad_param' })
+    }
+  })
 })

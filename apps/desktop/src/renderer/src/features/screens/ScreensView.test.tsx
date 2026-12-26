@@ -657,7 +657,7 @@ describe('ScreensView', () => {
       )
 
       expect(await screen.findByRole('article', { name: 'Screen0' })).toBeInTheDocument()
-      expect(bridgeBundle).toHaveBeenCalledWith('p1', { sections: 'props', includeEvents: true })
+      expect(bridgeBundle).toHaveBeenCalledWith('p1', { lang: 'vi', sections: 'props', includeEvents: true })
 
       // Toàn bộ 18 node đều render ngay và không bị visibility: hidden
       const rfNodes = [...container.querySelectorAll<HTMLElement>('.react-flow__node')]

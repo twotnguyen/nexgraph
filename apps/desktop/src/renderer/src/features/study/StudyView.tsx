@@ -242,6 +242,12 @@ interface StudyBridge {
   study?: {
     get?: (projectId: string, lang?: 'vi' | 'en') => Promise<StudyPlanData>
     updateProgress?: (projectId: string, input: StudyProgressInput) => Promise<StudyPlanData | StudyProgressResult>
+    gradeChallenge?: (
+      projectId: string,
+      challengeId: string,
+      submittedNodeId: string,
+      opts?: { currentRevision?: string; lang?: 'vi' | 'en' }
+    ) => Promise<{ graded: boolean; correct: boolean | null; reason?: string | null }>
     listInvestigations?: (projectId: string) => Promise<StudyInvestigationItem[]>
     saveInvestigation?: (projectId: string, input: SaveStudyInvestigationInput) => Promise<StudyInvestigationItem>
     deleteInvestigation?: (projectId: string, investigationId: string) => Promise<void>
@@ -1014,6 +1020,10 @@ export function StudyView({
   useEffect(() => {
     if (prevProjectIdRef.current === projectId) return
     prevProjectIdRef.current = projectId
+    setSelectedAnswers({})
+    setStatusOverrides({})
+    setScoreOverrides({})
+    setServerUnderstoodPct(null)
     setSelectedChallengeId(null)
     setChallengeHintLevels({})
     setChallengePickedNodeIds({})
@@ -1037,6 +1047,9 @@ export function StudyView({
   }, [projectId, initialSubView, updateNav])
 
   const prevRefreshKeyRef = useRef(investigationRefreshKey)
+  const prevInvProjectRef = useRef<string | null>(null)
+  const prevInvActiveRef = useRef(false)
+  const prevInvReloadSeqRef = useRef(invReloadSeq)
   const isInvestigationActive = subView === 'investigation'
 
   useEffect(() => {
@@ -1052,8 +1065,15 @@ export function StudyView({
     }
     const refreshTriggered = investigationRefreshKey !== prevRefreshKeyRef.current
     prevRefreshKeyRef.current = investigationRefreshKey
-    void invReloadSeq
-    void isInvestigationActive
+    const projectChanged = prevInvProjectRef.current !== projectId
+    prevInvProjectRef.current = projectId
+    const enteredInvestigation = isInvestigationActive && !prevInvActiveRef.current
+    prevInvActiveRef.current = isInvestigationActive
+    const reloadTriggered = invReloadSeq !== prevInvReloadSeqRef.current
+    prevInvReloadSeqRef.current = invReloadSeq
+    if (!projectChanged && !refreshTriggered && !enteredInvestigation && !reloadTriggered) {
+      return
+    }
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
     const loader = onLoadInvestigations ?? bridge?.study?.listInvestigations
     if (!loader) {
@@ -1183,8 +1203,18 @@ export function StudyView({
     }
   }, [projectId, activeStage, effectiveNoteNodeId, notesReloadSeq, loadNotes])
 
+  const statusOverridesRef = useRef(statusOverrides)
+  statusOverridesRef.current = statusOverrides
+  const scoreOverridesRef = useRef(scoreOverrides)
+  scoreOverridesRef.current = scoreOverrides
+
   const persistStageProgress = useCallback(
     async (stageId: string, nextStatus: StudyStageStatus, nextScore?: number | null) => {
+      const hadPrevStatus = Object.hasOwn(statusOverridesRef.current, stageId)
+      const prevStatusOverride = statusOverridesRef.current[stageId]
+      const hadPrevScore = Object.hasOwn(scoreOverridesRef.current, stageId)
+      const prevScoreOverride = scoreOverridesRef.current[stageId]
+
       setStatusOverrides((prev) => ({ ...prev, [stageId]: nextStatus }))
       if (typeof nextScore === 'number') {
         setScoreOverrides((prev) => ({ ...prev, [stageId]: nextScore }))
@@ -1209,6 +1239,20 @@ export function StudyView({
         }
       } catch (err: unknown) {
         if (!mountedRef.current || activeProjectIdRef.current !== expectedProjectId) return
+        setStatusOverrides((prev) => {
+          if (hadPrevStatus && prevStatusOverride !== undefined) return { ...prev, [stageId]: prevStatusOverride }
+          const next = { ...prev }
+          delete next[stageId]
+          return next
+        })
+        if (typeof nextScore === 'number') {
+          setScoreOverrides((prev) => {
+            if (hadPrevScore && prevScoreOverride !== undefined) return { ...prev, [stageId]: prevScoreOverride }
+            const next = { ...prev }
+            delete next[stageId]
+            return next
+          })
+        }
         setNotice(msg('Không lưu được tiến độ học: {error}', { error: errorMsg(err) }))
       }
     },
@@ -1504,13 +1548,24 @@ export function StudyView({
         }))
         return
       }
-      if (onGradeChallenge) {
+      const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+      const bridgeGrader = bridge?.study?.gradeChallenge
+      const grader = onGradeChallenge
+        ? (challengeId: string, submittedNodeId: string, opts?: { currentRevision?: string; lang?: 'vi' | 'en' }) =>
+            onGradeChallenge(challengeId, submittedNodeId, opts)
+        : bridgeGrader
+          ? (challengeId: string, submittedNodeId: string, opts?: { currentRevision?: string; lang?: 'vi' | 'en' }) =>
+              bridgeGrader(projectId, challengeId, submittedNodeId, opts)
+          : undefined
+      if (grader) {
+        const expectedPid = projectId
         try {
           const gradeOpts = {
             ...(effectiveSourceRevision ? { currentRevision: effectiveSourceRevision } : {}),
             lang: locale
           }
-          const res = await onGradeChallenge(ch.id, picked, gradeOpts)
+          const res = await grader(ch.id, picked, gradeOpts)
+          if (!mountedRef.current || activeProjectIdRef.current !== expectedPid) return
           if (!res.graded) {
             setChallengeResults((prev) => ({
               ...prev,
@@ -1524,6 +1579,7 @@ export function StudyView({
           }))
           setChallengeRevealed((prev) => ({ ...prev, [ch.id]: true }))
         } catch (err: unknown) {
+          if (!mountedRef.current || activeProjectIdRef.current !== expectedPid) return
           setNotice(errorMsg(err))
         }
         return
@@ -1534,7 +1590,7 @@ export function StudyView({
       }))
       setChallengeRevealed((prev) => ({ ...prev, [ch.id]: true }))
     },
-    [challengePickedNodeIds, effectiveSourceRevision, isChallengeSuspended, locale, onGradeChallenge]
+    [challengePickedNodeIds, effectiveSourceRevision, isChallengeSuspended, locale, onGradeChallenge, projectId]
   )
 
   const handleSelectInvestigation = useCallback((item: StudyInvestigationItem) => {
@@ -1582,6 +1638,22 @@ export function StudyView({
     setInvDraft((cur) => ({
       ...cur,
       questions: cur.questions.map((q) => (q.id === qid ? { ...q, open: !q.open } : q))
+    }))
+    setInvValidationError(null)
+  }, [])
+
+  const handleRemoveInvestigationQuestion = useCallback((qid: string) => {
+    setInvDraft((cur) => ({
+      ...cur,
+      questions: cur.questions.filter((q) => q.id !== qid)
+    }))
+    setInvValidationError(null)
+  }, [])
+
+  const handleRemoveInvestigationEvidence = useCallback((evidenceId: string) => {
+    setInvDraft((cur) => ({
+      ...cur,
+      evidence: cur.evidence.filter((ev) => ev.id !== evidenceId)
     }))
     setInvValidationError(null)
   }, [])
@@ -1791,6 +1863,7 @@ export function StudyView({
       onLoadInvestigations ||
       onSaveInvestigation ||
       initialSubView === 'investigation' ||
+      subView === 'investigation' ||
       investigationsList.length > 0
   )
   const effectiveStoryData = injectedStoryData !== undefined ? injectedStoryData : fetchedStoryData
@@ -1800,7 +1873,8 @@ export function StudyView({
     (!rawStudyData ||
       (stages.length === 0 && rawStudyData.glossary.length === 0 && featureLessonGroups.length === 0 && challenges.length === 0)) &&
     !hasInvestigationContext &&
-    !hasStoryContext
+    !hasStoryContext &&
+    !storyTabActive
 
   const effectiveSubView: LocalStudySubView =
     subView === 'stages' && stages.length === 0 && featureLessonGroups.length > 0 && !initialSubView
@@ -1810,7 +1884,7 @@ export function StudyView({
         : subView
   const showStoryView = storyTabActive || (hasStoryContext && !rawStudyData?.stages.length && !rawStudyData?.glossary.length && !featureLessonGroups.length && !challenges.length && !hasInvestigationContext)
 
-  const toolbar = !isEmpty && (
+  const toolbar = (
     <div className="study-toolbar">
       <div className="study-subtabs" role="tablist" aria-label={tr('Chế độ Học dự án')}>
         <button
@@ -2941,16 +3015,26 @@ export function StudyView({
                       {invDraft.questions.length > 0 && (
                         <ul className="study-focus-list">
                           {invDraft.questions.map((q) => (
-                            <li key={q.id} className="study-focus-item" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <li key={q.id} className="study-focus-item" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                               <span>{q.text}</span>
-                              <button
-                                type="button"
-                                className="study-pill-btn"
-                                aria-pressed={!q.open}
-                                onClick={() => handleToggleInvestigationQuestion(q.id)}
-                              >
-                                {q.open ? tr('Đang mở') : tr('Đã giải đáp')}
-                              </button>
+                              <div style={{ display: 'flex', gap: 4, flex: 'none' }}>
+                                <button
+                                  type="button"
+                                  className="study-pill-btn"
+                                  aria-pressed={!q.open}
+                                  onClick={() => handleToggleInvestigationQuestion(q.id)}
+                                >
+                                  {q.open ? tr('Đang mở') : tr('Đã giải đáp')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="study-pill-btn"
+                                  aria-label={tr('Xoá câu hỏi {text}', { text: q.text })}
+                                  onClick={() => handleRemoveInvestigationQuestion(q.id)}
+                                >
+                                  ×
+                                </button>
+                              </div>
                             </li>
                           ))}
                         </ul>
@@ -3009,7 +3093,17 @@ export function StudyView({
                               .filter((ev) => ev.role === 'supporting')
                               .map((ev) => (
                                 <li key={ev.id} className="study-focus-item">
-                                  <span>{ev.label}</span>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, width: '100%' }}>
+                                    <span>{ev.label}</span>
+                                    <button
+                                      type="button"
+                                      className="study-pill-btn"
+                                      aria-label={tr('Gỡ bằng chứng {label}', { label: ev.label })}
+                                      onClick={() => handleRemoveInvestigationEvidence(ev.id)}
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
                                   {ev.file && (
                                     <button
                                       type="button"
@@ -3030,7 +3124,17 @@ export function StudyView({
                               .filter((ev) => ev.role === 'contradicting')
                               .map((ev) => (
                                 <li key={ev.id} className="study-focus-item">
-                                  <span>{ev.label}</span>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, width: '100%' }}>
+                                    <span>{ev.label}</span>
+                                    <button
+                                      type="button"
+                                      className="study-pill-btn"
+                                      aria-label={tr('Gỡ bằng chứng {label}', { label: ev.label })}
+                                      onClick={() => handleRemoveInvestigationEvidence(ev.id)}
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
                                   {ev.file && (
                                     <button
                                       type="button"

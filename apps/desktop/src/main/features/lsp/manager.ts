@@ -35,7 +35,7 @@ function launch(kind: ServerKind): ChildProcess {
   // Chạy bằng chính Node của Electron, không cần Node cài trên máy.
   return spawn(process.execPath, [script, '--stdio'], {
     env: lspEnv(),
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true
   })
 }
@@ -104,6 +104,10 @@ export class LspManager {
     if (!child.stdout || !child.stdin) throw new Error('Language server không mở được stdio')
     const rpc = new LspConnection(child.stdout, child.stdin)
     child.stdin.on('error', () => {})
+    let stderrTail = ''
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderrTail = `${stderrTail}${typeof chunk === 'string' ? chunk : chunk.toString('utf8')}`.slice(-4096)
+    })
     rpc.onRequest = (method, params) => {
       if (method === 'workspace/applyEdit') return { applied: false, failureReason: 'Thay đổi phải được áp dụng từ editor' }
       if (method !== 'workspace/configuration') return null
@@ -131,7 +135,10 @@ export class LspManager {
       else server.diagnostics.delete(event.file)
       this.onDiagnostics(root, event.file, event.diagnostics)
     }
-    child.once('exit', () => evict('Language server đã dừng', false))
+    child.once('exit', (code) => {
+      const detail = stderrTail.trim()
+      evict(detail && code ? `Language server đã dừng (${code}): ${detail.split(/\r?\n/).slice(-2).join(' ')}` : 'Language server đã dừng', false)
+    })
     // BUG-09: bắt lỗi spawn/process và dọn khỏi cache để không rò tiến trình hay giữ Promise reject mãi.
     child.once('error', () => evict('Language server gặp lỗi khi chạy', true))
     // Cùng dạng đường dẫn thật với uri tài liệu (resolveInside realpath hoá), nếu không tsserver coi tệp nằm ngoài dự án.
@@ -255,12 +262,48 @@ export class LspManager {
     if (!doc) return []
     const raw = await doc.server.rpc.request<unknown>('textDocument/completion', { textDocument: { uri: doc.uri }, position: { line, character } })
     const items = (Array.isArray(raw) ? raw : (raw as { items?: unknown[] } | null)?.items ?? []) as {
-      label: string; kind?: number; detail?: string; insertText?: string; sortText?: string; filterText?: string; textEdit?: { newText: string }
+      label: string
+      kind?: number
+      detail?: string
+      documentation?: unknown
+      insertText?: string
+      sortText?: string
+      filterText?: string
+      textEdit?: { range?: unknown; newText?: unknown }
+      additionalTextEdits?: unknown[]
     }[]
-    return items.slice(0, 500).map((item) => ({
-      label: item.label, kind: item.kind ?? 1, detail: item.detail, sortText: item.sortText, filterText: item.filterText,
-      insertText: item.textEdit?.newText ?? item.insertText ?? item.label
-    }))
+    return items.slice(0, 500).map((item) => {
+      const textEdit = item.textEdit && typeof item.textEdit.newText === 'string' && isLspRange(item.textEdit.range)
+        ? { range: item.textEdit.range, newText: item.textEdit.newText }
+        : undefined
+      const additionalTextEdits = Array.isArray(item.additionalTextEdits)
+        ? item.additionalTextEdits
+          .filter((e): e is { range: LspRange; newText: string } =>
+            Boolean(e && typeof e === 'object' && typeof (e as { newText?: unknown }).newText === 'string' && isLspRange((e as { range?: unknown }).range)))
+          .map((e) => ({ range: e.range, newText: e.newText }))
+        : undefined
+      const docVal = item.documentation
+      const documentation = typeof docVal === 'string'
+        ? docVal
+        : docVal && typeof docVal === 'object' && 'value' in docVal && typeof (docVal as { value?: unknown }).value === 'string'
+          ? {
+              kind: (docVal as { kind?: unknown }).kind === 'markdown' ? 'markdown' as const : 'plaintext' as const,
+              value: (docVal as { value: string }).value
+            }
+          : undefined
+      const out: LspCompletionItem & {
+        documentation?: string | { kind: 'plaintext' | 'markdown'; value: string }
+        textEdit?: LspTextEdit
+        additionalTextEdits?: LspTextEdit[]
+      } = {
+        label: item.label, kind: item.kind ?? 1, detail: item.detail, sortText: item.sortText, filterText: item.filterText,
+        insertText: (typeof item.textEdit?.newText === 'string' ? item.textEdit.newText : undefined) ?? item.insertText ?? item.label,
+        ...(documentation !== undefined ? { documentation } : {}),
+        ...(textEdit ? { textEdit } : {}),
+        ...(additionalTextEdits && additionalTextEdits.length > 0 ? { additionalTextEdits } : {})
+      }
+      return out
+    })
   }
 
   async hover(root: string, file: string, text: string, line: number, character: number): Promise<string | null> {
@@ -391,13 +434,16 @@ export class LspManager {
     for (const value of raw as unknown[]) {
       if (!value || typeof value !== 'object') continue
       let action = value as { title?: unknown; kind?: unknown; edit?: unknown; command?: unknown; disabled?: unknown; data?: unknown }
-      if (typeof action.title !== 'string' || action.disabled || action.command) continue
+      // Chỉ bỏ action bị disabled hoặc hoàn toàn không có edit/data (command-only không thể chạy an toàn).
+      // Action có cả `edit` lẫn `command` phụ trợ (VD: quick-fix kèm telemetry/re-focus) vẫn giữ phần `edit`.
+      if (typeof action.title !== 'string' || action.disabled) continue
+      if (action.edit === undefined && action.data === undefined) continue
       if (action.edit === undefined && action.data !== undefined && doc.server.resolveCodeActions) {
         const resolved = await doc.server.rpc.request<unknown>('codeAction/resolve', action)
         if (!resolved || typeof resolved !== 'object') continue
         action = resolved as typeof action
       }
-      if (typeof action.title !== 'string' || action.disabled || action.command || action.edit === undefined) continue
+      if (typeof action.title !== 'string' || action.disabled || action.edit === undefined) continue
       const edit = normalizeWorkspaceEdit(root, action.edit, (uri) => {
         const target = projectFile(root, uri)
         return target ? doc.server.versions.get(pathToFileURL(resolveInside(root, target)).href)?.version : undefined

@@ -57,6 +57,16 @@ describe('MarkdownPreview', () => {
     fireEvent.click(screen.getByRole('link', { name: 'tiếp' }))
     expect(open).toHaveBeenCalledWith('docs/next.md')
   })
+  it('L2-P0-04: ảnh ngoài nằm trong thẻ liên kết (badge) không tạo thẻ <a> lồng nhau', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    buffer.text = '[![CI](https://img.shields.io/badge/ci-pass-green)](https://example.com/ci) [![License](https://img.shields.io/badge/license-apache-blue)](https://example.com/lic)'
+    const { container } = render(<MarkdownPreview projectId="p1" file="README.md" onClose={() => {}} onOpenFile={() => {}} />)
+    await waitFor(() => expect(container.querySelectorAll('a')).toHaveLength(2))
+    expect(container.querySelector('a a')).toBeNull()
+    expect(container.querySelectorAll('.md-ext-badge')).toHaveLength(2)
+    expect(errSpy).not.toHaveBeenCalledWith(expect.stringContaining('cannot be a descendant of'), expect.anything())
+    errSpy.mockRestore()
+  })
 })
 
 describe('MarkdownPreview mermaid', () => {

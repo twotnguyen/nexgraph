@@ -109,7 +109,10 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
   useEffect(() => {
     if (!attempt) return
     let active = true
+    let inFlight = false
     const timer = setInterval(() => {
+      if (inFlight || !active) return
+      inFlight = true
       void window.nexgraph.nex.authStatus(attempt.kind, attempt.providerId, attempt.attemptId).then(async (status) => {
         if (!active || !alive.current) return
         if (status.status === 'pending') return
@@ -127,9 +130,17 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
         active = false
         setAttempt(null)
         setError(errorMsg(e))
+      }).finally(() => {
+        inFlight = false
       })
     }, 1_200)
-    return () => { active = false; clearInterval(timer) }
+    return () => {
+      active = false
+      clearInterval(timer)
+      if (!alive.current) {
+        void window.nexgraph.nex.authCancel?.(attempt.kind, attempt.providerId, attempt.attemptId).catch(() => {})
+      }
+    }
   }, [attempt, load, nameOfId])
 
   /** Trường form hiển thị theo điều kiện `when` (ví dụ GitHub Enterprise URL chỉ khi chọn enterprise). */

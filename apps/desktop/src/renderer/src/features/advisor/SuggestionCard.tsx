@@ -81,6 +81,7 @@ export function SuggestionCard({
   }
 
   const handleEvidenceClick = (ev: UpgradeEvidence) => {
+    if (!ev.verified) return
     if (ev.file) {
       onOpenCode(ev.file, ev.line ?? 1)
       return
@@ -95,7 +96,7 @@ export function SuggestionCard({
   }
 
   const canNavigate = (ev: UpgradeEvidence): boolean =>
-    Boolean(ev.file || ev.node_id || (suggestion.category === 'database' && onOpenDatabase))
+    Boolean(ev.verified && (ev.file || ev.node_id || (suggestion.category === 'database' && onOpenDatabase)))
 
   return (
     <article

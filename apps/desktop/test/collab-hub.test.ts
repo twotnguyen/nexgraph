@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import type { CollabEvent } from '@nexgraph/contracts/api'
-import { CollabHub } from '../src/main/features/collab/hub'
+import { CollabHub, selectLanAddresses } from '../src/main/features/collab/hub'
 
 const hubs: CollabHub[] = []
 const sockets: WebSocket[] = []
@@ -193,4 +193,23 @@ it('[M-07] không gửi auth trong hạn hoặc gửi gói collab trước auth 
   expect(await badClose).toBe(4001)
 
   expect(host.events.filter((e) => e.type === 'message' || e.type === 'joined')).toHaveLength(0)
+})
+
+it('[COL-01] selectLanAddresses loại bỏ loopback/APIPA 169.254.* và ưu tiên LAN vật lý trước vEthernet/WSL/Docker', () => {
+  const mk = (address: string, internal = false) => ({
+    address,
+    netmask: '255.255.255.0',
+    family: 'IPv4' as const,
+    mac: '00:00:00:00:00:00',
+    internal,
+    cidr: `${address}/24`
+  })
+  const picked = selectLanAddresses({
+    Loopback: [mk('127.0.0.1', true)],
+    'vEthernet (WSL (Hyper-V firewall))': [mk('172.28.144.1')],
+    'Ethernet 2': [mk('169.254.12.34')],
+    'Wi-Fi': [mk('192.168.1.42')],
+    tailscale0: [mk('100.64.0.9')]
+  })
+  expect(picked).toEqual(['192.168.1.42', '100.64.0.9', '172.28.144.1'])
 })

@@ -1,5 +1,5 @@
 import type { AgentMode, BranchPreviewResult, ForkPolicyMode } from '@nexgraph/contracts/agent-types'
-import { useEffect, useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { tr } from '../../i18n/strings'
 
 function formatBranchModeLabel(mode: AgentMode | null | undefined): string {
@@ -54,22 +54,44 @@ export function BranchPreviewDialog({
 }: BranchPreviewDialogProps) {
   const titleId = useId()
   const descId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const disabled = loading || busy
 
   useEffect(() => {
     if (!open) return
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialogRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        if (!disabled) onClose()
+        return
+      }
+      if (event.key === 'Tab' && dialogRef.current) {
+        const focusables = [...dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+        )]
+        if (focusables.length === 0) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      if (prev?.isConnected) prev.focus()
+    }
+  }, [open, disabled, onClose])
 
   if (!open || !preview) return null
 
-  const disabled = loading || busy
   const activePolicy: ForkPolicyMode = preview.forkPolicy
 
   return (
@@ -79,6 +101,9 @@ export function BranchPreviewDialog({
       aria-modal="true"
       aria-labelledby={titleId}
       aria-describedby={descId}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !disabled) onClose()
+      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -87,17 +112,18 @@ export function BranchPreviewDialog({
         alignItems: 'center',
         justifyContent: 'center',
         padding: 16,
-        background: 'rgba(0, 0, 0, 0.55)'
+        background: 'var(--overlay, rgba(0, 0, 0, 0.55))'
       }}
     >
       <div
+        ref={dialogRef}
         className="agent-branch-preview-dialog"
         style={{
-          background: 'var(--color-bg-elevated, #181a20)',
-          color: 'var(--color-text, #e6e8ef)',
-          border: '1px solid var(--color-border, rgba(255, 255, 255, 0.14))',
+          background: 'var(--panel-raised, var(--color-surface))',
+          color: 'var(--color-text)',
+          border: '1px solid var(--color-border)',
           borderRadius: 10,
-          boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
+          boxShadow: 'var(--shadow, 0 18px 48px rgba(0, 0, 0, 0.45))',
           maxWidth: 560,
           width: 'calc(100% - 32px)',
           maxHeight: 'calc(100vh - 48px)',

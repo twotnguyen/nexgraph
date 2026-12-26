@@ -210,7 +210,7 @@ describe('ProjectsScreen', () => {
       />
     )
 
-    expect(screen.getByText('Engine chưa sẵn sàng, vui lòng đợi…')).toBeInTheDocument()
+    expect(screen.queryByText('Engine chưa sẵn sàng, vui lòng đợi…')).not.toBeInTheDocument()
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Engine gặp lỗi khi khởi động')
     expect(alert).toHaveTextContent('Không tìm thấy Python 3')

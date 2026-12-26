@@ -42,7 +42,7 @@ interface Props {
   onRunTargetedTests?: () => void
 }
 
-const score = (n: number) => n.toLocaleString('vi-VN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const score = (n: number) => formatNumber(n, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 const axisLabel = (axis: string): string => {
   if (axis === 'no_flows') return tr('chưa có luồng (no_flows)')
@@ -339,7 +339,7 @@ export function ChangesPanel({
       )}
       {risk && (
         <section className="risk-card" aria-label={tr('Mức rủi ro ảnh hưởng')}>
-          <div className="row">
+          <div className="row" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <span className="risk-badge" data-level={risk.level}>{risk.level}</span>
             <span className="muted small">
               {tr('{direct} trực tiếp · {impacted} ảnh hưởng · {flows} luồng · {modules} mô-đun', {
@@ -402,8 +402,8 @@ export function ChangesPanel({
           {dirRiskGroups.length > 0 && (
             <div className="changes-dir-risk-summary" aria-label={tr('Tóm tắt rủi ro theo thư mục')}>
               {dirRiskGroups.map((grp) => (
-                <span key={grp.dir} className="changes-dir-risk-chip small">
-                  <span className="mono">{grp.dir}</span>{' '}
+                <span key={grp.dir} className="changes-dir-risk-chip small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span className="mono">{grp.dir === '.' ? tr('Thư mục gốc') : grp.dir}</span>
                   <span className="risk-badge" data-level={grp.maxLevel}>{grp.maxLevel}</span>
                 </span>
               ))}
@@ -603,8 +603,8 @@ export function ChangesPanel({
       )}
       {changes && (hasFiles || hasNodes) && (
         <>
-          <section aria-label={vi.changes.impacted} style={{ color: HIGHLIGHT_COLORS.impacted }}>
-            <h4>{vi.changes.impacted}</h4>
+          <section aria-label={vi.changes.impacted} style={{ color: changes.impacted.length > 0 ? HIGHLIGHT_COLORS.impacted : undefined }}>
+            <h4 style={changes.impacted.length === 0 ? { color: 'var(--color-muted)' } : undefined}>{vi.changes.impacted}</h4>
             <p className="muted small">{tr('Điểm trọng số lan truyền (analyze / impact)')}</p>
             {changes.impacted.length === 0 && <p className="muted">{vi.changes.noneImpacted}</p>}
             <ul>
@@ -618,8 +618,8 @@ export function ChangesPanel({
               )}
             </ul>
           </section>
-          <section aria-label={vi.changes.tests} style={{ color: HIGHLIGHT_COLORS.test }}>
-            <h4>{vi.changes.tests}</h4>
+          <section aria-label={vi.changes.tests} style={{ color: changes.tests.length > 0 ? HIGHLIGHT_COLORS.test : undefined }}>
+            <h4 style={changes.tests.length === 0 ? { color: 'var(--color-muted)' } : undefined}>{vi.changes.tests}</h4>
             {changes.tests.length === 0 && (
               isInsufficientTestIndex ? (
                 <p role="status" className="muted changes-test-insufficient">
@@ -654,8 +654,8 @@ export function ChangesPanel({
             </ul>
           </section>
           {hasFiles && (
-            <section aria-label={vi.changes.gaps} style={{ color: HIGHLIGHT_COLORS.gap }}>
-              <h4>{vi.changes.gaps}</h4>
+            <section aria-label={vi.changes.gaps} style={{ color: changes.test_gaps.length > 0 ? HIGHLIGHT_COLORS.gap : undefined }}>
+              <h4 style={changes.test_gaps.length === 0 ? { color: 'var(--color-muted)' } : undefined}>{vi.changes.gaps}</h4>
               {changes.test_gaps.length === 0 && <p className="muted">{vi.changes.noneGaps}</p>}
               <ul>{changes.test_gaps.map((n) => nodeRow(n))}</ul>
             </section>

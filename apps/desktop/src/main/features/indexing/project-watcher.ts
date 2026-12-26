@@ -36,7 +36,10 @@ export class ProjectWatcher {
       if (name !== null && name !== undefined && shouldIgnore(String(name))) return
       this.schedule()
     })
-    this.fsw.on('error', (e) => this.o.onError?.(e instanceof Error ? e : new Error(String(e))))
+    this.fsw.on('error', (e) => {
+      if (this.stopped) return
+      this.o.onError?.(e instanceof Error ? e : new Error(String(e)))
+    })
   }
 
   stop(): void {
@@ -68,14 +71,16 @@ export class ProjectWatcher {
     if (this.stopped || this.running) return
     this.running = true
     try {
-      if (await this.o.onFlush() === 'retry') this.again = true
+      if (await this.o.onFlush() === 'retry' && !this.stopped) this.again = true
     } catch (e) {
-      this.o.onError?.(e instanceof Error ? e : new Error(String(e)))
+      if (!this.stopped) this.o.onError?.(e instanceof Error ? e : new Error(String(e)))
     } finally {
       this.running = false
-      if (this.again) {
+      if (this.again && !this.stopped) {
         this.again = false
         this.schedule()
+      } else {
+        this.again = false
       }
     }
   }

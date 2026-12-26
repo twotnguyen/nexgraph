@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { lstat, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { DiagramReviewResult } from '@nexgraph/contracts/m3-analysis'
 import {
   app,
@@ -16,7 +18,16 @@ import { UserError } from '../../platform/user-error'
 
 export const PDF_REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
 const MAX_REPORT_HTML_BYTES = 20 * 1024 * 1024
+/** Ngưỡng chuyển từ `data:text/html` sang tệp tạm cục bộ để tránh giới hạn ~2 MiB URL của Chromium. */
+const DATA_URL_SAFE_HTML_BYTES = 512 * 1024
 const PDF_PARTITION = 'nexgraph-pdf-export'
+
+const STANDARD_XMLNS_URIS: readonly string[] = [
+  'http://www.w3.org/2000/svg',
+  'http://www.w3.org/1999/xhtml',
+  'http://www.w3.org/1999/xlink',
+  'http://www.w3.org/2000/xmlns/'
+]
 
 export interface PdfWebContentsLike {
   printToPDF: (options: Electron.PrintToPDFOptions) => Promise<Buffer>
@@ -105,7 +116,19 @@ export function sanitizeReportHtml(rawHtml: string): string {
     throw new UserError('bad_param', 'Nội dung HTML báo cáo vượt quá giới hạn cho phép.')
   }
 
+  // Bảo toàn các URI namespace chuẩn trong thuộc tính `xmlns` (SVG/XHTML/XLink) trước khi xoá mọi URL http(s):// ngoài.
+  const tokenPrefix = `__NX_XMLNS_${randomBytes(4).toString('hex')}_`
+  const restoredNamespaces: Array<{ token: string; value: string }> = []
   let cleaned = rawHtml
+  STANDARD_XMLNS_URIS.forEach((uri, idx) => {
+    const token = `${tokenPrefix}${idx}__`
+    const attrRe = new RegExp(`(\\bxmlns(?::[a-z0-9_-]+)?\\s*=\\s*["'])${uri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(["'])`, 'gi')
+    if (attrRe.test(cleaned)) {
+      cleaned = cleaned.replace(attrRe, `$1${token}$2`)
+      restoredNamespaces.push({ token, value: uri })
+    }
+  })
+
   let prev = ''
   while (cleaned !== prev) {
     prev = cleaned
@@ -125,6 +148,10 @@ export function sanitizeReportHtml(rawHtml: string): string {
       .replace(/@import\b/gi, '')
       .replace(/https?:\/\/[^\s"'<>`)]*/gi, '')
       .replace(/https?:\/\//gi, '')
+  }
+
+  for (const entry of restoredNamespaces) {
+    cleaned = cleaned.split(entry.token).join(entry.value)
   }
 
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${PDF_REPORT_CSP}">`
@@ -296,7 +323,17 @@ export async function exportReportPdf(options: ExportReportPdfOptions): Promise<
     }
   })
 
+  let tmpHtmlPath: string | null = null
   try {
+    let targetUrl: string
+    if (Buffer.byteLength(safeHtml, 'utf8') > DATA_URL_SAFE_HTML_BYTES) {
+      tmpHtmlPath = join(tmpdir(), `nexgraph-pdf-${randomBytes(8).toString('hex')}.html`)
+      await writeFile(tmpHtmlPath, safeHtml, { encoding: 'utf8', mode: 0o600 })
+      targetUrl = pathToFileURL(tmpHtmlPath).href
+    } else {
+      targetUrl = `data:text/html;charset=utf-8,${encodeURIComponent(safeHtml)}`
+    }
+
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (event) => {
       event.preventDefault()
@@ -309,11 +346,12 @@ export async function exportReportPdf(options: ExportReportPdfOptions): Promise<
     })
     win.webContents.session?.setPermissionCheckHandler?.(() => false)
     win.webContents.session?.webRequest?.onBeforeRequest?.((details, callback) => {
-      callback({ cancel: !details.url.startsWith('data:') })
+      const allowed = details.url.startsWith('data:') || (tmpHtmlPath !== null && details.url === targetUrl)
+      callback({ cancel: !allowed })
     })
 
     if (options.signal?.aborted) return null
-    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(safeHtml)}`)
+    await win.loadURL(targetUrl)
     if (options.signal?.aborted) return null
     const pdfBuffer = await win.webContents.printToPDF({ printBackground: true })
     if (options.signal?.aborted) return null
@@ -321,6 +359,9 @@ export async function exportReportPdf(options: ExportReportPdfOptions): Promise<
     if (!published) return null
     return { filePath: destPath, bytes: pdfBuffer.length }
   } finally {
+    if (tmpHtmlPath) {
+      await unlink(tmpHtmlPath).catch(() => {})
+    }
     if (!win.isDestroyed()) {
       win.destroy()
     }

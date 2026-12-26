@@ -23,6 +23,31 @@ export interface EngineHandle {
 const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 3000
 const GRACEFUL_SHUTDOWN_MS = 1500
+/** Thời gian chờ mặc định để engine phát `ready` (đủ cho cold-boot Windows khi máy chịu tải). */
+export const DEFAULT_READY_TIMEOUT_MS = 60_000
+const MIN_READY_TIMEOUT_MS = 1_000
+const MAX_READY_TIMEOUT_MS = 300_000
+
+/**
+ * Xác định timeout khởi động engine: ưu tiên `explicitMs`, sau đó biến môi trường
+ * `NEXGRAPH_ENGINE_READY_TIMEOUT_MS` (1s–300s), cuối cùng là `DEFAULT_READY_TIMEOUT_MS` (60s).
+ */
+export function resolveReadyTimeoutMs(
+  explicitMs?: number,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  if (typeof explicitMs === 'number' && Number.isFinite(explicitMs) && explicitMs > 0) {
+    return explicitMs
+  }
+  const raw = env.NEXGRAPH_ENGINE_READY_TIMEOUT_MS?.trim()
+  if (raw) {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed >= MIN_READY_TIMEOUT_MS && parsed <= MAX_READY_TIMEOUT_MS) {
+      return Math.round(parsed)
+    }
+  }
+  return DEFAULT_READY_TIMEOUT_MS
+}
 
 /** Biến của tiến trình cha đổi cách Python tìm gói; engine phải chạy bằng môi trường của chính nó. */
 const PYTHON_ISOLATION = ['PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP']
@@ -229,7 +254,7 @@ export function startEngine(
       reject(new EngineStartError(message, pid, stderrTail, messageKey, messageVars))
     }
 
-    const readyMs = opts.readyTimeoutMs ?? 20000
+    const readyMs = resolveReadyTimeoutMs(opts.readyTimeoutMs, { ...process.env, ...opts.env })
     const timeout = setTimeout(() => void fail(`Engine không sẵn sàng sau ${readyMs} ms`,
       'Engine không sẵn sàng sau {ms} ms', { ms: readyMs }), readyMs)
 

@@ -387,6 +387,24 @@ function createPolicyIgnoreMatcher(root: string, excludePatterns: readonly strin
   }
 }
 
+const policyMatcherCache = new Map<string, { createdAt: number; matcher: (relPath: string) => boolean }>()
+const POLICY_MATCHER_TTL_MS = 5_000
+const POLICY_MATCHER_MAX = 16
+
+function getCachedPolicyIgnoreMatcher(root: string, excludePatterns: readonly string[]): (relPath: string) => boolean {
+  const now = Date.now()
+  const key = `${root}\0${excludePatterns.join('\n')}`
+  const hit = policyMatcherCache.get(key)
+  if (hit && now - hit.createdAt <= POLICY_MATCHER_TTL_MS) return hit.matcher
+  const matcher = createPolicyIgnoreMatcher(root, excludePatterns)
+  if (policyMatcherCache.size >= POLICY_MATCHER_MAX) {
+    const oldest = policyMatcherCache.keys().next().value
+    if (oldest !== undefined) policyMatcherCache.delete(oldest)
+  }
+  policyMatcherCache.set(key, { createdAt: now, matcher })
+  return matcher
+}
+
 /**
  * Kiểm tra đường dẫn tệp theo cả containment (`resolveInside`) và `SourcePolicy`
  * (chặn `.env`, `.git`, khoá bí mật, credential cloud, symlink thoát root, và `excludePatterns`).
@@ -423,7 +441,7 @@ export function assertAllowedTaintPath(
     throw new EngineApiError(403, 'protected_source', `Đường dẫn bị loại trừ theo SourcePolicy: ${canonicalRel}`)
   }
 
-  const isIgnored = createPolicyIgnoreMatcher(root, excludePatterns)
+  const isIgnored = getCachedPolicyIgnoreMatcher(root, excludePatterns)
   if (isIgnored(slashNormalized) || (canonicalRel !== slashNormalized && isIgnored(canonicalRel))) {
     throw new EngineApiError(403, 'protected_source', `Nguồn bị loại trừ theo SourcePolicy: ${canonicalRel}`)
   }
@@ -434,7 +452,21 @@ function extractCandidatePathFromRef(rawRef: string): string | null {
   const ref = rawRef.trim()
   if (!ref) return null
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(ref)) return ref
-  if (ref.includes('::')) return ref.split('::')[0] ?? ref
+  if (ref.includes('::')) {
+    const prefix = ref.split('::')[0] ?? ''
+    // Chỉ coi tiền tố trước `::` là đường dẫn tệp nếu có dấu phân cách thư mục, phần mở rộng, hoặc khớp tệp nhạy cảm
+    // (tránh chặn nhầm ký hiệu Rust/C++ như `build::run` hay `dist::compute`).
+    if (
+      prefix.includes('/') ||
+      prefix.includes('\\') ||
+      prefix.includes('.') ||
+      isProtectedRel(prefix) ||
+      isCloudCredentialPath(prefix)
+    ) {
+      return prefix
+    }
+    return null
+  }
   if (ref.includes('#')) return ref.split('#')[0] ?? ref
   const lineSuffixMatch = /^(.+?):\d+(?::\d+)?$/.exec(ref)
   if (lineSuffixMatch) return lineSuffixMatch[1]

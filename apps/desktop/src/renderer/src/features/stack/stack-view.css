@@ -199,6 +199,8 @@
 
 .stack-radar-svg-wrap {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
   padding: 8px;
   border: 1px solid var(--color-border);
@@ -383,10 +385,11 @@
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
+  table-layout: auto;
 }
 
 .stack-table th {
-  padding: 7px 10px;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--color-border);
   background: var(--panel);
   font-size: 11px;
@@ -397,9 +400,21 @@
 }
 
 .stack-table td {
-  padding: 8px 10px;
+  padding: 7px 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
   vertical-align: middle;
+  max-width: 240px;
+  overflow-wrap: anywhere;
+}
+
+.stack-table td.stack-num {
+  white-space: nowrap;
+  max-width: none;
+}
+
+.stack-table td.stack-mono {
+  max-width: 140px;
+  overflow-wrap: anywhere;
 }
 
 .stack-table tr:last-child td {

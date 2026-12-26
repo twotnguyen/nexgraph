@@ -3,7 +3,7 @@
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { GraphNode, SearchHit } from '@nexgraph/contracts/graph-types'
 import type { SemanticExplorePageResult, SemanticSearchCursor } from '@nexgraph/contracts/semantic-search-types'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { emptySemanticSearchStatus, installNexgraph } from '../../test-utils'
@@ -443,5 +443,23 @@ describe('SearchPanel — G024 D09 khoá lát cắt, phân trang cursor & snapsh
     const deleteAlert = await screen.findByTestId('slice-action-error')
     expect(deleteAlert).toHaveAttribute('role', 'alert')
     expect(deleteAlert).toHaveTextContent('Không xoá được lát cắt trên main')
+  })
+
+  it('CG-28: không gọi status mỗi giây khi semantic đang idle/error (chỉ poll khi đang tải hoặc lập chỉ mục)', async () => {
+    vi.useFakeTimers()
+    try {
+      const status = vi.fn(async () => emptySemanticSearchStatus({ enabled: true, available: false }))
+      installNexgraph({
+        graph: { search: vi.fn(async () => []) },
+        semanticSearch: { status }
+      })
+      render(<SearchPanel projectId="p-idle" onOpen={vi.fn()} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(status).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+      expect(status).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

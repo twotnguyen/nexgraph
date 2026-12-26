@@ -104,10 +104,26 @@ export function FlowsView({
     setPage((current) => current?.key === listKey ? current : null)
   }, [listKey])
 
+  const prevProjectRef = useRef(projectId)
+  useEffect(() => {
+    if (prevProjectRef.current === projectId) return
+    prevProjectRef.current = projectId
+    setSelectedId(initialFlowId ?? null)
+  }, [projectId, initialFlowId])
+
   useEffect(() => {
     void openRequest
     setSelectedId(initialFlowId ?? null)
   }, [initialFlowId, openRequest])
+
+  // Tự chọn luồng đầu tiên khi danh sách đã nạp xong và chưa có luồng nào được chọn để tránh khoảng trống bên phải.
+  useEffect(() => {
+    if (selectedId == null && list.flows.length > 0) {
+      const firstId = list.flows[0].id
+      setSelectedId(firstId)
+      onSelectedFlowIdChange?.(firstId)
+    }
+  }, [selectedId, list.flows, onSelectedFlowIdChange])
 
   // Tải danh sách luồng
   useEffect(() => {

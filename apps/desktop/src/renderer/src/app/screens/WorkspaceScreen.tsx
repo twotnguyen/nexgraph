@@ -1,4 +1,4 @@
-import { useCallback, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { useArchPattern } from '../../features/architecture/archPatternModel'
 import { TerminalPanel } from '../../features/terminal/TerminalPanel'
 import { ActivityBar } from '../layout/ActivityBar'
@@ -16,7 +16,12 @@ import type { MainTab, Tab, WorkspaceProps } from './workspace/types'
 import { useWorkspaceProject } from './workspace/useWorkspaceProject'
 import { useWorkspaceEditorTabs } from './workspace/useWorkspaceEditorTabs'
 import { useWorkspaceGraph } from './workspace/useWorkspaceGraph'
-import { useWorkspaceDockAndTasks } from './workspace/useWorkspaceDockAndTasks'
+import {
+  releaseProjectOverlayStore,
+  setChatPlacement,
+  useChatPlacement,
+  useWorkspaceDockAndTasks
+} from './workspace/useWorkspaceDockAndTasks'
 import { useWorkspaceCommands } from './workspace/useWorkspaceCommands'
 import { useMainTabPrefs } from './workspace/workspaceTabsStore'
 import { WorkspaceHeader } from './workspace/WorkspaceHeader'
@@ -43,6 +48,8 @@ export function WorkspaceScreen({
 }: WorkspaceProps) {
   const hosted = !!window.nexgraph?.host
   const id = useId()
+  const chatPlacement = useChatPlacement(project.project_id)
+  useEffect(() => () => { releaseProjectOverlayStore(project.project_id) }, [project.project_id])
   const [feedback, setFeedbackText] = useState<Message | null>(null)
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
   const [indexOptionsOpen, setIndexOptionsOpen] = useState(false)
@@ -180,6 +187,7 @@ export function WorkspaceScreen({
     orderedFiles: editorTabs.orderedFiles,
     pinned: editorTabs.pinned,
     dirtyFiles: editorTabs.dirtyFiles,
+    diffs: editorTabs.diffs,
     multiBuffers: editorTabs.multiBuffers,
     setPreviews: editorTabs.setPreviews,
     setInspections: editorTabs.setInspections,
@@ -188,6 +196,7 @@ export function WorkspaceScreen({
     openCode: editorTabs.openCode,
     closeFile: editorTabs.closeFile,
     closePreview: editorTabs.closePreview,
+    closeDiff: editorTabs.closeDiff,
     closeMulti: editorTabs.closeMulti,
     togglePinned: editorTabs.togglePinned,
     toggleLocked: editorTabs.toggleLocked,
@@ -323,7 +332,7 @@ export function WorkspaceScreen({
 
   return (
     <WorkspaceShell hidden={hidden} hosted={hosted} dockSide={dockAndTasks.chatDock}
-      sidebarId={toolsId} openDockId={dockAndTasks.chatOpen ? chatId : undefined}
+      sidebarId={toolsId} openDockId={dockAndTasks.chatOpen && chatPlacement === 'dock' && !dockAndTasks.zoomPane ? chatId : undefined}
       rail={!hosted && (
         <ErrorBoundary name={tr('Thanh hoạt động')} resetKey={project.project_id}>
           <ActivityBar
@@ -407,6 +416,7 @@ export function WorkspaceScreen({
             freshnessError={graph.live.refreshError}
             hosted={hosted}
             hidden={hidden}
+            showQuickActions={Boolean(editorTabs.activeFile || editorTabs.previewFile)}
             chatOpen={dockAndTasks.chatOpen}
             chatId={chatId}
             backLabel={backLabel}
@@ -422,7 +432,14 @@ export function WorkspaceScreen({
             onRefreshGraph={graph.live.triggerRefresh}
             onReindex={onReindex ? () => editorTabs.guardLeave(() => onReindex({}))?.() : undefined}
             onOpenCode={(file, line) => editorTabs.openCode(file, line)}
-            onToggleChat={() => dockAndTasks.setChatOpen((v) => !v)}
+            onToggleChat={() => {
+              if (dockAndTasks.chatOpen && chatPlacement === 'center') {
+                setChatPlacement(project.project_id, 'dock')
+                dockAndTasks.setChatOpen(false)
+              } else {
+                dockAndTasks.setChatOpen((v) => !v)
+              }
+            }}
             onExport={graph.exportCurrent}
             onCancelPath={() => graph.setPathFrom(null)}
           />
@@ -455,6 +472,7 @@ export function WorkspaceScreen({
             <ErrorBoundary name={tr('Vùng làm việc chính')} resetKey={`${project.project_id}:${editorTabs.tab}`}>
               <WorkspaceMainViews
                 projectId={project.project_id} projectName={project.name} revision={projectState.revision} hidden={hidden} tab={editorTabs.tab}
+                chatOpen={dockAndTasks.chatOpen}
                 openSeq={editorTabs.openSeq} pagesStatus={projectState.pagesStatus} hasPages={projectState.hasPages}
                 archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId}
                 flowStepIndex={graph.flowStepIndex} flowSiteByStep={graph.flowSiteByStep} flowReturnAnchor={graph.flowReturnAnchor}
@@ -512,13 +530,15 @@ export function WorkspaceScreen({
           )}
         </WorkbenchCenter>
       }
-      dock={!hosted && !dockAndTasks.zoomPane && (
+      dock={!hosted && (
         <WorkspaceChatDock
           chatId={chatId} projectId={project.project_id} projectName={project.name}
-          chatDock={dockAndTasks.chatDock} chatOpen={dockAndTasks.chatOpen}
+          chatDock={dockAndTasks.chatDock} chatOpen={dockAndTasks.chatOpen} zoomHidden={dockAndTasks.zoomPane}
           chatFile={editorTabs.chatFile} activeFile={editorTabs.activeFile ?? editorTabs.previewFile} editorContexts={editorTabs.editorContexts}
           graphContext={graph.graphContext} ask={dockAndTasks.ask}
-          beforePrompt={editorTabs.flushEditorState} onClose={() => dockAndTasks.setChatOpen(false)}
+          beforePrompt={editorTabs.flushEditorState}
+          onOpenChat={() => dockAndTasks.setChatOpen(true)}
+          onClose={() => dockAndTasks.setChatOpen(false)}
           onConnectOpenCode={() => dockAndTasks.setConnectOpenCode(true)} onInspect={editorTabs.inspect}
           onCloseInspect={editorTabs.closeInspect} onOpenCode={editorTabs.openCode}
           onHighlight={graph.highlightFromChat} onOpenSettings={openWorkspaceSettings ?? (() => {})}

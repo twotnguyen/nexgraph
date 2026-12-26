@@ -14,7 +14,39 @@ import { captureDebugSnapshot, sanitizeDebugSourcePath, type CaptureDebugSnapsho
 import { UserError } from '../../platform/user-error'
 
 const fail = (code: string, message: string) => new UserError(code, message)
+const MAX_STDERR_TAIL = 4096
 let sessionSeq = 0
+
+function captureStderrTail(adapter: ChildProcess): () => string {
+  let tail = ''
+  adapter.stderr?.on('data', (chunk: Buffer) => {
+    tail += chunk.toString('utf8')
+    if (tail.length > MAX_STDERR_TAIL) tail = tail.slice(-MAX_STDERR_TAIL)
+  })
+  return () => tail.trim()
+}
+
+function killAdapterTree(adapter: ChildProcess | null): void {
+  if (!adapter) return
+  if (process.platform === 'win32' && typeof adapter.pid === 'number' && adapter.pid > 0) {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(adapter.pid), '/T', '/F'], {
+        env: safeProcessEnv(),
+        stdio: 'ignore',
+        windowsHide: true
+      })
+      killer.on('error', () => {})
+      killer.unref()
+    } catch {
+      /* fallback below */
+    }
+  }
+  try {
+    adapter.kill()
+  } catch {
+    /* already exited */
+  }
+}
 
 /** Adapter debug chỉ nhận biến hệ thống; `extra` là phần NexGraph tự đặt (PYTHONPATH của adapter). */
 export const debugEnv = (extra: NodeJS.ProcessEnv = {}, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
@@ -38,6 +70,7 @@ type Session = {
   activeFrameName: string
   activeSourcePath: string | null
   activeLine: number | null
+  lastStackFrames: DebugFrame[]
   stopAbort: AbortController
   stage: DebugAdapterStage
   spec: DebugSpec
@@ -98,6 +131,7 @@ export class DebugManager {
       activeFrameName: '',
       activeSourcePath: null,
       activeLine: null,
+      lastStackFrames: [],
       stopAbort: new AbortController(),
       stage: 'starting_adapter',
       spec: init.spec,
@@ -122,6 +156,7 @@ export class DebugManager {
     session.activeFrameName = ''
     session.activeSourcePath = null
     session.activeLine = null
+    session.lastStackFrames = []
     session.stage = nextStage
     session.stopAbort?.abort()
     session.stopAbort = new AbortController()
@@ -236,6 +271,7 @@ export class DebugManager {
         session.activeFrameName = ''
         session.activeSourcePath = null
         session.activeLine = null
+        session.lastStackFrames = []
         session.stopAbort?.abort()
         session.stopAbort = new AbortController()
         this.emit({ type: 'state', state: 'stopped', reason: String(body.reason ?? ''), threadId: session.activeThreadId })
@@ -303,10 +339,14 @@ export class DebugManager {
     } else {
       python = await findPython()
       adapter = this.spawnImpl(python, ['-m', 'debugpy.adapter'], {
-        cwd: root, env: debugEnv({ PYTHONPATH: adapterDir(this.adaptersBase, 'python') }), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true
+        cwd: root, env: debugEnv({ PYTHONPATH: adapterDir(this.adaptersBase, 'python') }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
       })
+      const readStderr = captureStderrTail(adapter)
       adapter.on('error', () => {})
-      if (!adapter.stdout || !adapter.stdin) throw fail('adapter_exit', 'debugpy.adapter không mở được stdio')
+      if (!adapter.stdout || !adapter.stdin) {
+        const detail = readStderr()
+        throw fail('adapter_exit', detail ? `debugpy.adapter không mở được stdio: ${detail.slice(0, 400)}` : 'debugpy.adapter không mở được stdio')
+      }
       client = new DapClient(adapter.stdout, adapter.stdin)
       adapter.stdin.on('error', () => {})
     }
@@ -333,8 +373,9 @@ export class DebugManager {
   private async startNode(root: string, spec: DebugSpec, breakpoints: DebugBreakpoints, projectId: string | null): Promise<Session> {
     const server = join(adapterDir(this.adaptersBase, 'node'), ...ADAPTERS.node.entry)
     const adapter = this.spawnImpl(process.execPath, [server, '0', '127.0.0.1'], {
-      cwd: root, env: debugEnv({ ELECTRON_RUN_AS_NODE: '1' }), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+      cwd: root, env: debugEnv({ ELECTRON_RUN_AS_NODE: '1' }), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
     })
+    const readStderr = captureStderrTail(adapter)
     let port: number
     let rootSocket: Socket
     try {
@@ -347,16 +388,20 @@ export class DebugManager {
           adapter.off('exit', onExit)
           adapter.off('error', onError)
         }
+        const withStderr = (base: string) => {
+          const detail = readStderr()
+          return detail ? `${base}: ${detail.slice(0, 400)}` : base
+        }
         const onData = (chunk: Buffer) => {
           text += chunk.toString()
           if (text.length > 65_536) text = text.slice(-4096)
           const match = /listening at .*?:(\d+)/i.exec(text)
           if (match) { cleanup(); resolvePort(Number(match[1])) }
         }
-        const onExit = () => { cleanup(); reject(fail('adapter_exit', 'js-debug đã dừng')) }
-        const onError = () => { cleanup(); reject(fail('adapter_exit', 'js-debug đã dừng')) }
-        const timer = setTimeout(() => { cleanup(); reject(fail('adapter_timeout', 'js-debug không khởi động')) }, this.adapterTimeoutMs)
-        if (!adapter.stdout) { cleanup(); reject(fail('adapter_exit', 'js-debug không mở được stdout')); return }
+        const onExit = () => { cleanup(); reject(fail('adapter_exit', withStderr('js-debug đã dừng'))) }
+        const onError = () => { cleanup(); reject(fail('adapter_exit', withStderr('js-debug đã dừng'))) }
+        const timer = setTimeout(() => { cleanup(); reject(fail('adapter_timeout', withStderr('js-debug không khởi động'))) }, this.adapterTimeoutMs)
+        if (!adapter.stdout) { cleanup(); reject(fail('adapter_exit', withStderr('js-debug không mở được stdout'))); return }
         adapter.stdout.on('data', onData)
         adapter.once('exit', onExit)
         adapter.once('error', onError)
@@ -365,7 +410,7 @@ export class DebugManager {
       adapter.stdout?.resume()
       rootSocket = await this.dial('127.0.0.1', port)
     } catch (error) {
-      adapter.kill()
+      killAdapterTree(adapter)
       throw error
     }
     const open = () => this.dial('127.0.0.1', port)
@@ -484,7 +529,19 @@ export class DebugManager {
   }
 
   async evaluate(expression: string, frameId: number, context: 'watch' | 'repl'): Promise<DebugEvaluation> {
-    const body = await this.active().control.request<{ result: string; variablesReference?: number }>('evaluate', { expression, frameId, context })
+    const session = this.active()
+    if (session.state && session.state !== 'stopped') throw fail('not_stopped', 'Phiên gỡ lỗi không ở trạng thái dừng')
+    const gen = session.generation ?? 0
+    const signal = session.stopAbort?.signal
+    const body = await session.control.request<{ result: string; variablesReference?: number }>(
+      'evaluate',
+      { expression, frameId, context },
+      30_000,
+      signal
+    )
+    if (this.session !== session || (session.generation ?? 0) !== gen || (session.state && session.state !== 'stopped')) {
+      throw fail('stale_generation', 'Thế hệ dừng đã thay đổi trước khi nhận kết quả evaluate')
+    }
     return { result: body.result, variablesReference: body.variablesReference ?? 0 }
   }
 
@@ -503,6 +560,7 @@ export class DebugManager {
       throw fail('stale_generation', 'Thế hệ dừng đã thay đổi trước khi nhận stackTrace')
     }
     const frames = (body.stackFrames ?? []).map((f) => ({ id: f.id, name: f.name, line: f.line, column: f.column, file: f.source?.path ? this.rel(session.root, resolve(f.source.path)) : null }))
+    session.lastStackFrames = frames
     if (session.activeFrameId === null && frames.length > 0) {
       const top = frames.find((f) => f.file) ?? frames[0]
       session.activeThreadId = threadId
@@ -523,7 +581,12 @@ export class DebugManager {
     if (this.session !== session || (session.generation ?? 0) !== gen || (session.state && session.state !== 'stopped')) {
       throw fail('stale_generation', 'Thế hệ dừng đã thay đổi trước khi nhận scopes')
     }
-    session.activeFrameId = frameId
+    const matched = session.lastStackFrames.find((f) => f.id === frameId)
+    if (matched) {
+      this.selectFrame(session.activeThreadId, matched)
+    } else {
+      session.activeFrameId = frameId
+    }
     return (body.scopes ?? []).map((s) => ({ name: s.name, variablesReference: s.variablesReference, expensive: !!s.expensive }))
   }
 
@@ -572,7 +635,7 @@ export class DebugManager {
     session.threadWaiters.clear()
     for (const client of session.clients) client.close('Phiên gỡ lỗi đã kết thúc')
     for (const socket of session.sockets) socket.destroy()
-    session.adapter?.kill()
+    killAdapterTree(session.adapter)
     this.emit({ type: 'state', state: 'terminated' })
   }
 

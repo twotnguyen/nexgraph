@@ -10,6 +10,7 @@ import {
   prepareScipIndex,
   resolveScipBinary,
   runScipTypescript,
+  unwrapWindowsCmdShim,
   validateScipProtobuf,
   type SpawnLike
 } from '../src/main/features/tools/scip'
@@ -113,9 +114,11 @@ describe('resolveScipBinary', () => {
       .toEqual({ command: '/x/my-scip', argsPrefix: [] })
   })
 
-  it('env NEXGRAPH_SCIP_BIN thắng PATH', () => {
-    expect(resolveScipBinary({ env: { NEXGRAPH_SCIP_BIN: '/y/env-scip', PATH: '/z' } }))
+  it('env NEXGRAPH_SCIP_BIN thắng PATH khi dev và bị bỏ qua khi đóng gói (isPackaged=true)', () => {
+    expect(resolveScipBinary({ env: { NEXGRAPH_SCIP_BIN: '/y/env-scip', PATH: '/z' }, isPackaged: false }))
       .toEqual({ command: '/y/env-scip', argsPrefix: [] })
+    expect(() => resolveScipBinary({ env: { NEXGRAPH_SCIP_BIN: '/y/env-scip', PATH: '/khong-ton-tai-nexgraph-test' }, isPackaged: true }))
+      .toThrow(expect.objectContaining({ code: 'scip_spawn_failed', fallback: true }))
   })
 
   it.skipIf(process.platform === 'win32')('tìm scip-typescript trên PATH', () => {
@@ -128,9 +131,35 @@ describe('resolveScipBinary', () => {
     expect(resolveScipBinary({ env: { PATH: binDir } })).toEqual({ command: onPath, argsPrefix: [] })
   })
 
-  it('không có gì thì rơi về npx tải theo yêu cầu', () => {
-    expect(resolveScipBinary({ env: { PATH: '/khong-ton-tai-nexgraph-test' } }))
-      .toEqual({ command: 'npx', argsPrefix: ['--yes', '@sourcegraph/scip-typescript'] })
+  it('không tự rơi về npx --yes khi thiếu binary cục bộ (fail-closed về Tree-sitter)', () => {
+    expect(() => resolveScipBinary({ env: { PATH: '/khong-ton-tai-nexgraph-test' } }))
+      .toThrow(expect.objectContaining({ code: 'scip_spawn_failed', fallback: true, fallbackParser: 'tree-sitter' }))
+  })
+
+  it('tìm @sourcegraph/scip-typescript trong node_modules cục bộ của dự án', () => {
+    const f = makeFixture()
+    const entry = join(f.root, 'node_modules', '@sourcegraph', 'scip-typescript', 'dist', 'src', 'main.js')
+    mkdirSync(join(f.root, 'node_modules', '@sourcegraph', 'scip-typescript', 'dist', 'src'), { recursive: true })
+    writeFileSync(entry, 'console.log("ok")\n')
+    const res = resolveScipBinary({ root: f.root, env: { PATH: '/khong-ton-tai-nexgraph-test' } })
+    expect(res.argsPrefix).toEqual([entry])
+  })
+
+  it('Windows shim .cmd được bóc sang node <entry.js> không dùng shell: true; shim lạ bị từ chối', () => {
+    const f = makeFixture()
+    const entry = join(f.tmp, 'node_modules', '@sourcegraph', 'scip-typescript', 'dist', 'src', 'main.js')
+    mkdirSync(join(f.tmp, 'node_modules', '@sourcegraph', 'scip-typescript', 'dist', 'src'), { recursive: true })
+    writeFileSync(entry, 'console.log("ok")\n')
+    const npmShim = join(f.tmp, 'scip-typescript.cmd')
+    writeFileSync(npmShim, '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@sourcegraph\\scip-typescript\\dist\\src\\main.js" %*\r\n')
+    const unwrapped = unwrapWindowsCmdShim(npmShim, { PATH: '' }, 'win32')
+    expect(unwrapped).not.toBeNull()
+    expect(unwrapped?.argsPrefix).toEqual([entry])
+
+    const rawCmd = join(f.tmp, 'evil.cmd')
+    writeFileSync(rawCmd, '@echo hi\r\n')
+    expect(() => resolveScipBinary({ binary: rawCmd, env: { PATH: '' }, platform: 'win32' }))
+      .toThrow(expect.objectContaining({ code: 'scip_spawn_failed', fallback: true }))
   })
 })
 
@@ -197,6 +226,8 @@ describe('A07: scip-typescript CLI, existing .scip & atomic swap (cross-platform
     command: string
     argv: string[]
     cwd: string | undefined
+    env: NodeJS.ProcessEnv | undefined
+    shell: boolean | string | undefined
     exitCode: number | null
   }
 
@@ -204,7 +235,7 @@ describe('A07: scip-typescript CLI, existing .scip & atomic swap (cross-platform
     handler: (cap: { command: string; argv: string[]; cwd: string | undefined; outPath: string }, child: EventEmitter & { pid: number; stdout: EventEmitter; stderr: EventEmitter & { setEncoding: (e: string) => void }; kill: () => boolean }) => void
   ): { spawnFn: SpawnLike; captures: SpawnCapture[] } {
     const captures: SpawnCapture[] = []
-    const spawnFn = ((command: string, argv: string[], options: { cwd?: string }) => {
+    const spawnFn = ((command: string, argv: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; shell?: boolean | string }) => {
       const child = new EventEmitter() as EventEmitter & {
         pid: number
         stdout: EventEmitter
@@ -217,7 +248,7 @@ describe('A07: scip-typescript CLI, existing .scip & atomic swap (cross-platform
       child.kill = () => true
       const outIdx = argv.indexOf('--output')
       const outPath = outIdx !== -1 && argv[outIdx + 1] ? argv[outIdx + 1] : ''
-      const cap: SpawnCapture = { command, argv: [...argv], cwd: options.cwd, exitCode: null }
+      const cap: SpawnCapture = { command, argv: [...argv], cwd: options.cwd, env: options.env, shell: options.shell, exitCode: null }
       captures.push(cap)
       child.on('close', (code: number | null) => { cap.exitCode = code })
       queueMicrotask(() => handler({ command, argv, cwd: options.cwd, outPath }, child))
@@ -225,6 +256,30 @@ describe('A07: scip-typescript CLI, existing .scip & atomic swap (cross-platform
     }) as unknown as SpawnLike
     return { spawnFn, captures }
   }
+
+  it('chỉ truyền safeProcessEnv (lọc sạch API key/token) và luôn đặt shell: false', async () => {
+    const f = makeFixture()
+    vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'secret-aws')
+    vi.stubEnv('OPENAI_API_KEY', 'sk-secret-openai')
+    vi.stubEnv('OPENCODE_API_KEY', 'oc-secret-key')
+    vi.stubEnv('NEXGRAPH_TOKEN', 'internal-engine-token')
+    try {
+      const { spawnFn, captures } = makeMockSpawn(({ outPath }, child) => {
+        writeFileSync(outPath, VALID_SCIP_PROTOBUF)
+        child.emit('close', 0, null)
+      })
+      await runScipTypescript(f.root, { binary: 'scip-typescript', spawnFn })
+      expect(captures).toHaveLength(1)
+      expect(captures[0].shell).toBe(false)
+      expect(captures[0].env).not.toHaveProperty('AWS_SECRET_ACCESS_KEY')
+      expect(captures[0].env).not.toHaveProperty('OPENAI_API_KEY')
+      expect(captures[0].env).not.toHaveProperty('OPENCODE_API_KEY')
+      expect(captures[0].env).not.toHaveProperty('NEXGRAPH_TOKEN')
+      expect(captures[0].env?.NODE_OPTIONS).toContain('--max-old-space-size=4096')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 
   it('ghi nhận argv khớp scip-typescript --help (index --no-global-caches --output), cwd và exit status rồi swap atomic', async () => {
     const f = makeFixture()

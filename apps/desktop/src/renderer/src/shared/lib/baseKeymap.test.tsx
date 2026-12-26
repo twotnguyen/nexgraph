@@ -170,7 +170,7 @@ describe('đổi base keymap', () => {
     expect(within(row()).getByText('Shift+F12')).toBeInTheDocument()
     expect(row().querySelector('.keymap-source')).toHaveTextContent('Mặc định')
 
-    fireEvent.change(screen.getByLabelText('Base keymap'), { target: { value: 'vscode' } })
+    fireEvent.change(screen.getByLabelText('Bộ phím tắt nền'), { target: { value: 'vscode' } })
     expect(within(row()).getByText('Ctrl+F12')).toBeInTheDocument()
     expect(row().querySelector('.keymap-source')).toHaveTextContent('Base')
 

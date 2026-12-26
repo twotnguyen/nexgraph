@@ -6,6 +6,9 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
  * JSON-RPC 2.0 qua stdio theo khung "Content-Length" của Language Server Protocol.
  * Yêu cầu từ server (workspace/configuration, đăng ký capability…) được trả lời bằng `onRequest`.
  */
+const MAX_NOISE_HEADER_BYTES = 1024 * 1024
+const DEFAULT_REQUEST_TIMEOUT_MS = process.platform === 'win32' ? 25_000 : 15_000
+
 export class LspConnection {
   private buffer = Buffer.alloc(0)
   private nextId = 1
@@ -23,9 +26,16 @@ export class LspConnection {
   private drain(): void {
     for (;;) {
       const headerEnd = this.buffer.indexOf('\r\n\r\n')
-      if (headerEnd < 0) return
+      if (headerEnd < 0) {
+        // Chặn rò bộ nhớ khi language server in log/rác không có header ra stdout.
+        if (this.buffer.length > MAX_NOISE_HEADER_BYTES) {
+          const marker = this.buffer.lastIndexOf('Content-Length:')
+          this.buffer = marker >= 0 ? this.buffer.subarray(marker) : Buffer.alloc(0)
+        }
+        return
+      }
       const length = Number(/Content-Length: *(\d+)/i.exec(this.buffer.subarray(0, headerEnd).toString('ascii'))?.[1])
-      if (!Number.isFinite(length)) { this.buffer = this.buffer.subarray(headerEnd + 4); continue }
+      if (!Number.isFinite(length) || length < 0) { this.buffer = this.buffer.subarray(headerEnd + 4); continue }
       if (this.buffer.length < headerEnd + 4 + length) return
       const body = this.buffer.subarray(headerEnd + 4, headerEnd + 4 + length).toString('utf8')
       this.buffer = this.buffer.subarray(headerEnd + 4 + length)
@@ -54,7 +64,7 @@ export class LspConnection {
     this.output.write(body)
   }
 
-  request<T>(method: string, params: unknown, timeoutMs = 15_000): Promise<T> {
+  request<T>(method: string, params: unknown, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {

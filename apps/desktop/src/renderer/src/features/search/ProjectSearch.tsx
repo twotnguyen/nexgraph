@@ -43,6 +43,18 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
   const debounced = useDebounced(query, 250)
   const api = window.nexgraph.fs
 
+  useEffect(() => {
+    void projectId
+    astSeq.current += 1
+    setResult(null)
+    setError(null)
+    setStatus(null)
+    setCollapsed(new Set())
+    setAstResult(null)
+    setAstError(null)
+    setAstBusy(false)
+  }, [projectId])
+
   useEffect(() => { void focusRequest; input.current?.focus(); input.current?.select() }, [focusRequest])
 
   useEffect(() => {
@@ -133,12 +145,54 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
   }
   const replaceAll = async () => {
     if (!result) return
-    const files = result.files.map((f) => f.file).filter((f) => !dirtyFiles.has(f))
-    await replace(files, total, result.files.length - files.length)
+    const cleanFiles = result.files.filter((f) => !dirtyFiles.has(f.file))
+    const files = cleanFiles.map((f) => f.file)
+    if (!files.length) {
+      setStatus(msg('Tất cả tệp khớp đang có thay đổi chưa lưu — hãy lưu trước khi thay thế.'))
+      return
+    }
+    const cleanCount = cleanFiles.reduce((n, f) => n + f.matches.length, 0)
+    await replace(files, cleanCount, result.files.length - files.length)
   }
   const replaceInFile = async (file: string, count: number) => {
     if (!result || dirtyFiles.has(file)) return
     await replace([file], count)
+  }
+  const replaceSingleMatch = async (file: string, match: { line: number; column: number; length: number }) => {
+    if (!result || dirtyFiles.has(file)) return
+    if (!api.read || !api.write) {
+      // Dự phòng khi môi trường không có fs.read/write (VD: mock chỉ cung cấp replaceText).
+      const fileEntry = result.files.find((f) => f.file === file)
+      await replaceInFile(file, fileEntry?.matches.length ?? 1)
+      return
+    }
+    try {
+      const disk = await api.read(projectId, file)
+      if (disk.readOnly) {
+        setError(msg('Tệp chỉ đọc nên không thể thay thế.'))
+        return
+      }
+      const lines = disk.text.replace(/\r\n?/g, '\n').split('\n')
+      const targetLine = lines[match.line - 1]
+      if (targetLine === undefined) {
+        setError(msg('Tệp đã thay đổi. Hãy làm mới tìm kiếm rồi thử lại.'))
+        return
+      }
+      const startCol = match.column - 1
+      const matchedSlice = targetLine.slice(startCol, startCol + match.length)
+      let insertText = replacement
+      if (debounced.regex) {
+        const source = debounced.query
+        const single = new RegExp(debounced.wholeWord ? `\\b(?:${source})\\b` : source, `${debounced.caseSensitive ? '' : 'i'}mu`)
+        insertText = matchedSlice.replace(single, replacement)
+      }
+      lines[match.line - 1] = targetLine.slice(0, startCol) + insertText + targetLine.slice(startCol + match.length)
+      await api.write(projectId, file, lines.join('\n'), { eol: disk.eol, bom: disk.bom, expectedVersion: disk.version })
+      setStatus(msg('Đã thay 1 chỗ trong {file}.', { file }))
+      setRuns((n) => n + 1)
+    } catch (e) {
+      setError(errorMsg(e))
+    }
   }
   const allCollapsed = !!result?.files.length && result.files.every((f) => collapsed.has(f.file))
   const astSummary = msgText(astError) || (astBusy ? tr('Đang tìm…') : astResult ? (astResult.matches.length ? tr('{count} kết quả{more}', { count: astResult.matches.length, more: astResult.truncated ? ` — ${tr('còn nữa')}` : '' }) : tr('Không có kết quả')) : '')
@@ -188,7 +242,10 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
         </div>
       )}
       <div className="ps-summary">
-        <span className="muted" role="status">{summary}</span>
+        <span className="muted ps-summary-text" role="status">
+          {(astMode ? astBusy : busy) && <span className="canvas-spinner ps-spinner" aria-hidden="true" />}
+          {summary}
+        </span>
         <div className="ps-summary-actions">
           <button type="button" className="ps-toggle" aria-label={tr('Làm mới')} title={tr('Làm mới')} disabled={astMode ? !astPattern.trim() || astBusy : !debounced.query} onClick={astMode ? () => void runAstSearch() : refresh}><Icon name="refresh" size={12} /></button>
           <button type="button" className="ps-toggle" aria-label={tr('Xóa tìm kiếm')} title={tr('Xóa tìm kiếm')} onClick={astMode ? clearAst : clear}><Icon name="close" size={12} /></button>
@@ -203,18 +260,33 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
       {!astMode && result && (
         <ul className="ps-results" aria-label={tr('Kết quả tìm')}>
           {result.files.map(({ file, matches }) => {
-            const cut = file.lastIndexOf('/') + 1
+            const normFile = file.replace(/\\/g, '/')
+            const cut = normFile.lastIndexOf('/') + 1
             const open = !collapsed.has(file)
             return (
               <li key={file}>
-                <button type="button" className="ps-file" aria-expanded={open} title={file}
-                  onClick={() => setCollapsed((cur) => { const next = new Set(cur); if (open) next.add(file); else next.delete(file); return next })}>
-                  <Icon name="chevron" size={12} />
-                  <FileTypeIcon name={file} size={14} />
-                  <span className="ps-name">{file.slice(cut)}</span>
-                  <span className="ps-dir muted">{file.slice(0, cut)}</span>
-                  <span className="ps-count">{matches.length}</span>
-                </button>
+                <div className="ps-file-row">
+                  <button type="button" className="ps-file" aria-expanded={open} title={file}
+                    onClick={() => setCollapsed((cur) => { const next = new Set(cur); if (open) next.add(file); else next.delete(file); return next })}>
+                    <Icon name="chevron" size={12} />
+                    <FileTypeIcon name={file} size={14} />
+                    <span className="ps-name">{normFile.slice(cut)}</span>
+                    <span className="ps-dir muted">{normFile.slice(0, cut)}</span>
+                    <span className="ps-count">{matches.length}</span>
+                  </button>
+                  {showReplace && (
+                    <button
+                      type="button"
+                      className="ps-replace ps-file-replace"
+                      aria-label={tr('Thay trong tệp này')}
+                      title={tr('Thay tất cả trong tệp này')}
+                      disabled={dirtyFiles.has(file) || !api.replaceText}
+                      onClick={() => void replaceInFile(file, matches.length)}
+                    >
+                      <Icon name="pencil" size={12} />
+                    </button>
+                  )}
+                </div>
                 {open && (
                   <ul>
                     {matches.map((m) => {
@@ -240,7 +312,18 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
                               <span className="ps-context-after">{after.slice(0, end)}{croppedEnd || end < after.length ? '…' : ''}</span>
                             </span>
                           </button>
-                          <button type="button" className="ps-replace" aria-label={tr('Thay trong tệp này')} title={tr('Thay trong tệp này')} disabled={!replacement || dirtyFiles.has(file) || !api.replaceText} onClick={() => void replaceInFile(file, matches.length)}><Icon name="pencil" size={12} /></button>
+                          {showReplace && (
+                            <button
+                              type="button"
+                              className="ps-replace"
+                              aria-label={tr('Thay chỗ khớp này')}
+                              title={tr('Thay chỗ khớp này')}
+                              disabled={dirtyFiles.has(file) || (!api.write && !api.replaceText)}
+                              onClick={() => void replaceSingleMatch(file, m)}
+                            >
+                              <Icon name="pencil" size={12} />
+                            </button>
+                          )}
                         </li>
                       )
                     })}
@@ -254,9 +337,10 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
       {astMode && astResult && !!astResult.matches.length && (
         <ul className="ps-results" aria-label={tr('Kết quả tìm')}>
           {astResult.matches.map((m, i) => {
-            const cut = m.file.lastIndexOf('/') + 1
-            const dir = cut > 0 ? m.file.slice(0, cut) : ''
-            const base = cut > 0 ? m.file.slice(cut) : m.file
+            const normFile = m.file.replace(/\\/g, '/')
+            const cut = normFile.lastIndexOf('/') + 1
+            const dir = cut > 0 ? normFile.slice(0, cut) : ''
+            const base = cut > 0 ? normFile.slice(cut) : normFile
             return (
               <li key={`${m.file}:${m.line}:${m.column}:${i}`}>
                 <button type="button" className="ps-match ps-ast-match" title={`${m.file}:${m.line}:${m.column}`} onClick={() => openAstMatch(m.file, m.line)}>

@@ -468,9 +468,52 @@ export function normalizePrDiffTourResult(raw: PrDiffTourResult | Record<string,
       }
     })
 
-  const hiddenFormat = hunks.filter((h) => h.kind === 'format' || (h.hidden_by_default && h.kind !== 'lockfile')).length
-  const hiddenLockfile = hunks.filter((h) => h.kind === 'lockfile').length
-  const readCount = hunks.filter((h) => h.read).length
+  const rawHiddenHunks = Array.isArray(rec.hidden_hunks) ? rec.hidden_hunks : undefined
+  const hiddenHunks = rawHiddenHunks
+    ?.filter((h): h is PrDiffTourHunk => {
+      if (!h || typeof h !== 'object' || Array.isArray(h)) return false
+      const item = h as unknown as Record<string, unknown>
+      if (!isSafeDisplayRelPath(item.file_path)) return false
+      if (item.old_path != null && item.old_path !== '' && !isSafeDisplayRelPath(item.old_path)) return false
+      return true
+    })
+    .map((h, idx) => {
+      const kind: PrHunkKind = VALID_HUNK_KINDS.has(h.kind) ? h.kind : 'body'
+      const testPaths = Array.isArray(h.test_paths)
+        ? h.test_paths.filter((p): p is string => isSafeDisplayRelPath(p))
+        : undefined
+      return {
+        ...h,
+        kind,
+        order: typeof h.order === 'number' && Number.isFinite(h.order) ? h.order : idx + 1,
+        read: Boolean(h.read),
+        ...(testPaths !== undefined ? { test_paths: testPaths } : {})
+      }
+    })
+
+  const rawHiddenCounts =
+    rec.hidden_counts && typeof rec.hidden_counts === 'object' && !Array.isArray(rec.hidden_counts)
+      ? (rec.hidden_counts as Record<string, unknown>)
+      : null
+  const fallbackHiddenFormat = hunks.filter((h) => h.kind === 'format' || (h.hidden_by_default && h.kind !== 'lockfile')).length
+  const fallbackHiddenLockfile = hunks.filter((h) => h.kind === 'lockfile').length
+  const hiddenFormat =
+    typeof rawHiddenCounts?.format === 'number' && Number.isFinite(rawHiddenCounts.format) && rawHiddenCounts.format >= 0
+      ? Math.floor(rawHiddenCounts.format)
+      : fallbackHiddenFormat
+  const hiddenLockfile =
+    typeof rawHiddenCounts?.lockfile === 'number' && Number.isFinite(rawHiddenCounts.lockfile) && rawHiddenCounts.lockfile >= 0
+      ? Math.floor(rawHiddenCounts.lockfile)
+      : fallbackHiddenLockfile
+  const fallbackReadCount = hunks.filter((h) => h.read).length
+  const readCount =
+    typeof rec.read_count === 'number' && Number.isFinite(rec.read_count) && rec.read_count >= 0
+      ? Math.floor(rec.read_count)
+      : fallbackReadCount
+  const totalCount =
+    typeof rec.total_count === 'number' && Number.isFinite(rec.total_count) && rec.total_count >= hunks.length
+      ? Math.floor(rec.total_count)
+      : hunks.length + (rec.include_hidden === false ? hiddenFormat + hiddenLockfile : 0)
 
   return {
     ...(rec.pr_number !== undefined ? { pr_number: typeof rec.pr_number === 'number' ? rec.pr_number : null } : {}),
@@ -478,13 +521,15 @@ export function normalizePrDiffTourResult(raw: PrDiffTourResult | Record<string,
     base_sha: typeof rec.base_sha === 'string' ? rec.base_sha : '',
     head_sha: typeof rec.head_sha === 'string' ? rec.head_sha : '',
     ...(typeof rec.goal === 'string' ? { goal: rec.goal } : {}),
+    ...(typeof rec.include_hidden === 'boolean' ? { include_hidden: rec.include_hidden } : {}),
     hunks,
+    ...(hiddenHunks && hiddenHunks.length > 0 ? { hidden_hunks: hiddenHunks } : {}),
     hidden_counts: {
       format: hiddenFormat,
       lockfile: hiddenLockfile
     },
     read_count: readCount,
-    total_count: hunks.length
+    total_count: totalCount
   }
 }
 

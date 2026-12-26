@@ -66,4 +66,41 @@ describe('IndexOptionsStore', () => {
     writeFileSync(file, JSON.stringify({ p1: { whisperModel: 'invalid-model', includeMedia: true } }))
     expect(new IndexOptionsStore(file).remembered('p1')).toEqual({ includeMedia: true })
   })
+
+  it('P1-03: nhớ policyExclude/includeGlobs/existingScipPath, xoá được workers=0 & existingScipPath="" và chặn prototype key', () => {
+    const store = new IndexOptionsStore(file)
+    expect(store.resolve('p1', {
+      policyExclude: ['secrets/**'],
+      includeGlobs: ['src/**'],
+      precisionMode: 'scip',
+      existingScipPath: 'index.scip',
+      scipFallbackToStandard: false,
+      workers: 4
+    })).toEqual({
+      policyExclude: ['secrets/**'],
+      includeGlobs: ['src/**'],
+      precisionMode: 'scip',
+      existingScipPath: 'index.scip',
+      scipFallbackToStandard: false,
+      workers: 4
+    })
+
+    // Xoá tường minh workers (0) và existingScipPath (''), chuyển lại standard
+    expect(store.resolve('p1', { precisionMode: 'standard', workers: 0, existingScipPath: '' })).toEqual({
+      policyExclude: ['secrets/**'],
+      includeGlobs: ['src/**'],
+      precisionMode: 'standard',
+      scipFallbackToStandard: false
+    })
+    expect(new IndexOptionsStore(file).remembered('p1')).toEqual({
+      policyExclude: ['secrets/**'],
+      includeGlobs: ['src/**'],
+      precisionMode: 'standard',
+      scipFallbackToStandard: false
+    })
+
+    // Không cho phép đọc/ghi khóa prototype
+    expect(store.remembered('__proto__')).toBeNull()
+    expect(store.remembered('constructor')).toBeNull()
+  })
 })

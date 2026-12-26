@@ -57,10 +57,19 @@ export const isStatusItemHidden = (id: string): boolean => {
 }
 let hiddenItems: Set<string> | null = null
 const EMPTY_HIDDEN: ReadonlySet<string> = new Set()
-const readHiddenItems = (): ReadonlySet<string> => hiddenItems ??= new Set(
-  Object.keys(localStorage).filter((key) => key.startsWith(STATUS_HIDDEN_PREFIX) && localStorage.getItem(key) === '1')
-    .map((key) => key.slice(STATUS_HIDDEN_PREFIX.length))
-)
+const readHiddenItems = (): ReadonlySet<string> => {
+  if (hiddenItems) return hiddenItems
+  try {
+    hiddenItems = new Set(
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith(STATUS_HIDDEN_PREFIX) && localStorage.getItem(key) === '1')
+        .map((key) => key.slice(STATUS_HIDDEN_PREFIX.length))
+    )
+  } catch {
+    hiddenItems = EMPTY_HIDDEN as Set<string>
+  }
+  return hiddenItems
+}
 export const useHiddenStatusItems = (): ReadonlySet<string> => useSyncExternalStore(subscribe, readHiddenItems, () => EMPTY_HIDDEN)
 export function setStatusItemHidden(id: string, hidden: boolean): void {
   try {

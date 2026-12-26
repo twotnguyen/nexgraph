@@ -37,6 +37,7 @@ export function FileView({ active = true, onAskNex, ...props }: FileViewProps) {
       file={props.file}
       active={active}
       loadError={loadError}
+      onClose={props.onClose}
       onAskNex={onAskNex
         ? (ctx) => onAskNex(
             tr('Phân tích CSDL SQLite "{title}" ({file}): {summary}', {

@@ -537,26 +537,43 @@ export function CodeCardBoard({ projectId, seedNode, graphNodes, graphEdges, onO
   const [capNotice, setCapNotice] = useState<Message | null>(null)
   const nodesRef = useRef(new Map<string, GraphNode>(graphNodes))
   const edgesRef = useRef<GraphEdgeWithEvidence[]>(graphEdges)
-  nodesRef.current = new Map([...nodesRef.current, ...graphNodes])
+  const mountedRef = useRef(true)
+  const projectIdRef = useRef(projectId)
+  const prevProjectIdRef = useRef(projectId)
+  if (prevProjectIdRef.current !== projectId) {
+    prevProjectIdRef.current = projectId
+    nodesRef.current = new Map(graphNodes)
+  } else {
+    nodesRef.current = new Map([...nodesRef.current, ...graphNodes])
+  }
+  projectIdRef.current = projectId
   edgesRef.current = graphEdges
   const cardsRef = useRef(cards)
   cardsRef.current = cards
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const loadCodeForCard = useCallback((node: GraphNode) => {
     if (!node.file || isVirtualSource(node.file) || !window.nexgraph?.graph?.code) {
       setCards((cur) => cur.map((c) => (c.node.id === node.id ? { ...c, loading: false, code: null } : c)))
       return
     }
+    const targetProjectId = projectId
     const start = Math.max(1, node.line_start ?? 1)
     const end = Math.min(start + 24, node.line_end ?? start + 18)
     window.nexgraph.graph
-      .code(projectId, node.file, start, end)
+      .code(targetProjectId, node.file, start, end)
       .then((slice) => {
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
         setCards((cur) =>
           cur.map((c) => (c.node.id === node.id ? { ...c, loading: false, code: slice.text, startLine: slice.start, error: null } : c))
         )
       })
       .catch(() => {
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
         setCards((cur) =>
           cur.map((c) => (c.node.id === node.id ? { ...c, loading: false, code: null, error: msg('Không đọc được mã nguồn.') } : c))
         )
@@ -602,15 +619,18 @@ export function CodeCardBoard({ projectId, seedNode, graphNodes, graphEdges, onO
       }
       setCapNotice(null)
 
+      const targetProjectId = projectId
       let targetNode = callee.targetNode ?? nodesRef.current.get(callee.targetId)
       let extraEdges: GraphEdgeWithEvidence[] = edgesRef.current
       if (window.nexgraph?.graph?.neighbors) {
         try {
-          const hood = await window.nexgraph.graph.neighbors(projectId, { node: callee.targetId, depth: 1, limit: 40 })
+          const hood = await window.nexgraph.graph.neighbors(targetProjectId, { node: callee.targetId, depth: 1, limit: 40 })
+          if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
           for (const n of hood.nodes) nodesRef.current.set(n.id, n)
           targetNode = nodesRef.current.get(callee.targetId) ?? targetNode
           extraEdges = [...edgesRef.current, ...hood.edges]
         } catch {
+          if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
           // Dùng thông tin tối thiểu nếu không tải thêm được láng giềng.
         }
       }

@@ -13,7 +13,7 @@ import type {
 } from '@nexgraph/contracts/m3-analysis'
 import { EngineApiError } from '../../platform/engine/api'
 import type { EngineHandle } from '../../platform/engine/launcher'
-import type { IpcContext } from '../../platform/ipc-context'
+import { ownerIdOf, type IpcContext } from '../../platform/ipc-context'
 
 const ROLE_METRICS = new Set<RoleMetricKind>([
   'pagerank',
@@ -506,15 +506,17 @@ async function requestEngine<T>(
 }
 
 export interface ArchMetricsService {
-  getRoleMetrics(pid: string, opts?: RoleMetricsQueryOptions): Promise<RoleMetricsReport>
-  simulateHideNodes(pid: string, opts: SimulateHideOptions): Promise<NodeHideSimulationResult>
-  getCoupling(pid: string, opts?: CouplingQueryOptions): Promise<CouplingReport>
-  getHyperedges(pid: string, opts?: HyperedgeQueryOptions): Promise<HyperedgeLayerData>
-  cancel(pid: string, kind?: 'metrics' | 'coupling' | 'hyperedges' | 'simulate'): boolean
+  getRoleMetrics(pid: string, opts?: RoleMetricsQueryOptions, ownerKey?: string | number): Promise<RoleMetricsReport>
+  simulateHideNodes(pid: string, opts: SimulateHideOptions, ownerKey?: string | number): Promise<NodeHideSimulationResult>
+  getCoupling(pid: string, opts?: CouplingQueryOptions, ownerKey?: string | number): Promise<CouplingReport>
+  getHyperedges(pid: string, opts?: HyperedgeQueryOptions, ownerKey?: string | number): Promise<HyperedgeLayerData>
+  cancel(pid: string, kind?: 'metrics' | 'coupling' | 'hyperedges' | 'simulate', ownerKey?: string | number): boolean
 }
 
 export function createArchMetricsService(getHandle: () => EngineHandle): ArchMetricsService {
   const inflight = new Map<string, { controller: AbortController; reason: AbortReason }>()
+  const inflightKey = (prefix: string, projectId: string, ownerKey?: string | number): string =>
+    ownerKey === undefined ? `${prefix}:${projectId}` : `${prefix}:${projectId}:${ownerKey}`
 
   const trackSignal = (
     key: string,
@@ -544,7 +546,7 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
   }
 
   return {
-    async getRoleMetrics(pid, opts = {}) {
+    async getRoleMetrics(pid, opts = {}, ownerKey) {
       const projectId = assertArchMetricsProjectId(pid)
       const safe = sanitizeRoleMetricsOpts(opts)
       const params = new URLSearchParams()
@@ -560,7 +562,7 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
       if (safe.sampleCount !== undefined) params.set('sample_count', String(safe.sampleCount))
       if (safe.snapshotLabel) params.set('snapshot_label', safe.snapshotLabel)
       const qs = params.toString()
-      const { signal, getAbortReason, done } = trackSignal(`metrics:${projectId}`, 30_000)
+      const { signal, getAbortReason, done } = trackSignal(inflightKey('metrics', projectId, ownerKey), 30_000)
       try {
         const raw = await requestEngine<RoleMetricsReport>(
           getHandle(),
@@ -579,10 +581,10 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
       }
     },
 
-    async simulateHideNodes(pid, opts) {
+    async simulateHideNodes(pid, opts, ownerKey) {
       const projectId = assertArchMetricsProjectId(pid)
       const safe = sanitizeSimulateHideOpts(opts)
-      const { signal, getAbortReason, done } = trackSignal(`simulate:${projectId}`, 20_000)
+      const { signal, getAbortReason, done } = trackSignal(inflightKey('simulate', projectId, ownerKey), 20_000)
       try {
         return await requestEngine<NodeHideSimulationResult>(
           getHandle(),
@@ -607,7 +609,7 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
       }
     },
 
-    async getCoupling(pid, opts = {}) {
+    async getCoupling(pid, opts = {}, ownerKey) {
       const projectId = assertArchMetricsProjectId(pid)
       const safe = sanitizeCouplingOpts(opts)
       const params = new URLSearchParams()
@@ -618,7 +620,7 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
       if (safe.maxSampleEdges !== undefined) params.set('max_sample_edges', String(safe.maxSampleEdges))
       if (safe.snapshotLabel) params.set('snapshot_label', safe.snapshotLabel)
       const qs = params.toString()
-      const { signal, getAbortReason, done } = trackSignal(`coupling:${projectId}`, 30_000)
+      const { signal, getAbortReason, done } = trackSignal(inflightKey('coupling', projectId, ownerKey), 30_000)
       try {
         const raw = await requestEngine<CouplingReport>(
           getHandle(),
@@ -637,7 +639,7 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
       }
     },
 
-    async getHyperedges(pid, opts = {}) {
+    async getHyperedges(pid, opts = {}, ownerKey) {
       const projectId = assertArchMetricsProjectId(pid)
       const safe = sanitizeHyperedgesOpts(opts)
       const params = new URLSearchParams()
@@ -648,7 +650,7 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
       if (safe.nguon) params.set('nguon', safe.nguon)
       if (safe.limit !== undefined) params.set('limit', String(safe.limit))
       const qs = params.toString()
-      const { signal, getAbortReason, done } = trackSignal(`hyperedges:${projectId}`, 20_000)
+      const { signal, getAbortReason, done } = trackSignal(inflightKey('hyperedges', projectId, ownerKey), 20_000)
       try {
         const raw = await requestEngine<HyperedgeLayerData>(
           getHandle(),
@@ -667,18 +669,30 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
       }
     },
 
-    cancel(pid, kind) {
+    cancel(pid, kind, ownerKey) {
       const projectId = assertArchMetricsProjectId(pid)
       const prefixes = kind ? [kind] : (['metrics', 'coupling', 'hyperedges', 'simulate'] as const)
       let aborted = false
       for (const p of prefixes) {
-        const key = `${p}:${projectId}`
-        const entry = inflight.get(key)
-        if (entry) {
-          entry.reason = 'cancelled'
-          entry.controller.abort()
-          inflight.delete(key)
-          aborted = true
+        if (ownerKey !== undefined) {
+          const key = inflightKey(p, projectId, ownerKey)
+          const entry = inflight.get(key)
+          if (entry) {
+            entry.reason = 'cancelled'
+            entry.controller.abort()
+            inflight.delete(key)
+            aborted = true
+          }
+          continue
+        }
+        const base = `${p}:${projectId}`
+        for (const [key, entry] of [...inflight.entries()]) {
+          if (key === base || key.startsWith(`${base}:`)) {
+            entry.reason = 'cancelled'
+            entry.controller.abort()
+            inflight.delete(key)
+            aborted = true
+          }
         }
       }
       return aborted
@@ -687,8 +701,26 @@ export function createArchMetricsService(getHandle: () => EngineHandle): ArchMet
 }
 
 /** Helper để `M3.1-int` đăng ký các kênh IPC chỉ số kiến trúc & siêu cạnh trong `main/features/graph/ipc.ts`. */
-export function registerArchMetricsIpc(ctx: Pick<IpcContext, 'on' | 'handle'>): void {
+export function registerArchMetricsIpc(ctx: Pick<IpcContext, 'on' | 'handle'> & Partial<Pick<IpcContext, 'onFrom'>>): void {
   const service = createArchMetricsService(ctx.handle)
+  if (typeof ctx.onFrom === 'function') {
+    ctx.onFrom('graph:arch-metrics', (owner, pid: unknown, opts?: unknown) =>
+      service.getRoleMetrics(assertArchMetricsProjectId(pid), sanitizeRoleMetricsOpts(opts), ownerIdOf(owner))
+    )
+    ctx.onFrom('graph:simulate-hide', (owner, pid: unknown, opts: unknown) =>
+      service.simulateHideNodes(assertArchMetricsProjectId(pid), sanitizeSimulateHideOpts(opts), ownerIdOf(owner))
+    )
+    ctx.onFrom('graph:coupling', (owner, pid: unknown, opts?: unknown) =>
+      service.getCoupling(assertArchMetricsProjectId(pid), sanitizeCouplingOpts(opts), ownerIdOf(owner))
+    )
+    ctx.onFrom('graph:hyperedges', (owner, pid: unknown, opts?: unknown) =>
+      service.getHyperedges(assertArchMetricsProjectId(pid), sanitizeHyperedgesOpts(opts), ownerIdOf(owner))
+    )
+    ctx.onFrom('graph:arch-metrics-cancel', async (owner, pid: unknown, kind?: 'metrics' | 'coupling' | 'hyperedges' | 'simulate') =>
+      ({ cancelled: service.cancel(assertArchMetricsProjectId(pid), kind, ownerIdOf(owner)) })
+    )
+    return
+  }
   ctx.on('graph:arch-metrics', (pid: unknown, opts?: unknown) =>
     service.getRoleMetrics(assertArchMetricsProjectId(pid), sanitizeRoleMetricsOpts(opts))
   )

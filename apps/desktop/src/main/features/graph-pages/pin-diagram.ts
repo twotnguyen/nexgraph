@@ -141,8 +141,8 @@ export function sanitizeMermaidSource(rawMermaid: string): string {
       .replace(/<template\b[^>]*\bshadowroot(?:mode)?\b[^>]*>?/gi, '')
       .replace(/<(?:script|iframe)\b/gi, '')
       .replace(/\bshadowrootmode\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
-      .replace(/\bon[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
-      .replace(/\bon[a-z0-9_-]*\s*=/gi, '')
+      .replace(/<([A-Za-z][A-Za-z0-9:-]*\b[^>]*)\bon[a-z][a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '<$1')
+      .replace(/\bon(?:abort|afterprint|animation(?:end|iteration|start)|auxclick|before(?:input|print|toggle|unload)|blur|cancel|canplay(?:through)?|change|click|close|contextmenu|copy|cuechange|cut|dblclick|drag(?:end|enter|leave|over|start)?|drop|durationchange|emptied|ended|error|focus(?:in|out)?|formdata|fullscreenchange|gotpointercapture|hashchange|input|invalid|key(?:down|press|up)|load(?:eddata|edmetadata|end|start)?|lostpointercapture|message|mouse(?:down|enter|leave|move|out|over|up)|offline|online|pagehide|pageshow|paste|pause|play(?:ing)?|pointer(?:cancel|down|enter|leave|move|out|over|up)|popstate|progress|ratechange|reset|resize|scroll|search|seek(?:ed|ing)|select|stalled|storage|submit|suspend|timeupdate|toggle|touch(?:cancel|end|move|start)|transition(?:cancel|end|run|start)|unload|volumechange|waiting|wheel)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
       .replace(/(?:javascript|vbscript)\s*:/gi, '')
       .replace(/data\s*:\s*text\/html/gi, '')
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -293,7 +293,7 @@ async function writeAtomicSafe(targetDir: string, filename: string, content: str
   }
   const tmpFile = join(dirname(targetFile), `.${filename}.${randomBytes(6).toString('hex')}.tmp`)
   try {
-    await writeFile(tmpFile, content, 'utf8')
+    await writeFile(tmpFile, content, { encoding: 'utf8', flag: 'wx' })
     const recheck = await lstatOrNull(targetFile)
     if (recheck && (recheck.isSymbolicLink() || !recheck.isFile())) {
       throw new UserError('outside_project', `Đường dẫn đích không an toàn: ${filename}`)

@@ -4,7 +4,7 @@ import type {
   ObservedHttpShapeMismatch,
   ObservedHttpStatus
 } from '@nexgraph/contracts/m5-extensions'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
@@ -382,18 +382,31 @@ export function ObservedRoutesDiffPanel({
     }
   }, [onListRuns, projectId])
 
+  const diffReqRef = useRef(0)
+
+  useEffect(() => {
+    void projectId
+    diffReqRef.current += 1
+    if (controlledReport === undefined) setLocalReport(null)
+    if (controlledRuns === undefined) setLocalRuns([])
+    setTraceError(null)
+  }, [projectId, controlledReport, controlledRuns])
+
   const loadDiffForRun = useCallback(
     async (targetRunId?: string) => {
       if (!hasLoadDiff) return
+      const reqId = ++diffReqRef.current
       setLoadingDiff(true)
       setTraceError(null)
       try {
         const res = await effectiveLoadDiff(targetRunId)
+        if (diffReqRef.current !== reqId) return
         setLocalReport(res)
       } catch (err: unknown) {
+        if (diffReqRef.current !== reqId) return
         setTraceError(classifyTraceError(err))
       } finally {
-        setLoadingDiff(false)
+        if (diffReqRef.current === reqId) setLoadingDiff(false)
       }
     },
     [hasLoadDiff, effectiveLoadDiff]

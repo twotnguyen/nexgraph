@@ -24,6 +24,22 @@ describe('project-fs', () => {
     expect(() => resolveInside(root, '../x')).toThrow(expect.objectContaining({ code: 'outside_project' }))
     expect(() => resolveInside(root, '/etc/hosts')).toThrow(expect.objectContaining({ code: 'outside_project' }))
   })
+  it('chặn tên thiết bị dành riêng của Windows và dấu chấm/khoảng trắng ở cuối đoạn đường dẫn', () => {
+    for (const bad of ['CON', 'NUL.txt', 'sub/COM1.ts', 'lpt9', 'new.pem.', 'dir /a.txt', 'a/b.ts ']) {
+      expect(() => resolveInside(root, bad), bad).toThrow(expect.objectContaining({ code: 'bad_param' }))
+    }
+    // Dấu chấm ở đầu (`.eslintrc.json`, `./src`) và `.` vẫn hợp lệ.
+    expect(resolveInside(root, '.eslintrc.json').endsWith('.eslintrc.json')).toBe(true)
+    expect(resolveInside(root, './src/app.ts').endsWith(join('src', 'app.ts'))).toBe(true)
+    expect(resolveInside(root, '.')).toBeTruthy()
+  })
+  it.skipIf(process.platform !== 'win32')('list chấp nhận thư mục chỉ khác hoa/thường trên Windows', async () => {
+    mkdirSync(join(root, 'src', 'nested'), { recursive: true })
+    writeFileSync(join(root, 'src', 'nested', 'a.ts'), 'export const a = 1\n')
+    const handlers = fsHandlers(async () => [{ project_id: 'p1', path: root }])
+    const listed = await handlers.list('p1', 'SRC/Nested')
+    expect(listed.entries.map((e) => e.name)).toContain('a.ts')
+  })
   it.skipIf(process.platform !== 'win32')('chặn dấu : của NTFS alternate data stream và đường dẫn ổ đĩa tương đối', async () => {
     writeFileSync(join(root, 'readme.txt'), 'ordinary file')
     await expect(readProjectFile(root, 'readme.txt:hidden')).rejects.toMatchObject({ code: 'outside_project' })

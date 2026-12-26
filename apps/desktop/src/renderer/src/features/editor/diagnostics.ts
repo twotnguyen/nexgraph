@@ -17,6 +17,12 @@ const listeners = new Set<() => void>()
 const eventListeners = new Set<(event: DiagnosticEvent) => void>()
 let off: (() => void) | undefined
 let mounts = 0
+let readOpenBuffer: ((projectId: string, file: string) => string | null) | null = null
+
+/** Đăng ký hàm đọc nội dung bộ đệm đang mở trong Monaco để tránh ghi đè buffer chưa lưu khi làm mới chẩn đoán. */
+export function registerOpenBufferReader(reader: ((projectId: string, file: string) => string | null) | null): void {
+  readOpenBuffer = reader
+}
 
 export const ALL_DIAGNOSTIC_ORIGINS: readonly DiagnosticOrigin[] = [
   'lsp',
@@ -564,7 +570,16 @@ export function useDiagnostics(projectId: string): Record<string, LspDiagnostic[
 export function startDiagnostics(): () => void {
   mounts++
   if (!off) off = window.nexgraph?.lsp?.onDiagnostics?.((event) => {
-    projects.set(event.projectId, { ...(projects.get(event.projectId) ?? empty), [event.file]: event.diagnostics })
+    const prev = projects.get(event.projectId) ?? empty
+    if (event.diagnostics.length === 0) {
+      if (event.file in prev) {
+        const next = { ...prev }
+        delete next[event.file]
+        projects.set(event.projectId, next)
+      }
+    } else {
+      projects.set(event.projectId, { ...prev, [event.file]: event.diagnostics })
+    }
     const state = ensureMultiProject(event.projectId)
     const prevLsp = state.byOrigin.lsp?.entries ?? []
     const otherFileEntries = prevLsp.filter((item) => item.file !== event.file)
@@ -582,17 +597,17 @@ export function startDiagnostics(): () => void {
   }
 }
 
-/** Gửi lại tài liệu cho language server để lấy diagnostic mới (chưa có API refresh/stop riêng). */
+/** Gửi lại tài liệu cho language server để lấy diagnostic mới; ưu tiên buffer đang mở trong Monaco để không mất chỉnh sửa chưa lưu. */
 export async function refreshDiagnostics(projectId: string): Promise<void> {
   const api = window.nexgraph
   if (!api?.lsp?.open) return
   for (const file of Object.keys(projects.get(projectId) ?? empty)) {
     try {
-      // shortcut: đọc từ đĩa, không lấy buffer chưa lưu của editor.
-      const content = await api.fs?.read(projectId, file)
-      if (!content) continue
+      const liveText = readOpenBuffer?.(projectId, file)
+      const text = liveText ?? (await api.fs?.read(projectId, file))?.text
+      if (text === undefined) continue
       await api.lsp.close?.(projectId, file)
-      await api.lsp.open(projectId, file, content.text)
+      await api.lsp.open(projectId, file, text)
     } catch { /* tệp có thể đã bị xoá hoặc nằm ngoài dự án */ }
   }
 }

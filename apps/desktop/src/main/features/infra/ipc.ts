@@ -57,10 +57,12 @@ function sanitizeInfraPayload(
     ? data.env_vars.map((ev) => ({
         key: ev.key,
         defined_in_example: Boolean(ev.defined_in_example),
-        ...(ev.example_files ? { example_files: ev.example_files } : {}),
-        ...(ev.defined_in_infra ? { defined_in_infra: ev.defined_in_infra } : {}),
-        ...(ev.declared_in_infra ? { declared_in_infra: ev.declared_in_infra } : {}),
-        used_in: Array.isArray(ev.used_in) ? ev.used_in : [],
+        ...(ev.example_files ? { example_files: ev.example_files.filter((f) => typeof f === 'string' && !isRawDotEnvPath(f)) } : {}),
+        ...(ev.defined_in_infra ? { defined_in_infra: ev.defined_in_infra.filter((f) => typeof f === 'string' && !isRawDotEnvPath(f)) } : {}),
+        ...(ev.declared_in_infra ? { declared_in_infra: ev.declared_in_infra.filter((f) => typeof f === 'string' && !isRawDotEnvPath(f)) } : {}),
+        used_in: Array.isArray(ev.used_in)
+          ? ev.used_in.filter((u) => u && typeof u.file === 'string' && !isRawDotEnvPath(u.file))
+          : [],
         missing_in_example: Boolean(ev.missing_in_example),
         ...(ev.confidence ? { confidence: ev.confidence } : {})
       }))

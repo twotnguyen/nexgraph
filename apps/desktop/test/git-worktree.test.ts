@@ -46,24 +46,23 @@ describe('canonicalPath', () => {
   })
 })
 
-let base: string
-let repo: string
-const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-
-beforeEach(() => {
-  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'ng-worktree-')))
-  repo = join(base, 'app')
-  mkdirSync(join(repo, 'sub'), { recursive: true })
-  sh(repo, 'init', '-q', '-b', 'main')
-  sh(repo, 'config', 'user.email', 'test@example.com')
-  sh(repo, 'config', 'user.name', 'Người Thử')
-  writeFileSync(join(repo, 'a.txt'), 'một\n')
-  sh(repo, 'add', '.')
-  sh(repo, 'commit', '-q', '-m', 'đầu tiên')
-})
-afterEach(() => rmSync(base, { recursive: true, force: true }))
-
 describe('worktree trên kho thật', () => {
+  let base: string
+  let repo: string
+  const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+
+  beforeEach(() => {
+    base = realpathSync.native(mkdtempSync(join(tmpdir(), 'ng-worktree-')))
+    repo = join(base, 'app')
+    mkdirSync(join(repo, 'sub'), { recursive: true })
+    sh(repo, 'init', '-q', '-b', 'main')
+    sh(repo, 'config', 'user.email', 'test@example.com')
+    sh(repo, 'config', 'user.name', 'Người Thử')
+    writeFileSync(join(repo, 'a.txt'), 'một\n')
+    sh(repo, 'add', '.')
+    sh(repo, 'commit', '-q', '-m', 'đầu tiên')
+  })
+  afterEach(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
   it('liệt kê worktree chính và đánh dấu worktree chứa thư mục dự án, kể cả thư mục con', async () => {
     const [main] = await gitWorktrees(repo)
     expect(main).toMatchObject({ path: repo, branch: 'main', main: true, current: true, detached: false, locked: false, prunable: false })

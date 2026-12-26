@@ -198,7 +198,14 @@ export function DebugPanel({
   const layout = useDebugLayout(kind ?? 'node')
   useEffect(() => {
     setDebugProject(projectId)
-  }, [projectId])
+    setEditing(null)
+    setHistory([])
+    setHistoryIndex(0)
+    setDraft('')
+    setSnapshotSent(null)
+    setDiffError(null)
+    setRuntimeDiff(initialRuntimeDiff)
+  }, [projectId, initialRuntimeDiff])
   useEffect(() => {
     void api
     ensureDebugListening()
@@ -582,7 +589,11 @@ export function DebugPanel({
             className="pane-toggle"
             style={{ minHeight: 'fit-content' }}
             aria-expanded={diffOpen}
-            onClick={() => setDiffOpen((v) => !v)}
+            onClick={() => {
+              const next = !diffOpen
+              setDiffOpen(next)
+              if (next && runtimeDiff === null && !diffLoading) void loadRuntimeDiff()
+            }}
           >
             <span className={diffOpen ? 'pane-collapse-open' : undefined}><Icon name="chevron" size={13} /></span>
             <h3>{tr('So sánh vết chạy & Adapter')}</h3>

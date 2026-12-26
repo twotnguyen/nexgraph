@@ -32,6 +32,19 @@ describe('FlowPlayer', () => {
     expect(screen.getByRole('button', { name: 'Dừng' })).toBeInTheDocument()
   })
 
+  it('CG-04: không chặn phím Space/Arrow khi người dùng đang gõ trong ô input bên trong player', () => {
+    const onChange = vi.fn()
+    render(<FlowPlayer count={3} index={0} onChange={onChange} />)
+    const group = screen.getByRole('group', { name: 'Bước 1/3' })
+    const input = document.createElement('input')
+    group.appendChild(input)
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+    fireEvent.keyDown(input, { key: ' ' })
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Phát' })).toBeInTheDocument()
+    input.remove()
+  })
+
   it('đổi tốc độ 2× thì khoảng cách là 750 ms', () => {
     vi.useFakeTimers()
     const onChange = vi.fn()

@@ -113,7 +113,10 @@ export function registerIndexingIpc(ctx: IpcContext): void {
       for (const wc of subs.values()) sendOwned(wc, channel, payload)
       return
     }
-    sendOwned(getWindow()?.webContents, channel, payload)
+    // Chỉ fallback khi watcher dự án vẫn còn sống; tránh gửi lỗi trễ từ dự án đã đóng/xoá sang cửa sổ khác.
+    if (watchers.has(pid) || watchStarts.has(pid)) {
+      sendOwned(getWindow()?.webContents, channel, payload)
+    }
   }
   // UI-REFRESH-ERR: lỗi refresh nền gửi đúng các cửa sổ đang mở dự án (không gửi nhầm cửa sổ đang focus khác).
   const watchErrors = new WatchErrorNotifier(
@@ -187,6 +190,19 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   on('index:start', async (pid: string, opts?: IndexOptions) => {
     ctx.invalidateProjectRoot(pid)
     try {
+      // Kiểm tra đường dẫn SCIP trước khi ghi vào kho lựa chọn dính để đường dẫn bất hợp lệ
+      // không bao giờ đầu độc `index-options.json` / `index-sources.json` cho lần gọi sau.
+      if (opts?.existingScipPath || opts?.sources?.scipFiles?.length) {
+        const preRoot = await rootOf(pid)
+        if (opts.existingScipPath) {
+          resolveProjectScipPath(preRoot, opts.existingScipPath)
+        }
+        for (const p of opts.sources?.scipFiles ?? []) {
+          if (typeof p === 'string' && p.trim() && !p.trim().toLowerCase().endsWith('.json')) {
+            resolveProjectScipPath(preRoot, p)
+          }
+        }
+      }
       // Lựa chọn dính của dự án (includeDocs…) áp trước, rồi nguồn bổ sung; renderer không phải gửi lại.
       const resolved = indexSources.resolve(pid, indexOptions.resolve(pid, opts))
       let effectiveOpts = resolved.opts
@@ -262,7 +278,7 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   on('index:refresh', (pid: string) => api().refresh(pid))
   on('index:read-rc', async (pid: string) => readProjectGraphifyRc(await rootOf(pid)))
   on('index:write-rc', async (pid: string, config: GraphifyRcConfig) => writeProjectGraphifyRc(await rootOf(pid), config))
-  on('index:whisper-models', async () => whisperModels.list())
+  on('index:whisper-models', async () => whisperModels.listAsync())
   on('index:download-whisper-model', async (model: WhisperModelName) => whisperModels.download(model))
   on('graph:changes', (pid: string, opts?: { refresh?: boolean; includeHttp?: boolean; includeCochange?: boolean; scope?: string; window?: string }) => {
     const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts)

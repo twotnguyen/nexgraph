@@ -82,6 +82,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   const lastRevision = useRef(revision)
   const [preview, setPreview] = useState<Set<string>>(new Set())
   const [tooltip, setTooltip] = useState<{ path: string; x: number; y: number } | null>(null)
+  const [treeFilter, setTreeFilter] = useState('')
   const tooltipTimer = useRef<number | undefined>(undefined)
   const { changes, stats, statsError } = useChanges(projectId)
   const diagnostics = useDiagnostics(projectId)
@@ -89,36 +90,55 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   const [errorPathFilter, setErrorPathFilter] = useState<string | null>(null)
   const coverage = stats?.coverage ?? null
   const parseErrors = useMemo(() => normalizeParseErrors(stats?.parse_errors), [stats?.parse_errors])
-  const parseErrorsByFile = useMemo(() => {
+  const parseErrorsByPath = useMemo(() => {
     const map = new Map<string, NormalizedParseErrorItem[]>()
+    const add = (key: string, err: NormalizedParseErrorItem) => {
+      const list = map.get(key)
+      if (list) list.push(err)
+      else map.set(key, [err])
+    }
     for (const err of parseErrors) {
-      const list = map.get(err.file) ?? []
-      list.push(err)
-      map.set(err.file, list)
+      const norm = err.file.replace(/\\/g, '/')
+      add(norm, err)
+      let dir = parentOf(norm)
+      while (dir && dir !== '.') {
+        add(dir, err)
+        dir = parentOf(dir)
+      }
     }
     return map
   }, [parseErrors])
-  const parseErrorsOf = (path: string | null): NormalizedParseErrorItem[] => {
-    if (!path || parseErrors.length === 0) return []
-    const direct = parseErrorsByFile.get(path)
-    if (direct) return direct
-    const out: NormalizedParseErrorItem[] = []
-    for (const err of parseErrors) {
-      if (insidePath(err.file, path)) out.push(err)
+  const parseErrorsOf = (path: string | null): NormalizedParseErrorItem[] =>
+    path ? (parseErrorsByPath.get(path.replace(/\\/g, '/')) ?? []) : []
+  const gitStatusByPath = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const f of changes?.changed_files ?? []) {
+      const norm = f.path.replace(/\\/g, '/')
+      map.set(norm, f.status)
+      let dir = parentOf(norm)
+      while (dir && dir !== '.') {
+        if (!map.has(dir)) map.set(dir, f.status)
+        dir = parentOf(dir)
+      }
     }
-    return out
-  }
-  const gitStatus = useMemo(() => new Map((changes?.changed_files ?? []).map((f) => [f.path, f.status])), [changes])
-  const statusOf = (path: string | null) => {
-    if (!path) return null
-    const direct = gitStatus.get(path)
-    if (direct) return direct
-    for (const [file, status] of gitStatus) if (insidePath(file, path)) return status
-    return null
-  }
-  const issuesOf = (path: string | null) => path
-    ? Object.entries(diagnostics).reduce((n, [file, list]) => n + (insidePath(file, path) ? list.length : 0), 0)
-    : 0
+    return map
+  }, [changes])
+  const statusOf = (path: string | null) => (path ? (gitStatusByPath.get(path.replace(/\\/g, '/')) ?? null) : null)
+  const issueCountByPath = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const [file, list] of Object.entries(diagnostics)) {
+      if (!list.length) continue
+      const norm = file.replace(/\\/g, '/')
+      map.set(norm, (map.get(norm) ?? 0) + list.length)
+      let dir = parentOf(norm)
+      while (dir && dir !== '.') {
+        map.set(dir, (map.get(dir) ?? 0) + list.length)
+        dir = parentOf(dir)
+      }
+    }
+    return map
+  }, [diagnostics])
+  const issuesOf = (path: string | null) => (path ? (issueCountByPath.get(path.replace(/\\/g, '/')) ?? 0) : 0)
   const hideTooltip = () => {
     clearTimeout(tooltipTimer.current)
     tooltipTimer.current = undefined
@@ -196,7 +216,8 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   }, [revision])
   useEffect(() => {
     if (!activeFile) return
-    const parts = activeFile.split('/').slice(0, -1)
+    const normalized = activeFile.replace(/\\/g, '/')
+    const parts = normalized.split('/').slice(0, -1)
     const ids = parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}#directory`)
     setExpanded((current) => new Set([...current, ...ids]))
     for (const id of ids) load(id)
@@ -204,27 +225,38 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   useEffect(() => {
     void loaded
     if (!activeFile) return
-    refs.current.get(`${activeFile}#file`)?.scrollIntoView?.({ block: 'nearest' })
+    refs.current.get(`${activeFile.replace(/\\/g, '/')}#file`)?.scrollIntoView?.({ block: 'nearest' })
   }, [activeFile, loaded])
   useEffect(() => () => clearTimeout(tooltipTimer.current), [])
+
+  const normalizedFilter = treeFilter.trim().toLowerCase()
 
   const rows = useMemo(() => {
     const out: (Row | { more: string; level: number })[] = []
     const visited = new Set([ROOT])
+    const matchesSubtree = (node: TreeNode): boolean => {
+      if (!normalizedFilter) return true
+      if (node.label.toLowerCase().includes(normalizedFilter) || (node.file ?? '').toLowerCase().includes(normalizedFilter)) {
+        return true
+      }
+      const branch = loaded.get(node.id)
+      return branch ? branch.kids.some(matchesSubtree) : false
+    }
     const walk = (id: string, level: number) => {
       const l = loaded.get(id)
       if (!l) return
       for (const node of l.kids) {
         if (visited.has(node.id)) continue
+        if (normalizedFilter && !matchesSubtree(node)) continue
         visited.add(node.id)
         out.push({ node, level, parent: id === ROOT ? null : id })
-        if (expanded.has(node.id)) walk(node.id, level + 1)
+        if (expanded.has(node.id) || (normalizedFilter && loaded.has(node.id))) walk(node.id, level + 1)
       }
-      if (l.truncated) out.push({ more: id, level })
+      if (l.truncated && !normalizedFilter) out.push({ more: id, level })
     }
     walk(ROOT, 1)
     return out
-  }, [loaded, expanded])
+  }, [loaded, expanded, normalizedFilter])
   const items = rows.filter((r): r is Row => 'node' in r)
   visibleExpanded.current = [ROOT, ...items.filter(({ node }) => expanded.has(node.id)).map(({ node }) => node.id)]
   useEffect(() => {
@@ -284,6 +316,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     setOperationError(null)
     setShowParseErrors(false)
     setErrorPathFilter(null)
+    setTreeFilter('')
   }, [projectId])
 
   useEffect(() => {
@@ -450,7 +483,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     else if (canEdit && path && mod && key === 'd') duplicate(node)
     else if (canEdit && path && mod && (key === 'c' || key === 'x')) updateClipboard({ path, kind: node.kind as Clipboard['kind'], cut: key === 'x' })
     else if (canEdit && mod && key === 'v') paste(node)
-    else if (canEdit && path && (e.key === 'F2' || e.key === 'Enter')) beginRename(node)
+    else if (canEdit && path && e.key === 'F2') beginRename(node)
     else if (canEdit && path && (e.key === 'Backspace' || e.key === 'Delete')) trash(node)
     else if (canEdit && e.shiftKey && e.key === 'F10') {
       const rect = e.currentTarget.getBoundingClientRect()
@@ -482,6 +515,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
       event.currentTarget.setSelectionRange(0, dot > 0 ? dot : edit.value.length)
     }}
     onChange={(event) => setEdit({ ...edit, value: event.target.value })}
+    onBlur={() => { if (!working) { setEdit(null); setOperationError(null) } }}
     onKeyDown={(event) => {
       event.stopPropagation()
       if (event.key === 'Enter') { event.preventDefault(); void submitEdit() }
@@ -517,28 +551,70 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     [parseErrors, errorPathFilter]
   )
 
+  const hasExpandableDir = useMemo(() => {
+    for (const branch of loaded.values()) {
+      if (branch.kids.some((k) => k.kind === 'directory' || k.kind === 'package')) return true
+    }
+    return loaded.size > 1
+  }, [loaded])
+
+  const expandAll = () => {
+    const ids = new Set<string>([ROOT, ...loaded.keys()])
+    for (const branch of loaded.values()) {
+      for (const kid of branch.kids) {
+        if (kid.kind === 'directory' || kid.kind === 'package') {
+          ids.add(kid.id)
+          load(kid.id)
+        }
+      }
+    }
+    setExpanded(ids)
+  }
+
   return (
     <div className={`tree-view${compact ? ' tree-compact' : ''}`}
       onContextMenu={(event) => { if (canEdit) { event.preventDefault(); setMenu({ node: null, x: event.clientX, y: event.clientY }) } }}>
       {compact && (
-        <div className="tree-tools">
-          <span>{list ? tr('Tệp') : tr('Tệp đã lập chỉ mục')}</span>
-          <button type="button" className="ws-icon-button" aria-label={tr('Tải lại cây tệp')} title={tr('Tải lại cây tệp')} onClick={() => reload.current()}>
-            <Icon name="refresh" size={14} />
-          </button>
-          <button type="button" className="ws-icon-button" aria-label={tr('Thu gọn cây tệp')} title={tr('Thu gọn cây tệp')}
-            disabled={expanded.size === 1} onClick={() => { setExpanded(new Set([ROOT])); setFocused(null) }}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <rect x="3" y="7" width="14" height="14" rx="2" /><path d="M7 3h12a2 2 0 0 1 2 2v12M7 14h6" />
-            </svg>
-          </button>
-          <button type="button" className="ws-icon-button" aria-label={tr('Mở rộng cây tệp')} title={tr('Mở rộng cây tệp')}
-            disabled={loaded.size <= 1} onClick={() => setExpanded(new Set([...loaded.keys()]))}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <path d="m5 8 5 5-5 5M13 8l5 5-5 5" />
-            </svg>
-          </button>
-        </div>
+        <>
+          <div className="tree-tools">
+            <span>{list ? tr('Tệp') : tr('Tệp đã lập chỉ mục')}</span>
+            <button type="button" className="ws-icon-button" aria-label={tr('Tải lại cây tệp')} title={tr('Tải lại cây tệp')} onClick={() => reload.current()}>
+              <Icon name="refresh" size={14} />
+            </button>
+            <button type="button" className="ws-icon-button" aria-label={tr('Thu gọn cây tệp')} title={tr('Thu gọn cây tệp')}
+              disabled={expanded.size === 1} onClick={() => { setExpanded(new Set([ROOT])); setFocused(null) }}>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <rect x="3" y="7" width="14" height="14" rx="2" /><path d="M7 3h12a2 2 0 0 1 2 2v12M7 14h6" />
+              </svg>
+            </button>
+            <button type="button" className="ws-icon-button" aria-label={tr('Mở rộng cây tệp')} title={tr('Mở rộng cây tệp')}
+              disabled={!hasExpandableDir} onClick={expandAll}>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="m5 8 5 5-5 5M13 8l5 5-5 5" />
+              </svg>
+            </button>
+          </div>
+          <div className="tree-filter-bar">
+            <input
+              type="search"
+              className="tree-filter-input"
+              aria-label={tr('Lọc cây tệp')}
+              placeholder={tr('Lọc tệp…')}
+              value={treeFilter}
+              onChange={(e) => setTreeFilter(e.target.value)}
+            />
+            {treeFilter && (
+              <button
+                type="button"
+                className="ws-icon-button tree-filter-clear"
+                aria-label={tr('Xoá bộ lọc cây tệp')}
+                onClick={() => setTreeFilter('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </>
       )}
       {(coverage || parseErrors.length > 0 || statsError) && (
         <div className="tree-coverage-bar" role="region" aria-label={tr('Trạng thái độ phủ và lỗi phân tích')}>
@@ -749,7 +825,18 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
           )
         })}
       </div>
-      {tooltip && <div role="tooltip" className="tree-tooltip" style={{ left: tooltip.x + 12, top: tooltip.y + 12 }}>{tooltip.path}</div>}
+      {tooltip && (
+        <div
+          role="tooltip"
+          className="tree-tooltip"
+          style={{
+            left: Math.max(4, Math.min(tooltip.x + 12, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 332)),
+            top: Math.max(4, Math.min(tooltip.y + 12, (typeof window !== 'undefined' ? window.innerHeight : 768) - 40))
+          }}
+        >
+          {tooltip.path}
+        </div>
+      )}
       {menu && <>
         <div className="menu-backdrop" onClick={() => setMenu(null)} onContextMenu={(event) => { event.preventDefault(); setMenu(null) }} />
         <div role="menu" aria-label={menuNode?.label ?? tr('Dự án')} className="context-menu tree-context"

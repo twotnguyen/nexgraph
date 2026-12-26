@@ -1,5 +1,5 @@
 import type { AnchorAnnotation, AnchorRebindStatus } from '@nexgraph/contracts/m3-analysis'
-import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate } from '../../shared/lib/locale'
@@ -210,6 +210,18 @@ export function LineAnnotationGutter({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editBody, setEditBody] = useState('')
   const [editShared, setEditShared] = useState(false)
+  const refreshSeqRef = useRef(0)
+  const scopeRef = useRef({ projectId, relPath })
+  scopeRef.current = { projectId, relPath }
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      refreshSeqRef.current += 1
+    }
+  }, [])
 
   const bridge =
     typeof window !== 'undefined' ? (window.nexgraph as unknown as LineAnnotationBridge | undefined) : undefined
@@ -221,31 +233,61 @@ export function LineAnnotationGutter({
     }
     const loader = onLoadAnnotations ?? bridge?.memory?.annotationsList
     if (!loader) return
+    const seq = ++refreshSeqRef.current
+    const expectedProjectId = projectId
+    const expectedRelPath = relPath
     setLoading(true)
     setError(null)
     try {
-      const list = await loader(projectId, { relPath, includePrivate: true })
+      const list = await loader(expectedProjectId, { relPath: expectedRelPath, includePrivate: true })
+      if (
+        !mountedRef.current ||
+        seq !== refreshSeqRef.current ||
+        scopeRef.current.projectId !== expectedProjectId ||
+        scopeRef.current.relPath !== expectedRelPath
+      ) {
+        return
+      }
       setFetched(Array.isArray(list) ? list : [])
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        seq !== refreshSeqRef.current ||
+        scopeRef.current.projectId !== expectedProjectId ||
+        scopeRef.current.relPath !== expectedRelPath
+      ) {
+        return
+      }
       setError(errorMsg(err))
     } finally {
-      setLoading(false)
+      if (
+        mountedRef.current &&
+        seq === refreshSeqRef.current &&
+        scopeRef.current.projectId === expectedProjectId &&
+        scopeRef.current.relPath === expectedRelPath
+      ) {
+        setLoading(false)
+      }
     }
   }, [injectedAnnotations, onLoadAnnotations, bridge, projectId, relPath])
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  const prevScopeRef = useRef({ projectId, relPath })
 
   useEffect(() => {
-    void projectId
-    void relPath
+    if (prevScopeRef.current.projectId === projectId && prevScopeRef.current.relPath === relPath) return
+    prevScopeRef.current = { projectId, relPath }
+    refreshSeqRef.current += 1
     setDraftBody('')
     setDraftShared(false)
     setEditingId(null)
     setError(null)
     setStatusNote(null)
-  }, [projectId, relPath])
+    if (injectedAnnotations === undefined) setFetched([])
+  }, [projectId, relPath, injectedAnnotations])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
 
   const items = injectedAnnotations !== undefined ? injectedAnnotations : fetched
 

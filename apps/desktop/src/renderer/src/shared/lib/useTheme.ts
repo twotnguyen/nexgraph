@@ -5,18 +5,25 @@ import { useLocale } from './locale'
 export type Theme = 'light' | 'dark'
 const storageKey = 'nexgraph.theme'
 
+export type ThemeOption = {
+  id: string
+  name: string
+  appearance: Theme
+  swatches?: readonly [string, string, string]
+}
+
 /** Bảng màu từng theme nằm trong styles.css (`:root[data-theme='…']`); các theme ngoài light/dark lấy từ theme MIT của Wu. Extension thêm theme bằng `addThemes`. */
-export const THEMES: { id: string; name: string; appearance: Theme }[] = [
-  { id: 'light', get name() { return tr('NexGraph Sáng') }, appearance: 'light' },
-  { id: 'wu-light', name: 'Studio Light', appearance: 'light' },
-  { id: 'one-light', name: 'One Light', appearance: 'light' },
-  { id: 'catppuccin-latte', name: 'Catppuccin Latte', appearance: 'light' },
-  { id: 'dark', get name() { return tr('NexGraph Tối') }, appearance: 'dark' },
-  { id: 'wu-dark', name: 'Studio Dark', appearance: 'dark' },
-  { id: 'one-dark', name: 'One Dark', appearance: 'dark' },
-  { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', appearance: 'dark' },
-  { id: 'catppuccin-macchiato', name: 'Catppuccin Macchiato', appearance: 'dark' },
-  { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', appearance: 'dark' }
+export const THEMES: ThemeOption[] = [
+  { id: 'light', get name() { return tr('NexGraph Sáng') }, appearance: 'light', swatches: ['#f4f6f9', '#ffffff', '#205eac'] },
+  { id: 'wu-light', name: 'Studio Light', appearance: 'light', swatches: ['#f6f7f9', '#ffffff', '#3b6fe0'] },
+  { id: 'one-light', name: 'One Light', appearance: 'light', swatches: ['#fafafa', '#f0f0f1', '#4078f2'] },
+  { id: 'catppuccin-latte', name: 'Catppuccin Latte', appearance: 'light', swatches: ['#eff1f5', '#e6e9ef', '#1e66f5'] },
+  { id: 'dark', get name() { return tr('NexGraph Tối') }, appearance: 'dark', swatches: ['#101720', '#182231', '#83baff'] },
+  { id: 'wu-dark', name: 'Studio Dark', appearance: 'dark', swatches: ['#14161b', '#1c1f26', '#6da3ff'] },
+  { id: 'one-dark', name: 'One Dark', appearance: 'dark', swatches: ['#282c34', '#21252b', '#61afef'] },
+  { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', appearance: 'dark', swatches: ['#303446', '#292c3c', '#8caaee'] },
+  { id: 'catppuccin-macchiato', name: 'Catppuccin Macchiato', appearance: 'dark', swatches: ['#24273a', '#1e2030', '#8aadf4'] },
+  { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', appearance: 'dark', swatches: ['#1e1e2e', '#181825', '#89b4fa'] }
 ]
 
 export function currentTheme(): Theme {
@@ -126,11 +133,27 @@ export function addThemes(themes: readonly { id: string; name: string; appearanc
     document.head.appendChild(style)
   }
   for (let i = THEMES.length - 1; i >= 0; i--) if (THEMES[i].id.startsWith('ext-')) THEMES.splice(i, 1)
-  THEMES.push(...themes.map(({ id, name, appearance }) => ({ id, name, appearance })))
+  THEMES.push(...themes.map(({ id, name, appearance, colors }) => ({
+    id,
+    name,
+    appearance,
+    swatches: [
+      colors['--color-bg'] ?? (appearance === 'dark' ? '#101720' : '#f4f6f9'),
+      colors['--color-surface'] ?? (appearance === 'dark' ? '#182231' : '#ffffff'),
+      colors['--blue'] ?? colors['--violet'] ?? (appearance === 'dark' ? '#83baff' : '#205eac')
+    ] as readonly [string, string, string]
+  })))
   style.textContent = themes.map((t) => `:root[data-theme='${t.id}']{${Object.entries(t.colors).map(([k, v]) => `${k}:${v}`).join(';')}}`).join('\n')
   let saved: string | null = null
   try { saved = localStorage.getItem(storageKey) } catch { /* bỏ qua */ }
-  if (saved?.startsWith('ext-') && themes.some((t) => t.id === saved) && currentThemeId() !== saved) previewTheme(saved)
+  const activeId = currentThemeId()
+  if (saved?.startsWith('ext-') && themes.some((t) => t.id === saved) && activeId !== saved) {
+    previewTheme(saved)
+  } else if (activeId.startsWith('ext-') && !THEMES.some((t) => t.id === activeId)) {
+    // Theme extension đang dùng vừa bị gỡ: rơi về chủ đề mặc định để không bị mất biến CSS.
+    const fallback: Theme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    setTheme(fallback)
+  }
   themesVersion++
   window.dispatchEvent(new Event(THEMES_CHANGED))
 }

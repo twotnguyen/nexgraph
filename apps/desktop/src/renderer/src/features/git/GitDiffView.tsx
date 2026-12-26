@@ -276,11 +276,26 @@ export function GitDiffView({
       let testsRes: TestsForResult | null = null
       let statsRes: { nodes_by_kind?: Record<string, number>; edges_by_type?: Record<string, number> } | null = null
 
+      const isUnindexedFileErr = (err: unknown): boolean => {
+        if (!err) return false
+        const code = typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : ''
+        if (code === 'not_indexed' || code === 'file_not_indexed' || code === 'unknown_node' || code === 'file_not_found' || code === 'not_found') {
+          return true
+        }
+        const message = err instanceof Error ? err.message : String(err)
+        return /chưa được lập chỉ mục|not indexed|file not indexed|unknown_node|no node found/i.test(message)
+      }
+
       if (side === 'right') {
         if (typeof graphApi.locate === 'function') {
-          const located = await graphApi.locate(projectId, file, line)
-          if (reqId !== cursorReqSeq.current) return
-          resolvedNode = located?.node ?? null
+          try {
+            const located = await graphApi.locate(projectId, file, line)
+            if (reqId !== cursorReqSeq.current) return
+            resolvedNode = located?.node ?? null
+          } catch (locateErr: unknown) {
+            if (!isUnindexedFileErr(locateErr)) throw locateErr
+            resolvedNode = null
+          }
         }
       } else if (side === 'left') {
         // Phía bản cũ (`side === 'left'`): KHÔNG tra working-tree locate/search (dễ khớp nhầm symbol đã sửa/xoá);
@@ -290,6 +305,9 @@ export function GitDiffView({
             ? graphApi.impactOf(projectId, undefined, {
                 anchor: { kind: 'diff_line', file, line, side: 'left', ...(refName ? { ref: refName } : {}) },
                 diffScope: staged ? 'staged' : 'unstaged'
+              }).catch((impactErr: unknown) => {
+                if (isUnindexedFileErr(impactErr)) return null
+                throw impactErr
               })
             : Promise.resolve<NodeImpact | null>(null),
           typeof graphApi.stats === 'function' ? graphApi.stats(projectId) : Promise.resolve(null)

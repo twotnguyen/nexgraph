@@ -49,6 +49,13 @@ export function Picker<T>({ label, placeholder, items, itemKey, itemText, render
   onActiveRef.current = onActive
 
   useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    return () => {
+      if (prev?.isConnected) prev.focus()
+    }
+  }, [])
+
+  useEffect(() => {
     if (active) onActiveRef.current?.(active.item)
     rows.current?.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })
   }, [active])
@@ -70,7 +77,7 @@ export function Picker<T>({ label, placeholder, items, itemKey, itemText, render
   return (
     <div className="picker-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel() }}>
       <div className={`picker${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={label} onKeyDown={onKey}>
-        <input ref={inputRef} autoFocus role="combobox" aria-expanded="true" aria-controls={listId} aria-label={label} aria-activedescendant={active ? optionId(active.item) : undefined}
+        <input ref={inputRef} autoFocus role="combobox" aria-expanded={shown.length > 0} aria-controls={shown.length > 0 ? listId : undefined} aria-label={label} aria-activedescendant={active ? optionId(active.item) : undefined}
           aria-describedby={error ? `${listId}-error` : undefined} placeholder={placeholder} value={query} onChange={(event) => { setQuery(event.target.value); setIndex(0); onQueryChange?.(event.target.value) }} />
         {shown.length === 0 ? <p className="picker-empty">{empty}</p> : (
           <ul id={listId} role="listbox" aria-label={label} ref={rows}>

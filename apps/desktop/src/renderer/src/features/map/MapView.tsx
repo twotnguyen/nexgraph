@@ -10,7 +10,9 @@ import { CanvasState } from '../../shared/ui/CanvasState'
 import { TopoOrderPanel } from '../../shared/ui/TopoOrderPanel'
 import { CyclesPopover } from './CyclesPopover'
 import { AtlasCanvas } from './AtlasCanvas'
+import { resolveMapNodeId } from './mapStyle'
 import { SigmaView } from './SigmaView'
+import './map-layout-fixes.css'
 
 const DETAIL = 400
 const EVIDENCE_LIMIT = 50
@@ -59,12 +61,19 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   const [showTopo, setShowTopo] = useState(false)
   const [showBlindSpots, setShowBlindSpots] = useState(false)
   const [activeCycle, setActiveCycle] = useState<number | null>(null)
+  const [simulatedCycleEdges, setSimulatedCycleEdges] = useState<string[]>([])
   const [evidence, setEvidence] = useState<EvidenceState | null>(null)
   const evidenceRequest = useRef(0)
+  const prevProjectIdRef = useRef(projectId)
   const [unsupported, setUnsupported] = useState(false)
   const [viewMode, setViewMode] = useState<'sigma' | 'atlas'>('sigma')
   const [atlasSelectedId, setAtlasSelectedId] = useState<string | null>(null)
-  const parent = crumbs[crumbs.length - 1].id
+  const projectChanged = prevProjectIdRef.current !== projectId
+  const parent = projectChanged ? null : crumbs[crumbs.length - 1].id
+
+  useEffect(() => {
+    prevProjectIdRef.current = projectId
+  }, [projectId])
 
   useEffect(() => {
     void revision
@@ -74,6 +83,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
     setError(null)
     setSelected(null)
     setCommunityFilter(null)
+    setSimulatedCycleEdges([])
     evidenceRequest.current += 1
     setEvidence(null)
     window.nexgraph.graph.map(projectId, { parent: parent ?? undefined, detail: DETAIL })
@@ -95,6 +105,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
     setShowCycles(false)
     setShowBlindSpots(false)
     setActiveCycle(null)
+    setSimulatedCycleEdges([])
     setAtlasSelectedId(null)
   }, [projectId])
 
@@ -145,7 +156,38 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   }), [data, types])
   const maxWeight = useMemo(() => Math.max(1, ...weightedEdges.map((e) => e.weight)), [weightedEdges])
   const minimum = Math.min(minWeight, maxWeight)
-  const edges = useMemo(() => weightedEdges.filter((e) => e.weight >= minimum), [weightedEdges, minimum])
+  const excludedCycleEdgePairs = useMemo(() => {
+    const out = new Set<string>()
+    if (!cycles || simulatedCycleEdges.length === 0) return out
+    const excludedKeys = new Set(simulatedCycleEdges)
+    for (const c of cycles.cycles) {
+      const ext = c as { edges?: Array<{ edge_id?: number; source: string; target: string }>; edge_chain?: Array<{ edge_id?: number; source: string; target: string }>; files: string[] }
+      const list: Array<{ edge_id?: number; source: string; target: string }> =
+        ext.edges ?? ext.edge_chain ?? ext.files.map((f, idx) => ({ source: f, target: ext.files[(idx + 1) % ext.files.length] }))
+      for (const e of list) {
+        const k = e.edge_id != null ? `id:${e.edge_id}` : `${e.source}->${e.target}`
+        if (excludedKeys.has(k)) {
+          out.add(`${e.source}\0${e.target}`)
+        }
+      }
+    }
+    return out
+  }, [cycles, simulatedCycleEdges])
+  const edges = useMemo(() => {
+    const filtered = weightedEdges.filter((e) => e.weight >= minimum)
+    if (excludedCycleEdgePairs.size === 0 || !data) return filtered
+    const nodeMap = new Map(data.nodes.map((n) => [n.id, n]))
+    return filtered.filter((e) => {
+      const srcNode = nodeMap.get(e.source)
+      const dstNode = nodeMap.get(e.target)
+      if (!srcNode || !dstNode) return true
+      for (const pair of excludedCycleEdgePairs) {
+        const [srcFile, dstFile] = pair.split('\0')
+        if (inNode(srcNode, srcFile) && inNode(dstNode, dstFile)) return false
+      }
+      return true
+    })
+  }, [weightedEdges, minimum, excludedCycleEdgePairs, data])
 
   const communities = useMemo(() => {
     if (!data) return [] as { id: number; label: string; count: number }[]
@@ -191,15 +233,25 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   }, [data, diffOverlayOn, fileDiffMap])
 
   const onEdgeClick = useCallback((source: string, target: string) => {
-    const weight = data?.edges.find((e) => e.source === source && e.target === target)?.weight ?? 0
+    const weight =
+      edges.find((e) => e.source === source && e.target === target)?.weight ??
+      data?.edges.find((e) => e.source === source && e.target === target)?.weight ??
+      0
     const request = ++evidenceRequest.current
     setEvidence({ source, target, weight, items: [], loading: true, error: null })
     window.nexgraph.graph.archEvidence(projectId, source, target, EVIDENCE_LIMIT)
       .then((items) => request === evidenceRequest.current && setEvidence((cur) => cur && { ...cur, items, loading: false }))
       .catch((e) => request === evidenceRequest.current && setEvidence((cur) => cur && { ...cur, loading: false, error: errorMsg(e) }))
-  }, [data, projectId])
+  }, [data, edges, projectId])
 
-  const onNodeClick = useCallback((id: string) => setSelected(data?.nodes.find((n) => n.id === id) ?? null), [data])
+  const onNodeClick = useCallback((id: string) => {
+    if (!data) {
+      setSelected(null)
+      return
+    }
+    const resolved = resolveMapNodeId(id, data.nodes)
+    setSelected(resolved ? data.nodes.find((n) => n.id === resolved) ?? null : null)
+  }, [data])
   const drill = (n: MapNode) => setCrumbs((c) => [...c, { id: n.id, label: n.label }])
   const nodeLabel = (id: string): string => data?.nodes.find((n) => n.id === id)?.label ?? id
 
@@ -235,9 +287,12 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
                 <label key={t}><input type="checkbox" checked={types[t]} onChange={(e) => setTypes({ ...types, [t]: e.target.checked })} /> {t}</label>
               ))}
             </fieldset>
-            <label className="map-weight">{vi.map.minWeight}
-              <input type="range" min={1} max={maxWeight} value={minimum} onChange={(e) => setMinWeight(Number(e.target.value))} />
-            </label>
+            <span className="map-weight">
+              <label>{vi.map.minWeight}
+                <input type="range" min={1} max={maxWeight} value={minimum} onChange={(e) => setMinWeight(Number(e.target.value))} />
+              </label>
+              <span className="map-weight-val" aria-hidden="true">{minimum}</span>
+            </span>
             {communities.length > 0 && (
               <label className="map-community-filter">
                 <select
@@ -306,7 +361,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           </button>
         </div>
       </div>
-      {showBlindSpots && unmappedFiles.length > 0 && (
+      {viewMode !== 'atlas' && showBlindSpots && unmappedFiles.length > 0 && (
         <section className="map-blindspot-panel" role="region" aria-label={tr('Tệp chưa có nút đồ thị (Điểm mù)')}>
           <header className="map-blindspot-head">
             <div>
@@ -340,7 +395,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           </ul>
         </section>
       )}
-      {showTopo && (
+      {viewMode !== 'atlas' && showTopo && (
         <TopoOrderPanel
           projectId={projectId}
           revision={revision}
@@ -349,7 +404,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           onClose={() => setShowTopo(false)}
         />
       )}
-      {diffOverlayOn && diffSummary.total > 0 && (
+      {viewMode !== 'atlas' && diffOverlayOn && diffSummary.total > 0 && (
         <div className="diff-overlay-legend" role="status" aria-label={tr('Chú giải lớp phủ thay đổi')}>
           {diffSummary.changed > 0 && <span className="diff-pill is-changed">{tr('Đổi')}: {diffSummary.changed}</span>}
           {diffSummary.impacted > 0 && <span className="diff-pill is-impacted">{tr('Ảnh hưởng')}: {diffSummary.impacted}</span>}
@@ -385,6 +440,8 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           projectId={projectId}
           onOpenCode={onOpenCode}
           onOpenNode={onOpenNode}
+          onSimulationChange={setSimulatedCycleEdges}
+          onClose={() => setShowCycles(false)}
         />
       )}
       {data.nodes.length === 0 ? <p className="muted map-empty">{vi.map.empty}</p>
@@ -409,7 +466,22 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
             onUnsupported={() => setUnsupported(true)}
           />}
       <p role="status" className="map-status muted">
-        {vi.map.status(data.totals.nodes, data.totals.files)}{data.truncated ? ` · ${vi.map.truncated}` : ''}
+        {(() => {
+          const virtualExtCount = data.nodes.filter(
+            (n) =>
+              n.id === 'file:__(graphify-external)' ||
+              n.id.startsWith('file:nguon://') ||
+              n.label === '__(graphify-external)'
+          ).length
+          const realFiles = virtualExtCount > 0 ? Math.max(0, data.totals.files - virtualExtCount) : data.totals.files
+          return (
+            <>
+              {vi.map.status(data.totals.nodes, realFiles)}
+              {virtualExtCount > 0 ? ` (${tr('+{n} ngoài dự án', { n: virtualExtCount })})` : ''}
+            </>
+          )
+        })()}
+        {data.truncated ? ` · ${vi.map.truncated}` : ''}
         {cyclesError ? ` · ${tr('Không đọc được vòng phụ thuộc: {err}', { err: msgText(cyclesError) })}` : ''}
         {statsError ? ` · ${tr('Không đọc được danh sách điểm mù: {err}', { err: msgText(statsError) })}` : ''}
       </p>

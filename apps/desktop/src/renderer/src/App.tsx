@@ -7,10 +7,10 @@ import type { IndexOptions, ProjectSummary, ScanInfo } from '@nexgraph/contracts
 import { EngineStatusBar } from './shared/ui/EngineStatusBar'
 import { notify } from './shared/ui/NotificationCenter'
 import { errorText } from './shared/lib/errorText'
-import { openFileFromMenu, registerFileMenuActions } from './app/fileMenuActions'
+import { openFileFromMenu } from './app/fileMenuActions'
 import { installAppMenuBridge } from './app/appMenuBridge'
 import { WorkbenchBar } from './app/layout/WorkbenchBar'
-import { Icon } from './shared/ui/icons'
+import { ErrorBoundary } from './shared/ui/ErrorBoundary'
 import { CommandPaletteHost } from './app/layout/CommandPalette'
 import { CommandsEnabled, installKeymap, useCommand } from './shared/lib/commands'
 import { setBlame, setVimMode, useBlame, useVimMode } from './shared/lib/editorPrefs'
@@ -61,7 +61,7 @@ function ScanStep({ project, onDone }: { project: ProjectSummary; onDone: (scan:
     <main className="screen task-screen welcome-page indexing-wu" aria-busy="true">
       <div className="welcome welcome-indexing">
         <header className="welcome-head indexing-head">
-          <span className="welcome-icon" data-running="true"><Icon name="folder" size={22} /></span>
+          <span className="welcome-icon"><span className="canvas-spinner" data-nx-spinner="true" aria-hidden="true" style={{ width: 20, height: 20 }} /></span>
           <div>
             <h1>{project.name}</h1>
             <p className="mono" title={project.path}>{shortPath(project.path, 58)}</p>
@@ -83,7 +83,7 @@ function ScanStep({ project, onDone }: { project: ProjectSummary; onDone: (scan:
   )
 }
 
-export default function App() {
+function AppInner() {
   const locale = useLocale()
   const [status, setStatus] = useState<EngineStatus>({ state: 'starting' })
   const [screen, setScreen] = useState<Screen>({ name: 'projects' })
@@ -160,13 +160,11 @@ export default function App() {
     }
   }), [screen])
 
-  const indexing = screen.name === 'indexing' ? screen
-    : screen.name === 'settings' && screen.back.name === 'indexing' ? screen.back
-    : undefined
-  const settingsOpen = screen.name === 'settings'
-  const workspace = screen.name === 'workspace' ? screen
-    : settingsOpen && !hostFolder && screen.back.name === 'workspace' ? screen.back
-    : undefined
+  const unwrapOverlay = (s: Screen): Screen => (s.name === 'settings' || s.name === 'licenses') ? unwrapOverlay(s.back) : s
+  const underlying = unwrapOverlay(screen)
+  const overlayOpen = screen.name === 'settings' || screen.name === 'licenses'
+  const indexing = underlying.name === 'indexing' ? underlying : undefined
+  const workspace = underlying.name === 'workspace' && (!overlayOpen || !hostFolder) ? underlying : undefined
 
   const showCompletedGraph = (project: ProjectSummary, name: 'workspace' | 'overview') => {
     const pending = { ...project, last_indexed_at: null, last_index_commit: null }
@@ -197,18 +195,18 @@ export default function App() {
   }, [locale])
   useEffect(() => (window.nexgraph?.host ? undefined : installKeymap()), [])
   useEffect(() => { if (!window.nexgraph?.host) void loadExtensions() }, [])
-  useEffect(() => registerFileMenuActions({
-    openProject: (path) => { void window.nexgraph.project.open(path).then(enterProject).catch((e) => notify(errorText(e))) }
-  }), [enterProject])
 
   // Menu File: các lệnh cần hộp thoại/cửa sổ thuộc tầng App, không phụ thuộc màn đang mở.
   const desktop = !window.nexgraph?.host
-  const activeProjectId = 'project' in screen ? screen.project.project_id : undefined
+  const activeProjectId = 'project' in underlying ? underlying.project.project_id : undefined
   useCommand('file.open', () => {
     const api = window.nexgraph.file
     if (!api?.pickOpen) { notify(tr('NexGraph chưa hỗ trợ tính năng này.')); return }
+    if (!activeProjectId) { notify(tr('Hãy mở một dự án trước khi mở tệp.')); return }
     void api.pickOpen(activeProjectId).then((picked) => {
-      if (picked) openFileFromMenu(picked.path, picked.relative)
+      if (picked && !openFileFromMenu(picked.path, picked.relative)) {
+        notify(tr('Hãy mở không gian làm việc của dự án để xem tệp đã chọn.'))
+      }
     }).catch((e) => notify(errorText(e)))
   }, desktop)
   useCommand('folder.open', () => {
@@ -263,16 +261,16 @@ export default function App() {
         />
       )}
       {indexing && (
-        <CommandsEnabled value={!settingsOpen}>
+        <CommandsEnabled value={!overlayOpen}>
           <IndexingScreen key={indexing.attempt ?? 0} project={indexing.project} subdir={indexing.subdir} options={indexing.options}
-            rebuild={indexing.rebuild} hidden={settingsOpen}
+            rebuild={indexing.rebuild} hidden={overlayOpen}
             onRetry={() => setScreen({ ...indexing, exploring: false, attempt: (indexing.attempt ?? 0) + 1 })}
             onExplore={() => showCompletedGraph(indexing.project, 'workspace')}
             onBack={(completed) => completed ? showCompletedGraph(indexing.project, 'overview')
               : setScreen(indexing.rebuild ? { name: 'overview', project: indexing.project } : { name: 'projects' })}
             onShowExisting={(terminal) => setScreen(terminal ? { name: 'workspace', project: indexing.project } : { ...indexing, exploring: true })}
-            renderExisting={indexing.exploring && (!settingsOpen || !hostFolder) ? (notice) => (
-              <WorkspaceScreen project={indexing.project} hidden={settingsOpen} indexNotice={notice} backLabel={vi.indexing.backToProgress}
+            renderExisting={indexing.exploring && (!overlayOpen || !hostFolder) ? (notice) => (
+              <WorkspaceScreen project={indexing.project} hidden={overlayOpen} indexNotice={notice} backLabel={vi.indexing.backToProgress}
                 onOpenSettings={(page) => setScreen({ name: 'settings', back: indexing, page })}
                 onBack={() => setScreen({ ...indexing, exploring: false })} />
             ) : undefined} />
@@ -288,8 +286,8 @@ export default function App() {
         />
       )}
       {workspace && (
-        <CommandsEnabled value={!settingsOpen}>
-          <WorkspaceScreen key={`${workspace.project.project_id}:${workspace.tab ?? 'overview'}`} project={workspace.project} hidden={settingsOpen}
+        <CommandsEnabled value={!overlayOpen}>
+          <WorkspaceScreen key={`${workspace.project.project_id}:${workspace.tab ?? 'overview'}`} project={workspace.project} hidden={overlayOpen}
             initialTab={workspace.tab} initialLayerId={workspace.initialLayerId} initialCommand={workspace.initialCommand} onOpenSettings={openSettings} onOpenProject={enterProject}
             onOpenProjects={() => setScreen({ name: 'projects' })}
             onReindex={(options) => setScreen({ name: 'indexing', project: workspace.project, subdir: null, options, rebuild: true })}
@@ -307,5 +305,13 @@ export default function App() {
       <ConfirmDialogHost />
     </div>
     </WorkspaceTabsProvider>
+  )
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary name={tr('Ứng dụng')}>
+      <AppInner />
+    </ErrorBoundary>
   )
 }

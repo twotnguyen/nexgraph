@@ -1,0 +1,72 @@
+/* Bố cục neo NodeInspector dạng cột cạnh khung đồ thị (LIVE-P0-03 / #98 v3-07b): 0px chồng lấp lên toolbar, filter bar, Focus 3 cột hay nút canvas. */
+.graph-canvas .graph-focus-banner {
+  margin-right: var(--graph-inset-right, 0px);
+}
+
+.graph-canvas .focus-three-column-board {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(180px, 1.35fr) minmax(120px, 1fr);
+  gap: 10px;
+  padding: 10px;
+  margin-right: var(--graph-inset-right, 0px);
+  min-width: 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  max-height: 58%;
+  min-height: 220px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) > .view-shell,
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) .ws-center-tabs > .view-shell,
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) > .graph-canvas,
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) .ws-center-tabs > .graph-canvas {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) .graph-canvas .react-flow {
+  max-width: 100%;
+}
+
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) .graph-canvas .graph-focus-banner,
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) .graph-canvas .focus-three-column-board {
+  margin-right: 0;
+}
+
+.canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) aside.inspector:not(.is-empty) {
+  position: relative;
+  top: auto;
+  right: auto;
+  flex: 0 0 286px;
+  width: 286px;
+  max-width: 42%;
+  max-height: calc(100% - 16px);
+  align-self: stretch;
+  margin: 8px 8px 8px 0;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+@media (max-width: 1120px) {
+  .canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) .graph-canvas .focus-three-column-board {
+    grid-template-columns: minmax(110px, 1fr) minmax(160px, 1.25fr) minmax(110px, 1fr);
+    gap: 6px;
+    padding: 6px;
+  }
+
+  .canvas-wrap:has(.graph-canvas):has(aside.inspector:not(.is-empty)) aside.inspector:not(.is-empty) {
+    flex-basis: 256px;
+    width: 256px;
+  }
+}

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ImportCycles } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
@@ -61,6 +61,7 @@ interface Props {
   onOpenCode?: (file: string, line: number) => void
   onOpenNode?: (nodeId: string) => void
   onSimulationChange?: (excludedEdgeKeys: string[]) => void
+  onClose?: () => void
 }
 
 const breakable = (file: string) =>
@@ -150,10 +151,27 @@ function cycleEdgesOf(c: ExtendedCycleItem): { edges: CycleEdgeDetail[]; isLegac
   return { edges: [], isLegacyFallback: true }
 }
 
-export function CyclesPopover({ data, active, onPick, projectId, onOpenCode, onOpenNode, onSimulationChange }: Props) {
+export function CyclesPopover({ data, active, onPick, projectId, onOpenCode, onOpenNode, onSimulationChange, onClose }: Props) {
   useLocale()
   const [hiddenEdges, setHiddenEdges] = useState<Set<string>>(() => new Set())
   const [missingNotice, setMissingNotice] = useState<{ label: string; reason: Message; file?: string | null } | null>(null)
+
+  useEffect(() => {
+    void projectId
+    void data
+    setHiddenEdges(new Set())
+    setMissingNotice(null)
+    onSimulationChange?.([])
+  }, [projectId, data, onSimulationChange])
+
+  useEffect(() => {
+    if (!onClose) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   const toggleSimEdge = useCallback(
     (edge: CycleEdgeDetail) => {
@@ -236,6 +254,19 @@ export function CyclesPopover({ data, active, onPick, projectId, onOpenCode, onO
 
   return (
     <div role="dialog" aria-label={vi.map.cycles(data.total)} className="cycles-popover">
+      {onClose && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '4px 6px 6px', borderBottom: '1px solid var(--color-border)', marginBottom: 6 }}>
+          <strong className="small">{vi.map.cycles(data.total)}</strong>
+          <button
+            type="button"
+            aria-label={tr('Đóng danh sách vòng phụ thuộc')}
+            style={{ width: 'auto', padding: '1px 7px', fontSize: 14, lineHeight: 1.2 }}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+      )}
       {isPartial && data.total === 0 && (
         <div className="cycles-partial-banner" role="status">
           <span>

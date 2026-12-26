@@ -3,6 +3,10 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { uiEn } from './strings'
+import { uiEnAgent } from './uiEn-agent'
+import { uiEnEditor } from './uiEn-editor'
+import { uiEnOthers } from './uiEn-others'
+import { uiEnScreens } from './uiEn-screens'
 
 /**
  * Mọi câu tiếng Việt đưa vào `tr()`/`msg()` phải có bản Anh trong `uiEn`.
@@ -28,6 +32,32 @@ function sources(dir: string): string[] {
 function unescape(text: string): string {
   return text.replace(/\\(.)/g, (_match, char: string) => (char === 'n' ? '\n' : char === 't' ? '\t' : char))
 }
+
+describe('từ điển uiEn không trùng hoặc xung đột khoá', () => {
+  it('không có khoá lặp giữa các tệp uiEn-* và các bản dịch chủ chốt nhất quán', () => {
+    const tables: Array<[string, Record<string, string>]> = [
+      ['uiEn-screens', uiEnScreens],
+      ['uiEn-agent', uiEnAgent],
+      ['uiEn-editor', uiEnEditor],
+      ['uiEn-others', uiEnOthers]
+    ]
+    const seen = new Map<string, { file: string; value: string }>()
+    const duplicates: string[] = []
+    for (const [file, table] of tables) {
+      for (const [key, value] of Object.entries(table)) {
+        const prev = seen.get(key)
+        if (prev) {
+          duplicates.push(`${key}: ${prev.file}="${prev.value}" vs ${file}="${value}"`)
+        } else {
+          seen.set(key, { file, value })
+        }
+      }
+    }
+    expect(duplicates).toEqual([])
+    expect(uiEn['Sao chép']).toBe('Copy')
+    expect(uiEn.Gỡ).toBe('Remove')
+  })
+})
 
 /**
  * Kiểm tra tuỳ chọn (opt-in): đặt `CHECK_I18N=1` để soát mọi câu tiếng Việt trong `tr()`/`msg()`

@@ -122,7 +122,7 @@ export function HealthScoreBar({ health }: HealthScoreBarProps) {
             </div>
           </div>
           <div className="adv-overall-meta">
-            <span className="adv-eyebrow">{tr('Sức khỏe tổng thể')}</span>
+            <span className="adv-eyebrow">{tr('Sức khỏe nâng cấp (4 trục)')}</span>
             <strong className="adv-overall-status">{scoreStatusLabel(health.overall_score)}</strong>
             <span className="adv-overall-hint">
               {health.axes.database === null

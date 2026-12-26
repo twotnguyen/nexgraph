@@ -28,19 +28,45 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
   const [open, setOpen] = useState(false)
   const [submenu, setSubmenu] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const submenuRef = useRef<HTMLDivElement>(null)
-  const close = useCallback(() => { setOpen(false); setSubmenu(null) }, [])
+  const submenuStateRef = useRef<string | null>(null)
+  submenuStateRef.current = submenu
+  const close = useCallback((restoreFocus = false) => {
+    setOpen(false)
+    setSubmenu(null)
+    if (restoreFocus) window.requestAnimationFrame(() => triggerRef.current?.focus())
+  }, [])
+  const focusParentRow = useCallback((parentKey: string) => {
+    window.requestAnimationFrame(() => {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(parentKey)
+        : parentKey.replace(/["\\]/g, '\\$&')
+      root.current?.querySelector<HTMLButtonElement>(`[data-menu-key="${escaped}"] > button`)?.focus()
+    })
+  }, [])
   useEffect(() => {
     if (!open) return
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close() }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close(false) }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      const activeSub = submenuStateRef.current
+      if (activeSub) {
+        setSubmenu(null)
+        focusParentRow(activeSub)
+        return
+      }
+      close(true)
+    }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
     return () => {
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('keydown', escape)
     }
-  }, [open, close])
+  }, [open, close, focusParentRow])
   // Mở menu thì đưa focus vào mục đầu (bàn phím đi tiếp từ đây); menu con cũng vậy.
   useEffect(() => {
     if (!open) return
@@ -52,8 +78,7 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
     const active = document.activeElement as HTMLElement | null
     const menu = active?.closest<HTMLElement>('[role="menu"]') ?? event.currentTarget
     if (event.key === 'Escape') {
-      // Esc đóng menu con trước, không đóng cả menu; document listener chỉ chạy khi không stop.
-      if (submenu) { event.stopPropagation(); setSubmenu(null); return }
+      // Xử lý Escape tập trung tại document listener để menu con đóng trước rồi mới đóng menu chính.
       return
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
@@ -71,9 +96,7 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
         event.preventDefault()
         const parentKey = submenu
         setSubmenu(null)
-        window.requestAnimationFrame(() => {
-          root.current?.querySelector<HTMLButtonElement>(`[data-menu-key="${parentKey}"] > button`)?.focus()
-        })
+        focusParentRow(parentKey)
       }
       return
     }
@@ -119,7 +142,7 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
   </div>
 
   return <div className={`popover-menu-wrap ${className}`} ref={root} onMouseLeave={() => setSubmenu(null)}>
-    <button type="button" className={buttonClass} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open}
+    <button ref={triggerRef} type="button" className={buttonClass} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open}
       onClick={() => setOpen(!open)}>{trigger}</button>
     {open && <div role="menu" className="popover-menu" onKeyDown={onKeyDown}>
       {items.map((item, index) => {

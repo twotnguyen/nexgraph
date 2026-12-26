@@ -1,4 +1,4 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import { join } from 'node:path'
 import type { AgentId, IntegrationOptions } from '@nexgraph/contracts/integration-types'
 import { writeJson } from '../../platform/settings'
@@ -11,7 +11,7 @@ import { applyPlatform, applyUninstall, planPlatform, planUninstall } from './in
 import { detectAgents } from './detect-agents'
 import { McpHttpManager, mcpGlobalStdioConfig, mcpStdioConfig, type McpKeyStore, type McpPortStore } from './mcp-http'
 import type { IpcContext } from '../../platform/ipc-context'
-import { prefsFile, readJson } from '../../platform/prefs'
+import { prefsFile, readJson, secretBox } from '../../platform/prefs'
 
 let mcpHttp: McpHttpManager | null = null
 
@@ -24,23 +24,23 @@ const prefsPortStore = (): McpPortStore => ({
   save: (pid, port) => writeJson(prefsFile(), { ...readJson(prefsFile()), [`mcpPort:${pid}`]: String(port) })
 })
 
-/** Key MCP HTTP theo project, mã hoá bằng safeStorage trong userData/mcp-keys.json. */
+/** Key MCP HTTP theo project, mã hoá bằng secretBox (safeStorage + kiểm Linux basic_text) trong userData/mcp-keys.json. */
 function safeKeyStore(): McpKeyStore {
   const file = (): string => join(app.getPath('userData'), 'mcp-keys.json')
   return {
     load(pid) {
       const enc = readJson(file())[pid]
-      if (!enc || !safeStorage.isEncryptionAvailable()) return null
+      if (!enc || !secretBox.available()) return null
       try {
-        return safeStorage.decryptString(Buffer.from(enc, 'base64'))
+        return secretBox.decrypt(enc)
       } catch {
         return null
       }
     },
     save(pid, key) {
-      if (!safeStorage.isEncryptionAvailable()) return // không lưu key dạng rõ; lần sau sinh key mới
+      if (!secretBox.available()) return // không lưu key dạng rõ; lần sau sinh key mới
       const all = readJson(file())
-      all[pid] = safeStorage.encryptString(key).toString('base64')
+      all[pid] = secretBox.encrypt(key)
       writeJson(file(), all)
     }
   }

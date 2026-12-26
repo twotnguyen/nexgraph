@@ -3,7 +3,6 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -94,6 +93,7 @@ export function Atlas3DCanvas({
   const [yaw, setYaw] = useState(0.45)
   const [pitch, setPitch] = useState(0.32)
   const [zoom, setZoom] = useState(1)
+  const [isDragging, setIsDragging] = useState(false)
   const [themeRev, setThemeRev] = useState(0)
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 760, height: 420 })
 
@@ -399,6 +399,7 @@ export function Atlas3DCanvas({
       startYaw: yaw,
       startPitch: pitch
     }
+    setIsDragging(true)
     try {
       e.currentTarget.setPointerCapture(e.pointerId)
     } catch {
@@ -420,6 +421,7 @@ export function Atlas3DCanvas({
   const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const wasMoved = dragRef.current.moved
     dragRef.current.active = false
+    setIsDragging(false)
     if (wasMoved) return
 
     const canvas = canvasRef.current
@@ -441,11 +443,18 @@ export function Atlas3DCanvas({
     else onSelectEdge(best.edge, best.key)
   }
 
-  const handleWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
-    if (externalCamera) return
-    const delta = e.deltaY > 0 ? -0.1 : 0.1
-    setZoom((z) => Number(Math.max(0.55, Math.min(2.2, z + delta)).toFixed(2)))
-  }
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const onNativeWheel = (e: WheelEvent) => {
+      if (externalCamera) return
+      e.preventDefault()
+      const delta = e.deltaY > 0 ? -0.1 : 0.1
+      setZoom((z) => Number(Math.max(0.55, Math.min(2.2, z + delta)).toFixed(2)))
+    }
+    canvas.addEventListener('wheel', onNativeWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', onNativeWheel)
+  }, [externalCamera])
 
   const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
     if (externalCamera) return
@@ -543,12 +552,11 @@ export function Atlas3DCanvas({
           data-yaw={activeYaw}
           data-pitch={activePitch}
           data-zoom={activeZoom}
-          style={{ position: 'absolute', inset: 0, display: 'block', width: '100%', height: '100%', cursor: 'grab', touchAction: 'none' }}
+          style={{ position: 'absolute', inset: 0, display: 'block', width: '100%', height: '100%', cursor: isDragging ? 'grabbing' : 'grab', touchAction: 'none' }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={() => { dragRef.current.active = false }}
-          onWheel={handleWheel}
+          onPointerCancel={() => { dragRef.current.active = false; setIsDragging(false) }}
           onKeyDown={handleKeyDown}
         />
       </div>

@@ -38,22 +38,22 @@ async function patches(root: string, file: string, staged: boolean): Promise<Pat
     } catch {
       return []
     }
-    const prefix = (await git(root, [...filterArgs, 'rev-parse', '--show-prefix'])).replace(/\n$/, '')
+    const prefix = (await git(root, [...filterArgs, 'rev-parse', '--show-prefix'])).replace(/\r?\n$/, '')
     diff = await git(root, [...filterArgs, 'diff', '--no-index', '--no-color', '--no-ext-diff', '--no-textconv', '--full-index', '--unified=3', '--inter-hunk-context=0', `--src-prefix=a/${prefix}`, `--dst-prefix=b/${prefix}`, '--', '/dev/null', path === '-' ? './-' : path], { okCodes: [1] })
   } else {
     return []
   }
 
   if ((diff.match(/^diff --git /gm) ?? []).length > 1) throw new UserError('stale_hunk', 'Tệp đã thay đổi. Hãy làm mới và thử lại.')
-  const headers = Array.from(diff.matchAll(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@[^\n]*(?:\n|$)/gm))
+  const headers = Array.from(diff.matchAll(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@[^\r\n]*(?:\r?\n|$)/gm))
   if (!headers.length) return []
-  let prelude = diff.slice(0, headers[0].index).replace(/^old mode [^\n]*\nnew mode [^\n]*\n/m, '')
-  if (path === '-' && !changed.length) prelude = prelude.replace(/\/\.\/-(?= |"|\n)/g, '/-')
+  let prelude = diff.slice(0, headers[0].index).replace(/^old mode [^\r\n]*\r?\nnew mode [^\r\n]*\r?\n/m, '')
+  if (path === '-' && !changed.length) prelude = prelude.replace(/\/\.\/-(?= |"|\r|\n)/g, '/-')
   return headers.map((match, i) => {
     const patch = prelude + diff.slice(match.index, headers[i + 1]?.index ?? diff.length)
     return {
       id: createHash('sha256').update(patch).digest('hex'),
-      header: match[0].replace(/\n$/, ''),
+      header: match[0].replace(/\r?\n$/, ''),
       oldStart: Number(match[1]),
       newStart: Number(match[2]),
       patch

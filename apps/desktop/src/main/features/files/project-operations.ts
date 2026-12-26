@@ -15,21 +15,33 @@ type Created = Entry & { parent: Entry; directory: boolean }
 const sameInode = (a: BigIntStats, b: BigIntStats): boolean => a.dev === b.dev && a.ino === b.ino
 const sameVersion = (a: BigIntStats, b: BigIntStats): boolean =>
   sameInode(a, b) && a.mode === b.mode && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+const sameFsPath = (a: string, b: string): boolean =>
+  process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+const WIN_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const conflict = (path: string): FsError => new FsError('conflict', `Tệp hoặc thư mục đã tồn tại hoặc thay đổi: ${path}`)
 const notFound = (path: string): FsError => new FsError('file_not_found', `Không tìm thấy tệp hoặc thư mục: ${path}`)
 
 function safePath(root: string, path: string, allowRoot = false): string {
   if (typeof path !== 'string' || path.includes('\0')) throw new FsError('bad_param', 'Đường dẫn không hợp lệ')
+  const parts = path.split(process.platform === 'win32' ? /[\\/]/ : /\//).filter((part) => part && part !== '.')
+  if (process.platform === 'win32') {
+    for (const part of parts) {
+      if (part === '..') continue
+      if (WIN_RESERVED_NAME_RE.test(part) || /[. ]$/.test(part)) {
+        throw new FsError('bad_param', `Tên tệp không hợp lệ trên Windows: ${path}`)
+      }
+    }
+  }
   const abs = resolveInside(root, path)
   let current = root
-  for (const part of path.split(process.platform === 'win32' ? /[\\/]/ : /\//).filter((part) => part && part !== '.')) {
+  for (const part of parts) {
     current = resolve(current, part)
     const rel = relative(root, current)
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new FsError('outside_project', `Đường dẫn nằm ngoài dự án: ${path}`)
     if (present(current)?.isSymbolicLink()) throw new FsError('outside_project', `Không hỗ trợ đường dẫn qua liên kết: ${path}`)
   }
-  if (resolve(root, path) !== abs) throw new FsError('outside_project', `Không hỗ trợ đường dẫn qua liên kết: ${path}`)
-  if (!allowRoot && abs === root) throw new FsError('bad_param', 'Không thể thao tác với thư mục gốc dự án')
+  if (!sameFsPath(resolve(root, path), abs)) throw new FsError('outside_project', `Không hỗ trợ đường dẫn qua liên kết: ${path}`)
+  if (!allowRoot && sameFsPath(abs, root)) throw new FsError('bad_param', 'Không thể thao tác với thư mục gốc dự án')
   return abs
 }
 
@@ -258,17 +270,29 @@ export function projectOperations(listProjects: ProjectLookup, shell: ProjectShe
       const base = await root(pid)
       const sourcePath = safePath(base, from)
       const dest = safePath(base, to)
+      const requestedDest = resolve(base, to)
       const source = item(base, from)
       const parent = parentEntry(base, dest)
-      if (source.stat.isDirectory() && insideDirectory(sourcePath, dest)) throw new FsError('bad_param', 'Không thể chuyển thư mục vào chính nó')
+      const existingDest = present(dest)
+      const isCaseOnlyRename =
+        existingDest !== null &&
+        sameInode(existingDest, source.stat) &&
+        sourcePath !== requestedDest &&
+        sameFsPath(dirname(sourcePath), dirname(requestedDest))
+      if (source.stat.isDirectory() && !isCaseOnlyRename && insideDirectory(sourcePath, dest)) throw new FsError('bad_param', 'Không thể chuyển thư mục vào chính nó')
       const entries = tree(base, source)
       for (const entry of entries) {
-        const movedPath = relative(base, join(dest, relative(sourcePath, entry.path)))
+        const movedPath = relative(base, join(requestedDest, relative(sourcePath, entry.path)))
         if (isProtectedRel(movedPath)) throw new FsError('protected_path', `Tệp hoặc thư mục được bảo vệ: ${movedPath}`)
       }
-      if (present(dest)) throw conflict(to)
+      if (existingDest && !isCaseOnlyRename) throw conflict(to)
       checkEntry(base, source)
       checkEntry(base, parent)
+      if (isCaseOnlyRename) {
+        for (const entry of entries) checkEntry(base, entry)
+        renameSync(sourcePath, requestedDest)
+        return
+      }
       if (source.stat.isFile()) {
         try {
           linkSync(sourcePath, dest)

@@ -28,6 +28,7 @@ vi.mock('sigma', () => ({
     }
     on = sigmaOnSpy
     off = vi.fn()
+    resize = vi.fn()
     refresh = vi.fn()
     scheduleRefresh = vi.fn()
     setSetting = vi.fn()
@@ -42,7 +43,7 @@ vi.mock('sigma/rendering', () => ({
   drawDiscNodeLabel: vi.fn()
 }))
 
-import { labelThresholdFor, SigmaView } from './SigmaView'
+import { labelThresholdFor, resolveMapNodeId, SigmaView } from './SigmaView'
 
 const node = (i: number): MapNode => ({
   id: `file:f${i}.py`, label: `f${i}.py`, kind: 'file', files: 1, symbols: 2, community: 0, drillable: false
@@ -60,11 +61,26 @@ afterEach(() => {
 })
 
 describe('SigmaView (GUI-02)', () => {
-  it('hạ labelRenderedSizeThreshold về 0 với đồ thị <= 50 nút và 6 với đồ thị lớn', () => {
+  it('LIVE-P0-04: nâng ngưỡng labelRenderedSizeThreshold theo mật độ nút (<=18: 0, 19..50: 5, >50: 7)', () => {
     expect(labelThresholdFor(6)).toBe(0)
-    expect(labelThresholdFor(50)).toBe(0)
-    expect(labelThresholdFor(51)).toBe(6)
-    expect(labelThresholdFor(300)).toBe(6)
+    expect(labelThresholdFor(18)).toBe(0)
+    expect(labelThresholdFor(19)).toBe(5)
+    expect(labelThresholdFor(50)).toBe(5)
+    expect(labelThresholdFor(51)).toBe(7)
+    expect(labelThresholdFor(300)).toBe(7)
+  })
+
+  it('P0-02: resolveMapNodeId ánh xạ được file:/dir:, đường dẫn thô, symbol#kind và thư mục cha', () => {
+    const mapNodes: MapNode[] = [
+      { id: 'file:src/app.ts', label: 'app.ts', kind: 'file', files: 1, symbols: 3, community: 0, drillable: false },
+      { id: 'dir:src/auth', label: 'auth', kind: 'directory', files: 4, symbols: 10, community: 1, drillable: true }
+    ]
+    expect(resolveMapNodeId('file:src/app.ts', mapNodes)).toBe('file:src/app.ts')
+    expect(resolveMapNodeId('src/app.ts', mapNodes)).toBe('file:src/app.ts')
+    expect(resolveMapNodeId('src/app.ts#file', mapNodes)).toBe('file:src/app.ts')
+    expect(resolveMapNodeId('src\\app.ts::bootstrap#function', mapNodes)).toBe('file:src/app.ts')
+    expect(resolveMapNodeId('src/auth/login.ts::signIn#function', mapNodes)).toBe('dir:src/auth')
+    expect(resolveMapNodeId('other/unknown.ts', mapNodes)).toBeNull()
   })
 
   it('hiện spinner khi khởi tạo, truyền ngưỡng nhãn = 0 và có cụm nút + / − / Vừa màn hình điều khiển camera', async () => {

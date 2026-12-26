@@ -222,9 +222,11 @@ export function DfdMode({
     [notes]
   )
 
-  // Tiến trình của mức 2 không còn (lập chỉ mục lại): về mức 1 thay vì kẹt ở một lỗi mà người dùng không có cách gỡ.
+  // Tiến trình của mức 2 không còn (404 / không tìm thấy sau khi lập chỉ mục lại): về mức 1; lỗi tạm thời thì giữ để người dùng bấm Thử lại.
   useEffect(() => {
-    if (error && effLevel === 2) onLevelChange(1)
+    if (!error || effLevel !== 2) return
+    const text = msgText(error).toLowerCase()
+    if (/404|not[_ ]found|unknown[_ ]?process|không tìm thấy|không còn/.test(text)) onLevelChange(1)
   }, [error, effLevel, onLevelChange])
 
   const view = useMemo(() => (display ? buildDfdView(display.dfd, { visibleTableIds }) : null), [display, visibleTableIds])
@@ -555,9 +557,11 @@ export function DfdMode({
                   `${tr('được kích hoạt bởi')} ${entries
                     .map((e) => {
                       const ext = view.externals.find((x) => x.id === e.from)
-                      return ext ? externalName(ext, getNote) : e.from
+                      if (!ext) return e.from
+                      const origin = ext.id.startsWith(ACTOR_PREFIX) ? tr('tác nhân bạn đặt') : tr('suy ra từ loại điểm vào')
+                      return `${externalName(ext, getNote)} (${origin})`
                     })
-                    .join(', ')} (${tr('suy ra từ loại điểm vào')}); `}
+                    .join(', ')}; `}
                 {edges.map((edge) => describe(edge)).join('; ')}
               </li>
             )

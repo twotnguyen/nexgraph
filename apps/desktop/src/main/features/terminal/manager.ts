@@ -2,11 +2,14 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { TaskDefinition } from '@nexgraph/contracts/api'
-import { resolveInside } from '../../platform/project-fs'
+import { isProtectedRel, isWithin, resolveInside } from '../../platform/project-fs'
 import { userShellEnv } from '../../platform/process-env'
 import { shellQuote } from './quote'
 import { sanitizeTaskEnv } from './tasks'
 import { UserError } from '../../platform/user-error'
+
+const PWSH_UTF8_INIT =
+  '[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding'
 
 type PtyModule = typeof import('node-pty')
 // Nạp khi mở terminal đầu tiên: module native, không cần lúc khởi động app.
@@ -24,12 +27,23 @@ export function defaultShell(platform = process.platform, env = process.env): { 
   return { file: shell, args: ['-l'] }
 }
 
-/** Đường dẫn trên terminal chỉ mở được tệp thực sự trong dự án. */
+/** Đường dẫn trên terminal chỉ mở được tệp thực sự nằm trong dự án (hỗ trợ cả đường dẫn tương đối và tuyệt đối trong gốc dự án). */
 export function resolveTerminalPath(root: string, path: string): string | null {
-  if (typeof path !== 'string' || !path || path.includes('\0') || isAbsolute(path)) return null
+  if (typeof path !== 'string' || !path || path.includes('\0')) return null
   try {
     const realRoot = realpathSync.native(root)
-    const abs = resolveInside(realRoot, path)
+    let abs: string
+    if (isAbsolute(path)) {
+      const candidate = resolve(path)
+      if (!isWithin(realRoot, candidate)) return null
+      const realTarget = realpathSync.native(candidate)
+      if (!isWithin(realRoot, realTarget)) return null
+      const rel = relative(realRoot, realTarget)
+      if (!rel || isProtectedRel(rel)) return null
+      abs = realTarget
+    } else {
+      abs = resolveInside(realRoot, path)
+    }
     return statSync(abs).isFile() ? relative(realRoot, abs).split(sep).join('/') : null
   } catch {
     return null
@@ -48,12 +62,21 @@ export function validateTask(task: unknown): asserts task is TaskDefinition {
   }
 }
 
+function isPowerShell(shellFile: string): boolean {
+  return /^(?:powershell|pwsh)(?:\.exe)?$/i.test(basename(shellFile))
+}
+
 function shellTask(shell: string, task: TaskDefinition): string[] {
   const windows = process.platform === 'win32'
   const cmd = windows && /^cmd(?:\.exe)?$/i.test(basename(shell))
   const quote = shellQuote(shell)
-  const command = [task.command, ...(task.args ?? []).map(quote)].join(' ')
-  return windows ? cmd ? ['/d', '/s', '/c', command] : ['-NoLogo', '-Command', command] : ['-l', '-c', command]
+  const rawCmd = task.command.trimStart()
+  // Trong PowerShell, chuỗi lệnh bắt đầu bằng dấu nháy ('...' hoặc "...") phải có toán tử gọi `&` mới thực thi được.
+  const invoked = windows && !cmd && (rawCmd.startsWith("'") || rawCmd.startsWith('"')) ? `& ${rawCmd}` : task.command
+  const command = [invoked, ...(task.args ?? []).map(quote)].join(' ')
+  if (!windows) return ['-l', '-c', command]
+  if (cmd) return ['/d', '/s', '/c', command]
+  return ['-NoLogo', '-Command', `${PWSH_UTF8_INIT}; ${command}`]
 }
 
 export interface TerminalSink {
@@ -76,7 +99,20 @@ export class TerminalManager {
     const shell = defaultShell()
     const cwd = task?.cwd ? resolveInside(root, relative(root, resolve(root, task.cwd))) : root
     const program = task?.type === 'process' ? task.command : shell.file
-    const args = task?.type === 'process' ? task.args ?? [] : task ? shellTask(shell.file, task) : shell.args
+    const interactivePwsh = !task && process.platform === 'win32' && isPowerShell(shell.file)
+    const args = task?.type === 'process'
+      ? task.args ?? []
+      : task
+        ? shellTask(shell.file, task)
+        : interactivePwsh
+          ? ['-NoLogo', '-NoExit', '-Command', PWSH_UTF8_INIT]
+          : shell.args
+    const winUtf8Env: NodeJS.ProcessEnv = process.platform === 'win32'
+      ? {
+          ...(process.env.PYTHONUTF8 === undefined ? { PYTHONUTF8: '1' } : {}),
+          ...(process.env.PYTHONIOENCODING === undefined ? { PYTHONIOENCODING: 'utf-8' } : {})
+        }
+      : {}
     let term: IPty
     try {
       term = spawn(program, args, {
@@ -85,7 +121,7 @@ export class TerminalManager {
         rows: Math.max(1, Math.floor(rows) || 24),
         cwd,
         // Shell của người dùng: giữ env người dùng (CLI aws/gh/npm của họ cần), lọc biến nguy hiểm từ task.env và NEXGRAPH_TOKEN.
-        env: userShellEnv(process.env, { ...sanitizeTaskEnv(task?.env), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'NexGraph' }) as Record<string, string>
+        env: userShellEnv(process.env, { ...winUtf8Env, ...sanitizeTaskEnv(task?.env), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'NexGraph' }) as Record<string, string>
       })
     } catch (error) {
       throw new UserError('terminal_spawn', `Không mở được ${program}: ${error instanceof Error ? error.message : String(error)}`)
@@ -101,7 +137,7 @@ export class TerminalManager {
         this.owners.delete(id)
       }
     })
-    return { id, shell: basename(shell.file), cwd }
+    return { id, shell: basename(program), cwd }
   }
 
   /** Cửa sổ đã mở phiên; undefined khi phiên không còn. */
@@ -110,17 +146,32 @@ export class TerminalManager {
   }
 
   write(id: number, data: string): void {
-    this.sessions.get(id)?.write(data)
+    try {
+      this.sessions.get(id)?.write(data)
+    } catch {
+      /* ConPTY trên Windows có thể ném đồng bộ nếu tiến trình vừa thoát */
+    }
   }
 
   resize(id: number, cols: number, rows: number): void {
-    if (cols >= 2 && rows >= 1) this.sessions.get(id)?.resize(Math.floor(cols), Math.floor(rows))
+    if (cols < 2 || rows < 1) return
+    try {
+      this.sessions.get(id)?.resize(Math.floor(cols), Math.floor(rows))
+    } catch {
+      /* Bỏ qua lỗi ConPTY khi PTY đã thoát trong lúc đổi kích thước */
+    }
   }
 
   kill(id: number): void {
-    this.sessions.get(id)?.kill()
+    const term = this.sessions.get(id)
     this.sessions.delete(id)
     this.owners.delete(id)
+    if (!term) return
+    try {
+      term.kill()
+    } catch {
+      /* PTY đã thoát */
+    }
   }
 
   /** Kill mọi phiên do một cửa sổ mở (cửa sổ reload/crash/đóng) — không đụng phiên cửa sổ khác. */
@@ -134,15 +185,26 @@ export class TerminalManager {
         ownerId !== undefined && held !== null && typeof held === 'object' && 'id' in held && (held as { id?: unknown }).id === ownerId
       )
       if (!same) continue
-      term.kill()
       this.sessions.delete(id)
       this.owners.delete(id)
+      try {
+        term.kill()
+      } catch {
+        /* Tiếp tục dọn các phiên còn lại, không rò rỉ PTY */
+      }
     }
   }
 
   killAll(): void {
-    for (const term of this.sessions.values()) term.kill()
+    const terms = [...this.sessions.values()]
     this.sessions.clear()
     this.owners.clear()
+    for (const term of terms) {
+      try {
+        term.kill()
+      } catch {
+        /* Tiếp tục dọn các phiên còn lại */
+      }
+    }
   }
 }

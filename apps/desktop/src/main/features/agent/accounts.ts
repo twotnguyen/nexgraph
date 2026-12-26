@@ -600,16 +600,28 @@ export class AccountService {
 
   /**
    * Biến môi trường API key cho các nhà cung cấp built-in (lấy từ Electron `safeStorage`, chỉ truyền cho sidecar lúc chạy).
-   * Bỏ qua provider đang đăng nhập bằng OAuth để API key cũ không che khuất phiên OAuth.
+   * Bỏ qua provider không hỗ trợ API key (`apiKey: false`), provider đang đăng nhập bằng OAuth,
+   * và tránh `opencode-go` ghi đè hoặc che khuất phiên OAuth / key của `opencode`.
    */
   builtinProviderEnv(): Record<string, string> {
     const env: Record<string, string> = {}
-    for (const def of BUILTIN_PROVIDERS) {
-      if (!def.envVars.length || this.isUsingOAuth(def.id)) continue
+    const selectedProvider = this.getSelectedModel()?.provider ?? null
+    const ordered = [...BUILTIN_PROVIDERS].sort((a, b) => {
+      if (a.id === selectedProvider) return 1
+      if (b.id === selectedProvider) return -1
+      return 0
+    })
+    for (const def of ordered) {
+      if (!def.apiKey || !def.envVars.length || this.isUsingOAuth(def.id)) continue
+      // Tránh `opencode-go` (dùng chung OPENCODE_API_KEY) che khuất phiên OAuth của `opencode`.
+      if (def.id === 'opencode-go' && this.isUsingOAuth('opencode') && selectedProvider !== 'opencode-go') continue
       const key = this.deps.secrets.get(def.id)
       if (!key) continue
       rememberSecret(key)
-      for (const name of def.envVars) env[name] = key
+      for (const name of def.envVars) {
+        if (env[name] !== undefined && def.id !== selectedProvider) continue
+        env[name] = key
+      }
     }
     return env
   }
@@ -617,8 +629,10 @@ export class AccountService {
   /** Danh sách provider built-in hiện sẽ được bơm API key qua `builtinProviderEnv()`. */
   builtinEnvProviderIds(): string[] {
     const ids: string[] = []
+    const selectedProvider = this.getSelectedModel()?.provider ?? null
     for (const def of BUILTIN_PROVIDERS) {
-      if (!def.envVars.length || this.isUsingOAuth(def.id)) continue
+      if (!def.apiKey || !def.envVars.length || this.isUsingOAuth(def.id)) continue
+      if (def.id === 'opencode-go' && this.isUsingOAuth('opencode') && selectedProvider !== 'opencode-go') continue
       if (this.deps.secrets.get(def.id)) ids.push(def.id)
     }
     return ids
@@ -882,6 +896,10 @@ export class AccountService {
 
   async setApiKey(providerId: string, key: string): Promise<void> {
     if (!this.hasProvider(providerId)) throw new AgentError('bad_param', 'Không có nhà cung cấp này')
+    const builtin = BUILTIN_BY_ID.get(providerId)
+    if (builtin && !builtin.apiKey) {
+      throw new AgentError('bad_param', 'Nhà cung cấp này không hỗ trợ nhập API key')
+    }
     const trimmed = key.trim()
     if (!trimmed) throw new AgentError('bad_param', 'API key trống')
     rememberSecret(trimmed)

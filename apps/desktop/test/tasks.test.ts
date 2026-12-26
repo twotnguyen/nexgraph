@@ -209,6 +209,24 @@ describe('project tasks', () => {
       expect(() => resolveTask(root, task, { file: 'link/file.ts' })).toThrow(expect.objectContaining({ code: 'outside_project' }))
     }
   })
+
+  it.runIf(process.platform === 'win32')('[TRM-01] PowerShell quote an toàn tên tệp có $(), dấu nháy và lọc PYTHONHOME/PSMODULEPATH/COMSPEC', () => {
+    const resolved = resolveTask(
+      root,
+      {
+        label: 'ps',
+        command: 'echo ${file}',
+        env: { SAFE: '1', PYTHONHOME: 'C:\\evil', PSMODULEPATH: 'C:\\evil', COMSPEC: 'C:\\evil.exe' }
+      },
+      { file: "a'$(calc).ts" }
+    )
+    const expectedPath = join(root, "a'$(calc).ts").replace(/'/g, "''")
+    expect(resolved.command).toBe(`echo '${expectedPath}'`)
+    expect(resolved.env).toEqual({ SAFE: '1' })
+
+    const insideDouble = resolveTask(root, { label: 'ps-dq', command: 'echo "${file}"' }, { file: '$(calc).ts' })
+    expect(insideDouble.command).toContain('`$(calc).ts')
+  })
 })
 
 describe('tệp cấu hình task', () => {

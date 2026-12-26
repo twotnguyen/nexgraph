@@ -27,6 +27,8 @@
 .md-mermaid-scratch, .md-mermaid-scratch *, .md-mermaid-scratch *::before, .md-mermaid-scratch *::after { transition: none !important; animation: none !important; }
 .md-code-block .md-mermaid-error { max-height: 9em; margin: 0 0 6px; padding: 6px 10px; overflow: auto; border: 1px solid var(--color-error-red); border-radius: 5px; background: var(--error-soft); color: var(--color-error-red); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .md-image-note { color: var(--color-muted); font-size: 12px; }
+.md-ext-badge { display: inline-flex; align-items: center; margin: 2px 4px 2px 0; padding: 1px 7px; border: 1px solid var(--color-border); border-radius: 999px; background: var(--panel); color: var(--color-text); font-size: 11.5px; line-height: 1.45; text-decoration: none; vertical-align: middle; }
+a:hover .md-ext-badge, a.md-ext-badge:hover { border-color: var(--blue); color: var(--blue); }
 .md-table { max-width: 100%; overflow-x: auto; }
 .md-table table { width: 100%; border-collapse: collapse; }
 .md-table :is(th, td) { padding: 6px 10px; border: 1px solid var(--color-border); text-align: left; }

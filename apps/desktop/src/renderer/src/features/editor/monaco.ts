@@ -34,14 +34,30 @@ import 'monaco-editor/languages/definitions/dart/register.js'
 import 'monaco-editor/languages/definitions/markdown/register.js'
 import 'monaco-editor/languages/definitions/html/register.js'
 import 'monaco-editor/languages/definitions/css/register.js'
+import 'monaco-editor/languages/definitions/scss/register.js'
 import 'monaco-editor/languages/definitions/yaml/register.js'
+import 'monaco-editor/languages/definitions/java/register.js'
+import 'monaco-editor/languages/definitions/rust/register.js'
+import 'monaco-editor/languages/definitions/go/register.js'
+import 'monaco-editor/languages/definitions/sql/register.js'
+import 'monaco-editor/languages/definitions/shell/register.js'
+import 'monaco-editor/languages/definitions/cpp/register.js'
+import 'monaco-editor/languages/definitions/xml/register.js'
+import 'monaco-editor/languages/definitions/kotlin/register.js'
+import 'monaco-editor/languages/definitions/swift/register.js'
+import 'monaco-editor/languages/definitions/php/register.js'
+import 'monaco-editor/languages/definitions/ruby/register.js'
+import 'monaco-editor/languages/definitions/dockerfile/register.js'
+import 'monaco-editor/languages/definitions/ini/register.js'
+import 'monaco-editor/languages/definitions/powershell/register.js'
+import 'monaco-editor/languages/definitions/graphql/register.js'
 import { createTokenizationSupport } from 'monaco-editor/languages/features/json/tokenization.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { currentTheme, observeTheme } from '../../shared/lib/useTheme'
 import { installFontKeys, monacoOptions } from './monacoPrefs'
 import { mountChildOverflowWidgets, mountOverflowWidgets, overflowWidgetsHost } from './overflowWidgets'
 import { applyProjectEdits, diagnosticMarker } from './lspEdits'
-import { getDiagnostics, subscribeDiagnostics } from './diagnostics'
+import { getDiagnostics, registerOpenBufferReader, subscribeDiagnostics } from './diagnostics'
 import { tr } from '../../i18n/strings'
 
 
@@ -81,6 +97,14 @@ const syntaxTokens: Record<string, string[]> = {
 function editorTheme(): string {
   const css = getComputedStyle(document.body)
   const v = (name: string) => css.getPropertyValue(`--${name}`).trim()
+  const withAlpha = (color: string, alphaHex: string): string => {
+    if (/^#[0-9a-f]{6}$/i.test(color)) return `${color}${alphaHex}`
+    if (/^#[0-9a-f]{3}$/i.test(color)) {
+      const [, r, g, b] = color
+      return `#${r}${r}${g}${g}${b}${b}${alphaHex}`
+    }
+    return color
+  }
   const rules = Object.entries(syntaxTokens).flatMap(([key, tokens]) => {
     const color = v(`syntax-${key}`).replace('#', '')
     return color ? tokens.map((token) => ({ token, foreground: color })) : []
@@ -89,11 +113,11 @@ function editorTheme(): string {
     base: currentTheme() === 'dark' ? 'vs-dark' : 'vs', inherit: true, rules,
     colors: {
       'editor.background': v('color-surface'), 'editor.foreground': v('color-text'),
-      'editorLineNumber.foreground': `${v('color-muted')}99`, 'editorLineNumber.activeForeground': v('color-text'),
-      'editor.lineHighlightBackground': `${v('track')}80`, 'editor.lineHighlightBorder': '#00000000',
-      'editor.selectionBackground': `${v('blue')}40`, 'editorCursor.foreground': v('blue'),
+      'editorLineNumber.foreground': withAlpha(v('color-muted'), '99'), 'editorLineNumber.activeForeground': v('color-text'),
+      'editor.lineHighlightBackground': withAlpha(v('track'), '80'), 'editor.lineHighlightBorder': '#00000000',
+      'editor.selectionBackground': withAlpha(v('blue'), '40'), 'editorCursor.foreground': v('blue'),
       'editorWidget.background': v('panel-raised'), 'editorWidget.border': v('color-border'),
-      'scrollbarSlider.background': `${v('color-muted')}33`, 'scrollbarSlider.hoverBackground': `${v('color-muted')}55`
+      'scrollbarSlider.background': withAlpha(v('color-muted'), '33'), 'scrollbarSlider.hoverBackground': withAlpha(v('color-muted'), '55')
     }
   })
   return 'nexgraph'
@@ -137,8 +161,8 @@ export interface EditorHandle {
   setReadOnly(v: boolean): void
   /** Bật chế độ Vim (monaco-vim) và ghi trạng thái vào `status`; null để tắt. */
   setVim?(status: HTMLElement | null): void
-  /** Chú thích mờ cuối một dòng (inline blame); null để xoá. */
-  setLineNote?(line: number, text: string | null): void
+  /** Chú thích mờ cuối một dòng (inline blame / hunk); truyền `source` để nhiều nguồn không ghi đè nhau, `null` để xoá nguồn đó. */
+  setLineNote?(line: number, text: string | null, source?: string): void
   /** Điểm dừng (chấm đỏ ở lề) và dòng đang dừng khi gỡ lỗi. */
   setBreakpoints?(points: DebugBreakpoint[]): void
   setExecLine?(line: number | null): void
@@ -157,8 +181,12 @@ export interface EditorHandle {
   dispose(): void
 }
 
-const modelUri = (path: string, projectId = '') => monaco.Uri.from({ scheme: 'nexgraph', authority: encodeURIComponent(projectId), path: `/${path}` })
+const modelUri = (path: string, projectId = '') => monaco.Uri.from({ scheme: 'nexgraph', authority: encodeURIComponent(projectId), path: `/${path.replace(/\\/g, '/')}` })
 const fromUri = (uri: monaco.Uri) => ({ projectId: decodeURIComponent(uri.authority), file: uri.path.slice(1) })
+registerOpenBufferReader((projectId, file) => {
+  const model = monaco.editor.getModel(modelUri(file, projectId))
+  return model && !model.isDisposed() ? model.getValue(monaco.editor.EndOfLinePreference.LF) : null
+})
 
 const toRange = ({ start, end }: LspRange) => new monaco.Range(start.line + 1, start.character + 1, end.line + 1, end.character + 1)
 const readOnlyModels = new WeakSet<monaco.editor.ITextModel>()
@@ -326,10 +354,34 @@ for (const language of ['typescript', 'javascript', 'python']) {
     provideCompletionItems: async (model, position) => {
       const lsp = lspOf(model)
       if (!lsp) return { suggestions: [] }
-      const items = await lsp.api.completion(lsp.projectId, lsp.file, lsp.text, position.lineNumber, position.column).catch(() => [])
+      type RichCompletionItem = Awaited<ReturnType<typeof lsp.api.completion>>[number] & {
+        documentation?: string
+        textEdit?: { range: LspRange; newText: string }
+        additionalTextEdits?: Array<{ range: LspRange; newText: string }>
+      }
+      const items = (await lsp.api.completion(lsp.projectId, lsp.file, lsp.text, position.lineNumber, position.column).catch(() => [])) as RichCompletionItem[]
       const word = model.getWordUntilPosition(position)
-      const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn)
-      return { suggestions: items.map((item) => ({ label: item.label, kind: LSP_KIND[item.kind] ?? K.Text, detail: item.detail, insertText: item.insertText, sortText: item.sortText, filterText: item.filterText, range })) }
+      const fallbackRange = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn)
+      return {
+        suggestions: items.map((item) => ({
+          label: item.label,
+          kind: LSP_KIND[item.kind] ?? K.Text,
+          detail: item.detail,
+          ...(item.documentation ? { documentation: { value: item.documentation } } : {}),
+          insertText: item.textEdit?.newText ?? item.insertText,
+          sortText: item.sortText,
+          filterText: item.filterText,
+          range: item.textEdit ? toRange(item.textEdit.range) : fallbackRange,
+          ...(item.additionalTextEdits?.length
+            ? {
+                additionalTextEdits: item.additionalTextEdits.map((edit) => ({
+                  range: toRange(edit.range),
+                  text: edit.newText
+                }))
+              }
+            : {})
+        }))
+      }
     }
   }))
 }
@@ -351,7 +403,8 @@ function vimAttacher(editor: monaco.editor.IStandaloneCodeEditor): (status: HTML
 
 /** Ngôn ngữ theo tên tệp hoặc đuôi tệp; không khớp thì `plaintext`. */
 export function languageFor(file: string): string {
-  const name = (file.split('/').pop() ?? file).toLowerCase()
+  const normalized = file.replace(/\\/g, '/')
+  const name = (normalized.split('/').pop() ?? normalized).toLowerCase()
   const dot = name.lastIndexOf('.')
   const ext = dot >= 0 ? name.slice(dot) : null
   const hit = monaco.languages.getLanguages().find((l) => l.filenames?.some((f) => f.toLowerCase() === name) || (ext !== null && l.extensions?.includes(ext)))
@@ -431,6 +484,29 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
   const setVim = vimAttacher(editor)
   if (opts.onOpenFile) openers.set(editor, opts.onOpenFile)
   const note = editor.createDecorationsCollection()
+  const lineNotes = new Map<string, { line: number; text: string }>()
+  const renderLineNotes = () => {
+    const activeModel = editor.getModel()
+    if (!activeModel || activeModel.isDisposed()) { note.clear(); return }
+    const maxLine = activeModel.getLineCount()
+    const byLine = new Map<number, string[]>()
+    for (const entry of lineNotes.values()) {
+      if (entry.line < 1 || entry.line > maxLine) continue
+      const list = byLine.get(entry.line) ?? []
+      list.push(entry.text)
+      byLine.set(entry.line, list)
+    }
+    const decorations: monaco.editor.IModelDeltaDecoration[] = []
+    for (const [noteLine, parts] of byLine) {
+      const end = activeModel.getLineMaxColumn(noteLine)
+      // Khoảng rỗng ở cuối dòng: phải có showIfCollapsed thì Monaco mới vẽ chữ chèn.
+      decorations.push({
+        range: new monaco.Range(noteLine, end, noteLine, end),
+        options: { showIfCollapsed: true, after: { content: `      ${parts.join('  ·  ')}`, inlineClassName: 'editor-line-note' } }
+      })
+    }
+    note.set(decorations)
+  }
   const breakpoints = editor.createDecorationsCollection()
   const exec = editor.createDecorationsCollection()
   const bookmarks = editor.createDecorationsCollection()
@@ -498,10 +574,10 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
       editor.updateOptions({ readOnly: v })
     },
     setVim,
-    setLineNote: (line, text) => {
-      const end = editor.getModel()?.getLineMaxColumn(line) ?? 1
-      // Khoảng rỗng ở cuối dòng: phải có showIfCollapsed thì Monaco mới vẽ chữ chèn.
-      note.set(text ? [{ range: new monaco.Range(line, end, line, end), options: { showIfCollapsed: true, after: { content: `      ${text}`, inlineClassName: 'editor-line-note' } } }] : [])
+    setLineNote: (line, text, source = 'default') => {
+      if (text) lineNotes.set(source, { line, text })
+      else lineNotes.delete(source)
+      renderLineNotes()
     },
     setBreakpoints: (points) => breakpoints.set(points.map((point) => ({
       range: new monaco.Range(point.line, 1, point.line, 1),
@@ -577,7 +653,13 @@ export interface MirrorHandle {
 }
 
 /** Khung thứ hai trên cùng model của một tệp đang mở (chia đôi kiểu Wu); null nếu tệp chưa nạp xong. */
-export function createMirror(el: HTMLElement, path: string, projectId?: string, readOnly = false): MirrorHandle | null {
+export function createMirror(
+  el: HTMLElement,
+  path: string,
+  projectId?: string,
+  readOnly = false,
+  onOpenFile?: (file: string, line: number, column?: number) => void
+): MirrorHandle | null {
   const model = monaco.editor.getModel(modelUri(path, projectId))
   if (!model) return null
   retainModel(model)
@@ -590,12 +672,21 @@ export function createMirror(el: HTMLElement, path: string, projectId?: string, 
   })
   const detachOverflowHost = mountOverflowWidgets(el, overflowHost)
   installFontKeys(editor)
+  if (onOpenFile) openers.set(editor, onOpenFile)
   const setVim = vimAttacher(editor)
+  const modelDisposables: monaco.IDisposable[] = []
   return {
     setVim,
     setReadOnly: (value) => editor.updateOptions({ readOnly: value }),
-    onDisposeModel: (cb) => void model.onWillDispose(cb),
-    dispose: () => { setVim(null); detachOverflowHost(); editor.dispose(); releaseModel(model) }
+    onDisposeModel: (cb) => { modelDisposables.push(model.onWillDispose(cb)) },
+    dispose: () => {
+      for (const sub of modelDisposables.splice(0)) sub.dispose()
+      openers.delete(editor)
+      setVim(null)
+      detachOverflowHost()
+      editor.dispose()
+      releaseModel(model)
+    }
   }
 }
 

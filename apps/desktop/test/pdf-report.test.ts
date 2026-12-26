@@ -310,6 +310,47 @@ describe('exportReportPdf & HTML/path security', () => {
     expect(sanitizePdfFilename('')).toBe('nexgraph-report.pdf')
   })
 
+  it('[EXP-02] sanitizeReportHtml giữ nguyên chuẩn SVG/XHTML xmlns nhưng vẫn chặn mọi URL http(s) bên ngoài', () => {
+    const svgHtml = [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">',
+      '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">OK</div></foreignObject>',
+      '<a href="https://evil.example/leak">leak</a>',
+      '</svg>'
+    ].join('')
+    const clean = sanitizeReportHtml(svgHtml)
+    expect(clean).toContain('xmlns="http://www.w3.org/2000/svg"')
+    expect(clean).toContain('xmlns:xlink="http://www.w3.org/1999/xlink"')
+    expect(clean).toContain('xmlns="http://www.w3.org/1999/xhtml"')
+    expect(clean).not.toContain('https://evil.example')
+  })
+
+  it('[EXP-03] HTML lớn hơn 512 KiB tải qua tệp tạm file:// riêng (chặn file:// khác) và xoá sạch sau khi in PDF', async () => {
+    const mock = makeMockWindow()
+    const outPath = join(exportDir, 'large-report.pdf')
+    const largeHtml = `<html><body><p>${'A'.repeat(600 * 1024)}</p></body></html>`
+    let observedTempUrl = ''
+    mock.loadURL.mockImplementationOnce(async (url: string) => {
+      observedTempUrl = url
+      const cbAllowed = vi.fn()
+      mock.beforeRequestHandler?.({ url }, cbAllowed)
+      expect(cbAllowed).toHaveBeenCalledWith({ cancel: false })
+      const cbOtherFile = vi.fn()
+      mock.beforeRequestHandler?.({ url: 'file:///etc/passwd' }, cbOtherFile)
+      expect(cbOtherFile).toHaveBeenCalledWith({ cancel: true })
+    })
+
+    const res = await exportReportPdf({
+      html: largeHtml,
+      savedExportDir: exportDir,
+      destinationPath: outPath,
+      createWindow: () => mock.win
+    })
+    expect(res?.filePath).toBe(outPath)
+    expect(observedTempUrl.startsWith('file://')).toBe(true)
+    const tmpFilePath = new URL(observedTempUrl)
+    expect(existsSync(tmpFilePath)).toBe(false)
+  })
+
   it('chặn ghi đè symlink đích khi xuất PDF', async () => {
     const secretFile = join(outsideDir, 'secret.txt')
     writeFileSync(secretFile, 'do not touch')

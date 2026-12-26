@@ -371,6 +371,16 @@ export function StoryFilmstrip({
   const handleStripKeyDown = useCallback(
     (event: KeyboardEvent<HTMLElement>) => {
       if (orderedScenes.length === 0) return
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
       if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
         event.preventDefault()
         goToScene(safeIndex + 1)

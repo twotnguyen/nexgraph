@@ -13,9 +13,11 @@ import './markdown-preview.css'
 
 type Position = { line: number; column: number }
 const ItemPosition = createContext<Position | null>(null)
+const InsideLink = createContext(false)
 const imageTypes: Record<string, string> = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', gif: 'gif', webp: 'webp', bmp: 'bmp', ico: 'x-icon', svg: 'svg+xml', avif: 'avif' }
 
 function LocalImage({ projectId, sourceFile, src, alt }: { projectId: string; sourceFile: string; src?: string; alt?: string }) {
+  const insideLink = useContext(InsideLink)
   const [result, setResult] = useState<{ url?: string; error?: Message }>({})
   const target = src ? resolveReference(sourceFile, src) : null
   const path = target?.kind === 'file' ? target.file : null
@@ -32,7 +34,10 @@ function LocalImage({ projectId, sourceFile, src, alt }: { projectId: string; so
     }).catch((error: unknown) => { if (live) setResult({ error: errorMsg(error) }) })
     return () => { live = false }
   }, [path, projectId])
-  if (target?.kind === 'external') return <a href={target.url} target="_blank" rel="noopener noreferrer">{alt || target.url}</a>
+  if (target?.kind === 'external') {
+    if (insideLink) return <span className="md-ext-badge" title={target.url}>{alt || target.url}</span>
+    return <a className="md-ext-badge" href={target.url} target="_blank" rel="noopener noreferrer">{alt || target.url}</a>
+  }
   if (!path) return <span className="md-image-note">{alt || tr('Ảnh không hợp lệ')}</span>
   if (result.error) return <span className="md-image-note" title={msgText(result.error)}>{alt || tr('Không tải được ảnh')}</span>
   return result.url ? <img src={result.url} alt={alt ?? ''} /> : <span className="md-image-note">{tr('Đang tải ảnh…')}</span>
@@ -45,6 +50,8 @@ function nodeText(node: TextNode): string {
 
 function CodeBlock({ children, node, source }: { children: ReactNode; node?: TextNode; source: string }) {
   const [copyState, setCopyState] = useState<'copied' | 'failed' | null>(null)
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (resetTimer.current) clearTimeout(resetTimer.current) }, [])
   const code = node?.children?.[0]
   const text = code ? nodeText(code) : ''
   const classes = code?.properties?.className
@@ -52,10 +59,15 @@ function CodeBlock({ children, node, source }: { children: ReactNode; node?: Tex
   // Khối mermaid chưa có dòng đóng rào kéo dài đến hết tài liệu: giữ dạng mã cho đến khi gõ xong.
   const mermaid = Array.isArray(classes) && classes.some((name) => String(name).toLowerCase() === 'language-mermaid')
     && start?.offset !== undefined && end?.offset !== undefined && isFenceClosed(source, start.offset, end.offset)
+  const setTimedState = (next: 'copied' | 'failed') => {
+    setCopyState(next)
+    if (resetTimer.current) clearTimeout(resetTimer.current)
+    resetTimer.current = setTimeout(() => setCopyState(null), 2000)
+  }
   return <div className="md-code-block">
     <button type="button" onClick={() => {
-      if (!navigator.clipboard) return setCopyState('failed')
-      void navigator.clipboard.writeText(text).then(() => setCopyState('copied')).catch(() => setCopyState('failed'))
+      if (!navigator.clipboard) return setTimedState('failed')
+      void navigator.clipboard.writeText(text).then(() => setTimedState('copied')).catch(() => setTimedState('failed'))
     }}>{copyState === 'copied' ? tr('Đã sao chép') : copyState === 'failed' ? tr('Không sao chép được') : tr('Sao chép')}</button>
     {mermaid ? <MermaidBlock code={text} allowLightbox>{children}</MermaidBlock> : <pre>{children}</pre>}
   </div>
@@ -108,8 +120,9 @@ export function MarkdownPreview({ projectId, file, active = true, side = false, 
     }} />,
     a: ({ href, children }) => {
       const target = href ? resolveReference(file, href) : null
-      if (target?.kind === 'external') return <a href={target.url} target="_blank" rel="noopener noreferrer">{children}</a>
-      if (target?.kind === 'file') return <a href="#" onClick={(event) => { event.preventDefault(); opener.current(target.file) }}>{children}</a>
+      const wrapped = <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
+      if (target?.kind === 'external') return <a href={target.url} target="_blank" rel="noopener noreferrer">{wrapped}</a>
+      if (target?.kind === 'file') return <a href="#" onClick={(event) => { event.preventDefault(); opener.current(target.file) }}>{wrapped}</a>
       if (target?.kind === 'fragment') return <a href={`#${target.fragment}`} onClick={(event) => {
         event.preventDefault()
         let id: string
@@ -121,7 +134,7 @@ export function MarkdownPreview({ projectId, file, active = true, side = false, 
           seen.set(slug, count + 1)
           if ((count ? `${slug}-${count}` : slug) === id) { heading.scrollIntoView(); break }
         }
-      }}>{children}</a>
+      }}>{wrapped}</a>
       return <span>{children}</span>
     },
     img: ({ src, alt }) => <LocalImage projectId={projectId} sourceFile={file} src={src} alt={alt} />,
@@ -130,8 +143,11 @@ export function MarkdownPreview({ projectId, file, active = true, side = false, 
   }), [file, projectId, readOnly])
   return <div ref={host} tabIndex={-1} data-mirror-file={file} className={`code-viewer editor-tab markdown-preview${side ? ' editor-side' : ''}`} style={active ? undefined : { display: 'none' }}>
     <header className="code-head">
-      <span className="editor-path mono" title={file}><FileTypeIcon name={file} size={14} /> {tr('Xem trước {name}', { name: file })}</span>
-      <span className="ws-editor-actions"><button type="button" className="ws-icon-button" aria-label={tr('Đóng xem trước')} title={tr('Đóng xem trước')} onClick={onClose}><Icon name="close" size={15} /></button></span>
+      <span className="editor-path mono" title={file}><FileTypeIcon name={file} size={14} /> {file}</span>
+      <span className="ws-editor-actions">
+        <button type="button" className="ws-text-button" onClick={() => opener.current(file, 1)} title={tr('Mở mã nguồn để chỉnh sửa')}>{tr('Mã nguồn')}</button>
+        <button type="button" className="ws-icon-button" aria-label={tr('Đóng xem trước')} title={tr('Đóng xem trước')} onClick={onClose}><Icon name="close" size={15} /></button>
+      </span>
     </header>
     <div className="md-preview-scroll">{loadError ? <p role="alert" className="error">{loadError}</p> : text === null ? <p className="muted">{tr('Đang mở nội dung…')}</p> :
       <article className="md-document"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={(url) => url} components={components}>{text}</ReactMarkdown></article>}

@@ -249,6 +249,7 @@ async function evaluateAgentContext(
     || item?.kind === 'node'
     || item?.kind === 'investigation'
     || item?.kind === 'playbook_preview'
+    || item?.kind === 'study_trail'
     || (item?.kind === 'view' && Array.isArray(item.entityIds) && item.entityIds.length > 0)
   )
   const excludePatterns = needsScope && typeof api.aiSourceExcludes === 'function' ? await api.aiSourceExcludes(projectId) : []

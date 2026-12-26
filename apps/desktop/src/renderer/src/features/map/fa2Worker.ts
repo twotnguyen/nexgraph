@@ -96,7 +96,13 @@ function layoutForce(nodes: readonly SigmaLayoutNodeInput[], edges: readonly Sig
   })
   const out: Record<string, { x: number; y: number }> = {}
   graph.forEachNode((id, attrs) => {
-    out[id] = { x: Number(attrs.x ?? 0), y: Number(attrs.y ?? 0) }
+    const rawX = Number(attrs.x)
+    const rawY = Number(attrs.y)
+    const seed = seeds[id] ?? { x: 0, y: 0 }
+    out[id] = {
+      x: Number.isFinite(rawX) ? rawX : seed.x,
+      y: Number.isFinite(rawY) ? rawY : seed.y
+    }
   })
   return out
 }

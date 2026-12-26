@@ -807,7 +807,13 @@ export function ReleaseManifestPanel({
       )}
 
       {onInspectPath && (
-        <div className="rmp-inspect-form">
+        <form
+          className="rmp-inspect-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleInspectSubmit()
+          }}
+        >
           <input
             type="text"
             className="rmp-inspect-input"
@@ -817,14 +823,13 @@ export function ReleaseManifestPanel({
             onChange={(e) => setManualPath(e.target.value)}
           />
           <button
-            type="button"
+            type="submit"
             className="rmp-btn"
             disabled={inspecting || !manualPath.trim()}
-            onClick={() => void handleInspectSubmit()}
           >
             {inspecting ? tr('Đang kiểm tra…') : tr('Đọc metadata tĩnh')}
           </button>
-        </div>
+        </form>
       )}
 
       {!data || entries.length === 0 ? (

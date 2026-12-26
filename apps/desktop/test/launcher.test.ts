@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { getHealth } from '../src/main/platform/engine/client'
-import { EngineStartError, engineEnv, startEngine, type EngineCommand } from '../src/main/platform/engine/launcher'
+import { DEFAULT_READY_TIMEOUT_MS, EngineStartError, engineEnv, resolveReadyTimeoutMs, startEngine, type EngineCommand } from '../src/main/platform/engine/launcher'
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
@@ -162,6 +162,15 @@ describe('startEngine', () => {
     } finally {
       await h.stop()
     }
+  })
+
+  it('resolveReadyTimeoutMs defaults to 60s and honors explicit or valid env override', () => {
+    expect(DEFAULT_READY_TIMEOUT_MS).toBe(60_000)
+    expect(resolveReadyTimeoutMs(undefined, {})).toBe(60_000)
+    expect(resolveReadyTimeoutMs(undefined, { NEXGRAPH_ENGINE_READY_TIMEOUT_MS: '90000' })).toBe(90_000)
+    expect(resolveReadyTimeoutMs(15_000, { NEXGRAPH_ENGINE_READY_TIMEOUT_MS: '90000' })).toBe(15_000)
+    expect(resolveReadyTimeoutMs(undefined, { NEXGRAPH_ENGINE_READY_TIMEOUT_MS: '50' })).toBe(60_000)
+    expect(resolveReadyTimeoutMs(undefined, { NEXGRAPH_ENGINE_READY_TIMEOUT_MS: 'bad' })).toBe(60_000)
   })
 
   it('kills process on ready timeout', async () => {

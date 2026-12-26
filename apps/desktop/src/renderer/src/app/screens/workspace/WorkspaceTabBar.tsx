@@ -243,9 +243,22 @@ export function WorkspaceTabBar({
     void tab
     void orderedFiles.length
     void previews.length
-    const active = featureList.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      ?? fileList.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    const list = featureList.current?.querySelector('[role="tab"][aria-selected="true"]')
+      ? featureList.current
+      : fileList.current
+    const active = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
     active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    // Tránh thẻ đang chọn bị che một phần phía sau nút cuộn ‹ / › (28px).
+    if (list && active) {
+      const listRect = list.getBoundingClientRect()
+      const activeRect = active.getBoundingClientRect()
+      const pad = 34
+      if (activeRect.right > listRect.right - pad) {
+        list.scrollLeft += activeRect.right - (listRect.right - pad)
+      } else if (activeRect.left < listRect.left + pad) {
+        list.scrollLeft -= (listRect.left + pad) - activeRect.left
+      }
+    }
   }, [tab, orderedFiles.length, previews.length])
 
   const scrollTabs = (list: HTMLDivElement | null, delta: number) => {
@@ -302,7 +315,7 @@ export function WorkspaceTabBar({
             ‹
           </button>
         )}
-      <div className="tabs ws-tabs ws-feature-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={featureList} onKeyDown={onTabKeys} onWheel={onTabWheel}>
+      <div className="tabs ws-tabs ws-feature-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={featureList} style={{ scrollPaddingInline: 34 }} onKeyDown={onTabKeys} onWheel={onTabWheel}>
         {shownMainTabs.map((t) => {
           const isPinned = pinnedMainSet.has(t)
           return (
@@ -373,7 +386,7 @@ export function WorkspaceTabBar({
           className="ws-tab-overflow-btn"
           aria-label={tr('Quản lý thẻ & thẻ ẩn')}
           title={hiddenCount > 0 ? `${tr('Quản lý thẻ & thẻ ẩn')} (${hiddenCount})` : tr('Quản lý thẻ & thẻ ẩn')}
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded={overflowOpen}
           onClick={() => setOverflowOpen((cur) => !cur)}
         >
@@ -387,7 +400,7 @@ export function WorkspaceTabBar({
             ‹
           </button>
         )}
-      <div className="tabs ws-tabs ws-file-tabs" role="tablist" aria-label={tr('Các thẻ tệp đang mở')} ref={fileList} onKeyDown={onTabKeys} onWheel={onTabWheel}>
+      <div className="tabs ws-tabs ws-file-tabs" role="tablist" aria-label={tr('Các thẻ tệp đang mở')} ref={fileList} style={{ scrollPaddingInline: 34 }} onKeyDown={onTabKeys} onWheel={onTabWheel}>
         {visibleOrderedFiles.map((f) => {
           const locked = lockedFiles.has(f.file)
           const isPreview = ephemeralPreview === f.file
@@ -402,7 +415,7 @@ export function WorkspaceTabBar({
               onDragLeave={() => setDropTarget((cur) => cur === f.file ? null : cur)}
               onDrop={(event) => { event.preventDefault(); const from = draggedTab.current ?? event.dataTransfer?.getData('text/plain') ?? ''; onMoveTab(from, f.file); draggedTab.current = null; setDropTarget(null) }}
               onDragEnd={() => { draggedTab.current = null; setDropTarget(null) }}
-              onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); onCloseFile(f.file) } }}
+              onAuxClick={(event) => { if (event.button === 1 && !pinned.has(f.file)) { event.preventDefault(); onCloseFile(f.file) } }}
               onContextMenu={(event) => { event.preventDefault(); setTabMenu({ file: f.file, x: event.clientX, y: event.clientY }) }}>
               <button id={tabId(`file:${f.file}`)} type="button" role="tab" aria-selected={tab === `file:${f.file}`} aria-controls={viewId}
                 aria-label={baseName(f.file)} tabIndex={tab === `file:${f.file}` ? 0 : -1}
@@ -548,7 +561,7 @@ export function WorkspaceTabBar({
                       type="button"
                       className="ws-tab-overflow-action"
                       aria-label={pref.hidden ? `${tr('Hiện')} ${label}` : `${tr('Ẩn')} ${label}`}
-                      aria-pressed={!pref.hidden}
+                      aria-pressed={pref.hidden}
                       disabled={isLastVisible}
                       onClick={() => onToggleMainTabHidden(id)}
                     >

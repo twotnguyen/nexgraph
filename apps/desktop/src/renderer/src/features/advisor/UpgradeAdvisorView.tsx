@@ -70,6 +70,11 @@ export function UpgradeAdvisorView({
   const [updatingId, setUpdatingId] = useState<string | null>(null)
 
   const mounted = useRef(true)
+  const activeProjectRef = useRef(projectId)
+  const analyzeSeqRef = useRef(0)
+  const statusSeqRef = useRef(0)
+  activeProjectRef.current = projectId
+
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -77,10 +82,14 @@ export function UpgradeAdvisorView({
 
   useEffect(() => {
     void projectId
+    analyzeSeqRef.current += 1
+    statusSeqRef.current += 1
     setScope('all')
     setPendingConsent(null)
     setAnalyzeError(null)
     setNeedsAiSetup(false)
+    setAnalyzing(false)
+    setUpdatingId(null)
   }, [projectId])
 
   // Tải nhẹ danh sách thư mục/cộng đồng gốc để người dùng chọn phạm vi phân tích.
@@ -125,15 +134,18 @@ export function UpgradeAdvisorView({
   }, [projectId, revision, scope, locale, retrySeq])
 
   const runAiAnalyze = useCallback(async () => {
+    const reqProjectId = projectId
+    const seq = ++analyzeSeqRef.current
+    const isStale = () => !mounted.current || activeProjectRef.current !== reqProjectId || analyzeSeqRef.current !== seq
     setAnalyzing(true)
     setAnalyzeError(null)
     setNeedsAiSetup(false)
     try {
-      const next = await window.nexgraph.advisor.analyze(projectId, { scope, lang: locale })
-      if (!mounted.current) return
+      const next = await window.nexgraph.advisor.analyze(reqProjectId, { scope, lang: locale })
+      if (isStale()) return
       setReport(next)
     } catch (error: unknown) {
-      if (!mounted.current) return
+      if (isStale()) return
       const code = errorCode(error)
       if (code === 'ai_cancelled') {
         return
@@ -141,7 +153,7 @@ export function UpgradeAdvisorView({
       if (code === 'consent_required') {
         try {
           const settings = await window.nexgraph.ai.getSettings()
-          if (!mounted.current) return
+          if (isStale()) return
           const target = consentTargetForSettings(settings)
           if (target && settings.model) {
             setPendingConsent({ target, model: settings.model })
@@ -151,7 +163,7 @@ export function UpgradeAdvisorView({
           setAnalyzeError(msg('Chưa chọn model AI. Hãy kết nối nhà cung cấp trong Cài đặt.'))
           return
         } catch (settingsErr: unknown) {
-          if (mounted.current) setAnalyzeError(errorMsg(settingsErr))
+          if (!isStale()) setAnalyzeError(errorMsg(settingsErr))
           return
         }
       }
@@ -160,22 +172,23 @@ export function UpgradeAdvisorView({
       }
       setAnalyzeError(errorMsg(error))
     } finally {
-      if (mounted.current) setAnalyzing(false)
+      if (!isStale()) setAnalyzing(false)
     }
   }, [projectId, scope, locale])
 
   const handleConfirmConsent = async () => {
     const pending = pendingConsent
     if (!pending) return
+    const reqProjectId = projectId
     setPendingConsent(null)
     setAnalyzing(true)
     setAnalyzeError(null)
     try {
-      await window.nexgraph.ai.grantConsent(projectId, pending.target)
-      if (!mounted.current) return
+      await window.nexgraph.ai.grantConsent(reqProjectId, pending.target)
+      if (!mounted.current || activeProjectRef.current !== reqProjectId) return
       await runAiAnalyze()
     } catch (error: unknown) {
-      if (mounted.current) {
+      if (mounted.current && activeProjectRef.current === reqProjectId) {
         setAnalyzing(false)
         setAnalyzeError(errorMsg(error))
       }
@@ -187,15 +200,18 @@ export function UpgradeAdvisorView({
   }
 
   const handleSetStatus = async (suggestionId: string, status: UpgradeStatus) => {
+    const reqProjectId = projectId
+    const seq = ++statusSeqRef.current
+    const isStale = () => !mounted.current || activeProjectRef.current !== reqProjectId || statusSeqRef.current !== seq
     setUpdatingId(suggestionId)
     setAnalyzeError(null)
     try {
-      const updated = await window.nexgraph.advisor.setStatus(projectId, suggestionId, status, { scope, lang: locale })
-      if (mounted.current) setReport(updated)
+      const updated = await window.nexgraph.advisor.setStatus(reqProjectId, suggestionId, status, { scope, lang: locale })
+      if (!isStale()) setReport(updated)
     } catch (error: unknown) {
-      if (mounted.current) setAnalyzeError(errorMsg(error))
+      if (!isStale()) setAnalyzeError(errorMsg(error))
     } finally {
-      if (mounted.current) setUpdatingId(null)
+      if (!isStale()) setUpdatingId(null)
     }
   }
 

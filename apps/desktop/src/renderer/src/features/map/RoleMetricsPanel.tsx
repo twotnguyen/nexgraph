@@ -625,7 +625,7 @@ function formatMetricCell(item: NodeRoleMetricsItem, metric: RoleMetricKind, bri
     case 'onion':
       return item.onion_layer === null ? tr('Không xác định') : `L${item.onion_layer}`
     case 'disparity':
-      return tr('{n} cầu', { n: bridgeCount.get(item.node_id) ?? 0 })
+      return tr('{n} cạnh giữ', { n: bridgeCount.get(item.node_id) ?? 0 })
   }
 }
 
@@ -676,6 +676,16 @@ export function RoleMetricsPanel({
   }
 
   useEffect(() => {
+    void projectId
+    setFetchedReport(null)
+    setLastValidReport(null)
+    setError(null)
+    setLocalHidden(new Set())
+    setSimResult(null)
+    setSimError(null)
+  }, [projectId])
+
+  useEffect(() => {
     if (externalReport !== undefined) {
       if (externalReport) setLastValidReport(externalReport)
       setFetchedReport(null)
@@ -713,14 +723,15 @@ export function RoleMetricsPanel({
     }
   }, [projectId, externalReport, metric, scope])
 
+  const hasServerReport = Boolean(externalReport ?? fetchedReport)
   const localReport = useMemo(
-    () => computeLocalRoleMetricsReport(nodes, edges, metric, scope),
-    [nodes, edges, metric, scope]
+    () => (hasServerReport ? null : computeLocalRoleMetricsReport(nodes, edges, metric, scope)),
+    [hasServerReport, nodes, edges, metric, scope]
   )
 
   const resolvedReport = useMemo(() => {
     const base = externalReport ?? fetchedReport
-    if (!base) return localReport
+    if (!base) return localReport ?? computeLocalRoleMetricsReport(nodes, edges, metric, scope)
     if (base.meta.cancelled && lastValidReport) {
       return {
         ...lastValidReport,
@@ -732,7 +743,7 @@ export function RoleMetricsPanel({
       }
     }
     return base
-  }, [externalReport, fetchedReport, localReport, lastValidReport])
+  }, [externalReport, fetchedReport, localReport, lastValidReport, nodes, edges, metric, scope])
 
   useEffect(() => {
     if (activeHidden.size === 0) {
@@ -773,14 +784,15 @@ export function RoleMetricsPanel({
 
   const bridgeCounts = useMemo(() => {
     const map = new Map<string, number>()
+    const m = resolvedReport.metric
     for (const b of resolvedReport.bridges) {
-      if ((metric === 'bridge' && b.is_bridge) || (metric === 'disparity' && b.disparity_retained)) {
+      if ((m === 'bridge' && b.is_bridge) || (m === 'disparity' && b.disparity_retained)) {
         map.set(b.source, (map.get(b.source) ?? 0) + 1)
         map.set(b.target, (map.get(b.target) ?? 0) + 1)
       }
     }
     return map
-  }, [resolvedReport.bridges, metric])
+  }, [resolvedReport.bridges, resolvedReport.metric])
 
   const explanation = metricExplanation(resolvedReport.metric)
   const labelById = useMemo(() => new Map(nodes.map((n) => [n.id, n.label])), [nodes])

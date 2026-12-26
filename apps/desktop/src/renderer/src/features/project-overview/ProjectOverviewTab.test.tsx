@@ -510,8 +510,11 @@ describe('ProjectOverviewTab', () => {
         stale: true,
         changed_files: 3
       })
-      expect(await screen.findByRole('button', { name: 'Đồ thị đồng bộ' })).toBeInTheDocument()
+      // p2 đã đồng bộ (không hiện trùng nút "Đồ thị đồng bộ" của thanh tiêu đề Workspace),
+      // và stats cũ (stale: true) của p1 tuyệt đối không được ghi đè sang p2.
+      await waitFor(() => expect(statsFn).toHaveBeenCalledWith('p2'))
       expect(screen.queryByRole('button', { name: 'Đồ thị đã cũ' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Đồ thị đồng bộ' })).not.toBeInTheDocument()
     } finally {
       Object.assign(window, { nexgraph: prev })
     }

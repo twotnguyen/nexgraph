@@ -64,6 +64,9 @@ export interface AgentPanelProps {
   /** Khung đang nằm bên nào; có thì menu ⋯ hiện mục chuyển sang bên kia. */
   dock?: 'left' | 'right'
   onToggleDock?: () => void
+  /** J10: khung đang gắn ở thanh bên hay mở rộng vào vùng giữa. */
+  placement?: 'dock' | 'center'
+  onTogglePlacement?: () => void
   /** NG-ACT-1 / PR-4: câu hỏi điền sẵn từ "Hỏi Nex" / Advisor (kèm chế độ và ngữ cảnh tùy chọn). Không tự gửi. */
   ask?: AgentAskRequest | null
   /** M0: gọi sau khi người dùng ghim sơ đồ Mermaid từ câu trả lời của Nex vào thẻ Sơ đồ. */

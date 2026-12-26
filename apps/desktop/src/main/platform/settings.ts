@@ -17,7 +17,7 @@ export function readJson(file: string): Record<string, unknown> {
 
 /** Ghi temp cùng thư mục rồi rename để không để lại tệp cấu hình bị cụt. */
 export function writeJson(file: string, value: Record<string, unknown>): void {
-  mkdirSync(dirname(file), { recursive: true })
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const tmp = join(dirname(file), `.${file.split(/[\\/]/).at(-1)}.${randomUUID()}.tmp`)
   try {
     writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 })

@@ -14,8 +14,27 @@ type Section = { title: string; body: string }
  * Xuống dòng được chuẩn hoá về LF trước khi tách: bản cài Windows dựng từ checkout CRLF
  * (`core.autocrlf`) nếu không sẽ mang `\r` vào thân mục trên DOM.
  */
+/**
+ * Lọc bỏ ghi chú quy trình PR / mã nội bộ (vd. "Cập nhật trong cùng PR…", mã kiểm toán SEC-02/H-01)
+ * khỏi văn bản hiển thị cho người dùng cuối, giữ nguyên toàn bộ thông báo bản quyền và nội dung giấy phép.
+ */
+function sanitizeLicenseMarkdown(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => {
+      if (/cập nhật trong cùng pr/i.test(line)) return ''
+      return line
+        .replace(/\s*\((?:[^)]*\b(?:SEC-\d+|H-\d+|PR-\d+|ADR\s*\d+)\b[^)]*)\)/gi, '')
+        .replace(/\s*\(\s*commit\s+[0-9a-f]{7,40}\s*\)/gi, '')
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export function splitLicenseSections(raw: string): { intro: string; sections: Section[] } {
-  const text = raw.replace(/\r\n?/g, '\n')
+  const text = sanitizeLicenseMarkdown(raw)
   const first = text.search(/^## /m)
   if (first < 0) return { intro: '', sections: [{ title: '', body: text.trim() }] }
   const intro = text.slice(0, first).trim()

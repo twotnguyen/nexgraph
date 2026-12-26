@@ -151,9 +151,11 @@ export function collectTreemapItems(
     const parentLoc =
       typeof node.self_loc === 'number' && node.self_loc > 0
         ? node.self_loc
-        : typeof node.loc === 'number' && node.loc > 0
-          ? (node.loc > childSum ? node.loc - childSum : (node.self_loc === undefined ? node.loc : 0))
-          : 0
+        : typeof node.loc === 'number' && node.loc > childSum
+          ? node.loc - childSum
+          : typeof node.self_loc !== 'number' && typeof node.loc === 'number' && node.loc > 0 && node.loc < childSum
+            ? node.loc
+            : 0
     if (parentLoc > 0 && matches) {
       items.push({
         id: node.id,

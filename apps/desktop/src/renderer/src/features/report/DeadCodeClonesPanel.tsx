@@ -100,7 +100,9 @@ export function DeadCodeClonesPanel({
     setRightMemberId(null)
   }, [projectId])
 
+  const hasPanelSurface = Boolean(report || error)
   useEffect(() => {
+    if (!hasPanelSurface) return
     const el = panelRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     const obs = new ResizeObserver(([entry]) => {
@@ -108,7 +110,7 @@ export function DeadCodeClonesPanel({
     })
     obs.observe(el)
     return () => obs.disconnect()
-  }, [])
+  }, [hasPanelSurface])
 
   const candidates = useMemo<DeadCodeCandidate[]>(() => {
     if (!report) return []

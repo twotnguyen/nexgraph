@@ -50,8 +50,29 @@ export function matchProfile(list: readonly AgentProfile[], mode: AgentMode | nu
   return list.find((p) => p.mode === mode && [...p.disabledTools].sort().join('\n') === key) ?? null
 }
 
-/** Nhãn dễ đọc cho tool; tool đồ thị giữ tên gốc. */
+/** Nhãn dễ đọc cho mọi tool trong Hồ sơ trợ lý. */
 export const TOOL_LABELS: Record<string, string> = {
-  get read() { return tr('Đọc tệp') }, get grep() { return tr('Tìm trong tệp') }, get find() { return tr('Tìm tệp') }, get ls() { return tr('Liệt kê thư mục') },
-  get edit() { return tr('Sửa tệp') }, get write() { return tr('Ghi tệp mới') }, get run_process() { return tr('Chạy lệnh (test, build)') }
+  get read() { return tr('Đọc tệp') },
+  get grep() { return tr('Tìm trong tệp') },
+  get find() { return tr('Tìm tệp') },
+  get ls() { return tr('Liệt kê thư mục') },
+  get edit() { return tr('Sửa tệp') },
+  get write() { return tr('Ghi tệp mới') },
+  get run_process() { return tr('Chạy lệnh (test, build)') },
+  get get_context() { return tr('Lấy ngữ cảnh đồ thị') },
+  get search() { return tr('Tìm ký hiệu đồ thị') },
+  get get_node() { return tr('Xem chi tiết nút') },
+  get get_neighbors() { return tr('Xem nút láng giềng') },
+  get get_callers() { return tr('Xem nơi gọi hàm') },
+  get get_impact() { return tr('Phân tích vùng ảnh hưởng') },
+  get trace_flow() { return tr('Truy vết luồng thực thi') },
+  get tests_for() { return tr('Tìm kiểm thử liên quan') },
+  get get_architecture() { return tr('Xem kiến trúc hệ thống') },
+  get list_routes() { return tr('Liệt kê route API') },
+  get list_screens() { return tr('Liệt kê màn hình') },
+  get recall() { return tr('Tra bộ nhớ dự án') },
+  get remember() { return tr('Ghi bộ nhớ dự án') },
+  get explore() { return tr('Khám phá mã nguồn tổng hợp') },
+  get search_tools() { return tr('Tìm kiếm công cụ') },
+  get batch_query() { return tr('Truy vấn đồ thị theo lô') }
 }

@@ -992,12 +992,29 @@ export function ArchDeltaCompareView({
                       <ul className="arch-delta-list">
                         {delta.new_reverse_links.map((l) => {
                           const key = `rev:${l.from}->${l.to}`
+                          const isFileId = (id: string): boolean => {
+                            if (id.startsWith('file:')) return true
+                            if (/^(dir|cluster|block|module|package|community):/.test(id)) return false
+                            const leaf = id.replace(/\\/g, '/').split('/').pop() ?? id
+                            return /\.[A-Za-z0-9]{1,10}$/.test(leaf)
+                          }
+                          const canOpenBefore = Boolean((onInspectRefFile && baseSha) || (onOpenCode && isFileId(l.to)))
+                          const canOpenAfter = Boolean((onInspectRefFile && headSha) || (onOpenCode && isFileId(l.from)))
                           return (
                             <li key={`mid-${key}`}>
                               <div
+                                role="button"
+                                tabIndex={0}
                                 className="arch-delta-item"
                                 data-selected={selectedKey === key}
+                                aria-pressed={selectedKey === key}
                                 onClick={() => setSelectedKey((cur) => (cur === key ? null : key))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    setSelectedKey((cur) => (cur === key ? null : key))
+                                  }
+                                }}
                               >
                                 <div className="arch-delta-item-head">
                                   <span className="arch-delta-badge is-del">{tr('Đảo chiều')}</span>
@@ -1005,31 +1022,37 @@ export function ArchDeltaCompareView({
                                   <span>⇒</span>
                                   <span className="mono">{l.from} → {l.to}</span>
                                 </div>
-                                {(onInspectRefFile || onOpenCode) && (
+                                {(canOpenBefore || canOpenAfter) && (
                                   <div className="arch-delta-item-head">
-                                    <button
-                                      type="button"
-                                      className="arch-delta-link"
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        if (onInspectRefFile && baseSha) onInspectRefFile(l.to.replace(/^(file|dir):/, ''), baseSha, 'base')
-                                        else onOpenCode?.(l.to.replace(/^(file|dir):/, ''), 1)
-                                      }}
-                                    >
-                                      {tr('Mở nguồn Trước')}
-                                    </button>
-                                    <span>·</span>
-                                    <button
-                                      type="button"
-                                      className="arch-delta-link"
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        if (onInspectRefFile && headSha) onInspectRefFile(l.from.replace(/^(file|dir):/, ''), headSha, 'head')
-                                        else onOpenCode?.(l.from.replace(/^(file|dir):/, ''), 1)
-                                      }}
-                                    >
-                                      {tr('Mở nguồn Sau')}
-                                    </button>
+                                    {canOpenBefore && (
+                                      <button
+                                        type="button"
+                                        className="arch-delta-link"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          const cleanTarget = l.to.replace(/^(file|dir):/, '')
+                                          if (onInspectRefFile && baseSha) onInspectRefFile(cleanTarget, baseSha, 'base')
+                                          else if (isFileId(l.to)) onOpenCode?.(cleanTarget, 1)
+                                        }}
+                                      >
+                                        {tr('Mở nguồn Trước')}
+                                      </button>
+                                    )}
+                                    {canOpenBefore && canOpenAfter && <span>·</span>}
+                                    {canOpenAfter && (
+                                      <button
+                                        type="button"
+                                        className="arch-delta-link"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          const cleanTarget = l.from.replace(/^(file|dir):/, '')
+                                          if (onInspectRefFile && headSha) onInspectRefFile(cleanTarget, headSha, 'head')
+                                          else if (isFileId(l.from)) onOpenCode?.(cleanTarget, 1)
+                                        }}
+                                      >
+                                        {tr('Mở nguồn Sau')}
+                                      </button>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -1074,7 +1097,7 @@ export function ArchDeltaCompareView({
                     ) : (
                       <ul className="arch-delta-list">
                         {delta.added_links.map((l) => {
-                          const key = `link:${l.from}->${l.to}`
+                          const key = l.is_reverse ? `rev:${l.from}->${l.to}` : `link:${l.from}->${l.to}`
                           return (
                             <li key={`mid-add-${key}`}>
                               <button
@@ -1338,10 +1361,11 @@ export function ArchDeltaCompareView({
                       <tbody>
                         {delta.renames.map((r) => {
                           const rowKey = `rename:${r.old_path}->${r.new_path}`
+                          const uniqueKey = `${rowKey}:${r.old_symbol ?? ''}:${r.new_symbol ?? ''}:${r.confidence}`
                           const isAmbiguous = r.confidence === 'ambiguous'
                           return (
                             <tr
-                              key={rowKey}
+                              key={uniqueKey}
                               data-selected={selectedKey === rowKey}
                               onClick={() => setSelectedKey((cur) => (cur === rowKey ? null : rowKey))}
                             >

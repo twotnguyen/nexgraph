@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { OverviewMetrics, ProjectOverviewData } from '@nexgraph/contracts/overview-api'
 import type { CreatePinnedReportInput, ViewConfidence, ViewMetricItem } from '@nexgraph/contracts/view-shell'
 import { tr } from '../../i18n/strings'
+import { formatNumber } from '../lib/locale'
 import { SummaryStrip, ViewActionBar, type ViewAskContext } from './ViewShell'
 import './legacy-view-frame.css'
 
@@ -35,7 +36,7 @@ export function legacyMetrics(metrics: OverviewMetrics | undefined, keys: readon
       continue
     }
     const value = metrics[key]
-    if (typeof value === 'number') out.push({ id: key, label: tr(METRIC_LABEL[key]), value: value.toLocaleString('vi-VN') })
+    if (typeof value === 'number') out.push({ id: key, label: tr(METRIC_LABEL[key]), value: formatNumber(value) })
   }
   return out
 }

@@ -85,7 +85,15 @@ export function EditorDebug({ file, editor, active, cursor }: { file: string; ed
   return <>
     {menu && <>
       <div className="menu-backdrop" onClick={() => setMenu(null)} onContextMenu={(event) => { event.preventDefault(); setMenu(null) }} />
-      <div className="context-menu" role="menu" aria-label={tr('Điểm dừng dòng {line}', { line: menu.line })} style={{ left: menu.x, top: menu.y }}>
+      <div
+        className="context-menu"
+        role="menu"
+        aria-label={tr('Điểm dừng dòng {line}', { line: menu.line })}
+        style={{
+          left: Math.max(8, Math.min(menu.x, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 210)),
+          top: Math.max(8, Math.min(menu.y, (typeof window !== 'undefined' ? window.innerHeight : 768) - 96))
+        }}
+      >
         <button type="button" role="menuitem" onClick={() => editAt(menu.line, 'condition')}>{tr('Sửa điểm dừng…')}</button>
         <button type="button" role="menuitem" onClick={() => { toggleBreakpoint(file, menu.line); setMenu(null) }}>
           {debug.breakpoints[file]?.some((item) => item.line === menu.line) ? tr('Bỏ điểm dừng') : tr('Đặt điểm dừng')}

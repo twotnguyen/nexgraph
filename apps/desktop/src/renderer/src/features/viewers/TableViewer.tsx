@@ -341,7 +341,9 @@ export function TableViewer({
       columns: colNames,
       rows: projectedRows,
       filters: {
-        ...(filterValue.trim() && effectiveFilterCol !== null ? { filter: `${colNames[effectiveFilterCol] ?? effectiveFilterCol}=${filterValue}` } : {}),
+        ...(filterValue.trim() && effectiveFilterCol !== null
+          ? { filter: `${page.header[effectiveFilterCol] || tr('Cột {name}', { name: effectiveFilterCol + 1 })}=${filterValue}` }
+          : {}),
         ...(sortBy !== null ? { sort: `${page.header[sortBy] ?? sortBy}:${sortDir}` } : {})
       },
       entityIds: [file]

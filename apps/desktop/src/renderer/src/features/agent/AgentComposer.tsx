@@ -65,6 +65,7 @@ export interface AgentComposerProps {
   toolsUnavailable: boolean
   modeHint: string
   disabledTools: string[]
+  allowCommands?: boolean
   profiles: AgentProfile[]
   activeProfile: AgentProfile | null
   availableModels: ModelInfo[]
@@ -146,6 +147,7 @@ export function AgentComposer({
   toolsUnavailable,
   modeHint,
   disabledTools,
+  allowCommands = false,
   profiles,
   activeProfile,
   availableModels,
@@ -368,15 +370,19 @@ export function AgentComposer({
   const imageInput = useRef<HTMLInputElement>(null)
   const imageSeq = useRef(0)
   const mounted = useRef(true)
-  const pendingDirectiveSubmit = useRef<{ expectedText: string; expectedKinds: AgentContextItem['kind'][] } | null>(null)
+  const pendingDirectiveSubmit = useRef<{ expectedText: string; expectedKinds: AgentContextItem['kind'][]; kind?: DeliveryQueueKind } | null>(null)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
 
-  const handleSubmit = useCallback(() => {
+  const submitWithDirectives = useCallback((kind?: DeliveryQueueKind) => {
+    const dispatch = () => {
+      if (kind && onSubmitWithKind) onSubmitWithKind(kind)
+      else onSubmit()
+    }
     if (editingQueue) {
-      onSubmit()
+      dispatch()
       return
     }
     const baseDirectives = extractDirectiveMentions(text, attachments)
@@ -384,7 +390,7 @@ export function AgentComposer({
     const cleanedText = m5Directives.cleanedText
     const addedItems = [...baseDirectives.addedItems, ...m5Directives.addedItems]
     if (addedItems.length === 0) {
-      onSubmit()
+      dispatch()
       return
     }
     if (attachments.length + addedItems.length > 12) {
@@ -393,13 +399,16 @@ export function AgentComposer({
     }
     pendingDirectiveSubmit.current = {
       expectedText: cleanedText,
-      expectedKinds: addedItems.map((item) => item.kind)
+      expectedKinds: addedItems.map((item) => item.kind),
+      kind
     }
     onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, ...addedItems]))
     if (cleanedText !== text) {
       onTextChange(cleanedText, cleanedText.length)
     }
-  }, [editingQueue, text, attachments, onSubmit, onError, onAttachmentsChange, onTextChange])
+  }, [editingQueue, text, attachments, onSubmit, onSubmitWithKind, onError, onAttachmentsChange, onTextChange])
+
+  const handleSubmit = useCallback(() => submitWithDirectives(), [submitWithDirectives])
 
   useEffect(() => {
     const pending = pendingDirectiveSubmit.current
@@ -407,9 +416,10 @@ export function AgentComposer({
     const hasAll = pending.expectedKinds.every((kind) => attachments.some((item) => item.kind === kind))
     if (text === pending.expectedText && hasAll) {
       pendingDirectiveSubmit.current = null
-      onSubmit()
+      if (pending.kind && onSubmitWithKind) onSubmitWithKind(pending.kind)
+      else onSubmit()
     }
-  }, [text, attachments, onSubmit])
+  }, [text, attachments, onSubmit, onSubmitWithKind])
 
   const computeSessionMeasured = useCallback(() => {
     const activeBreakdown = simulatedBreakdown ?? context?.breakdown
@@ -1131,7 +1141,7 @@ export function AgentComposer({
                   className="agent-chip"
                   disabled={composerLocked || stagingImages || summaryGateLocked}
                   title={tr('Chèn hướng xử lý vào giữa lượt đang chạy')}
-                  onClick={() => onSubmitWithKind('steer')}
+                  onClick={() => submitWithDirectives('steer')}
                 >
                   {tr('Chèn hướng')}
                 </button>
@@ -1141,7 +1151,7 @@ export function AgentComposer({
                 className="agent-chip"
                 disabled={composerLocked || stagingImages || summaryGateLocked}
                 title={tr('Hỏi bên lề mà không đổi mục tiêu lượt hiện tại')}
-                onClick={() => onSubmitWithKind('side_question')}
+                onClick={() => submitWithDirectives('side_question')}
               >
                 {tr('Hỏi bên lề')}
               </button>
@@ -1176,7 +1186,7 @@ export function AgentComposer({
             <ToolCatalogPopover
               open
               mode={mode ?? 'ask'}
-              allowCommands={false}
+              allowCommands={allowCommands}
               disabledTools={disabledTools}
               subagentEnabled
               projectId={projectId}
@@ -1225,9 +1235,9 @@ export function AgentComposer({
       </div>
       <div className="agent-composer-foot">
         <span className="mode" role="group" aria-label={vi.agent.modeTitle} title={mode ? modeHint : undefined}>
-          <button type="button" disabled={modeLocked || (busy && disabledTools.length > 0)} aria-pressed={mode === 'ask' && !activeProfile} onClick={() => onPickProfile(null, 'ask')}>{vi.agent.ask}</button>
-          <button type="button" disabled={modeLocked || busy} aria-pressed={mode === 'plan' && !activeProfile} onClick={() => onPickProfile(null, 'plan')}>{tr('Kế hoạch')}</button>
-          <button type="button" disabled={modeLocked || busy || toolsUnavailable} aria-pressed={mode === 'edit' && !activeProfile} onClick={() => onPickProfile(null, 'edit')}>{vi.agent.edit}</button>
+          <button type="button" disabled={modeLocked || (busy && disabledTools.length > 0)} aria-pressed={(mode ?? 'ask') === 'ask' && !activeProfile} onClick={() => onPickProfile(null, 'ask')}>{vi.agent.ask}</button>
+          <button type="button" disabled={modeLocked || busy} aria-pressed={(mode ?? 'ask') === 'plan' && !activeProfile} onClick={() => onPickProfile(null, 'plan')}>{tr('Kế hoạch')}</button>
+          <button type="button" disabled={modeLocked || busy || toolsUnavailable} aria-pressed={(mode ?? 'ask') === 'edit' && !activeProfile} onClick={() => onPickProfile(null, 'edit')}>{vi.agent.edit}</button>
           {profiles.map((profile) => (
             <button key={profile.id} type="button" disabled={modeLocked || busy || (profile.mode === 'edit' && toolsUnavailable)} aria-pressed={activeProfile?.id === profile.id}
               title={tr('Hồ sơ tự tạo: {mode}, tắt {count} tool', { mode: profile.mode === 'edit' ? vi.agent.edit : profile.mode === 'plan' ? tr('Kế hoạch') : vi.agent.ask, count: profile.disabledTools.length })}

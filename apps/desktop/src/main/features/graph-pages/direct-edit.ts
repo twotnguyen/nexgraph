@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -466,10 +466,14 @@ export async function saveDirectEditDraft(input: {
   }
   const tmpFile = join(
     dirname(targetFile),
-    `.${safeDraftFilename(patch.diagram_id)}.${createHash('sha256').update(String(Date.now())).digest('hex').slice(0, 8)}.tmp`
+    `.${safeDraftFilename(patch.diagram_id)}.${randomBytes(6).toString('hex')}.tmp`
   )
   try {
-    await writeFile(tmpFile, json, 'utf8')
+    await writeFile(tmpFile, json, { encoding: 'utf8', flag: 'wx' })
+    const recheck = await lstatOrNull(targetFile)
+    if (recheck && (recheck.isSymbolicLink() || !recheck.isFile())) {
+      throw new UserError('outside_project', 'Đường dẫn tệp .patch.json không an toàn.')
+    }
     await rename(tmpFile, targetFile)
   } catch (error) {
     await unlink(tmpFile).catch(() => {})
@@ -496,10 +500,15 @@ export async function loadDirectEditDraft(input: {
   if (!targetFile) return null
   const st = await lstatOrNull(targetFile)
   if (!st || st.size > MAX_PATCH_BYTES) return null
-  const rawText = await readFile(targetFile, 'utf8')
-  const parsed = JSON.parse(rawText) as unknown
-  const patch = validateDirectEditPatch(parsed, input.kind)
-  return { patchPath: targetFile, patch, autoApplied: false }
+  try {
+    const rawText = await readFile(targetFile, 'utf8')
+    const parsed = JSON.parse(rawText) as unknown
+    const patch = validateDirectEditPatch(parsed, input.kind)
+    return { patchPath: targetFile, patch, autoApplied: false }
+  } catch {
+    // Tệp nháp trên đĩa bị hỏng hoặc khác phiên bản: bỏ qua an toàn thay vì làm vỡ giao diện.
+    return null
+  }
 }
 
 /** Xoá bản nháp `.patch.json` của phiên (không chạm vào nguồn hay IR gốc). */

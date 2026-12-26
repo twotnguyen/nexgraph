@@ -124,7 +124,23 @@ const sideEffectModules = [
   'monaco-editor/languages/definitions/markdown/register.js',
   'monaco-editor/languages/definitions/html/register.js',
   'monaco-editor/languages/definitions/css/register.js',
-  'monaco-editor/languages/definitions/yaml/register.js'
+  'monaco-editor/languages/definitions/scss/register.js',
+  'monaco-editor/languages/definitions/yaml/register.js',
+  'monaco-editor/languages/definitions/java/register.js',
+  'monaco-editor/languages/definitions/rust/register.js',
+  'monaco-editor/languages/definitions/go/register.js',
+  'monaco-editor/languages/definitions/sql/register.js',
+  'monaco-editor/languages/definitions/shell/register.js',
+  'monaco-editor/languages/definitions/cpp/register.js',
+  'monaco-editor/languages/definitions/xml/register.js',
+  'monaco-editor/languages/definitions/kotlin/register.js',
+  'monaco-editor/languages/definitions/swift/register.js',
+  'monaco-editor/languages/definitions/php/register.js',
+  'monaco-editor/languages/definitions/ruby/register.js',
+  'monaco-editor/languages/definitions/dockerfile/register.js',
+  'monaco-editor/languages/definitions/ini/register.js',
+  'monaco-editor/languages/definitions/powershell/register.js',
+  'monaco-editor/languages/definitions/graphql/register.js'
 ]
 for (const path of sideEffectModules) vi.doMock(path, () => ({}))
 vi.doMock('monaco-editor/editor/contrib/format/browser/format.js', () => ({ FormattingConflicts: { setFormatterSelector: () => fake.disposable } }))
@@ -137,6 +153,7 @@ vi.doMock('./monacoPrefs', () => ({ installFontKeys: fake.installFontKeys, monac
 vi.doMock('./lspEdits', () => ({ applyProjectEdits: async () => {}, diagnosticMarker: () => ({}) }))
 vi.doMock('./diagnostics', () => ({
   getDiagnostics: () => [],
+  registerOpenBufferReader: () => {},
   subscribeDiagnostics: (cb: (event: { projectId: string; file: string }) => void) => {
     fake.diagnosticListeners.add(cb)
     const stop = vi.fn(() => { fake.diagnosticListeners.delete(cb) })

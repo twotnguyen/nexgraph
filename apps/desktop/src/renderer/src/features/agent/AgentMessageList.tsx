@@ -714,8 +714,8 @@ export function AgentMessageList({
     () => (hiddenEarlierCount > 0 ? msgs.slice(hiddenEarlierCount) : msgs),
     [msgs, hiddenEarlierCount]
   )
-  const spinDelay = sharedAnimationDelayMs(750)
-  const shimmerDelay = sharedAnimationDelayMs(1200)
+  const spinDelay = useMemo(() => (busy ? sharedAnimationDelayMs(750) : '0ms'), [busy])
+  const shimmerDelay = useMemo(() => (busy ? sharedAnimationDelayMs(1200) : '0ms'), [busy])
   const needle = toolFilter.trim().toLowerCase()
   const latestTurn = activity?.turns.at(-1)
   const filteredCalls = latestTurn

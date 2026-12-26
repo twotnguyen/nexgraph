@@ -150,7 +150,8 @@ export function resolveNexBinary(o: {
   const fromEnv = envMap[NEX_BIN_ENV]
   if (fromEnv) candidates.push(fromEnv)
   candidates.push(join(o.home ?? homedir(), '.opencode', 'bin', exe))
-  for (const dir of (envMap.PATH ?? '').split(delimiter)) {
+  const pathEnv = Object.entries(envMap).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? ''
+  for (const dir of pathEnv.split(delimiter)) {
     if (!dir) continue
     candidates.push(join(dir, exe), join(dir, 'node_modules', '@opencode', 'cli', 'bin', exe))
   }

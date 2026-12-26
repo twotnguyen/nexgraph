@@ -2,8 +2,26 @@ import { app, dialog } from 'electron'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { IpcContext } from '../../platform/ipc-context'
-import { isProtectedRel } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
+
+const PROTECTED_PROJECT_DIR_NAMES = new Set([
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.kube',
+  '.git',
+  '.nexgraph',
+  '.opencode',
+  '.env',
+  '.npmrc',
+  '.netrc'
+])
+
+/** Chặn mở thẳng thư mục bí mật/hệ thống (.ssh, .aws, .kube, .git, .nexgraph…) mà không chặn nhầm dự án tên như `credentials-service`. */
+function isProtectedProjectDirPath(dirPath: string): boolean {
+  const parts = dirPath.split(/[\\/]+/).filter(Boolean)
+  return parts.some((seg) => PROTECTED_PROJECT_DIR_NAMES.has(seg.toLowerCase()))
+}
 
 const sameDir = (a: string, b: string): boolean => {
   const norm = (p: string): string => {
@@ -29,8 +47,8 @@ function validateProjectDirectoryPath(rawPath: unknown): string {
     if (error instanceof UserError) throw error
     throw new UserError('bad_param', 'Không truy cập được thư mục dự án.')
   }
-  // Chặn mở thẳng thư mục chứa bí mật nhạy cảm (.ssh, .aws, .kube, .git, .nexgraph).
-  if (isProtectedRel(rawPath) || isProtectedRel(realPath)) {
+  // Chặn mở thẳng thư mục chứa bí mật nhạy cảm (.ssh, .aws, .kube, .git, .nexgraph, .opencode).
+  if (isProtectedProjectDirPath(rawPath) || isProtectedProjectDirPath(realPath)) {
     throw new UserError('protected_path', 'Không thể mở thư mục hệ thống hoặc thư mục chứa thông tin nhạy cảm.')
   }
   return realPath

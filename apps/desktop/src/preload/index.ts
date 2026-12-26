@@ -121,7 +121,7 @@ const api: NexGraphApi = {
     simulateHideNodes: (pid, opts) => call('graph:simulate-hide', pid, opts),
     coupling: (pid, opts) => call('graph:coupling', pid, opts),
     hyperedges: (pid, opts) => call('graph:hyperedges', pid, opts),
-    archMetricsCancel: (pid) => call('graph:arch-metrics-cancel', pid),
+    archMetricsCancel: (pid, kind) => call('graph:arch-metrics-cancel', pid, kind),
     archStory: (pid, opts) => call('graph:arch-story', pid, opts),
     taintTrace: (pid, opts) => call('graph:taint-trace', pid, opts),
     taintSlice: (pid, opts) => call('graph:taint-slice', pid, opts),
@@ -504,7 +504,11 @@ const api: NexGraphApi = {
     queryStudioDelete: (pid, templateId) => call('agent:query-studio-delete', pid, templateId),
     notify: (title, body) => call('agent:notify', title, body),
     onEvent: (cb) => subscribe<{ projectId: string; event: AgentEvent }>('agent:event', (v) => cb(v.projectId, v.event)),
-    onFormEvent: (cb) => subscribe<{ projectId: string; request: AgentFormRequest | null }>('agent:form-event', (v) => cb(v.projectId, v.request))
+    onFormEvent: (cb) =>
+      subscribe<{ projectId: string; request?: AgentFormRequest | null; error?: string | null }>(
+        'agent:form-event',
+        (v) => cb(v.projectId, v.request ?? null, v.error ?? null)
+      )
   },
   mcp: {
     config: (pid) => call('mcp:config', pid),

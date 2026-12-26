@@ -11,11 +11,12 @@ import {
 } from '../../../platform/project-fs'
 import { needsExplicitApproval, sanitizeApprovalFeedback, toProjectRelative, type ApprovalDecisionResult, type ApprovalGate } from '../approval'
 import type { CheckpointStore } from '../checkpoints'
+import type { SseReconnectGuard } from '../loop-guard'
 import { captureWorkspaceSnapshot } from '../process-tools'
 import type { ProviderFailure } from '../session'
 import { TOOL_DEFS } from '../tools'
 import type { AgentMessage, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from '../types'
-import { NexHttpError, type NexFormRequest, type NexMcpServer, type NexPermissionRule, type NexPromptFile, type NexSessionInfo } from './client'
+import { NexHttpError, type NexFormRequest, type NexMcpServer, type NexPermissionRule, type NexPromptFile, type NexSessionInfo, type NexSubscribeOptions } from './client'
 import { NEX_PROVIDER_ID, nexBasePermissionRules } from './config'
 
 /** Tối thiểu của client HTTP mà adapter cần; test truyền bản giả. */
@@ -35,7 +36,7 @@ export type NexSessionClient = {
   listForms?(sessionId: string): Promise<NexFormRequest[]>
   replyForm?(sessionId: string, formId: string, answer: Record<string, string | string[]>): Promise<void>
   cancelForm?(sessionId: string, formId: string, message?: string): Promise<void>
-  subscribe(listener: (event: { type: string; data?: Record<string, unknown> }) => void): () => void
+  subscribe(listener: (event: { type: string; data?: Record<string, unknown> }) => void, options?: NexSubscribeOptions): () => void
 }
 
 /** Callback điều phối phiếu hỏi cấu trúc `question` từ runtime OpenCode 2.6.7 (`G049`). */
@@ -102,6 +103,12 @@ export type NexSessionOptions = {
   getCheckpoints?: () => (Pick<CheckpointStore, 'recordExternalWrite'> & Partial<Pick<CheckpointStore, 'beginCommand' | 'finishCommand'>>) | null
   /** Kiểm tra tệp chưa có bản nháp chưa lưu trong trình soạn thảo (và không phải tệp bảo vệ) trước khi duyệt sửa. */
   assertEditable?: (path: string) => void
+  /** Danh sách quy tắc loại trừ nguồn AI (SourcePolicy) dùng khi chụp snapshot checkpoint lệnh shell. */
+  sourceExcludes?: () => Promise<string[]>
+  /** Bảo vệ phục hồi khi mất SSE (`K11`): thu hồi duyệt cũ và đối chiếu trạng thái khi nối lại. */
+  sseReconnectGuard?: SseReconnectGuard
+  /** Khoá phiên phục vụ `sseReconnectGuard`. */
+  sessionKey?: string
   /** Gọi sau khi đã ghi checkpoint để AgentService cập nhật `task.checkpointIds`. */
   onCheckpoint?: () => void
   /** ID phiên OpenCode đã lưu trong SessionStore để tiếp tục đúng phiên bền vững trong opencode.db. */
@@ -579,7 +586,28 @@ export class NexSession implements AgentSession {
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
-    if (!this.unsubscribe) this.unsubscribe = this.o.client.subscribe((event) => this.onEvent(event))
+    if (!this.unsubscribe) {
+      const guard = this.o.sseReconnectGuard
+      const guardKey = () => this.ocId ?? this.o.sessionKey ?? this.o.root
+      this.unsubscribe = this.o.client.subscribe(
+        (event) => this.onEvent(event),
+        guard
+          ? {
+              onDisconnect: () => {
+                const pendingWriteIds = [...this.pendingEditsByCall.keys()]
+                guard.markSseDisconnected(guardKey(), pendingWriteIds)
+              },
+              onReconnect: () => {
+                const ocId = this.ocId
+                const getSession = this.o.client.getSession
+                if (ocId && getSession) {
+                  void guard.reconcileAfterReconnect(guardKey(), () => getSession.call(this.o.client, ocId)).catch(() => {})
+                }
+              }
+            }
+          : undefined
+      )
+    }
     return () => { this.listeners.delete(listener) }
   }
 
@@ -1221,7 +1249,10 @@ export class NexSession implements AgentSession {
     if (!pending) return
     this.pendingCommandCheckpoint = null
     const job = (async () => {
-      const after = await captureWorkspaceSnapshot(this.o.root)
+      const after = await captureWorkspaceSnapshot(this.o.root, {
+        assertEditable: this.o.assertEditable,
+        sourceExcludes: this.o.sourceExcludes
+      })
       const changed = await pending.finishCommand(after.files, after.existingPaths)
       if (changed.length > 0) this.o.onCheckpoint?.()
     })().catch(() => { /* không làm sập luồng sự kiện nếu đĩa/checkpoint lỗi */ })
@@ -1505,7 +1536,10 @@ export class NexSession implements AgentSession {
         const checkpoints = this.o.getCheckpoints?.()
         if (checkpoints?.beginCommand && checkpoints.finishCommand && !this.pendingCommandCheckpoint) {
           try {
-            const before = await captureWorkspaceSnapshot(this.o.root, { assertEditable: this.o.assertEditable })
+            const before = await captureWorkspaceSnapshot(this.o.root, {
+              assertEditable: this.o.assertEditable,
+              sourceExcludes: this.o.sourceExcludes
+            })
             await checkpoints.beginCommand(before.files, before.existingPaths)
             this.pendingCommandCheckpoint = { finishCommand: checkpoints.finishCommand.bind(checkpoints) }
           } catch { /* bỏ qua checkpoint lệnh nếu vượt giới hạn hoặc có tệp chưa lưu */ }

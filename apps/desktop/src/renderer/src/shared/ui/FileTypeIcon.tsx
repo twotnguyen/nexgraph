@@ -36,7 +36,8 @@ const MONO: Record<string, IconName> = {
 
 /** Tên icon cho một tệp: khớp nguyên tên trước, rồi đuôi dài nhất (`a.d.ts` → `d.ts` trước `ts`). */
 export function fileIconName(path: string): string {
-  const base = path.slice(path.lastIndexOf('/') + 1)
+  const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  const base = path.slice(slash + 1)
   if (BY_NAME[base]) return BY_NAME[base]
   const lower = base.toLowerCase()
   for (let dot = lower.indexOf('.', 1); dot >= 0; dot = lower.indexOf('.', dot + 1)) {

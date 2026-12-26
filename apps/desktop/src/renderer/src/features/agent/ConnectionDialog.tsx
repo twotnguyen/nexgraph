@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -26,6 +27,7 @@ type Props = {
 export function ConnectionDialog({ projectId, onConnected, onClose, initialMethod, initialProvider }: Props) {
   const [provider, setProvider] = useState<ConnectionProvider>(initialProvider ?? (initialMethod === 'local' ? 'local' : 'gemini'))
   const [busy, setBusy] = useState(false)
+  const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null)
   const dialog = useRef<HTMLElement>(null)
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -43,14 +45,17 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
   return <div className="modal-backdrop"><section ref={dialog} role="dialog" aria-modal="true" aria-labelledby="connection-title" className="modal connection-dialog" onKeyDown={keyboard}>
     <header className="connection-heading"><div><h2 id="connection-title">{tr('Kết nối trợ lý AI')}</h2><p className="muted">{tr('Chọn nhà cung cấp phù hợp với tài khoản của bạn.')}</p></div>
       <button type="button" className="icon-button" aria-label={tr('Đóng kết nối AI')} onClick={onClose}><Icon name="close" size={18} /></button></header>
-    <ConnectionProviderPicker value={provider} disabled={busy} onChange={setProvider} />
-    <div className="connection-provider-detail">
-      {provider === 'nex'
-        ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
-        : <ProviderConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider}
-            initialMethod={provider === 'local' ? 'local' : provider === 'gemini' || provider === 'other' ? 'api_key' : initialMethod === 'api_key' ? 'api_key' : 'oauth'} onBusyChange={setBusy} />}
+    <div className="connection-dialog-body">
+      <ConnectionProviderPicker value={provider} disabled={busy} onChange={setProvider} />
+      <div className="connection-provider-detail">
+        {provider === 'nex'
+          ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
+          : <ProviderConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider} footerSlot={footerSlot}
+              initialMethod={provider === 'local' ? 'local' : provider === 'gemini' || provider === 'other' ? 'api_key' : initialMethod === 'api_key' ? 'api_key' : 'oauth'} onBusyChange={setBusy} />}
+      </div>
+      <ModelRoutingSection />
     </div>
-    <ModelRoutingSection />
+    <div ref={setFooterSlot} className="connection-footer-slot" />
   </section></div>
 }
 
@@ -140,12 +145,14 @@ function ModelRoutingSection() {
   )
 }
 
-function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod = 'oauth', providerGroup, onBusyChange }: Props & {
+function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod = 'oauth', providerGroup, onBusyChange, footerSlot }: Props & {
   providerGroup: ConnectionProvider
   onBusyChange: (busy: boolean) => void
+  footerSlot: HTMLDivElement | null
 }) {
   const preferredProvider = providerGroup === 'gemini' ? 'google' : providerGroup === 'openai' ? 'openai' : 'anthropic'
   const [providers, setProviders] = useState<ProviderInfo[]>([])
+  const [providersLoading, setProvidersLoading] = useState(true)
   const [method, setMethod] = useState<Method>(initialMethod)
   const [provider, setProvider] = useState(preferredProvider)
   const [key, setKey] = useState('')
@@ -177,12 +184,19 @@ function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod
 
   useEffect(() => {
     alive.current = true
+    setProvidersLoading(true)
     void window.nexgraph.auth.list().then((items) => {
       if (!alive.current) return
       setProviders(items)
+      setProvidersLoading(false)
       const available = items.filter((p) => inGroup(p) && (initialMethod === 'oauth' ? p.oauth && p.id !== 'anthropic' : p.authMethods?.includes('api_key') ?? true))
       setProvider((current) => available.some((p) => p.id === current) ? current : available[0]?.id ?? '')
-    }).catch((e) => { if (alive.current) setError(errorMsg(e)) })
+    }).catch((e) => {
+      if (alive.current) {
+        setProvidersLoading(false)
+        setError(errorMsg(e))
+      }
+    })
     const offEvent = window.nexgraph.auth.onEvent(setEvent)
     const offPrompt = window.nexgraph.auth.onPrompt((value) => { setPrompt(value); setAnswer('') })
     return () => {
@@ -300,9 +314,11 @@ function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod
         ) : (
           <div className="field">
             <label htmlFor="connect-provider">{tr('Nhà cung cấp')}</label>
-            <select id="connect-provider" value={provider} disabled={busy} onChange={(e) => {
+            <select id="connect-provider" value={options.length > 0 ? provider : ''} disabled={busy || providersLoading} onChange={(e) => {
               setProvider(e.target.value); setKey(''); setModels([]); setModel(''); setResult(null); setFreeOnly(false)
             }}>
+              {providersLoading && options.length === 0 && <option value="">{tr('Đang tải nhà cung cấp…')}</option>}
+              {!providersLoading && options.length === 0 && <option value="">{tr('Không có nhà cung cấp khả dụng')}</option>}
               {options.map((p) => <option key={p.id} value={p.id}>{labelFor(p)}</option>)}
             </select>
             {method === 'oauth'
@@ -356,10 +372,15 @@ function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod
           <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
           <span>{tr('Cho phép gửi ngữ cảnh dự án tới {provider} tại {url}.', { provider: testedSettings?.provider ?? '', url: testedSettings?.baseUrl ?? '' })}</span>
         </label>}
-        <footer className="connection-footer">
-          <button type="button" onClick={close}>{tr('Đóng')}</button>
-          <button type="button" className="primary" disabled={busy || !result?.ok || !!projectId && !consent} onClick={finish}>{busy ? tr('Đang xử lý…') : tr('Dùng kết nối')}</button>
-        </footer>
+        {(() => {
+          const footerNode = (
+            <footer className="connection-footer">
+              <button type="button" onClick={close}>{tr('Đóng')}</button>
+              <button type="button" className="primary" disabled={busy || !result?.ok || !!projectId && !consent} onClick={finish}>{busy ? tr('Đang xử lý…') : tr('Dùng kết nối')}</button>
+            </footer>
+          )
+          return footerSlot ? createPortal(footerNode, footerSlot) : footerNode
+        })()}
     </>
   )
 }

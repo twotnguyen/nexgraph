@@ -1,6 +1,6 @@
 import type { SourceAddOptions, SourceItem } from '@nexgraph/contracts/graph-types'
 import type { DocContributionItem } from '@nexgraph/contracts/m3-analysis'
-import { type CSSProperties, useCallback, useEffect, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
@@ -129,21 +129,42 @@ export function SourcesPanel({ projectId, loadContributions, previewRemove }: So
   const [previewError, setPreviewError] = useState<Message | null>(null)
   const [contributionsData, setContributionsData] = useState<SourceContributionsPayload | null>(null)
   const [impactData, setImpactData] = useState<SourceRemoveImpactPayload | null>(null)
+  const listReqRef = useRef(0)
+  const inspectReqRef = useRef(0)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
 
-  const load = useCallback(
-    () => window.nexgraph.sources.list(projectId).then(setItems, (e) => setError(errorMsg(e))),
-    [projectId]
-  )
+  const load = useCallback(async () => {
+    const req = ++listReqRef.current
+    try {
+      const list = await window.nexgraph.sources.list(projectId)
+      if (req !== listReqRef.current || projectIdRef.current !== projectId) return
+      setItems(list)
+    } catch (e) {
+      if (req !== listReqRef.current || projectIdRef.current !== projectId) return
+      setError(errorMsg(e))
+    }
+  }, [projectId])
   useEffect(() => {
+    setItems(null)
+    setError(null)
     void load()
+    return () => {
+      listReqRef.current++
+    }
   }, [load])
 
   useEffect(() => {
     void projectId
+    inspectReqRef.current++
     setSelectedSource(null)
+    setPreviewLoading(false)
     setContributionsData(null)
     setImpactData(null)
     setPreviewError(null)
+    return () => {
+      inspectReqRef.current++
+    }
   }, [projectId])
 
   const run = async (action: () => Promise<unknown>) => {
@@ -176,13 +197,17 @@ export function SourcesPanel({ projectId, loadContributions, previewRemove }: So
     })
 
   const openInspection = async (source: SourceItem) => {
-    if (selectedSource?.name === source.name && (contributionsData || impactData)) {
+    if (selectedSource?.name === source.name && (contributionsData || impactData || previewLoading)) {
+      inspectReqRef.current++
       setSelectedSource(null)
+      setPreviewLoading(false)
       setContributionsData(null)
       setImpactData(null)
       setPreviewError(null)
       return
     }
+    const req = ++inspectReqRef.current
+    const targetProjectId = projectId
     setSelectedSource(source)
     setPreviewLoading(true)
     setPreviewError(null)
@@ -202,13 +227,16 @@ export function SourcesPanel({ projectId, loadContributions, previewRemove }: So
 
     try {
       if (!contribLoader && !impactLoader) {
-        setPreviewError(msg('Chưa kết nối kênh xem đóng góp nguồn của engine.'))
+        if (req === inspectReqRef.current && projectIdRef.current === targetProjectId) {
+          setPreviewError(msg('Chưa kết nối kênh xem đóng góp nguồn của engine.'))
+        }
         return
       }
       const [contribRes, impactRes] = await Promise.all([
-        contribLoader ? contribLoader(projectId, source) : Promise.resolve(null),
-        impactLoader ? impactLoader(projectId, source) : Promise.resolve(null)
+        contribLoader ? contribLoader(targetProjectId, source) : Promise.resolve(null),
+        impactLoader ? impactLoader(targetProjectId, source) : Promise.resolve(null)
       ])
+      if (req !== inspectReqRef.current || projectIdRef.current !== targetProjectId) return
       setContributionsData(contribRes)
       if (impactRes) {
         setImpactData(impactRes)
@@ -216,9 +244,12 @@ export function SourcesPanel({ projectId, loadContributions, previewRemove }: So
         setImpactData(deriveImpactFromContributions(source.name, contribRes))
       }
     } catch (err) {
+      if (req !== inspectReqRef.current || projectIdRef.current !== targetProjectId) return
       setPreviewError(errorMsg(err))
     } finally {
-      setPreviewLoading(false)
+      if (req === inspectReqRef.current && projectIdRef.current === targetProjectId) {
+        setPreviewLoading(false)
+      }
     }
   }
 

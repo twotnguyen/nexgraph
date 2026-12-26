@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { GraphifyRcConfig } from '@nexgraph/contracts/graph-types'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -34,6 +34,14 @@ export function GraphifyRcEditor({ projectId }: { projectId: string }) {
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState<Message | null>(null)
   const [error, setError] = useState<Message | null>(null)
+  const mountedRef = useRef(true)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -93,13 +101,24 @@ export function GraphifyRcEditor({ projectId }: { projectId: string }) {
       setError(msg('query_depth phải là số nguyên từ 1 đến 6.'))
       return
     }
-    setSaving(true)
     const languages: Record<string, string> = {}
-    for (const row of rows) {
+    const incompleteRows: number[] = []
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]
       const ext = row.ext.trim().replace(/^\./, '')
       const lang = row.lang.trim()
+      if ((ext && !lang) || (!ext && lang)) {
+        incompleteRows.push(i + 1)
+        continue
+      }
       if (ext && lang) languages[ext] = lang
     }
+    if (incompleteRows.length > 0) {
+      setError(msg('Vui lòng điền đủ cả đuôi tệp và ngôn ngữ cho dòng ánh xạ #{n} (hoặc xoá dòng trống).', { n: incompleteRows[0] }))
+      return
+    }
+    setSaving(true)
+    const targetProjectId = projectId
     const payload: GraphifyRcConfig = {
       languages,
       viz_node_limit: parsedVizLimit,
@@ -108,12 +127,14 @@ export function GraphifyRcEditor({ projectId }: { projectId: string }) {
       demote_docs: demoteDocs
     }
     try {
-      await window.nexgraph.index.writeGraphifyRc(projectId, payload)
+      await window.nexgraph.index.writeGraphifyRc(targetProjectId, payload)
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
       setStatus(msg('Đã lưu cấu hình dự án.'))
     } catch (e) {
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
       setError(errorMsg(e))
     } finally {
-      setSaving(false)
+      if (mountedRef.current && projectIdRef.current === targetProjectId) setSaving(false)
     }
   }
 

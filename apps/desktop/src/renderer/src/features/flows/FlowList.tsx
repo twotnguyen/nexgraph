@@ -45,8 +45,8 @@ export function FlowList({
 }: Props) {
   useLocale()
   return (
-    <aside className="flow-list-col">
-      <div className="list-header">
+    <aside className="flow-list-col" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+      <div className="list-header" style={{ flex: 'none' }}>
         <input
           type="search"
           aria-label={vi.flows.search}
@@ -70,7 +70,40 @@ export function FlowList({
         </div>
       </div>
 
-      <div className="flow-items" aria-busy={loading}>
+      {flows.length > 0 && (
+        <div
+          className="list-footer"
+          style={{
+            flex: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            padding: '5px 12px',
+            borderTop: 0,
+            borderBottom: '1px solid var(--color-border)',
+            background: 'var(--color-surface)',
+            textAlign: 'left'
+          }}
+        >
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {vi.flows.shown(flows.length, total)}
+          </span>
+          {truncated && onLoadMore && (
+            <button
+              type="button"
+              className="link small"
+              disabled={loading}
+              onClick={onLoadMore}
+              style={{ flex: 'none', whiteSpace: 'nowrap', marginLeft: 0 }}
+            >
+              {vi.flows.more}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="flow-items" aria-busy={loading} style={{ flex: '1 1 0', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 8 }}>
         {loading && <p role="status" className="muted small flow-message">{tr('Đang tải danh sách luồng…')}</p>}
         {error && <div className="flow-message"><p role="alert" className="error">{error}</p>
           {onRetry && <button type="button" onClick={onRetry}>{tr('Thử lại')}</button>}</div>}
@@ -90,13 +123,45 @@ export function FlowList({
                 onClick={() => onSelect(f.id)}
                 aria-pressed={isSelected}
               >
-                <span className="flow-card-title">
-                  <span className="flow-card-name" title={f.name}>{f.name}</span>
-                  <span className="flow-card-kind">{vi.flows.kinds[f.kind] ?? f.kind}</span>
+                <span className="flow-card-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 }}>
+                  <span
+                    className="flow-card-name"
+                    title={f.name}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      overflowWrap: 'normal',
+                      wordBreak: 'normal'
+                    }}
+                  >
+                    {f.name}
+                  </span>
+                  <span className="flow-card-kind" style={{ flex: 'none', whiteSpace: 'nowrap' }}>
+                    {vi.flows.kinds[f.kind] ?? f.kind}
+                  </span>
                 </span>
-                {f.detail && <span className="flow-card-detail" title={f.detail}>{f.detail}</span>}
+                {f.detail && (
+                  <span
+                    className="flow-card-detail"
+                    title={f.detail}
+                    style={{ display: 'block', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', overflowWrap: 'normal', wordBreak: 'normal' }}
+                  >
+                    {f.detail}
+                  </span>
+                )}
                 {/* hai controller có thể cùng tên phương thức: tệp của điểm vào là thứ phân biệt chúng */}
-                {f.entry.file && <span className="flow-card-detail" title={f.entry.file}>{f.entry.file.split('/').pop()}</span>}
+                {f.entry.file && (
+                  <span
+                    className="flow-card-detail"
+                    title={f.entry.file}
+                    style={{ display: 'block', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', overflowWrap: 'normal', wordBreak: 'normal' }}
+                  >
+                    {f.entry.file.replace(/\\/g, '/').split('/').slice(-2).join('/')}
+                  </span>
+                )}
                 <span className="flow-card-meta">
                   <span>{vi.flows.meta(f.steps, f.files)}</span>
                   <span className="crit-bar" title={vi.flows.criticality(pct)}>
@@ -108,17 +173,6 @@ export function FlowList({
           })
         )}
       </div>
-
-      {flows.length > 0 && (
-        <div className="list-footer">
-          <span>{vi.flows.shown(flows.length, total)}</span>
-          {truncated && onLoadMore && (
-            <button type="button" className="link small" disabled={loading} onClick={onLoadMore} style={{ marginLeft: 8 }}>
-              {vi.flows.more}
-            </button>
-          )}
-        </div>
-      )}
     </aside>
   )
 }

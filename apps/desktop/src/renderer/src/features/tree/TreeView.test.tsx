@@ -383,4 +383,37 @@ describe('TreeView', () => {
     expect(onOpenCode).toHaveBeenCalledWith('broken.py', 7)
   })
 
+  it('Enter mở tệp thay vì kích hoạt đổi tên và ô lọc tệp lọc đúng cây compact', async () => {
+    const list = vi.fn(async (_pid: string, dir?: string): Promise<ProjectDirectory> => {
+      if (dir === 'src') return { entries: [{ path: 'src/app.ts', name: 'app.ts', kind: 'file' }], truncated: false }
+      return {
+        entries: [
+          { path: 'src', name: 'src', kind: 'directory' },
+          { path: 'README.md', name: 'README.md', kind: 'file' }
+        ],
+        truncated: false
+      }
+    })
+    installNexgraph({ fs: { list } })
+    const onOpenCode = vi.fn()
+    render(<TreeView projectId="p1" compact onOpenNode={() => {}} onOpenCode={onOpenCode} />)
+
+    const readme = await screen.findByRole('treeitem', { name: 'README.md' })
+    readme.focus()
+    fireEvent.keyDown(readme, { key: 'Enter' })
+    expect(onOpenCode).toHaveBeenCalledWith('README.md', 1)
+    expect(screen.queryByRole('textbox', { name: 'Đổi tên' })).toBeNull()
+
+    // Nút Mở rộng cây tệp hoạt động và nạp thư mục con
+    const expandAllBtn = screen.getByRole('button', { name: 'Mở rộng cây tệp' })
+    expect(expandAllBtn).toBeEnabled()
+    fireEvent.click(expandAllBtn)
+    expect(await screen.findByRole('treeitem', { name: 'app.ts' })).toBeInTheDocument()
+
+    // Bộ lọc tệp lọc đúng danh sách
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Lọc cây tệp' }), { target: { value: 'readme' } })
+    expect(screen.getByRole('treeitem', { name: 'README.md' })).toBeInTheDocument()
+    expect(screen.queryByRole('treeitem', { name: 'app.ts' })).toBeNull()
+  })
+
 })

@@ -297,7 +297,7 @@ export function registerLspIpc(ctx: IpcContext): void {
         throw new FsError('bad_param', 'Đường dẫn tệp chẩn đoán không hợp lệ')
       }
       resolveInside(root, opts.file)
-      file = opts.file.trim()
+      file = opts.file.trim().replace(/\\/g, '/').replace(/^\.\//, '')
     }
     let sarifReports: unknown[] | undefined
     if (opts.sarifReports !== undefined && opts.sarifReports !== null) {

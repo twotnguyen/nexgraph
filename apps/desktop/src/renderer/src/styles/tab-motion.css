@@ -60,14 +60,14 @@
 
 /* Chế độ Hỏi / Kế hoạch / Sửa của assistant. */
 .agent-panel .agent-composer-foot .mode button {
-  transition: background-color .22s ease, color .22s ease, transform .22s var(--tab-ease), box-shadow .22s ease;
+  transition: background-color .2s ease, color .2s ease, border-color .2s ease, transform .2s var(--tab-ease), box-shadow .2s ease;
 }
 .agent-panel .agent-composer-foot .mode button:hover:not(:disabled) {
   transform: translateY(-1px);
 }
 .agent-panel .agent-composer-foot .mode button[aria-pressed='true'] {
-  transform: translateY(-1px);
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--blue) 28%, transparent);
+  transform: none;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--button-primary) 35%, transparent);
 }
 
 /* Điều hướng trong Cài đặt. */

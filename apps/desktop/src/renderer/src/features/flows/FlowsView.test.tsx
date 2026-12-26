@@ -83,7 +83,7 @@ const detail: FlowDetail = {
 const slice = { file: 'service.py', start: 2, end: 10, text: 'def login_user(): pass', language: 'python', stale: false }
 
 describe('FlowsView', () => {
-  it('liệt kê luồng, chọn một luồng thì vẽ đúng bước và tô bước hiện tại', async () => {
+  it('tự chọn luồng đầu tiên khi mở, vẽ đúng bước và tô bước hiện tại', async () => {
     const onOpenCode = vi.fn()
     const onSelectedFlowChange = vi.fn()
     const { api } = installNexgraph({
@@ -94,15 +94,13 @@ describe('FlowsView', () => {
       }
     })
     render(<FlowsView projectId="p1" onOpenCode={onOpenCode} onOpenNode={() => {}} onSelectedFlowChange={onSelectedFlowChange} />)
-    expect(await screen.findByText('Chọn một luồng ở danh sách bên trái.')).toBeInTheDocument()
 
-    await userEvent.click(await screen.findByRole('button', { name: /login/ }))
-    expect(api.graph.flow).toHaveBeenCalledWith('p1', 7, {
+    await waitFor(() => expect(api.graph.flow).toHaveBeenCalledWith('p1', 7, {
       view: 'bfs',
       include_boundaries: true,
       include_guards: true,
       include_effects: true
-    })
+    }))
 
     const canvas = await screen.findByTestId('canvas')
     expect(canvas.dataset.nodes).toBe('3')
@@ -118,6 +116,16 @@ describe('FlowsView', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Mở định nghĩa' }))
     expect(onOpenCode).toHaveBeenLastCalledWith('service.py', 4, 7)
+  })
+
+  it('giữ thông báo trống khi dự án chưa có luồng nào', async () => {
+    installNexgraph({
+      graph: {
+        flows: vi.fn(async () => ({ flows: [], total: 0, truncated: false }))
+      }
+    })
+    render(<FlowsView projectId="p1" onOpenCode={() => {}} onOpenNode={() => {}} />)
+    expect(await screen.findByText('Chọn một luồng ở danh sách bên trái.')).toBeInTheDocument()
   })
 
   it('đổi initialFlowId khi đã mount thì tải luồng mới', async () => {

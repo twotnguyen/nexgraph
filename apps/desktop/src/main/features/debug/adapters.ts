@@ -1,12 +1,22 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { UserError } from '../../platform/user-error'
 
 const run = promisify(execFile)
+const DOWNLOAD_TIMEOUT_MS = 120_000
+
+/** Trên Windows, gọi tường minh System32\\tar.exe (bsdtar) để tránh đụng GNU tar của Git Bash không giải nén được .whl (zip). */
+function resolveTarExecutable(): string {
+  if (process.platform === 'win32') {
+    const sysTar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+    if (existsSync(sysTar)) return sysTar
+  }
+  return 'tar'
+}
 
 /**
  * Debug adapter tải khi cần như Wu (không đóng gói sẵn): js-debug (Node, MIT) và debugpy (Python, MIT).
@@ -35,18 +45,29 @@ export const adapterInstalled = (base: string, kind: DebugKind) => existsSync(jo
 
 export async function installAdapter(base: string, kind: DebugKind, fetchImpl: typeof fetch = fetch): Promise<void> {
   const spec = ADAPTERS[kind]
-  const response = await fetchImpl(spec.url)
+  const response = await fetchImpl(spec.url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
   if (!response.ok) throw new UserError('download_failed', `Không tải được ${spec.label} (HTTP ${response.status})`)
   const bytes = Buffer.from(await response.arrayBuffer())
   if (createHash('sha256').update(bytes).digest('hex') !== spec.sha256) throw new UserError('bad_checksum', `Tệp ${spec.label} tải về sai mã băm`)
+  await mkdir(base, { recursive: true })
   const dir = adapterDir(base, kind)
-  await rm(dir, { recursive: true, force: true })
-  await mkdir(dir, { recursive: true })
-  const archive = join(dir, kind === 'node' ? 'adapter.tar.gz' : 'adapter.whl')
-  await writeFile(archive, bytes)
-  // bsdtar đọc được cả .tar.gz lẫn .whl (zip).
-  await run('tar', ['-xf', archive, '-C', dir], { windowsHide: true })
-  await rm(archive, { force: true })
+  const staging = `${dir}.tmp-${randomBytes(6).toString('hex')}`
+  await mkdir(staging, { recursive: true })
+  try {
+    const archive = join(staging, kind === 'node' ? 'adapter.tar.gz' : 'adapter.whl')
+    await writeFile(archive, bytes)
+    // bsdtar đọc được cả .tar.gz lẫn .whl (zip).
+    await run(resolveTarExecutable(), ['-xf', archive, '-C', staging], { windowsHide: true })
+    await rm(archive, { force: true })
+    if (!existsSync(join(staging, ...spec.entry))) {
+      throw new UserError('install_failed', `Giải nén ${spec.label} không thành công`)
+    }
+    await rm(dir, { recursive: true, force: true })
+    await rename(staging, dir)
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
   if (!adapterInstalled(base, kind)) throw new UserError('install_failed', `Giải nén ${spec.label} không thành công`)
 }
 

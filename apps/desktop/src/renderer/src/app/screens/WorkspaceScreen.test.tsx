@@ -497,14 +497,14 @@ describe('WorkspaceScreen: editor tabs', () => {
     expect(screen.getByRole('tab', { name: 'a.ts', selected: true })).toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('nexgraph.recentFiles:p1') ?? '[]')[0]).toBe('a.ts')
   })
-  it('Ctrl+1 và Ctrl+0 chọn thẻ đầu và thẻ cuối', async () => {
+  it('Ctrl+1 và Alt+0 chọn thẻ đầu và thẻ cuối', async () => {
     const entries = ['a.ts', 'b.ts', 'c.ts'].map((name) => ({ path: name, name, kind: 'file' as const }))
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
     for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.dblClick(await screen.findByRole('treeitem', { name }))
     fireEvent.keyDown(document, { key: '1', code: 'Digit1', ctrlKey: true })
     expect(screen.getByRole('tab', { name: 'a.ts', selected: true })).toBeInTheDocument()
-    fireEvent.keyDown(document, { key: '0', code: 'Digit0', ctrlKey: true })
+    fireEvent.keyDown(document, { key: '0', code: 'Digit0', altKey: true })
     expect(screen.getByRole('tab', { name: 'c.ts', selected: true })).toBeInTheDocument()
   })
   it('kéo thả thay đổi thứ tự các thẻ tệp', async () => {
@@ -1306,8 +1306,13 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     expect(canvas().querySelectorAll('.code-viewer.editor-tab')).toHaveLength(2)
   })
 
-  it('các lệnh bố cục, tiêu điểm và chia đôi 4 hướng đều có handler', () => {
-    setup()
+  it('các lệnh bố cục, tiêu điểm và chia đôi 4 hướng đều có handler', async () => {
+    const entries = [{ path: 'a.ts', name: 'a.ts', kind: 'file' as const }]
+    installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
+    render(<WorkspaceScreen project={project()} />)
+    // Trên thẻ tổng quan không hiện thanh thao tác nhanh của editor để tránh chật thanh tiêu đề.
+    expect(screen.queryByRole('toolbar', { name: 'Thao tác nhanh' })).toBeNull()
+    await userEvent.dblClick(await screen.findByRole('treeitem', { name: 'a.ts' }))
     expect(screen.getByRole('toolbar', { name: 'Thao tác nhanh' })).toBeInTheDocument()
     for (const id of ['view.zoom_pane', 'view.centered_layout', 'focus.next_part', 'focus.previous_part',
       'picker.reopen', 'editor.split_up', 'editor.split_down', 'editor.split_left', 'editor.split_right']) {

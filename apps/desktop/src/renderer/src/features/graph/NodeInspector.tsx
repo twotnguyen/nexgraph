@@ -6,6 +6,7 @@ import { NodeMemory } from './NodeMemory'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { isVirtualSource } from './virtualSource'
+import './graph-layout.css'
 
 type ConfidenceLevel = GraphEdge['confidence']
 
@@ -290,6 +291,7 @@ function Explain({ projectId, node, edges, onOpenNode, onInspectEdge }: {
   const [info, setInfo] = useState<NodeExplain | null | 'error'>(null)
   const [showAll, setShowAll] = useState(false)
   const [groupVisibleLimit, setGroupVisibleLimit] = useState<Record<string, number>>({})
+  const prevTargetRef = useRef<string>('')
   useEffect(() => {
     void projectId
     void node.id
@@ -298,7 +300,11 @@ function Explain({ projectId, node, edges, onOpenNode, onInspectEdge }: {
   }, [projectId, node.id])
   useEffect(() => {
     let alive = true
-    setInfo(null)
+    const targetKey = `${projectId}\0${node.id}`
+    if (prevTargetRef.current !== targetKey) {
+      prevTargetRef.current = targetKey
+      setInfo(null)
+    }
     const req = showAll
       ? window.nexgraph.graph.explain(projectId, node.id, { limit: 200 })
       : window.nexgraph.graph.explain(projectId, node.id)
@@ -446,23 +452,40 @@ function Explain({ projectId, node, edges, onOpenNode, onInspectEdge }: {
 
 function ReadSection({ projectId, node }: { projectId: string; node: GraphNode }) {
   const [section, setSection] = useState<DocSection | null>(null)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Message | null>(null)
+  const reqRef = useRef(0)
   useEffect(() => {
     void projectId
     void node.id
+    reqRef.current += 1
     setSection(null)
+    setLoading(false)
     setError(null)
+    return () => {
+      reqRef.current += 1
+    }
   }, [projectId, node.id])
   const read = () => {
+    if (loading) return
+    const req = ++reqRef.current
+    setLoading(true)
     setError(null)
     window.nexgraph.graph
       .section(projectId, node.id)
-      .then(setSection)
-      .catch((e: unknown) => setError(errorMsg(e)))
+      .then((res) => {
+        if (req === reqRef.current) setSection(res)
+      })
+      .catch((e: unknown) => {
+        if (req === reqRef.current) setError(errorMsg(e))
+      })
+      .finally(() => {
+        if (req === reqRef.current) setLoading(false)
+      })
   }
   return (
     <section className="read-section">
-      {!section && <button type="button" onClick={read}>{vi.explain.readSection}</button>}
+      {!section && <button type="button" disabled={loading} onClick={read}>{loading ? tr('Đang tải…') : vi.explain.readSection}</button>}
       {error && <p role="alert" className="error">{msgText(error)}</p>}
       {section && (
         <>
@@ -871,7 +894,15 @@ export function NodeInspector({
           onInspectEdge={(edge, sourceNode, targetNode) => setInlineEdge({ edge, sourceNode, targetNode })}
         />
       )}
-      {projectId && <NodeMemory projectId={projectId} nodeId={node.id} relPath={node.file} line={node.line_start ?? 1} />}
+      {projectId && (
+        <NodeMemory
+          projectId={projectId}
+          nodeId={node.id}
+          relPath={node.file}
+          line={node.line_start ?? 1}
+          onJumpToLine={onOpenCode ? (relPath, targetLine) => onOpenCode(relPath, targetLine) : undefined}
+        />
+      )}
     </aside>
   )
 }

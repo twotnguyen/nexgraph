@@ -16,8 +16,11 @@ export const DIAGRAM_LIMITS = Object.freeze({
 
 export const SAFE_NODE_ID_RE = /^[A-Za-z0-9_.:/-]{1,256}$/
 
+const INLINE_EVENT_HANDLER_RE =
+  /(?:<[A-Za-z][^>]*\bon[a-z][a-z0-9_-]*\s*=|\bon(?:abort|afterprint|animation(?:end|iteration|start)|auxclick|before(?:input|print|toggle|unload)|blur|cancel|canplay(?:through)?|change|click|close|contextmenu|copy|cuechange|cut|dblclick|drag(?:end|enter|leave|over|start)?|drop|durationchange|emptied|ended|error|focus(?:in|out)?|formdata|fullscreenchange|gotpointercapture|hashchange|input|invalid|key(?:down|press|up)|load(?:eddata|edmetadata|end|start)?|lostpointercapture|message|mouse(?:down|enter|leave|move|out|over|up)|offline|online|pagehide|pageshow|paste|pause|play(?:ing)?|pointer(?:cancel|down|enter|leave|move|out|over|up)|popstate|progress|ratechange|reset|resize|scroll|search|seek(?:ed|ing)|select|stalled|storage|submit|suspend|timeupdate|toggle|touch(?:cancel|end|move|start)|transition(?:cancel|end|run|start)|unload|volumechange|waiting|wheel)\s*=)/i
+
 const FORBIDDEN_DIAGRAM_RE =
-  /(?:<\s*\/?\s*(?:script|iframe)\b|<\s*template\b[^>]*\bshadowroot(?:mode)?\b|\bon[a-z0-9_-]+\s*=|(?:javascript|vbscript)\s*:|data\s*:\s*text\/html|\burl\s*\(|@import\b|(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(|https?:\/\/)/i
+  /(?:<\s*\/?\s*(?:script|iframe)\b|<\s*template\b[^>]*\bshadowroot(?:mode)?\b|(?:javascript|vbscript)\s*:|data\s*:\s*text\/html|\burl\s*\(|@import\b|(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(|https?:\/\/)/i
 
 const STANDARD_XMLNS_RE =
   /\bxmlns(?::[a-z0-9_-]+)?\s*=\s*(?:"https?:\/\/(?:www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|2001\/XMLSchema(?:-instance)?)|schemas\.xmlsoap\.org\/[^"]*)"|'https?:\/\/(?:www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|2001\/XMLSchema(?:-instance)?)|schemas\.xmlsoap\.org\/[^']*)')/gi
@@ -285,7 +288,7 @@ export function scanLightDomSecurity(source: string, opts?: { allowStandardXmlns
   if (/<\s*\/?\s*iframe\b/i.test(source)) {
     add('iframe_tag')
   }
-  if (/\bon[a-z0-9_-]+\s*=/i.test(source)) {
+  if (INLINE_EVENT_HANDLER_RE.test(source)) {
     add('inline_event_handler')
   }
   if (/(?:javascript|vbscript)\s*:/i.test(source)) {
@@ -998,7 +1001,7 @@ function parseStaticMermaid(content: string): {
     }
 
     const edgeSplitRe =
-      /\s+(?:--+\s*[^-\n>][^-\n>]*\s*--+>|<-->|<<-->>|-->\|[^|]*\||-->|-\.->\|[^|]*\||-\.->|==>\|[^|]*\||==>|---|--x|--o|\.\.>)\s+/g
+      /\s*(?:--+\s*[^-\n>][^-\n>]*\s*--+>|<-->|<<-->>|-->\|[^|]*\||-->|-\.->\|[^|]*\||-\.->|==>\|[^|]*\||==>|---|--x|--o|\.\.>)\s*/g
     const parts = trimmed.split(edgeSplitRe)
     if (parts.length >= 2) {
       const parsedParts = parts.map((p) => parseMermaidEndpointToken(p))

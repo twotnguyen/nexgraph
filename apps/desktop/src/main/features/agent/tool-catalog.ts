@@ -645,10 +645,11 @@ export function buildToolCatalog(input: BuildToolCatalogInput): ToolCatalogRepor
   const tools: ToolCatalogItem[] = []
 
   for (const spec of STATIC_TOOL_SPECS) {
-    const blockedByProfile = spec.profileKeys.every((k) => disabledSet.has(k))
-      || (spec.profileKeys.includes(spec.name) && disabledSet.has(spec.name))
-      || (spec.name === 'nexgraph_read_file' && disabledSet.has('read'))
-      || (spec.name === 'nexgraph_grep' && disabledSet.has('grep'))
+    const blockedByProfile = spec.name === 'nexgraph_glob'
+      ? disabledSet.has('nexgraph_glob') || (disabledSet.has('find') && disabledSet.has('ls'))
+      : spec.profileKeys.some((k) => disabledSet.has(k))
+        || (spec.name === 'nexgraph_read_file' && disabledSet.has('read'))
+        || (spec.name === 'nexgraph_grep' && disabledSet.has('grep'))
 
     let effect: ToolCatalogEffect
     let permissionLabel: ToolPermissionLabel
@@ -1145,11 +1146,15 @@ export function saveQueryTemplateToPrefs(prefsPath: string, input: SaveQueryTemp
   return nextItem
 }
 
-/** Xoá một mẫu truy vấn khỏi `prefs.json` theo `templateId`. */
-export function deleteQueryTemplateFromPrefs(prefsPath: string, templateId: string): boolean {
+/** Xoá một mẫu truy vấn khỏi `prefs.json` theo `templateId` (giới hạn phạm vi `projectId` khi có). */
+export function deleteQueryTemplateFromPrefs(prefsPath: string, templateId: string, projectId?: string): boolean {
   const prefs = readJson(prefsPath)
   const existing = normalizeQueryTemplatesPrefsPayload(prefs[QUERY_STUDIO_PREFS_KEY])
-  const nextList = existing.filter((item) => item.id !== templateId)
+  const nextList = existing.filter((item) => {
+    if (item.id !== templateId) return true
+    if (projectId !== undefined && item.projectId !== undefined && item.projectId !== projectId) return true
+    return false
+  })
   if (nextList.length === existing.length) return false
   writeJson(prefsPath, {
     ...prefs,

@@ -1,5 +1,5 @@
 import type { DocDriftItem, DocDriftKind, DocDriftReport, DocDriftStatus } from '@nexgraph/contracts/m4-review'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -19,6 +19,24 @@ export interface DocDriftPanelProps {
 }
 
 type StatusFilter = 'all' | 'missing_target' | 'renamed' | 'unindexed' | 'conflict'
+
+function renderInlineCodeText(text?: string | null): ReactNode {
+  if (!text) return text ?? ''
+  if (!text.includes('`')) return text
+  const parts = text.split(/`([^`]+)`/g)
+  let offset = 0
+  return parts.map((part, idx) => {
+    const start = offset
+    offset += part.length + 1
+    return idx % 2 === 1 ? (
+      <code key={`${start}:${part}`} className="doc-drift-code-chip">
+        {part}
+      </code>
+    ) : (
+      part
+    )
+  })
+}
 
 const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'missing_target', 'renamed', 'unindexed', 'conflict']
 
@@ -638,7 +656,7 @@ export function DocDriftPanel({
         <div role="status" className="doc-drift-banner">
           <span>
             <strong>{tr('Chưa đối chiếu được hai phía')}</strong>
-            {report.reason ? ` — ${report.reason}` : ''}
+            {report.reason ? <> — {renderInlineCodeText(report.reason)}</> : null}
           </span>
         </div>
       )}
@@ -776,7 +794,7 @@ export function DocDriftPanel({
                   </div>
                 </div>
 
-                <p className="doc-drift-reason">{item.reason}</p>
+                <p className="doc-drift-reason">{renderInlineCodeText(item.reason)}</p>
 
                 {(onOpenCode || onOpenHunk || onAskNex) && (
                   <div className="doc-drift-actions">

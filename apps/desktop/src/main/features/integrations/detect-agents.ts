@@ -126,7 +126,11 @@ function cacheKey(opts: DetectAgentsOptions, env: NodeJS.ProcessEnv, homeDir: st
 export async function detectAgents(opts: DetectAgentsOptions): Promise<DetectedAgent[]> {
   const env = opts.env ?? process.env
   const platform = opts.platform ?? process.platform
-  const homeDir = opts.homeDir ?? envValue(env, 'HOME') ?? envValue(env, 'USERPROFILE') ?? homedir()
+  const homeDir = opts.homeDir ?? (
+    platform === 'win32'
+      ? (envValue(env, 'USERPROFILE') ?? homedir() ?? envValue(env, 'HOME'))
+      : (envValue(env, 'HOME') ?? envValue(env, 'USERPROFILE') ?? homedir())
+  )
   const now = opts.now ?? Date.now
   const ttl = opts.cacheTtlMs ?? DETECT_CACHE_TTL_MS
   const key = cacheKey(opts, env, homeDir, platform)

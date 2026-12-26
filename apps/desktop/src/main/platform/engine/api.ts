@@ -117,6 +117,7 @@ import type {
 } from '@nexgraph/contracts/m4-review'
 import type {
   BehaviorChallenge,
+  EngineReportBundleResponse,
   GitRewindSnapshotItem,
   GradeChallengeResult,
   InvestigationClaimItem,
@@ -324,8 +325,9 @@ export class EngineApi {
   /** `postgresDsn` chỉ do main đọc từ kho khoá (W11); renderer không bao giờ thấy nó. */
   startIndex(pid: string, o?: IndexOptions, postgresDsn?: string): Promise<{ job_id: string }> {
     const s = o?.sources
+    const mergedExclude = Array.from(new Set([...(o?.exclude ?? []), ...(o?.policyExclude ?? [])]))
     const body = {
-      ...(o?.subdir ? { subdir: o.subdir } : {}), ...(o?.exclude?.length ? { exclude: o.exclude } : {}),
+      ...(o?.subdir ? { subdir: o.subdir } : {}), ...(mergedExclude.length ? { exclude: mergedExclude } : {}),
       ...(o?.includeGlobs?.length ? { include_globs: o.includeGlobs } : {}),
       ...(o?.scopeSnapshot ? { scope_snapshot: o.scopeSnapshot } : {}),
       // Không gửi cờ = engine giữ tuỳ chọn lần trước; false là tắt tường minh.
@@ -1166,12 +1168,13 @@ export class EngineApi {
   ): Promise<DiagramReviewResult> {
     const density = opts?.density === 'balanced' ? 'normal' : opts?.density === 'detailed' ? 'spacious' : opts?.density
     const direction = opts?.direction === 'TB' ? 'TD' : opts?.direction
+    const fontSize = clampExportFontSize(opts?.fontSize)
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/review`, {
       ...(opts?.scope ? { scope: opts.scope } : {}),
       ...(opts?.lang ? { lang: opts.lang } : {}),
       ...(density ? { density } : {}),
       ...(direction ? { direction } : {}),
-      ...(opts?.fontSize !== undefined ? { font_size: opts.fontSize } : {}),
+      ...(fontSize !== undefined ? { font_size: fontSize } : {}),
       ...(opts?.labelLimit !== undefined ? { label_limit: opts.labelLimit } : {}),
       ...(opts?.targetWidth !== undefined ? { target_width: opts.targetWidth } : {}),
       ...(opts?.targetHeight !== undefined ? { target_height: opts.targetHeight } : {}),
@@ -1205,6 +1208,7 @@ export class EngineApi {
   }> {
     const density = opts?.density === 'balanced' ? 'normal' : opts?.density === 'detailed' ? 'spacious' : opts?.density
     const direction = opts?.direction === 'TB' ? 'TD' : opts?.direction
+    const fontSize = clampExportFontSize(opts?.fontSize)
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/preview`, {
       ...(opts?.formats ? { formats: opts.formats } : {}),
       ...(opts?.scope ? { scope: opts.scope } : {}),
@@ -1212,7 +1216,7 @@ export class EngineApi {
       ...(opts?.includeNotes !== undefined ? { include_notes: opts.includeNotes } : {}),
       ...(density ? { density } : {}),
       ...(direction ? { direction } : {}),
-      ...(opts?.fontSize !== undefined ? { font_size: opts.fontSize } : {}),
+      ...(fontSize !== undefined ? { font_size: fontSize } : {}),
       ...(opts?.labelLimit !== undefined ? { label_limit: opts.labelLimit } : {}),
       ...(opts?.targetWidth !== undefined ? { target_width: opts.targetWidth } : {}),
       ...(opts?.targetHeight !== undefined ? { target_height: opts.targetHeight } : {}),
@@ -1243,6 +1247,7 @@ export class EngineApi {
   ): Promise<OfflineExportRunResult> {
     const density = req.density === 'balanced' ? 'normal' : req.density === 'detailed' ? 'spacious' : req.density
     const direction = req.direction === 'TB' ? 'TD' : req.direction
+    const fontSize = clampExportFontSize(req.fontSize)
     const reqSignal = signal ? AbortSignal.any([AbortSignal.timeout(120_000), signal]) : AbortSignal.timeout(120_000)
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/offline`, {
       ...(req.formats ? { formats: req.formats } : {}),
@@ -1255,7 +1260,7 @@ export class EngineApi {
       ...(req.expectedRevision !== undefined ? { expected_revision: req.expectedRevision } : {}),
       ...(density ? { density } : {}),
       ...(direction ? { direction } : {}),
-      ...(req.fontSize !== undefined ? { font_size: req.fontSize } : {}),
+      ...(fontSize !== undefined ? { font_size: fontSize } : {}),
       ...(req.labelLimit !== undefined ? { label_limit: req.labelLimit } : {}),
       ...(req.targetWidth !== undefined ? { target_width: req.targetWidth } : {}),
       ...(req.targetHeight !== undefined ? { target_height: req.targetHeight } : {}),
@@ -2160,13 +2165,7 @@ export class EngineApi {
     pid: string,
     format: 'html' | 'docx' = 'html',
     opts?: { title?: string; lang?: 'vi' | 'en' }
-  ): Promise<{
-    format: 'html' | 'docx'
-    filename: string
-    content: string | null
-    content_base64: string | null
-    pins_count: number
-  }> {
+  ): Promise<EngineReportBundleResponse> {
     const params = new URLSearchParams({ format })
     if (opts?.title?.trim()) params.set('title', opts.title.trim())
     if (opts?.lang) params.set('lang', opts.lang)
@@ -3047,6 +3046,11 @@ function normalizeScreensJourneys(raw: Record<string, unknown>): UserJourneysDat
 function normalizeStudyStageStatus(raw: unknown): StudyStageStatus {
   if (raw === 'dang_hoc' || raw === 'da_hieu') return raw
   return 'chua_hoc'
+}
+
+function clampExportFontSize(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return Math.max(10, Math.min(20, Math.round(value)))
 }
 
 function normalizeStudyPlanPayload(raw: Record<string, unknown>): StudyPlanData {

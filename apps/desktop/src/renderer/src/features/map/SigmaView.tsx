@@ -19,14 +19,27 @@ import {
   type SigmaLayoutRequest,
   type SigmaLayoutResponse
 } from './fa2Worker'
-import { communityColor, edgeSize, nodeSize, PALETTE } from './mapStyle'
+import { communityColor, edgeSize, nodeSize, PALETTE, resolveMapNodeId } from './mapStyle'
 import { RoleMetricsPanel } from './RoleMetricsPanel'
 
-export { FA2_ITERATIONS, fa2IterationsFor, computeSigmaEdgeHash }
+export { FA2_ITERATIONS, fa2IterationsFor, computeSigmaEdgeHash, resolveMapNodeId }
 export type { SigmaLayoutKind, SigmaLayoutRequest, SigmaLayoutResponse }
-export const labelThresholdFor = (nodeCount: number): number => (nodeCount <= 50 ? 0 : 6)
+export const labelThresholdFor = (nodeCount: number): number => (nodeCount <= 18 ? 0 : nodeCount <= 50 ? 5 : 7)
 const TOKEN_PALETTE = ['--blue', '--teal', '--violet', '--magenta', '--amber', '--green', '--orange', '--blue', '--orange', '--color-muted']
 const edgeId = (source: string, target: string) => `${source}\0${target}`
+
+function conciseSigmaLabel(label: string): string {
+  const cleaned = label.replace(/\\/g, '/')
+  if (cleaned.length <= 24) return cleaned
+  const segs = cleaned.split('/').filter(Boolean)
+  if (segs.length >= 2) {
+    const tail = `${segs[segs.length - 2]}/${segs[segs.length - 1]}`
+    if (tail.length <= 26) return tail
+    const base = segs[segs.length - 1]
+    return base.length <= 26 ? base : `${base.slice(0, 23)}…`
+  }
+  return `${cleaned.slice(0, 23)}…`
+}
 
 type WorkerLayoutHandle = {
   promise: Promise<SigmaLayoutResponse>
@@ -196,6 +209,10 @@ export function SigmaKeyboardTable({
   const [activeRow, setActiveRow] = useState(0)
   const rowRefs = useRef<(HTMLTableRowElement | null)[]>([])
 
+  useEffect(() => {
+    setActiveRow((cur) => (nodes.length === 0 ? 0 : Math.min(cur, nodes.length - 1)))
+  }, [nodes.length])
+
   const onRowKeyDown = (idx: number, nodeId: string, e: KeyboardEvent<HTMLTableRowElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -361,6 +378,21 @@ export function SigmaView({
   const hyperedgesEnabledRef = useRef(hyperedgesEnabled)
   hyperedgesEnabledRef.current = hyperedgesEnabled
 
+  const prevProjectIdRef = useRef(projectId)
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return
+    prevProjectIdRef.current = projectId
+    setFetchedHyperedges(null)
+    setHyperedgeError(null)
+    setCollapsedCommunities(new Set())
+    setAnchoredLabels(new Set())
+    setSimulatedHiddenIds(new Set())
+    setSelectedNodeId(null)
+    setShowRolePanel(false)
+    setLocalHyperedgesOpen(false)
+    setLayoutError(null)
+  }, [projectId])
+
   useEffect(() => {
     if (focusNodeId !== null) setSelectedNodeId(focusNodeId)
   }, [focusNodeId])
@@ -445,20 +477,22 @@ export function SigmaView({
       const nguon = he.nguon || he.origin || 'extracted'
       if (he.members && he.members.length > 0) {
         for (const m of he.members) {
-          const list = map.get(m.node_id) ?? []
+          const resolvedId = resolveMapNodeId(m.node_id, nodes) ?? m.node_id
+          const list = map.get(resolvedId) ?? []
           list.push({ label: he.label, vai_tro: m.vai_tro ?? null, nguon })
-          map.set(m.node_id, list)
+          map.set(resolvedId, list)
         }
       } else {
         for (const nid of he.nodes) {
-          const list = map.get(nid) ?? []
+          const resolvedId = resolveMapNodeId(nid, nodes) ?? nid
+          const list = map.get(resolvedId) ?? []
           list.push({ label: he.label, vai_tro: null, nguon })
-          map.set(nid, list)
+          map.set(resolvedId, list)
         }
       }
     }
     return map
-  }, [hyperedgesEnabled, resolvedHyperedges])
+  }, [hyperedgesEnabled, resolvedHyperedges, nodes])
   const isDraggingRef = useRef(false)
   const generationRef = useRef(0)
   const sigmaRef = useRef<Sigma | null>(null)
@@ -533,6 +567,9 @@ export function SigmaView({
       visibleEdges: collapseEdges(visibleEdges)
     }
   }, [nodes, edges, visibleEdges, collapsedCommunities, locale])
+
+  const displayNodesRef = useRef(displayData.nodes)
+  displayNodesRef.current = displayData.nodes
 
   const visible = useRef(new Map<string, { weight: number; isHttp: boolean }>())
   const edgeMeta = useMemo(
@@ -627,8 +664,11 @@ export function SigmaView({
       resolvedHyperedgesRef.current.forEach((he, idx) => {
         const memberIds = he.members && he.members.length > 0 ? he.members.map((m) => m.node_id) : he.nodes
         const pts: Point2D[] = []
-        for (const nid of memberIds) {
-          if (simulatedHiddenRef.current.has(nid) || !graph.hasNode(nid)) continue
+        const seenResolved = new Set<string>()
+        for (const rawNid of memberIds) {
+          const nid = graph.hasNode(rawNid) ? rawNid : resolveMapNodeId(rawNid, displayNodesRef.current)
+          if (!nid || seenResolved.has(nid) || simulatedHiddenRef.current.has(nid) || !graph.hasNode(nid)) continue
+          seenResolved.add(nid)
           const vp = sigma.graphToViewport({
             x: Number(graph.getNodeAttribute(nid, 'x') ?? 0),
             y: Number(graph.getNodeAttribute(nid, 'y') ?? 0)
@@ -709,7 +749,8 @@ export function SigmaView({
         x,
         y,
         size,
-        label: n.label,
+        label: conciseSigmaLabel(n.label),
+        fullLabel: n.label,
         community: n.community,
         color: communityColor(n.community)
       })
@@ -744,8 +785,25 @@ export function SigmaView({
         })
 
     let cancelled = false
-    const smallGraph = dNodes.length <= 50
+    const smallGraph = dNodes.length <= 18
     const labelRenderedSizeThreshold = labelThresholdFor(dNodes.length)
+    let resizeObserver: ResizeObserver | null = null
+    let postMountRaf = 0
+
+    const syncCanvasSize = () => {
+      const current = sigmaRef.current
+      if (!current || cancelled) return
+      if (typeof current.resize === 'function') current.resize()
+      current.refresh()
+      drawHulls()
+    }
+    if (typeof ResizeObserver !== 'undefined' && box.current) {
+      resizeObserver = new ResizeObserver(() => {
+        syncCanvasSize()
+      })
+      resizeObserver.observe(box.current)
+    }
+    window.addEventListener('resize', syncCanvasSize)
 
     const endDrag = () => {
       if (!isDraggingRef.current) return
@@ -775,24 +833,26 @@ export function SigmaView({
           sigma = new SigmaCtor(graph, box.current, {
             renderEdgeLabels: false,
             labelRenderedSizeThreshold,
-            labelDensity: smallGraph ? 1 : 0.25,
-            labelGridCellSize: smallGraph ? 40 : 80,
-            stagePadding: 56,
+            labelDensity: smallGraph ? 0.85 : 0.28,
+            labelGridCellSize: smallGraph ? 68 : 110,
+            stagePadding: 72,
             enableEdgeEvents: true,
             labelColor: { color: colors.text },
-            // Nhãn khi rê chuột: sigma mặc định vẽ nền trắng, không hợp theme tối → vẽ nền bằng màu bề mặt.
+            // Nhãn khi rê chuột: sigma mặc định vẽ nền trắng, không hợp theme tối → vẽ nền bằng màu bề mặt và hiện tên đầy đủ.
             defaultDrawNodeHover: (ctx, data, settings) => {
-              if (!data.label) return
+              const hoverLabel = (typeof data.fullLabel === 'string' && data.fullLabel) ? data.fullLabel : data.label
+              if (!hoverLabel) return
+              const hoverData = hoverLabel === data.label ? data : { ...data, label: hoverLabel }
               ctx.font = `${settings.labelWeight} ${settings.labelSize}px ${settings.labelFont}`
-              const h = Math.max(settings.labelSize + 8, data.size * 2 + 4)
+              const h = Math.max(settings.labelSize + 8, hoverData.size * 2 + 4)
               ctx.fillStyle = colorsRef.current?.surface ?? colors.surface
               ctx.shadowColor = 'rgba(0, 0, 0, 0.35)'
               ctx.shadowBlur = 8
               ctx.beginPath()
-              ctx.roundRect(data.x - data.size - 2, data.y - h / 2, ctx.measureText(data.label).width + data.size * 2 + 12, h, 6)
+              ctx.roundRect(hoverData.x - hoverData.size - 2, hoverData.y - h / 2, ctx.measureText(hoverLabel).width + hoverData.size * 2 + 12, h, 6)
               ctx.fill()
               ctx.shadowBlur = 0
-              drawDiscNodeLabel(ctx, data, settings)
+              drawDiscNodeLabel(ctx, hoverData, settings)
             },
             nodeReducer: (node, data) => {
               if (simulatedHiddenRef.current.has(node)) return { ...data, hidden: true }
@@ -850,7 +910,11 @@ export function SigmaView({
         }
         sigmaRef.current = sigma
         setInitializing(false)
+        if (typeof sigma.resize === 'function') sigma.resize()
         drawHulls()
+        if (typeof window.requestAnimationFrame === 'function') {
+          postMountRaf = window.requestAnimationFrame(() => syncCanvasSize())
+        }
       }
     ).catch(() => {
       if (!cancelled) {
@@ -860,6 +924,9 @@ export function SigmaView({
     })
     return () => {
       cancelled = true
+      if (postMountRaf) window.cancelAnimationFrame(postMountRaf)
+      resizeObserver?.disconnect()
+      window.removeEventListener('resize', syncCanvasSize)
       activeWorkerTerminateRef.current?.()
       activeWorkerTerminateRef.current = null
       window.removeEventListener('mouseup', endDrag)
@@ -994,12 +1061,24 @@ export function SigmaView({
   }
 
   const toggleSimulateHideNode = useCallback((nodeId: string) => {
+    const resolved = resolveMapNodeId(nodeId, displayNodesRef.current)
     setSimulatedHiddenIds((prev) => {
       const next = new Set(prev)
-      if (next.has(nodeId)) next.delete(nodeId)
-      else next.add(nodeId)
+      const currentlyHidden = next.has(nodeId) || (resolved !== null && next.has(resolved))
+      if (currentlyHidden) {
+        next.delete(nodeId)
+        if (resolved) next.delete(resolved)
+      } else {
+        next.add(nodeId)
+        if (resolved) next.add(resolved)
+      }
       return next
     })
+  }, [])
+  const handleSelectResolvedNode = useCallback((rawId: string) => {
+    const resolved = resolveMapNodeId(rawId, displayNodesRef.current) ?? rawId
+    setSelectedNodeId(resolved)
+    cb.current.onNodeClick(resolved)
   }, [])
   const resetSimulatedHide = useCallback(() => setSimulatedHiddenIds(new Set()), [])
   const controlBtnStyle: CSSProperties = { whiteSpace: 'nowrap', flexShrink: 0 }
@@ -1069,7 +1148,7 @@ export function SigmaView({
                 hiddenNodeIds={simulatedHiddenIds}
                 onToggleHideNode={toggleSimulateHideNode}
                 onResetHiddenNodes={resetSimulatedHide}
-                onSelectNode={(id) => { setSelectedNodeId(id); onNodeClick(id) }}
+                onSelectNode={handleSelectResolvedNode}
                 onSelectEdge={onEdgeClick}
                 onClose={() => setShowRolePanel(false)}
               />
@@ -1177,7 +1256,7 @@ export function SigmaView({
                                 type="button"
                                 className="link small"
                                 style={{ textAlign: 'left', overflowWrap: 'anywhere' }}
-                                onClick={() => { setSelectedNodeId(m.node_id); onNodeClick(m.node_id) }}
+                                onClick={() => handleSelectResolvedNode(m.node_id)}
                               >
                                 {m.label ?? m.node_id}
                               </button>

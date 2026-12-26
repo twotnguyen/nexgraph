@@ -17,17 +17,23 @@ it('chọn shell của người dùng, có dự phòng khi $SHELL không tồn t
   }
 })
 
-it('chỉ mở đường dẫn tương đối trong dự án và chặn symlink ra ngoài', () => {
+it('mở được đường dẫn tương đối và tuyệt đối trong dự án, chặn đường dẫn ngoài dự án và symlink ra ngoài', () => {
   const root = mkdtempSync(join(tmpdir(), 'ng-link-'))
   const outside = mkdtempSync(join(tmpdir(), 'ng-outside-'))
   try {
     writeFileSync(join(root, 'inside.ts'), '')
     writeFileSync(join(outside, 'outside.ts'), '')
-    symlinkSync(join(outside, 'outside.ts'), join(root, 'link.ts'))
+    let hasSymlink = false
+    try {
+      symlinkSync(join(outside, 'outside.ts'), join(root, 'link.ts'))
+      hasSymlink = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    }
     expect(resolveTerminalPath(root, 'inside.ts')).toBe('inside.ts')
-    expect(resolveTerminalPath(root, join(root, 'inside.ts'))).toBeNull()
+    expect(resolveTerminalPath(root, join(root, 'inside.ts'))).toBe('inside.ts')
     expect(resolveTerminalPath(root, join(outside, 'outside.ts'))).toBeNull()
-    expect(resolveTerminalPath(root, 'link.ts')).toBeNull()
+    if (hasSymlink) expect(resolveTerminalPath(root, 'link.ts')).toBeNull()
     expect(resolveTerminalPath(root, 'missing.ts')).toBeNull()
   } finally {
     rmSync(root, { recursive: true, force: true })

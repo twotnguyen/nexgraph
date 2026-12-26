@@ -1876,6 +1876,8 @@ export interface IndexStartResult {
 export interface IndexOptions {
   subdir?: string
   exclude?: string[]
+  /** Mẫu loại trừ thuộc SourcePolicy AI cần nhớ dính theo dự án (đồng bộ với `ScanOptions.policyExclude`). */
+  policyExclude?: string[]
   includeGlobs?: string[]
   includeDocs?: boolean
   includeMedia?: boolean

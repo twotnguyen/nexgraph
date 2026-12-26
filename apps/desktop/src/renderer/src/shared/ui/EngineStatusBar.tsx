@@ -5,6 +5,7 @@ import { setStatusItemHidden, useHiddenStatusItems, useStatusBar } from '../lib/
 import { runCommand, useCommandAvailable } from '../lib/commands'
 import { getStatusBarItem } from '../lib/statusBarRegistry'
 import { tr } from '../../i18n/strings'
+import { runConfirmed } from './ConfirmDialog'
 
 const RIGHT_SLOT = 'status-bar-right'
 
@@ -31,15 +32,41 @@ export function EngineStatusBar({ status, onRestart }: Props) {
       : tr('Engine: lỗi — {message}', {
         message: status.messageKey ? tr(status.messageKey, status.messageVars) : status.message
       })
+  const handleEngineClick = () => {
+    if (status.state === 'error') {
+      onRestart()
+      return
+    }
+    if (status.state === 'starting') return
+    runConfirmed(
+      {
+        title: tr('Khởi động lại Engine'),
+        message: tr('Engine đang sẵn sàng. Bạn có chắc muốn khởi động lại? Các truy vấn hoặc phiên phân tích đang chạy sẽ bị gián đoạn.'),
+        confirmLabel: tr('Khởi động lại')
+      },
+      onRestart
+    )
+  }
+  const hasExplicitRestart = status.state === 'error' && Boolean(status.restartable)
   // Ẩn bằng thuộc tính hidden (vẫn dựng sẵn để StatusBarItems tìm được chỗ gắn); engine lỗi thì luôn hiện để còn nút Khởi động lại.
   return (
     <footer className="status-bar" aria-label={tr('Thanh trạng thái')} data-state={status.state} hidden={!shown && status.state !== 'error'}>
-      <button type="button" className="status-item status-engine" title={engineStatusText}
-        aria-label={status.state === 'error' ? tr('Khởi động lại') : undefined} onClick={onRestart}>
-        <span role="status">{engineStatusText}</span>
-      </button>
+      {hasExplicitRestart ? (
+        <span className="status-item status-engine" title={engineStatusText} role="status">{engineStatusText}</span>
+      ) : (
+        <button
+          type="button"
+          className="status-item status-engine"
+          disabled={status.state === 'starting'}
+          title={status.state === 'ready' ? `${engineStatusText} — ${tr('Bấm để khởi động lại')}` : engineStatusText}
+          aria-label={status.state === 'error' ? tr('Khởi động lại') : undefined}
+          onClick={handleEngineClick}
+        >
+          <span role="status">{engineStatusText}</span>
+        </button>
+      )}
       {/* Hết lượt tự thử: nút riêng để người dùng thấy rõ đường khởi động lại, không chỉ bấm vào chữ trạng thái. */}
-      {status.state === 'error' && status.restartable && (
+      {hasExplicitRestart && (
         <button type="button" className="status-item status-engine-restart" onClick={onRestart}>{tr('Khởi động lại engine')}</button>
       )}
       <StatusBarItems>

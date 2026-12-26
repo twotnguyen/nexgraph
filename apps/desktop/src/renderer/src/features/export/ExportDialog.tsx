@@ -12,6 +12,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber, getLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
+import './export-dialog.css'
 
 type Choice = ExportFormat | 'png' | 'neo4j' | 'falkordb'
 type DensityOption = 'compact' | 'balanced' | 'detailed'
@@ -192,6 +193,13 @@ export function ExportDialog({
   // `onClose` của chỗ dùng là arrow mới mỗi lần cha vẽ lại; giữ trong ref để effect focus chỉ chạy một lần.
   const close = useRef(onClose)
   close.current = onClose
+  const cancelRef = useRef<() => void>(() => {})
+  const busyRef = useRef(false)
+  busyRef.current = busy
+  const requestClose = useCallback(() => {
+    if (busyRef.current) cancelRef.current()
+    close.current()
+  }, [])
 
   // Nhãn phạm vi lấy từ prop; state phải theo khi prop đổi, nếu không hộp thoại mở lại cho cộng đồng
   // khác vẫn xuất cộng đồng cũ (review #63, Important 2). So theo khoá chứ không theo identity object
@@ -214,7 +222,7 @@ export function ExportDialog({
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        close.current()
+        requestClose()
         return
       }
       if (e.key !== 'Tab') return
@@ -242,7 +250,7 @@ export function ExportDialog({
       document.removeEventListener('keydown', onKey)
       if (previous?.isConnected) previous.focus()
     }
-  }, [])
+  }, [requestClose])
 
   const exporterBridge = (
     typeof window !== 'undefined' ? window.nexgraph?.exporter : undefined
@@ -328,30 +336,34 @@ export function ExportDialog({
       ? (params: QualityCheckParams) => bridgeQualityCheck(projectId, { ...checkParams, ...params })
       : null)
     if (!runner) return
-    setReviewLoading(true)
-    setReviewError(null)
-    void runner({
-      scope,
-      format: choice,
-      density,
-      direction,
-      fontSize,
-      labelLimit
-    })
-      .then((out) => {
-        if (!active) return
-        setFetchedReview(out.review)
-        if (out.manifest !== undefined) setFetchedManifest(out.manifest ?? null)
+    const timer = window.setTimeout(() => {
+      if (!active) return
+      setReviewLoading(true)
+      setReviewError(null)
+      void runner({
+        scope,
+        format: choice,
+        density,
+        direction,
+        fontSize,
+        labelLimit
       })
-      .catch((err: unknown) => {
-        if (!active) return
-        setReviewError(errorMsg(err))
-      })
-      .finally(() => {
-        if (active) setReviewLoading(false)
-      })
+        .then((out) => {
+          if (!active) return
+          setFetchedReview(out.review)
+          if (out.manifest !== undefined) setFetchedManifest(out.manifest ?? null)
+        })
+        .catch((err: unknown) => {
+          if (!active) return
+          setReviewError(errorMsg(err))
+        })
+        .finally(() => {
+          if (active) setReviewLoading(false)
+        })
+    }, 150)
     return () => {
       active = false
+      window.clearTimeout(timer)
     }
   }, [choice, controlledReview, density, direction, exporterBridge, fontSize, hasQualityRunner, labelLimit, onRunQualityCheck, projectId, requireQualityGate, scope])
 
@@ -372,23 +384,37 @@ export function ExportDialog({
   )
 
   const isFileExport = choice !== 'png' && choice !== 'neo4j' && choice !== 'falkordb'
+  const strictlyGatedFormat = Boolean(
+    requireQualityGate ||
+      controlledReview !== undefined ||
+      controlledManifest !== undefined ||
+      M3_ONLY_FORMATS.has(choice) ||
+      gateRequested
+  )
 
-  let gateBlockMessage: Message | null = null
+  let bundleGateBlockMessage: Message | null = null
   if (isFileExport && (gateActive || privateMarkerCount > 0)) {
     if (privateMarkerCount > 0) {
-      gateBlockMessage = msg(
+      bundleGateBlockMessage = msg(
         'Đã chặn xuất ngoại tuyến: phát hiện {n} dấu vết dữ liệu riêng tư (privateMarkerCount > 0).',
         { n: privateMarkerCount }
       )
     } else if (reviewLoading || !activeReview) {
-      gateBlockMessage = msg('Chưa hoàn tất kiểm duyệt chất lượng (I04) — tạm khóa nút xuất ngoại tuyến.')
+      bundleGateBlockMessage = msg('Chưa hoàn tất kiểm duyệt chất lượng (I04) — tạm khóa nút xuất ngoại tuyến.')
     } else if (activeReview.fail_closed_blocked) {
-      gateBlockMessage = msg(
+      bundleGateBlockMessage = msg(
         'Cổng fail-closed đang chặn xuất ngoại tuyến: còn lỗi nghiêm trọng cần xử lý trước.'
       )
     }
   }
-  const gateBlocked = gateBlockMessage !== null
+  const bundleGateBlocked = bundleGateBlockMessage !== null
+  // Lỗi tạm thời ở qualityCheck không khoá toàn bộ định dạng dữ liệu thuần (JSON, Markdown, Cypher, Mermaid...);
+  // định dạng có cổng chất lượng bắt buộc và gói ngoại tuyến 7 định dạng vẫn fail-closed.
+  const singleGateBlocked =
+    privateMarkerCount > 0 ||
+    (strictlyGatedFormat && bundleGateBlocked) ||
+    Boolean(activeReview?.fail_closed_blocked)
+  const gateBlockMessage = singleGateBlocked ? bundleGateBlockMessage : null
 
   const pick = (c: Choice) => {
     setChoice(c)
@@ -430,10 +456,11 @@ export function ExportDialog({
     onCancelExport?.()
     setDone({ kind: 'cancelled' })
   }
+  cancelRef.current = cancelCurrentExport
 
   const exportOfflineBundle = () =>
     run(async (signal) => {
-      if (gateBlocked) return null
+      if (bundleGateBlocked) return null
       const offlineFn = exporterBridge?.offline
       if (!offlineFn) return null
       const dir = await window.nexgraph.exporter.pickDir(projectId)
@@ -459,7 +486,7 @@ export function ExportDialog({
 
   const exportFiles = () =>
     run(async (signal) => {
-      if (gateBlocked) return null
+      if (singleGateBlocked) return null
       const dir = await window.nexgraph.exporter.pickDir(projectId)
       if (!dir || signal.aborted) return signal.aborted ? { kind: 'cancelled' } : null
       // Tệp HTML callflow do engine sinh theo ngôn ngữ UI đang dùng; JSON hỗ trợ idMode='graphify'.
@@ -477,8 +504,8 @@ export function ExportDialog({
         await nextFrame()
         await nextFrame()
         if (signal.aborted) return { kind: 'cancelled' }
-        const r = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
-        const rect = r
+        const r = document.querySelector('.canvas-wrap, .db-canvas-area .react-flow, .screens-flow-canvas')?.getBoundingClientRect()
+        const rect = r && r.width > 0 && r.height > 0
           ? { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
           : undefined
         const path = await window.nexgraph.exporter.png(projectId, rect)
@@ -529,18 +556,13 @@ export function ExportDialog({
         aria-modal="true"
         aria-label={vi.export.title(projectName)}
         className="modal export-dialog"
-        style={{
-          maxWidth: 'min(94vw, 760px)',
-          maxHeight: 'min(90vh, 760px)',
-          overflowY: 'auto',
-          overflowX: 'hidden'
-        }}
       >
         <header>
           <b>{vi.export.title(projectName)}</b>
-          <button type="button" aria-label={vi.export.close} onClick={onClose}><Icon name="close" size={14} /></button>
+          <button type="button" aria-label={vi.export.close} onClick={requestClose}><Icon name="close" size={14} /></button>
         </header>
 
+        <div className="export-dialog-body">
         {scopeLabel && choice !== 'png' && (
           <fieldset className="export-scope">
             <legend>{vi.export.scope}</legend>
@@ -564,7 +586,7 @@ export function ExportDialog({
               aria-pressed={formatFilter === 'm3'}
               onClick={() => setFormatFilter('m3')}
             >
-              {tr('7 định dạng ngoại tuyến M3')}
+              {tr('7 định dạng ngoại tuyến')}
             </button>
           </div>
           <div
@@ -596,7 +618,7 @@ export function ExportDialog({
                           className="muted"
                           style={{ marginLeft: '6px', fontWeight: 500, whiteSpace: 'nowrap' }}
                         >
-                          {c === 'html' ? tr('HTML tự chứa · M3') : tr('Ngoại tuyến M3')}
+                          {c === 'html' ? tr('HTML tự chứa') : tr('Ngoại tuyến')}
                         </small>
                       )}
                     </b>
@@ -680,11 +702,11 @@ export function ExportDialog({
                 <input
                   type="number"
                   aria-label={tr('Cỡ chữ')}
-                  min={8}
-                  max={24}
+                  min={10}
+                  max={20}
                   value={fontSize}
                   disabled={busy}
-                  onChange={(e) => setFontSize(Number(e.target.value) || 13)}
+                  onChange={(e) => setFontSize(Math.min(20, Math.max(10, Number(e.target.value) || 13)))}
                   style={{ width: '72px' }}
                 />
               </label>
@@ -853,9 +875,10 @@ export function ExportDialog({
           </div>
         )}
         {done?.kind === 'push' && <p className="export-done">{vi.export.pushed(done.nodes, done.edges)}</p>}
+        </div>
 
         <footer>
-          <button type="button" onClick={onClose}>{vi.export.close}</button>
+          <button type="button" onClick={requestClose}>{vi.export.close}</button>
           {busy && isFileExport && (
             <button type="button" onClick={cancelCurrentExport}>
               {tr('Huỷ xuất')}
@@ -864,7 +887,7 @@ export function ExportDialog({
           {isFileExport && exporterBridge?.offline && (
             <button
               type="button"
-              disabled={busy || gateBlocked}
+              disabled={busy || bundleGateBlocked}
               onClick={() => void exportOfflineBundle()}
             >
               {tr('Xuất bộ ngoại tuyến (7 định dạng)')}
@@ -873,7 +896,7 @@ export function ExportDialog({
           <button
             type="button"
             className="primary"
-            disabled={busy || gateBlocked || (isPush && !uri.trim())}
+            disabled={busy || singleGateBlocked || (isPush && !uri.trim())}
             onClick={() => void (isPush ? push() : choice === 'png' ? savePng() : exportFiles())}
           >
             {busy ? vi.export.running : isPush ? vi.export.push : choice === 'png' ? vi.export.png : vi.export.run}

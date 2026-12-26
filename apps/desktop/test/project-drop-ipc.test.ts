@@ -139,6 +139,11 @@ describe('H-07 project:open-dropped & preload drag-drop', () => {
     expect(await invoke('project:open-dropped', sshDir)).toMatchObject({ ok: false, error: { code: 'protected_path' } })
     expect(await invoke('project:open-dropped', sshLink)).toMatchObject({ ok: false, error: { code: 'protected_path' } })
     expect(h.openedPaths).toEqual([])
+
+    // Tên thư mục dự án bình thường chứa từ "credentials" (không phải thư mục bí mật `.ssh`/`.aws`) vẫn mở được.
+    const credsSvcDir = join(base, 'credentials-service')
+    mkdirSync(credsSvcDir, { recursive: true })
+    expect(await invoke('project:open-dropped', credsSvcDir)).toMatchObject({ ok: true, data: { path: credsSvcDir } })
   })
 
   it('ở chế độ dev mở ngay thư mục hợp lệ mà không hiện hộp xác nhận', async () => {

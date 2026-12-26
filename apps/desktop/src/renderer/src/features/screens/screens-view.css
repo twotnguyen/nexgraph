@@ -87,9 +87,9 @@
 }
 
 .screens-search {
-  min-width: 180px;
-  flex: 1 1 200px;
-  max-width: 280px;
+  min-width: 220px;
+  flex: 1 1 240px;
+  max-width: 340px;
 }
 
 .screens-select:focus,

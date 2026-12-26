@@ -47,6 +47,7 @@ import { previewAgentContext, simulateContextBudget } from './context'
 import { EditorStateRegistry } from './editor-state'
 import { FormBridge, FormCancelledError, FormToolFailure, isFormToolFailure, normalizeRuntimeFormRequest } from './form-bridge'
 import { validatePromptImages } from './images'
+import { CrashLoopGuard, SseReconnectGuard } from './loop-guard'
 import {
   buildToolCatalog,
   deleteQueryTemplateFromPrefs,
@@ -69,9 +70,9 @@ import { formatRuntimeCapabilitiesForNex, RuntimeCapabilitiesRegistry } from './
 import { AgentError, AgentService } from './session'
 import { formatSessionUsageForNex, reduceTurnUsageEvents, type UsageEventInput } from './session-transcript'
 import { formatTasksStatusText, SUBAGENT_FEATURE_ENABLED, SubagentTreeError, SubagentTreeManager } from './subagent-tree'
-import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profiles'
+import { allToolNames, bindDisabledToolsPrefs, getDisabledTools, setDisabledTools } from './tool-profiles'
 import { createWorkspaceTrustStore, type EffectiveToolPolicyReport, formatToolPolicyMentionText, resolveEffectiveToolPolicy } from './trust'
-import { VoiceDictationService } from './voice-dictation'
+import { MAX_VOICE_AUDIO_BYTES, VoiceDictationService } from './voice-dictation'
 import { WindowOwners } from './window-owners'
 
 let agents: AgentService | null = null
@@ -479,7 +480,11 @@ export function registerAgentIpc(ctx: IpcContext): void {
         if (mode === 'owner' && owner && ownerIdOf(owner) !== ownerIdOf(sender)) {
           throw new UserError('forbidden_owner', 'Chỉ cửa sổ đang chạy tác vụ được duyệt, dừng hoặc đổi cài đặt của tác vụ.')
         }
-        if (!owner) agentOwners.claim(pid, sender)
+        if (!owner) {
+          const result = await fn(...(args as A))
+          if (!agentOwners.ownerOf(pid)) agentOwners.claim(pid, sender)
+          return result
+        }
       }
       return fn(...(args as A))
     }))
@@ -713,7 +718,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const integrationId = nexId(rawIntegrationId)
     const key = nexId(rawKey, 16_384)
     const a = await acc()
-    if (!(await a.listProviders()).some((p) => p.id === integrationId))
+    const match = (await a.listProviders()).find((p) => p.id === integrationId)
+    if (!match || (match.authMethods && !match.authMethods.includes('api_key')))
       throw new AgentError('bad_param', 'Nhà cung cấp này chưa hỗ trợ nhập API key trong NexGraph')
     try { await a.setApiKey(integrationId, key) } finally { agent.selectionChanged() }
   })
@@ -872,29 +878,11 @@ export function registerAgentIpc(ctx: IpcContext): void {
   }
   const collectProjectUsageDetails = async (pid: string, requestedSessionId?: string): Promise<AgentSessionUsageDetails> => {
     const snap = await agent.snapshot(pid)
-    const sessionId = requestedSessionId ?? snap.session?.id ?? `session-${pid}`
-    const events: UsageEventInput[] = []
-    if (!requestedSessionId || snap.session?.id === requestedSessionId) {
-      let turnIndex = 0
-      for (const msg of snap.messages) {
-        if (msg.role === 'assistant') {
-          turnIndex += 1
-          const msgUsage = (msg as { usage?: AgentSessionUsageDetails['total'] }).usage
-          if (msgUsage) {
-            events.push({
-              turnId: msg.id || `turn-${turnIndex}`,
-              eventId: `${sessionId}:${msg.id || turnIndex}`,
-              inputTokens: msgUsage.inputTokens,
-              outputTokens: msgUsage.outputTokens,
-              cacheReadTokens: msgUsage.cacheReadTokens,
-              cacheWriteTokens: msgUsage.cacheWriteTokens,
-              costUsd: msgUsage.costUsd,
-              timestamp: msg.timestamp
-            })
-          }
-        }
-      }
-      if (events.length === 0 && (snap.usage.inputTokens > 0 || snap.usage.outputTokens > 0)) {
+    const persistedSessionId = requestedSessionId ?? snap.session?.id ?? null
+    const sessionId = persistedSessionId ?? `session-${pid}`
+    const events: UsageEventInput[] = await agent.getUsageEvents(pid, requestedSessionId).catch(() => [])
+    if (events.length === 0 && (!requestedSessionId || snap.session?.id === requestedSessionId)) {
+      if (snap.usage.inputTokens > 0 || snap.usage.outputTokens > 0) {
         events.push({
           turnId: 'session-total',
           eventId: `${sessionId}:total`,
@@ -906,7 +894,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
         })
       }
     }
-    return reduceTurnUsageEvents(sessionId, events)
+    const loopWarnings = agent.getLoopWarnings(sessionId)
+    return reduceTurnUsageEvents(sessionId, events, loopWarnings)
   }
   const runProjectCompaction = async (
     pid: string,
@@ -936,7 +925,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
       backgroundTokens = rec.backgroundTokens
     }
     const snap = await agent.snapshot(pid)
-    const sessionId = requestedSessionId ?? snap.session?.id ?? `session-${pid}`
+    const persistedSessionId = requestedSessionId ?? snap.session?.id ?? null
+    const sessionId = persistedSessionId ?? `session-${pid}`
     const messages: CompactionSourceMessage[] =
       !requestedSessionId || snap.session?.id === requestedSessionId ? snap.messages : []
     let sourcePolicyUnavailable = false
@@ -968,7 +958,17 @@ export function registerAgentIpc(ctx: IpcContext): void {
       const res = await previewCompaction(input)
       return res.preview
     }
-    const executed = await executeCompaction({ ...input, confirmed: true })
+    const executed = await executeCompaction({
+      ...input,
+      confirmed: true,
+      ...(persistedSessionId
+        ? {
+            commit: async (ctx) => {
+              await agent.commitCompaction(pid, ctx)
+            }
+          }
+        : {})
+    })
     return {
       ...executed.preview,
       compacted: executed.committed
@@ -1100,7 +1100,57 @@ export function registerAgentIpc(ctx: IpcContext): void {
     ].join('\n')
   }
 
-  const agent = (agents = new AgentService({
+  bindDisabledToolsPrefs(prefsFile)
+  const crashLoopGuard = new CrashLoopGuard()
+  const sseReconnectGuard = new SseReconnectGuard()
+
+  const resolveBranchPreviewText = async (
+    pid: string,
+    item: Extract<AgentContextItem, { kind: 'branch_preview' }>
+  ): Promise<string> => {
+    const snap = await agent.snapshot(pid)
+    const targetSessionId = item.sessionId ?? snap.session?.id
+    if (!targetSessionId) {
+      return '## @session.branch_preview\n- Chưa có hội thoại đang hoạt động để xem trước điểm rẽ nhánh.'
+    }
+    const preview = await agent.previewBranch(pid, {
+      sessionId: targetSessionId,
+      ...(item.beforeMessageId ? { beforeMessageId: item.beforeMessageId } : {}),
+      ...(item.forkPolicy ? { forkPolicy: item.forkPolicy } : {})
+    })
+    return [
+      `## @session.branch_preview (${preview.sessionId})`,
+      `- Chính sách: ${preview.forkPolicy}`,
+      `- Giữ lại: ${preview.keptCount} tin (cuối: ${preview.lastKeptMessageId ?? 'không'})`,
+      `- Bỏ khỏi nhánh: ${preview.droppedCount} tin (đầu: ${preview.firstDroppedMessageId ?? 'không'})`,
+      `- Thiếu history replay: ${preview.missingHistoryReplay ? 'có' : 'không'}`,
+      '- Tệp workspace trên đĩa: không thay đổi (workspaceFilesUntouched=true)'
+    ].join('\n')
+  }
+
+  const resolveDiagramPlanData = async (
+    pid: string,
+    item: Extract<AgentContextItem, { kind: 'diagram_plan' }>
+  ): Promise<Record<string, unknown>> => {
+    if (typeof liveApi.diagramPlan === 'function') {
+      const planned = await liveApi.diagramPlan(pid, {
+        intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
+        ...(item.question ? { question: item.question } : {}),
+        ...(item.diagramKind ? { kind: item.diagramKind } : {}),
+        ...(item.focusNodeIds ? { focusNodeIds: item.focusNodeIds } : {}),
+        ...(item.parentBlock ? { parentBlock: item.parentBlock } : {})
+      })
+      return { mention: '@diagram.plan', readOnly: true, suggestion: planned }
+    }
+    const suggestion = await planDiagramFromIpc({ rootOf }, pid, {
+      intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
+      ...(item.diagramKind ? { kind: item.diagramKind } : {}),
+      ...(item.title ? { title: item.title } : {})
+    })
+    return { mention: '@diagram.plan', readOnly: true, suggestion }
+  }
+
+  const agent: AgentService = (agents = new AgentService({
     api: liveApi, dataDir,
     accounts: async () => {
       const a = await acc()
@@ -1109,13 +1159,25 @@ export function registerAgentIpc(ctx: IpcContext): void {
     },
     rootOf,
     getToolPolicyText: async (pid) => formatToolPolicyMentionText(await buildToolPolicyReport(pid, await rootOf(pid))),
+    getRuntimeCapabilitiesText: async (pid) =>
+      formatRuntimeCapabilitiesForNex(await inspectProjectRuntimeCapabilities(pid, await rootOf(pid))),
+    getSessionUsageText: async (pid, sessionId) =>
+      formatSessionUsageForNex(await collectProjectUsageDetails(pid, sessionId)),
+    getContextCompactionText: async (pid, sessionId) =>
+      formatCompactionForNex(await runProjectCompaction(pid, sessionId ? { sessionId } : undefined, false)),
+    getSessionDeliveryText: async (pid, sessionId): Promise<string> => agent.formatDeliveryMention(pid, sessionId),
+    getBranchPreviewText: (pid, item) => resolveBranchPreviewText(pid, item),
+    getDiagramPlanData: (pid, item) => resolveDiagramPlanData(pid, item),
     getDiagramReviewText: (pid, item) => resolveDiagramReviewText(pid, item),
     getExportPreviewText: (pid, item) => resolveExportPreviewText(pid, item),
     getSessionFormText: (pid, item) => resolveSessionFormText(pid, item),
     getTasksStatusText: (pid, item) => resolveTasksStatusText(pid, item),
     getComposerDraftText: (_pid, item) => resolveComposerDraftText(item),
     editorState: (projectId) => editorStates.get(projectId),
-    emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event }),
+    emit: (projectId, event) => {
+      const owner = agentOwners.ownerOf(projectId)
+      if (owner && typeof owner.send === 'function') sendOwned(owner, 'agent:event', { projectId, event })
+    },
     createSession: async (spec) => {
       const pid = spec.projectId ?? ''
       const getOwnerId = (): number | null => {
@@ -1221,6 +1283,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
         dataDir, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
         engineCommand: getCommand,
         nexDataDir: join(app.getPath('userData'), 'nex'),
+        crashLoopGuard,
+        sseReconnectGuard,
         getProvider: async () => {
           const a = await acc()
           await a.ensureSelectionReady?.()
@@ -1292,7 +1356,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     if (!['ask', 'plan', 'edit'].includes(mode)) throw new AgentError('bad_param', 'Chế độ trợ lý không hợp lệ')
     await rootOf(pid)
     return agent.setMode(pid, mode)
-  })
+  }, 'owner')
 
   const agentClose = (channel: string, fn: (pid: string) => Promise<unknown>): void =>
     ipcMain.handle(channel, (event, ...args) => toIpcResult(async () => {
@@ -1311,7 +1375,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     await rootOf(pid)
     setDisabledTools(pid, tools)
     await agent.setMode(pid, await agent.getMode(pid))
-  })
+  }, 'owner')
   agentOn('agent:get-disabled-tools', async (pid: string) => getDisabledTools(pid))
   on('agent:tool-names', async () => allToolNames())
   agentOn('agent:approve', async (pid: string, id: string, allow: boolean, feedback?: unknown) => {
@@ -1391,7 +1455,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const safePid = assertSafeId(pid, 'Mã dự án', 128)
     await rootOf(safePid)
     const safeId = assertSafeId(templateId, 'Mã mẫu truy vấn', 128)
-    return { deleted: deleteQueryTemplateFromPrefs(prefsFile(), safeId) }
+    return { deleted: deleteQueryTemplateFromPrefs(prefsFile(), safeId, safePid) }
   })
   agentOn('agent:get-workspace-trust', async (pid: string) => trustStore.getTrust(await rootOf(pid)))
   agentOn('agent:set-workspace-trust', async (pid: string, trusted: unknown) => {
@@ -1408,7 +1472,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
   })
   agentOn('agent:snapshot', (pid: string) => agent.snapshot(pid))
   agentOn('agent:list-sessions', (pid: string) => agent.listSessions(pid))
-  agentOn('agent:new-session', (pid: string) => agent.newSession(pid))
+  agentOn('agent:new-session', (pid: string) => agent.newSession(pid), 'owner')
   const parseForkRequest = (raw: unknown): ForkSessionRequest => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new AgentError('bad_param', 'Yêu cầu rẽ nhánh hội thoại không hợp lệ')
@@ -1439,16 +1503,22 @@ export function registerAgentIpc(ctx: IpcContext): void {
       return agent.forkSession(safePid, assertSafeId(sessionIdOrRequest, 'Mã hội thoại', 128))
     }
     return agent.forkSession(safePid, parseForkRequest(sessionIdOrRequest))
-  })
+  }, 'owner')
   agentOn('agent:preview-branch', async (pid: unknown, rawReq: unknown) => {
     const safePid = assertSafeId(pid, 'Mã dự án', 128)
     await rootOf(safePid)
     return agent.previewBranch(safePid, parseForkRequest(rawReq))
   })
-  agentOn('agent:fork-session-options', async (pid: unknown, rawReq: unknown) => {
+  onFrom('agent:fork-session-options', async (sender, pid: unknown, rawReq: unknown) => {
     const safePid = assertSafeId(pid, 'Mã dự án', 128)
     await rootOf(safePid)
-    return agent.forkSession(safePid, parseForkRequest(rawReq))
+    const req = parseForkRequest(rawReq)
+    const owner = agentOwners.ownerOf(safePid)
+    if (owner && ownerIdOf(owner) !== ownerIdOf(sender)) {
+      throw new UserError('forbidden_owner', 'Chỉ cửa sổ đang chạy tác vụ được duyệt, dừng hoặc đổi cài đặt của tác vụ.')
+    }
+    if (!owner) agentOwners.claim(safePid, sender)
+    return agent.forkSession(safePid, req)
   })
   agentOn('agent:rewind-session', async (pid: unknown, targetMessageId: unknown, opts?: unknown) => {
     const safePid = assertSafeId(pid, 'Mã dự án', 128)
@@ -1562,9 +1632,9 @@ export function registerAgentIpc(ctx: IpcContext): void {
       completeAuthoritativeList !== undefined ? { completeAuthoritativeList } : undefined
     )
   }, 'owner')
-  agentOn('agent:switch-session', (pid: string, sessionId: string) => agent.switchSession(pid, sessionId))
-  agentOn('agent:rename-session', (pid: string, sessionId: string, title: string) => agent.renameSession(pid, sessionId, title))
-  agentOn('agent:delete-session', (pid: string, sessionId: string) => agent.deleteSession(pid, sessionId))
+  agentOn('agent:switch-session', (pid: string, sessionId: string) => agent.switchSession(pid, sessionId), 'owner')
+  agentOn('agent:rename-session', (pid: string, sessionId: string, title: string) => agent.renameSession(pid, sessionId, title), 'owner')
+  agentOn('agent:delete-session', (pid: string, sessionId: string) => agent.deleteSession(pid, sessionId), 'owner')
   agentOn('agent:set-execution', async (pid: string, settings: AgentExecutionSettings) => {
     await rootOf(pid)
     return agent.setExecution(pid, settings)
@@ -1625,44 +1695,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
       getContextCompactionText: async (sessionId) =>
         formatCompactionForNex(await runProjectCompaction(safePid, sessionId ? { sessionId } : undefined, false)),
       getSessionDeliveryText: async (sessionId) => agent.formatDeliveryMention(safePid, sessionId),
-      getBranchPreviewText: async (item) => {
-        const snap = await agent.snapshot(safePid)
-        const targetSessionId = item.sessionId ?? snap.session?.id
-        if (!targetSessionId) {
-          return '## @session.branch_preview\n- Chưa có hội thoại đang hoạt động để xem trước điểm rẽ nhánh.'
-        }
-        const preview = await agent.previewBranch(safePid, {
-          sessionId: targetSessionId,
-          ...(item.beforeMessageId ? { beforeMessageId: item.beforeMessageId } : {}),
-          ...(item.forkPolicy ? { forkPolicy: item.forkPolicy } : {})
-        })
-        return [
-          `## @session.branch_preview (${preview.sessionId})`,
-          `- Chính sách: ${preview.forkPolicy}`,
-          `- Giữ lại: ${preview.keptCount} tin (cuối: ${preview.lastKeptMessageId ?? 'không'})`,
-          `- Bỏ khỏi nhánh: ${preview.droppedCount} tin (đầu: ${preview.firstDroppedMessageId ?? 'không'})`,
-          `- Thiếu history replay: ${preview.missingHistoryReplay ? 'có' : 'không'}`,
-          '- Tệp workspace trên đĩa: không thay đổi (workspaceFilesUntouched=true)'
-        ].join('\n')
-      },
-      getDiagramPlanData: async (item) => {
-        if (typeof liveApi.diagramPlan === 'function') {
-          const planned = await liveApi.diagramPlan(safePid, {
-            intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
-            ...(item.question ? { question: item.question } : {}),
-            ...(item.diagramKind ? { kind: item.diagramKind } : {}),
-            ...(item.focusNodeIds ? { focusNodeIds: item.focusNodeIds } : {}),
-            ...(item.parentBlock ? { parentBlock: item.parentBlock } : {})
-          })
-          return { mention: '@diagram.plan', readOnly: true, suggestion: planned }
-        }
-        const suggestion = await planDiagramFromIpc({ rootOf }, safePid, {
-          intent: item.intent ?? item.question ?? 'Lập kế hoạch sơ đồ',
-          ...(item.diagramKind ? { kind: item.diagramKind } : {}),
-          ...(item.title ? { title: item.title } : {})
-        })
-        return { mention: '@diagram.plan', readOnly: true, suggestion }
-      },
+      getBranchPreviewText: (item) => resolveBranchPreviewText(safePid, item),
+      getDiagramPlanData: (item) => resolveDiagramPlanData(safePid, item),
       getDiagramReviewText: (item) => resolveDiagramReviewText(safePid, item),
       getExportPreviewText: (item) => resolveExportPreviewText(safePid, item),
       getSessionFormText: (item) => resolveSessionFormText(safePid, item),
@@ -1821,6 +1855,10 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const audioBase64 = typeof rec.audioBase64 === 'string' ? rec.audioBase64.trim() : ''
     if (!mimeType || !audioBase64) {
       throw new AgentError('bad_param', 'Thiếu dữ liệu âm thanh hoặc mimeType')
+    }
+    const maxAudioBase64Len = Math.ceil(MAX_VOICE_AUDIO_BYTES / 3) * 4 + 4
+    if (audioBase64.length > maxAudioBase64Len) {
+      throw new AgentError('bad_param', 'Dữ liệu âm thanh vượt quá giới hạn 25 MiB')
     }
     const audioBuf = Buffer.from(audioBase64, 'base64')
     const durationMs = typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs) && rec.durationMs >= 0

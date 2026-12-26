@@ -15,20 +15,24 @@ export const gitEnv = (source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
 })
 
 
+const DEFAULT_GIT_TIMEOUT_MS = 30_000
+
 /** Trả về đường dẫn tệp tương đối gốc dự án, không bị thoát khỏi dự án bởi ../ hoặc symlink. */
 const relativePath = (root: string, file: string) => relative(resolveInside(root, '.'), resolveInside(root, file)).split('\\').join('/')
-export async function git(root: string, args: string[], options?: { okCodes?: number[]; stdin?: string; includeStderr?: boolean }): Promise<string> {
+export async function git(root: string, args: string[], options?: { okCodes?: number[]; stdin?: string; includeStderr?: boolean; timeoutMs?: number }): Promise<string> {
   let done!: (value: string) => void
   let failed!: (error: Error) => void
   const output = new Promise<string>((resolve, reject) => { done = resolve; failed = reject })
   // `core.fsmonitor=` (rỗng) và `core.hooksPath=/dev/null` chặn hook của repo lạ tự chạy mã (REV-16).
   const child = execFile('git', ['-c', 'core.quotepath=off', '-c', 'color.ui=false', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', ...args], {
-    cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: gitEnv()
+    cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: options?.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS, windowsHide: true, env: gitEnv()
   }, (error, stdout, stderr) => {
     if (!error || (typeof error.code === 'number' && options?.okCodes?.includes(error.code))) {
       done(options?.includeStderr && stderr ? [stdout, stderr].filter(Boolean).join('\n') : stdout)
     } else if (error.code === 'ENOENT') {
       failed(fail('no_git', 'Không tìm thấy lệnh git trên máy'))
+    } else if (error.killed && error.signal) {
+      failed(fail('git_timeout', 'Lệnh Git quá thời gian phản hồi'))
     } else {
       failed(fail('git_failed', [stderr, stdout].filter(Boolean).join('\n').trim() || error.message))
     }
@@ -41,17 +45,19 @@ export async function git(root: string, args: string[], options?: { okCodes?: nu
 }
 
 /** Chạy git và trả Buffer gốc (tránh giải mã UTF-8 sai lệch cho tệp nhị phân). */
-export async function gitBytes(root: string, args: string[], options?: { okCodes?: number[] }): Promise<Buffer> {
+export async function gitBytes(root: string, args: string[], options?: { okCodes?: number[]; timeoutMs?: number }): Promise<Buffer> {
   let done!: (value: Buffer) => void
   let failed!: (error: Error) => void
   const output = new Promise<Buffer>((resolve, reject) => { done = resolve; failed = reject })
   execFile('git', ['-c', 'core.quotepath=off', '-c', 'color.ui=false', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', ...args], {
-    cwd: root, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: gitEnv()
+    cwd: root, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: options?.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS, windowsHide: true, env: gitEnv()
   }, (error, stdout, stderr) => {
     if (!error || (typeof error.code === 'number' && options?.okCodes?.includes(error.code))) {
       done(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ''))
     } else if (error.code === 'ENOENT') {
       failed(fail('no_git', 'Không tìm thấy lệnh git trên máy'))
+    } else if (error.killed && error.signal) {
+      failed(fail('git_timeout', 'Lệnh Git quá thời gian phản hồi'))
     } else {
       const msg = (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? '')).trim()
       failed(fail('git_failed', msg || error.message))
@@ -119,11 +125,15 @@ export async function gitFilterDisableArgs(root: string): Promise<string[]> {
 }
 
 
-/** Đường dẫn do renderer gửi: phải là tương đối và nằm trong dự án. */
+/** Đường dẫn do renderer gửi: phải là tương đối và nằm trong dự án; chuẩn hoá dấu `\` sang `/` trên Windows. */
 export function safePaths(root: string, files: unknown): string[] {
   if (!Array.isArray(files) || !files.length || files.some((f) => typeof f !== 'string' || !f || f.includes('\0'))) throw fail('bad_param', 'Danh sách tệp không hợp lệ')
-  for (const file of files as string[]) resolveInside(root, file)
-  return files as string[]
+  const normalized: string[] = []
+  for (const file of files as string[]) {
+    resolveInside(root, file)
+    normalized.push(file.replace(/\\/g, '/'))
+  }
+  return normalized
 }
 
 type Counts = { added: number | null; deleted: number | null }
@@ -172,7 +182,7 @@ export async function gitHeadKnownPublished(root: string): Promise<boolean> {
 export async function gitStatus(root: string): Promise<GitStatus> {
   let prefix: string
   try {
-    prefix = (await git(root, ['rev-parse', '--show-prefix'])).replace(/\n$/, '')
+    prefix = (await git(root, ['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '')
   } catch (error) {
     if ((error as Error).message.includes('not a git repository')) {
       return { repo: false, branch: null, staged: [], unstaged: [], conflicts: [], upstream: null, ahead: 0, behind: 0, remote: null, lastCommit: null }
@@ -194,7 +204,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
   const [ahead, behind] = upstream
     ? (await git(root, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'])).trim().split(/\s+/).map(Number)
     : [0, 0]
-  const remotes = remotesRaw.split('\n').filter(Boolean)
+  const remotes = remotesRaw.split(/\r?\n/).filter(Boolean)
   const branchRemote = branch ? (await git(root, ['config', '--get', `branch.${branch}.remote`], { okCodes: [1] })).trim() : ''
   const remote = remotes.includes(branchRemote) ? branchRemote : remotes.includes('origin') ? 'origin' : remotes[0] ?? null
   let lastCommit: GitStatus['lastCommit'] = null
@@ -204,7 +214,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
       gitHeadPublished(root)
     ])
     const [sha, subject, message, parents] = log.split('\0')
-    lastCommit = { sha, subject, message: message.replace(/\n$/, ''), hasParent: !!parents, pushed }
+    lastCommit = { sha, subject, message: message.replace(/\r?\n$/, ''), hasParent: !!parents, pushed }
   }
   const parts = raw.split('\0')
   const staged: GitFileChange[] = []
@@ -221,6 +231,8 @@ export async function gitStatus(root: string): Promise<GitStatus> {
     const path = local(entry.slice(3))
     const oldPath = (x === 'R' || x === 'C' || y === 'R' || y === 'C') ? parts[++i] : ''
     const from = oldPath && (!prefix || oldPath.startsWith(prefix)) ? local(oldPath) : undefined
+    // Lọc bỏ tệp nhạy cảm (.env, .pem, .git/hooks…) khỏi danh sách Git UI để tránh rò rỉ & hỏng Stage All.
+    if (isProtectedRel(path) || (from && isProtectedRel(from))) continue
     if (x === '?' && y === '?') {
       unstaged.push({ path, status: '?', ...await untrackedCounts(root, path) })
     } else if (['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(x + y)) {
@@ -370,22 +382,18 @@ export async function gitDiffSides(
 export async function gitBlame(root: string, file: unknown): Promise<GitBlameLine[]> {
   const [input] = safePaths(root, [file])
   const path = relativePath(root, input)
-  const contents = await readFile(resolveInside(root, path), 'utf8')
+  if (isProtectedRel(path)) throw fail('protected_path', 'Tệp hoặc thư mục được bảo vệ')
+  const [contents, filterArgs] = await Promise.all([
+    readFile(resolveInside(root, path), 'utf8'),
+    gitFilterDisableArgs(root)
+  ])
   // --contents -: blame theo nội dung hiện tại để số dòng khớp editor kể cả khi tệp đã sửa.
-  let done!: (value: string) => void
-  let failed!: (error: Error) => void
-  const outPromise = new Promise<string>((resolve, reject) => { done = resolve; failed = reject })
-  const child = execFile('git', ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=', 'blame', '--porcelain', '--contents', '-', '--', path],
-    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: gitEnv() }, (error, stdout, stderr) => {
-      if (error) failed(fail('git_failed', (stderr || String(error)).trim().split('\n').slice(-2).join('\n')))
-      else done(stdout)
-    })
-  child.stdin?.end(contents)
-  const out = await outPromise
+  // Đi qua helper git() để luôn giữ -c core.hooksPath=/dev/null, vô hiệu filter/textconv, xử lý EPIPE/ENOENT & timeout.
+  const out = await git(root, [...filterArgs, 'blame', '--no-textconv', '--porcelain', '--contents', '-', '--', path], { stdin: contents })
   const commits = new Map<string, { author: string; time: number; summary: string }>()
   const lines: GitBlameLine[] = []
   let current: { sha: string; line: number } | null = null
-  for (const row of out.split('\n')) {
+  for (const row of out.split(/\r?\n/)) {
     const head = /^([0-9a-f]{40}) \d+ (\d+)/.exec(row)
     if (head) { current = { sha: head[1], line: Number(head[2]) }; if (!commits.has(head[1])) commits.set(head[1], { author: '', time: 0, summary: '' }); continue }
     if (!current) continue

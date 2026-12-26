@@ -10,6 +10,7 @@ export interface CommandDef {
   title: string
   category: string
   key?: string
+  keywords?: string
 }
 
 /** Lệnh dựng sẵn; extension thêm lệnh vào cuối bằng `addCommands`. */
@@ -66,7 +67,13 @@ export const COMMANDS: CommandDef[] = [
   { id: 'tab.reopen', category: 'Thẻ', title: 'Mở lại thẻ vừa đóng', key: 'mod+shift+t' },
   { id: 'tab.next_mru', category: 'Thẻ', title: 'Chuyển sang thẻ dùng gần đây', key: 'ctrl+tab' },
   { id: 'tab.previous_mru', category: 'Thẻ', title: 'Chuyển ngược thẻ dùng gần đây', key: 'ctrl+shift+tab' },
-  ...Array.from({ length: 10 }, (_, n) => ({ id: `tab.activate_${n}`, category: 'Thẻ', title: n ? `Mở thẻ ${n}` : 'Mở thẻ cuối', key: `ctrl+${n}` })),
+  ...Array.from({ length: 10 }, (_, n) => ({
+    id: `tab.activate_${n}`,
+    category: 'Thẻ',
+    title: n ? `Mở thẻ ${n}` : 'Mở thẻ cuối',
+    // ctrl+0 trên Windows trùng mod+0 (image.reset_zoom) nên thẻ cuối dùng alt+0 để không đè nhau.
+    key: n ? `ctrl+${n}` : 'alt+0'
+  })),
   { id: 'tab.pin', category: 'Thẻ', title: 'Ghim / bỏ ghim thẻ', key: 'mod+k shift+enter' },
   { id: 'dock.left', category: 'Bảng công cụ', title: 'Ẩn / hiện bảng bên trái', key: 'mod+b' },
   { id: 'dock.right', category: 'Bảng công cụ', title: 'Ẩn / hiện bảng bên phải', key: 'alt+shift+b' }, // mod+alt+b của Wu thuộc editor.implementation trong base JetBrains
@@ -107,7 +114,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'editor.call_hierarchy_outgoing', category: 'Editor', title: 'Xem lời gọi đi', key: 'mod+alt+h' },
   { id: 'editor.open_multibuffer', category: 'Editor', title: 'Mở multibuffer', key: 'mod+k mod+m' },
   { id: 'editor.toggle_line_numbers', category: 'Editor', title: 'Bật/tắt số dòng', key: 'mod+;' },
-  { id: 'editor.toggle_minimap', category: 'Editor', title: 'Bật/tắt bản đồ thu nhỏ', key: 'mod+alt+m' },
+  { id: 'editor.toggle_minimap', category: 'Editor', title: 'Bật/tắt bản đồ thu nhỏ', key: 'mod+alt+m', keywords: 'minimap' },
   { id: 'editor.toggle_soft_wrap', category: 'Editor', title: 'Bật/tắt xuống dòng mềm', key: 'mod+k z' },
   { id: 'editor.toggle_whitespace', category: 'Editor', title: 'Bật/tắt khoảng trắng', key: 'mod+k mod+w' },
   { id: 'editor.toggle_sticky_scroll', category: 'Editor', title: 'Bật/tắt cuộn dính', key: 'mod+alt+s' },
@@ -359,11 +366,20 @@ const PC_NAME: Record<string, string> = { mod: 'Ctrl', ctrl: 'Ctrl', alt: 'Alt',
 /** "mod+shift+p" → "⌘⇧P" (macOS) hoặc "Ctrl+Shift+P"; hợp âm nối bằng dấu cách. */
 export function formatKey(key: string, mac = IS_MAC): string {
   return key.split(' ').filter(Boolean).map((stroke) => {
-    const parts = stroke.split('+').map((part) => {
+    const rawParts = stroke.split('+').filter(Boolean)
+    const mapped = rawParts.map((part) => {
       const known = (mac ? MAC_GLYPH : PC_NAME)[part]
       return known ?? (part.length === 1 ? part.toUpperCase() : part[0].toUpperCase() + part.slice(1))
     })
-    return parts.join(mac ? '' : '+')
+    // Loại bỏ phím bổ trợ trùng sau khi ánh xạ nền tảng (vd mod+ctrl+i -> Ctrl+I thay vì Ctrl+Ctrl+I).
+    const seenMods = new Set<string>()
+    const deduped = mapped.filter((part, idx) => {
+      if (idx === mapped.length - 1) return true
+      if (seenMods.has(part)) return false
+      seenMods.add(part)
+      return true
+    })
+    return deduped.join(mac ? '' : '+')
   }).join(' ')
 }
 
@@ -388,7 +404,7 @@ export function installKeymap(target: Window = window): () => void {
     const inDialog = !!element?.closest('[role=dialog]')
     const inInput = !!element?.closest('input, textarea, select, [contenteditable=true]') && !element?.closest('.monaco-editor')
     const live = COMMANDS.filter((command) => handlers.has(command.id)
-      && !(command.id.startsWith('editor.') && (inDialog || inInput))
+      && !((command.id.startsWith('editor.') || command.id.startsWith('navigation.')) && (inDialog || inInput))
       && !(command.id === 'editor.rename' && element?.closest('[role=tree]')))
     const exact = live.find((command) => bindingFor(command.id) === sequence)
     if (exact) {

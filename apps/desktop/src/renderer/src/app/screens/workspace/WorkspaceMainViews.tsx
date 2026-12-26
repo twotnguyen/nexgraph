@@ -50,6 +50,7 @@ import { tr } from '../../../i18n/strings'
 import { getLocale } from '../../../shared/lib/locale'
 import { type Message, msgText } from '../../../shared/lib/messages'
 import { LegacyViewFrame } from '../../../shared/ui/LegacyViewFrame'
+import { notify } from '../../../shared/ui/NotificationCenter'
 import { sequenceToMermaid } from '../../../shared/ui/sequence/sequenceLabels'
 import type { ViewAskContext } from '../../../shared/ui/ViewShell'
 import { type DiffTab, diffKey, isMarkdownFile, MAIN_TABS, type MainTab, type OpenFile, type Tab } from './types'
@@ -70,6 +71,7 @@ interface WorkspaceMainViewsProps {
   revision: number
   hidden: boolean
   tab: Tab
+  chatOpen?: boolean
   openSeq: number
   pagesStatus: GraphPagesStatus | null
   hasPages: boolean
@@ -251,11 +253,10 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
               prev[key] ? { ...prev, [key]: { ...prev[key], repoKey: rk } } : prev
             )
           }).catch((err: unknown) => {
-            p.onAskNex?.(
+            notify(
               tr('Không lấy được thông tin kho GitHub của dự án ({err}).', {
                 err: err instanceof Error ? err.message : String(err)
-              }),
-              { mode: 'ask' }
+              })
             )
           })
         }
@@ -302,14 +303,22 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
     [changedFilesKey]
   )
 
+  const showCenterChat = chatPlacement === 'center' && p.chatOpen !== false
+
   useLayoutEffect(() => {
-    if (chatPlacement !== 'center') {
+    if (!showCenterChat) {
       registerCenterChatSlot(p.projectId, null)
       return
     }
     registerCenterChatSlot(p.projectId, centerSlotRef.current)
     return () => registerCenterChatSlot(p.projectId, null)
-  }, [p.projectId, chatPlacement])
+  }, [p.projectId, showCenterChat])
+
+  const previewHandleId = previewOverlay?.handleId
+  useEffect(() => {
+    void previewHandleId
+    setPinDraft('')
+  }, [previewHandleId])
 
   // J10 (PageInert): đặt thuộc tính `inert` lên mọi vùng nền khi mở preview overlay để bàn phím/screen reader không lọt ra sau.
   useEffect(() => {
@@ -484,12 +493,12 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   return (
     <>
       <div ref={backgroundRef} className="ws-main-background">
-      {chatPlacement === 'center' && (
+      {showCenterChat && (
         <section className="ws-center-chat" aria-label={tr('Khung trò chuyện ở vùng giữa')}>
           <div ref={centerSlotRef} className="ws-center-chat-slot" />
         </section>
       )}
-      <div className="ws-center-tabs" hidden={chatPlacement === 'center'}>
+      <div className="ws-center-tabs" hidden={showCenterChat}>
       {p.tab === 'overview' && (
         <ProjectOverviewTab
           projectId={p.projectId}
@@ -773,7 +782,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'upgrades' && (
-        <LegacyViewFrame viewId="upgrades" title="Nâng cấp" summary="Điểm sức khoẻ 4 trục và gợi ý nâng cấp 3 cấp độ cho dự án" projectId={p.projectId} confidence="INFERRED" metricKeys={['health', 'tests', 'files']} revision={p.revision}
+        <LegacyViewFrame viewId="upgrades" title="Nâng cấp" summary="Điểm sức khoẻ 4 trục và gợi ý nâng cấp 3 cấp độ cho dự án" projectId={p.projectId} confidence="INFERRED" metricKeys={['files', 'tests', 'functions']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <UpgradeAdvisorView
             projectId={p.projectId}
@@ -963,7 +972,6 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
                     active
                     onClose={() => closePreviewOverlay(p.projectId)}
                     onDirtyChange={p.onDirtyChange}
-                    onContextReady={p.onContextReady}
                     onAskNex={p.onAskNex}
                     onOpenFile={(file, line) => p.onOpenCode(file, line)}
                   />
@@ -998,7 +1006,6 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
                   active
                   onClose={() => closePreviewOverlay(p.projectId)}
                   onDirtyChange={p.onDirtyChange}
-                  onContextReady={p.onContextReady}
                   onAskNex={p.onAskNex}
                   onOpenFile={(file, line) => p.onOpenCode(file, line)}
                 />
@@ -1011,6 +1018,13 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
                 placeholder={tr('Ghim câu trọng tâm…')}
                 value={pinDraft}
                 onChange={(event) => setPinDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && pinDraft.trim()) {
+                    event.preventDefault()
+                    pinPreviewSentence(p.projectId, pinDraft)
+                    setPinDraft('')
+                  }
+                }}
               />
               <button
                 type="button"

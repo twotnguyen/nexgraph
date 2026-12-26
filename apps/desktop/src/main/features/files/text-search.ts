@@ -20,18 +20,56 @@ function runInWorker(): void {
   let regex: RegExp
   try {
     const source = query.regex ? query.query : query.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    regex = new RegExp(query.wholeWord ? `\\b(?:${source})\\b` : source, `g${query.caseSensitive ? '' : 'i'}u`)
+    regex = new RegExp(query.wholeWord ? `\\b(?:${source})\\b` : source, `g${query.caseSensitive ? '' : 'i'}mu`)
   } catch {
     parentPort?.postMessage({ invalid: true })
     return
   }
   if (mode === 'replace') {
-    // Chế độ chữ thường: $ trong chuỗi thay là ký tự thật, không phải $1/$&.
-    const by = query.regex ? replacement ?? '' : (replacement ?? '').replace(/\$/g, '$$$$')
+    const template = replacement ?? ''
+    const expandTemplate = (
+      match: string,
+      captures: (string | undefined)[],
+      offset: number,
+      whole: string,
+      groups: Record<string, string | undefined> | undefined
+    ): string => {
+      if (!query.regex) return template
+      return template.replace(/\$(?:\$|&|`|'|<([^>]+)>|(\d{1,2}))/g, (token, groupName?: string, indexStr?: string) => {
+        if (token === '$$') return '$'
+        if (token === '$&') return match
+        if (token === '$`') return whole.slice(0, offset)
+        if (token === "$'") return whole.slice(offset + match.length)
+        if (groupName !== undefined) return groups && groupName in groups ? (groups[groupName] ?? '') : token
+        if (indexStr !== undefined) {
+          const n = Number(indexStr)
+          if (n >= 1 && n <= captures.length) return captures[n - 1] ?? ''
+          if (indexStr.length === 2) {
+            const first = Number(indexStr[0])
+            if (first >= 1 && first <= captures.length) return `${captures[first - 1] ?? ''}${indexStr[1]}`
+          }
+        }
+        return token
+      })
+    }
     const replaced: { path: string; text: string; count: number }[] = []
     for (const file of files) {
-      const count = file.text.match(regex)?.length ?? 0
-      if (count) replaced.push({ path: file.path, text: file.text.replace(regex, by), count })
+      let count = 0
+      regex.lastIndex = 0
+      const nextText = file.text.replace(regex, (...args: unknown[]) => {
+        const match = args[0] as string
+        // Bỏ khớp rỗng giống chế độ search để hai chế độ luôn nhất quán 1-1.
+        if (match.length === 0) return match
+        count++
+        const last = args[args.length - 1]
+        const hasGroups = typeof last === 'object' && last !== null
+        const groups = hasGroups ? (last as Record<string, string | undefined>) : undefined
+        const whole = args[args.length - (hasGroups ? 2 : 1)] as string
+        const offset = args[args.length - (hasGroups ? 3 : 2)] as number
+        const captures = args.slice(1, args.length - (hasGroups ? 3 : 2)) as (string | undefined)[]
+        return expandTemplate(match, captures, offset, whole, groups)
+      })
+      if (count) replaced.push({ path: file.path, text: nextText, count })
     }
     parentPort?.postMessage({ replaced })
     return
@@ -67,24 +105,30 @@ function inWorker(input: WorkerInput): Promise<WorkerOutput> {
   })
 }
 
-const globs = (value: string | undefined) => (value ?? '').split(',').map((g) => g.trim()).filter(Boolean)
+const globs = (value: string | undefined) => (value ?? '').split(',').map((g) => g.trim().replace(/\\/g, '/')).filter(Boolean)
 const matches = (path: string, glob: string) => posix.matchesGlob(path, glob.includes('/') ? glob : `**/${glob}`)
 
 /** Đọc mọi tệp văn bản trong phạm vi (theo .gitignore, bỏ thư mục sinh ra và tệp được bảo vệ, lọc include/exclude). */
-async function collect(root: string, query: TextSearchQuery, only?: Set<string>): Promise<{ path: string; text: string }[]> {
+async function collect(root: string, query: TextSearchQuery, only?: Set<string>): Promise<{ files: { path: string; text: string }[]; truncated: boolean }> {
   const scope = new AgentFileScope(root, GENERATED_DIRS)
   const include = globs(query.include)
   const exclude = globs(query.exclude)
   const files: { path: string; text: string }[] = []
   let bytes = 0
-  for await (const entry of scope.entries(scope.entry('.'), true, { limited: false })) {
+  let truncated = false
+  const limitState = { limited: false }
+  for await (const entry of scope.entries(scope.entry('.'), true, limitState)) {
     const path = entry.relative
     if (entry.directory || isProtectedRel(path) || (only && !only.has(path))) continue
     if (include.length && !include.some((g) => matches(path, g))) continue
     if (exclude.some((g) => matches(path, g))) continue
     try {
       const data = scope.bytes(entry)
-      if (data.includes(0) || bytes + data.length > MAX_BYTES) continue
+      if (data.includes(0)) continue
+      if (bytes + data.length > MAX_BYTES) {
+        truncated = true
+        continue
+      }
       const text = new TextDecoder('utf-8', { fatal: true }).decode(data).replace(/\r\n?/g, '\n')
       bytes += data.length
       files.push({ path, text })
@@ -92,22 +136,24 @@ async function collect(root: string, query: TextSearchQuery, only?: Set<string>)
       // Không phải UTF-8 hoặc vừa đổi: bỏ qua.
     }
   }
-  return files
+  return { files, truncated: truncated || limitState.limited }
 }
 
 const invalid = () => new UserError('bad_param', 'Biểu thức chính quy không hợp lệ')
 
 export async function searchText(root: string, query: TextSearchQuery): Promise<TextSearchResult> {
   if (!query.query) return { files: [], truncated: false }
-  const out = await inWorker({ mode: 'search', files: await collect(root, query), query, limit: MAX_MATCHES })
+  const collected = await collect(root, query)
+  const out = await inWorker({ mode: 'search', files: collected.files, query, limit: MAX_MATCHES })
   if (out.invalid || !out.result) throw invalid()
-  return out.result
+  return { ...out.result, truncated: out.result.truncated || collected.truncated }
 }
 
 /** Thay trong các tệp được chọn; mỗi tệp ghi nguyên tử với phiên bản vừa đọc, tệp đổi giữa chừng thì bỏ qua. */
 export async function replaceText(root: string, query: TextSearchQuery, replacement: string, files: string[]): Promise<TextReplaceResult> {
-  const wanted = new Set(files)
-  const out = await inWorker({ mode: 'replace', files: await collect(root, query, wanted), query, replacement, limit: MAX_MATCHES })
+  const wanted = new Set(files.map((f) => f.replace(/\\/g, '/')))
+  const collected = await collect(root, query, wanted)
+  const out = await inWorker({ mode: 'replace', files: collected.files, query, replacement, limit: MAX_MATCHES })
   if (out.invalid || !out.replaced) throw invalid()
   const result: TextReplaceResult = { files: 0, replacements: 0, skipped: [] }
   for (const item of out.replaced) {

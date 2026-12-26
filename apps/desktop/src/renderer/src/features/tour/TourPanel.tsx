@@ -146,6 +146,32 @@ function formatTourReturnAnchor(
   return `${fallbackFile}:${lineStart} (#${step.order})`
 }
 
+function savedStepToDisplayStep(step: SavedTrailStep, fallbackIndex: number): EnrichedTourStep {
+  const rawKind = step.kind
+  const kind: TourStep['kind'] =
+    rawKind === 'entry' || rawKind === 'flow' || rawKind === 'community' || rawKind === 'hub' || rawKind === 'tests'
+      ? rawKind
+      : 'entry'
+  return {
+    order: step.order || fallbackIndex + 1,
+    kind,
+    title: step.title || step.name || tr('Bước {n}', { n: fallbackIndex + 1 }),
+    body: step.notes || (step.file ? `${step.file}${step.line_start ? `:${step.line_start}` : ''}` : ''),
+    purpose: step.notes || undefined,
+    file: step.file ?? null,
+    line_start: step.line_start ?? null,
+    line_end: step.line_end ?? null,
+    node_id: step.node_id ?? null,
+    label: step.name ?? null,
+    node: null,
+    flow_id: null,
+    block_id: null,
+    branch_condition: step.branch_condition ?? null,
+    stop_boundary: step.stop_boundary ?? null,
+    anchor: step.anchor ?? null
+  }
+}
+
 export function TourPanel({
   projectId,
   revision = 0,
@@ -348,7 +374,13 @@ export function TourPanel({
       />
     </>
   )
-  if (visibleSteps.length === 0) return (
+  const activeTrail = activeTrailId ? savedTrails.find((t) => t.id === activeTrailId) ?? null : null
+  const displayedSteps: EnrichedTourStep[] =
+    activeTrail && activeTrail.steps.length > 0
+      ? activeTrail.steps.map((st, idx) => savedStepToDisplayStep(st, idx))
+      : visibleSteps
+
+  if (displayedSteps.length === 0) return (
     <div className="tour-panel">
       {goalFilterBar}
       {kindFilterBar}
@@ -356,60 +388,99 @@ export function TourPanel({
       {topoBlock}
     </div>
   )
-  const current = Math.min(index, visibleSteps.length - 1)
-  const currentStep = visibleSteps[current]
-  const last = current === visibleSteps.length - 1
-  const pct = Math.min(100, Math.round(((current + 1) / visibleSteps.length) * 100))
+  const current = Math.min(index, displayedSteps.length - 1)
+  const currentStep = displayedSteps[current]
+  const last = current === displayedSteps.length - 1
+  const pct = Math.min(100, Math.round(((current + 1) / displayedSteps.length) * 100))
 
-  const activeTrail = activeTrailId ? savedTrails.find((t) => t.id === activeTrailId) ?? null : null
   const activeTrailStep = activeTrail ? activeTrail.steps[Math.min(current, Math.max(0, activeTrail.steps.length - 1))] ?? null : null
+
+  const goDisplayedStep = (targetIndex: number): void => {
+    const step = displayedSteps[targetIndex]
+    if (!step) return
+    if (activeTrail) {
+      const trailStep = activeTrail.steps[targetIndex]
+      if (trailStep && (trailStep.rebind_status === 'ambiguous' || trailStep.rebind_status === 'missing')) {
+        setIndex(targetIndex)
+        return
+      }
+    }
+    go(displayedSteps, targetIndex)
+  }
 
   const handleSaveCurrentTrail = async () => {
     const cleanTitle = trailTitle.trim() || `${projectName} · ${currentStep.title}`.slice(0, 120)
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as TourTrailBridge | undefined) : undefined
     const saver = onSaveTrail ?? bridge?.study?.saveTrail
-    const trailSteps: SavedTrailStep[] = visibleSteps.map((s, idx) => {
-      const prevStep = activeTrail?.steps[idx]
-      const prevAnchor = prevStep?.anchor && typeof prevStep.anchor === 'object'
-        ? prevStep.anchor
-        : (activeTrail?.anchors?.[idx] && typeof activeTrail.anchors[idx] === 'object' ? activeTrail.anchors[idx] : undefined)
-      const stepAnchor = s.anchor && typeof s.anchor === 'object' ? s.anchor : undefined
-      const resolvedNodeId = s.node?.id ?? s.node_id ?? null
-      const existingDigest =
-        (typeof stepAnchor?.content_digest === 'string' && stepAnchor.content_digest.trim()) ||
-        (typeof s.content_digest === 'string' && s.content_digest.trim()) ||
-        (typeof prevAnchor?.content_digest === 'string' && prevAnchor.content_digest.trim()) ||
-        undefined
-      const baseAnchor: Record<string, unknown> = {
-        ...(prevAnchor ?? {}),
-        ...(stepAnchor ?? {}),
-        node_id: resolvedNodeId,
-        file: s.file ?? s.node?.file ?? null,
-        kind: s.node?.kind ?? s.kind,
-        name: s.node?.label ?? s.label ?? s.title,
-        line_start: s.line_start ?? s.node?.line_start ?? null,
-        line_end: s.line_end ?? s.node?.line_end ?? null,
-        ...(existingDigest ? { content_digest: existingDigest } : {})
-      }
-      // Nếu chưa có content_digest ở client cho bước gắn node_id, để server build_trail_anchor tính digest thay vì gửi anchor rỗng digest.
-      const includeAnchor = Boolean(existingDigest) || !resolvedNodeId
-      return {
-        step_id: `step-${s.order}-${idx + 1}`,
-        order: idx + 1,
-        title: s.title,
-        notes: prevStep?.notes ?? '',
-        file: s.file ?? s.node?.file ?? null,
-        kind: s.node?.kind ?? s.kind,
-        name: s.node?.label ?? s.label ?? s.title,
-        node_id: resolvedNodeId,
-        line_start: s.line_start ?? s.node?.line_start ?? null,
-        line_end: s.line_end ?? s.node?.line_end ?? null,
-        rebind_status: 'bound',
-        branch_condition: s.branch_condition ?? null,
-        stop_boundary: s.stop_boundary ?? null,
-        ...(includeAnchor ? { anchor: baseAnchor } : {})
-      }
-    })
+    const trailSteps: SavedTrailStep[] =
+      activeTrail && activeTrail.steps.length > 0
+        ? activeTrail.steps.map((st, idx) => {
+            const prevAnchor =
+              st.anchor && typeof st.anchor === 'object'
+                ? st.anchor
+                : activeTrail.anchors?.[idx] && typeof activeTrail.anchors[idx] === 'object'
+                  ? activeTrail.anchors[idx]
+                  : undefined
+            const existingDigest =
+              typeof prevAnchor?.content_digest === 'string' && prevAnchor.content_digest.trim()
+                ? prevAnchor.content_digest.trim()
+                : undefined
+            const includeAnchor = Boolean(existingDigest) || !st.node_id
+            return {
+              ...st,
+              order: st.order || idx + 1,
+              ...(includeAnchor
+                ? {
+                    anchor: {
+                      ...(prevAnchor ?? {}),
+                      node_id: st.node_id ?? null,
+                      file: st.file ?? null,
+                      kind: st.kind ?? null,
+                      name: st.name ?? st.title,
+                      line_start: st.line_start ?? null,
+                      line_end: st.line_end ?? null,
+                      ...(existingDigest ? { content_digest: existingDigest } : {})
+                    }
+                  }
+                : {})
+            }
+          })
+        : visibleSteps.map((s, idx) => {
+            const stepAnchor = s.anchor && typeof s.anchor === 'object' ? s.anchor : undefined
+            const resolvedNodeId = s.node?.id ?? s.node_id ?? null
+            const existingDigest =
+              (typeof stepAnchor?.content_digest === 'string' && stepAnchor.content_digest.trim()) ||
+              (typeof s.content_digest === 'string' && s.content_digest.trim()) ||
+              undefined
+            const baseAnchor: Record<string, unknown> = {
+              ...(stepAnchor ?? {}),
+              node_id: resolvedNodeId,
+              file: s.file ?? s.node?.file ?? null,
+              kind: s.node?.kind ?? s.kind,
+              name: s.node?.label ?? s.label ?? s.title,
+              line_start: s.line_start ?? s.node?.line_start ?? null,
+              line_end: s.line_end ?? s.node?.line_end ?? null,
+              ...(existingDigest ? { content_digest: existingDigest } : {})
+            }
+            // Nếu chưa có content_digest ở client cho bước gắn node_id, để server build_trail_anchor tính digest thay vì gửi anchor rỗng digest.
+            const includeAnchor = Boolean(existingDigest) || !resolvedNodeId
+            return {
+              step_id: `step-${s.order}-${idx + 1}`,
+              order: idx + 1,
+              title: s.title,
+              notes: '',
+              file: s.file ?? s.node?.file ?? null,
+              kind: s.node?.kind ?? s.kind,
+              name: s.node?.label ?? s.label ?? s.title,
+              node_id: resolvedNodeId,
+              line_start: s.line_start ?? s.node?.line_start ?? null,
+              line_end: s.line_end ?? s.node?.line_end ?? null,
+              rebind_status: 'bound',
+              branch_condition: s.branch_condition ?? null,
+              stop_boundary: s.stop_boundary ?? null,
+              ...(includeAnchor ? { anchor: baseAnchor } : {})
+            }
+          })
     const allAnchorsReady = trailSteps.every((st) => Boolean(st.anchor))
     const payload: SaveTrailPayload = {
       ...(activeTrail
@@ -464,12 +535,18 @@ export function TourPanel({
     setTrailTitle(trail.title)
     setTrailNotes(trail.notes ?? '')
     const savedFilters = trail.filters ?? {}
-    if (typeof savedFilters.goal === 'string' && (savedFilters.goal === 'all' || savedFilters.goal === 'learn' || savedFilters.goal === 'debug' || savedFilters.goal === 'modify')) {
-      setGoalFilter(savedFilters.goal)
-    }
-    if (typeof savedFilters.kind === 'string') {
-      setKindFilter(savedFilters.kind as TourKindFilter)
-    }
+    const nextGoal: TourGoalFilter =
+      typeof savedFilters.goal === 'string' &&
+      (savedFilters.goal === 'all' || savedFilters.goal === 'learn' || savedFilters.goal === 'debug' || savedFilters.goal === 'modify')
+        ? savedFilters.goal
+        : 'all'
+    const nextKind: TourKindFilter =
+      typeof savedFilters.kind === 'string' &&
+      (savedFilters.kind === 'all' || ALL_TOUR_KINDS.includes(savedFilters.kind as TourStep['kind']))
+        ? (savedFilters.kind as TourKindFilter)
+        : 'all'
+    setGoalFilter(nextGoal)
+    setKindFilter(nextKind)
     const targetIdx = Math.min(Math.max(0, trail.current_step), Math.max(0, trail.steps.length - 1))
     setIndex(targetIdx)
     const targetStep = trail.steps[targetIdx]
@@ -589,8 +666,8 @@ export function TourPanel({
   return (
     <div className="tour-panel">
       <div className="tour-head">
-        <h3>{vi.tour.title(projectName, visibleSteps.length)}</h3>
-        <span className="tour-counter tabular-num">{current + 1} / {visibleSteps.length}</span>
+        <h3>{activeTrail ? `${activeTrail.title} · ${displayedSteps.length}` : vi.tour.title(projectName, displayedSteps.length)}</h3>
+        <span className="tour-counter tabular-num">{current + 1} / {displayedSteps.length}</span>
       </div>
       <div className="tour-progress" aria-hidden="true">
         <span style={{ width: `${pct}%` }} />
@@ -600,13 +677,26 @@ export function TourPanel({
           <input
             type="text"
             aria-label={tr('Tên hành trình')}
-            placeholder={tr('Đặt tên hành trình…')}
+            placeholder={tr('Tên hành trình…')}
+            style={{ flex: '1 1 140px', minWidth: 0 }}
             value={trailTitle}
             onChange={(e) => setTrailTitle(e.target.value)}
           />
           <button type="button" disabled={trailBusy} onClick={() => void handleSaveCurrentTrail()}>
             {activeTrail ? tr('Cập nhật hành trình') : tr('Lưu hành trình')}
           </button>
+          {activeTrail && (
+            <button
+              type="button"
+              disabled={trailBusy}
+              onClick={() => {
+                setActiveTrailId(null)
+                setIndex(0)
+              }}
+            >
+              {tr('Quay lại tham quan')}
+            </button>
+          )}
           {activeTrail && (onRebindTrail || (typeof window !== 'undefined' && (window.nexgraph as unknown as TourTrailBridge | undefined)?.study?.rebindTrail)) && (
             <button type="button" disabled={trailBusy} onClick={() => void handleRebindTrail(activeTrail.id)}>
               {tr('Gắn lại neo')}
@@ -697,9 +787,20 @@ export function TourPanel({
           <button
             type="button"
             onClick={() => {
-              setGoalFilter(returnState.goalFilter)
-              setKindFilter(returnState.kindFilter)
-              setIndex(returnState.stepIndex)
+              const target = returnState
+              setGoalFilter(target.goalFilter)
+              setKindFilter(target.kindFilter)
+              const restoredGoalSteps =
+                target.goalFilter === 'all' ? steps : steps.filter((s) => s.goal === target.goalFilter)
+              const restoredList =
+                activeTrail && activeTrail.steps.length > 0
+                  ? displayedSteps
+                  : target.kindFilter === 'all'
+                    ? restoredGoalSteps
+                    : restoredGoalSteps.filter((s) => s.kind === target.kindFilter)
+              const safeIdx = Math.min(Math.max(0, target.stepIndex), Math.max(0, restoredList.length - 1))
+              go(restoredList, safeIdx)
+              setReturnState(null)
             }}
           >
             {tr('Quay lại bước học')}
@@ -707,13 +808,13 @@ export function TourPanel({
         </div>
       )}
       <ol className="tour">
-        {visibleSteps.map((s, i) => (
+        {displayedSteps.map((s, i) => (
           <li
-            key={`${s.goal ?? 'all'}:${s.kind}:${s.order}:${s.title}`}
+            key={`${activeTrail?.id ?? 'auto'}:${s.goal ?? 'all'}:${s.kind}:${s.order}:${i}:${s.title}`}
             className={`st${i === current ? ' cur' : ''}`}
             aria-current={i === current ? 'step' : undefined}
           >
-            <button type="button" className="tour-step" onClick={() => go(visibleSteps, i)}>
+            <button type="button" className="tour-step" onClick={() => goDisplayedStep(i)}>
               <span className="n">{s.order}</span>
               <span>
                 <b>{s.title}</b>
@@ -760,8 +861,8 @@ export function TourPanel({
         </div>
       )}
       <div className="row">
-        <button type="button" disabled={current === 0} onClick={() => go(visibleSteps, current - 1)}>{vi.tour.prev}</button>
-        <button type="button" className="primary" onClick={() => go(visibleSteps, last ? 0 : current + 1)}>{last ? vi.tour.restart : vi.tour.next}</button>
+        <button type="button" disabled={current === 0} onClick={() => goDisplayedStep(current - 1)}>{vi.tour.prev}</button>
+        <button type="button" className="primary" onClick={() => goDisplayedStep(last ? 0 : current + 1)}>{last ? vi.tour.restart : vi.tour.next}</button>
       </div>
       {topoBlock}
     </div>

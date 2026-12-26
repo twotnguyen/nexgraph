@@ -182,7 +182,17 @@ export type TextReplaceResult = { files: number; replacements: number; skipped: 
 /** Kết quả language server: dòng/cột tính từ 1 như Monaco. */
 export type LspLocation = { file: string; line: number; column: number }
 /** `kind`: CompletionItemKind của LSP (1–25). */
-export type LspCompletionItem = { label: string; kind: number; detail?: string; insertText: string; sortText?: string; filterText?: string }
+export type LspCompletionItem = {
+  label: string
+  kind: number
+  detail?: string
+  insertText: string
+  sortText?: string
+  filterText?: string
+  documentation?: LspMarkup
+  textEdit?: LspTextEdit
+  additionalTextEdits?: LspTextEdit[]
+}
 /** Phạm vi LSP tính từ 0; vị trí truyền vào các phương thức editor vẫn tính từ 1. */
 export type LspPosition = { line: number; character: number }
 export type LspRange = { start: LspPosition; end: LspPosition }
@@ -540,7 +550,10 @@ export interface NexGraphApi {
         limit?: number
       }
     ): Promise<HyperedgeLayerData>
-    archMetricsCancel?(projectId: string): Promise<{ cancelled: boolean }>
+    archMetricsCancel?(
+      projectId: string,
+      kind?: 'metrics' | 'coupling' | 'hyperedges' | 'simulate'
+    ): Promise<{ cancelled: boolean }>
     archStory?(projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }): Promise<StoryFilmstripData>
     /** G028: Truy vết taint từ source -> sink, cắt lát mã theo dòng và mô phỏng What-if sanitizer. */
     taintTrace?(
@@ -1069,6 +1082,7 @@ export interface NexGraphApi {
         lang?: 'vi' | 'en'
         density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
         direction?: 'TB' | 'LR' | 'TD'
+        /** Cỡ chữ nhãn sơ đồ (px), khớp giới hạn Engine `10..20`. */
         fontSize?: number
         labelLimit?: number
         targetWidth?: number
@@ -1092,6 +1106,7 @@ export interface NexGraphApi {
         lang?: 'vi' | 'en'
         density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
         direction?: 'TB' | 'LR' | 'TD'
+        /** Cỡ chữ nhãn sơ đồ (px), khớp giới hạn Engine `10..20`. */
         fontSize?: number
         labelLimit?: number
         targetWidth?: number
@@ -1115,6 +1130,7 @@ export interface NexGraphApi {
         expectedRevision?: string | null
         density?: 'compact' | 'balanced' | 'detailed' | 'normal' | 'spacious'
         direction?: 'TB' | 'LR' | 'TD'
+        /** Cỡ chữ nhãn sơ đồ (px), khớp giới hạn Engine `10..20`. */
         fontSize?: number
         labelLimit?: number
         targetWidth?: number
@@ -1386,8 +1402,8 @@ export interface NexGraphApi {
     /** Thông báo hệ thống; bấm vào thì đưa cửa sổ lên. Renderer tự quyết định có gửi hay không (cửa sổ không focus, đúng cài đặt). Vắng ở host không có thông báo. */
     notify?(title: string, body: string): Promise<void>
     onEvent(cb: (projectId: string, e: AgentEvent) => void): () => void
-    /** G049: Sự kiện mở/đóng phiếu hỏi cấu trúc từ Main (`FormBridge`) sang AgentPanel. */
-    onFormEvent?(cb: (projectId: string, request: AgentFormRequest | null) => void): () => void
+    /** G049: Sự kiện mở/đóng/lỗi phiếu hỏi cấu trúc từ Main (`FormBridge`) sang AgentPanel. */
+    onFormEvent?(cb: (projectId: string, request: AgentFormRequest | null, error?: string | null) => void): () => void
   }
   mcp: {
     /** JSON `mcpServers` cho trợ lý AI chạy MCP qua stdio. */

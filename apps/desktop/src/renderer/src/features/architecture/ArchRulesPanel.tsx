@@ -683,7 +683,56 @@ export function ArchRulesPanel({
     return window.nexgraph as unknown as OptionalArchRulesBridge | undefined
   }, [])
 
+  const mountedRef = useRef(true)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
+  const prevProjectIdRef = useRef(projectId)
+  const checkReqRef = useRef(0)
+  const saveRulesReqRef = useRef(0)
+  const saveBaselineReqRef = useRef(0)
+  const ruleSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return
+    prevProjectIdRef.current = projectId
+    checkReqRef.current += 1
+    saveRulesReqRef.current += 1
+    saveBaselineReqRef.current += 1
+    setSelectedPreset('clean-layers')
+    setRules(initialRuleSet?.rules ? [...initialRuleSet.rules] : [...RULE_PRESETS[0].rules])
+    setRuleVersion(initialRuleSet?.version ?? 1)
+    setFocus(initialRuleSet?.scope?.focus ?? '')
+    setReaches(initialRuleSet?.scope?.reaches ?? '')
+    setCollapsedText((initialRuleSet?.scope?.collapsed ?? []).join(', '))
+    setGranularities(
+      initialRuleSet?.scope?.granularity && initialRuleSet.scope.granularity.length > 0
+        ? [...initialRuleSet.scope.granularity]
+        : ['file', 'folder', 'block']
+    )
+    setIncludeIndirect(initialRuleSet?.scope?.include_indirect ?? false)
+    setResult(initialResult ?? null)
+    setLocalBaseline(null)
+    setUsingLocalPreview(false)
+    setLoading(false)
+    setSavingRules(false)
+    setSavingBaseline(false)
+    setLoadError(null)
+    setError(null)
+    setNotice(null)
+    setGranFilter('all')
+    setBaselineBucket('all')
+  }, [projectId, initialRuleSet, initialResult])
+
   const runCheck = useCallback(async () => {
+    const reqId = ++checkReqRef.current
+    const targetProjectId = projectId
     setLoading(true)
     setError(null)
     setNotice(null)
@@ -692,21 +741,26 @@ export function ArchRulesPanel({
       const checkFn = onCheckRules ?? bridge?.graph?.checkArchRules ?? bridge?.arch?.checkRules
       if (typeof checkFn === 'function') {
         setUsingLocalPreview(false)
-        const res = await checkFn(projectId, {
+        const res = await checkFn(targetProjectId, {
           scope: currentScope,
           rule_set: currentRuleSet,
           ...(reduceDebtOnly ? { reduce_debt_only: true } : {})
         })
+        if (!mountedRef.current || reqId !== checkReqRef.current || projectIdRef.current !== targetProjectId) return
         setResult(res)
       } else {
         setUsingLocalPreview(true)
         const res = computeLocalPreviewCheck(currentRuleSet, currentScope, blocks, links, localBaseline)
+        if (!mountedRef.current || reqId !== checkReqRef.current || projectIdRef.current !== targetProjectId) return
         setResult(res)
       }
     } catch (err: unknown) {
+      if (!mountedRef.current || reqId !== checkReqRef.current || projectIdRef.current !== targetProjectId) return
       setError(errorMsg(err))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && reqId === checkReqRef.current && projectIdRef.current === targetProjectId) {
+        setLoading(false)
+      }
     }
   }, [resolveBridge, onCheckRules, projectId, currentScope, currentRuleSet, reduceDebtOnly, blocks, links, localBaseline])
 
@@ -748,6 +802,8 @@ export function ArchRulesPanel({
   }, [projectId, revision, initialResult, resolveBridge])
 
   const handleSaveRules = useCallback(async () => {
+    const reqId = ++saveRulesReqRef.current
+    const targetProjectId = projectId
     setSavingRules(true)
     setError(null)
     setNotice(null)
@@ -755,7 +811,8 @@ export function ArchRulesPanel({
       const bridge = resolveBridge()
       const saveFn = onSaveRules ?? bridge?.graph?.saveArchRules ?? bridge?.arch?.saveRules
       if (typeof saveFn === 'function') {
-        const saved = await saveFn(projectId, currentRuleSet)
+        const saved = await saveFn(targetProjectId, currentRuleSet)
+        if (!mountedRef.current || reqId !== saveRulesReqRef.current || projectIdRef.current !== targetProjectId) return
         setRuleVersion(saved.version)
         setNotice(msg('Đã lưu bộ luật kiến trúc (phiên bản v{v}).', { v: saved.version }))
       } else {
@@ -763,9 +820,12 @@ export function ArchRulesPanel({
         setNotice(msg('Đã lưu nháp bộ luật trong phiên làm việc (Engine IPC chưa nối).'))
       }
     } catch (err: unknown) {
+      if (!mountedRef.current || reqId !== saveRulesReqRef.current || projectIdRef.current !== targetProjectId) return
       setError(errorMsg(err))
     } finally {
-      setSavingRules(false)
+      if (mountedRef.current && reqId === saveRulesReqRef.current && projectIdRef.current === targetProjectId) {
+        setSavingRules(false)
+      }
     }
   }, [resolveBridge, onSaveRules, projectId, currentRuleSet])
 
@@ -775,6 +835,8 @@ export function ArchRulesPanel({
       setError(msg('Không thể lưu baseline khi bộ luật còn lỗi RegExp / ReDoS.'))
       return
     }
+    const reqId = ++saveBaselineReqRef.current
+    const targetProjectId = projectId
     setSavingBaseline(true)
     setError(null)
     setNotice(null)
@@ -788,14 +850,15 @@ export function ArchRulesPanel({
       const bridge = resolveBridge()
       const saveFn = onSaveBaseline ?? bridge?.graph?.saveArchBaseline ?? bridge?.arch?.saveBaseline
       if (typeof saveFn === 'function') {
-        const saved = await saveFn(projectId, payload)
+        const saved = await saveFn(targetProjectId, payload)
+        if (!mountedRef.current || reqId !== saveBaselineReqRef.current || projectIdRef.current !== targetProjectId) return
         setNotice(msg('Đã lưu baseline {id} ({n} vi phạm ở 3 cấp).', { id: saved.id, n: saved.violations.length }))
         await runCheck()
       } else {
         const now = Date.now()
         const rec: ArchBaselineRecord = {
           id: `baseline-local-${now}`,
-          project_id: projectId,
+          project_id: targetProjectId,
           rule_set_hash: result.rule_set_hash,
           scope_digest: result.scope_digest,
           scope: result.scope,
@@ -808,9 +871,12 @@ export function ArchRulesPanel({
         setNotice(msg('Đã lưu baseline tạm {id} ({n} vi phạm).', { id: rec.id, n: rec.violations.length }))
       }
     } catch (err: unknown) {
+      if (!mountedRef.current || reqId !== saveBaselineReqRef.current || projectIdRef.current !== targetProjectId) return
       setError(errorMsg(err))
     } finally {
-      setSavingBaseline(false)
+      if (mountedRef.current && reqId === saveBaselineReqRef.current && projectIdRef.current === targetProjectId) {
+        setSavingBaseline(false)
+      }
     }
   }, [result, resolveBridge, onSaveBaseline, projectId, runCheck, currentRuleSet, currentScope, blocks, links])
 
@@ -832,22 +898,32 @@ export function ArchRulesPanel({
   }
 
   const handleAddRule = () => {
-    const idSlug = `rule-${Date.now().toString(36)}`
+    const trimmedName = newRuleName.trim()
+    const trimmedFrom = newRuleFromPath.trim()
+    const trimmedTo = newRuleToPath.trim()
+    const trimmedViaNot = newRuleViaPathNot.trim()
+    if (!trimmedName && !trimmedFrom && !trimmedTo && !trimmedViaNot) {
+      setError(msg('Vui lòng nhập ít nhất tên hoặc biểu thức đường dẫn cho luật mới.'))
+      return
+    }
+    setError(null)
+    ruleSeqRef.current += 1
+    const idSlug = `rule-${Date.now().toString(36)}-${ruleSeqRef.current}`
     const rule: ArchRuleItem = {
       id: idSlug,
       version: 1,
       kind: newRuleKind,
       severity: newRuleKind === 'forbidden' || newRuleKind === 'required' ? 'error' : 'warning',
-      name: newRuleName.trim() || `${ruleKindLabel(newRuleKind)} (${idSlug})`,
+      name: trimmedName || `${ruleKindLabel(newRuleKind)} (${idSlug})`,
       ...(newRuleKind === 'forbidden' ? { direct_only: newRuleDirectOnly } : {}),
       ...(newRuleKind === 'required'
         ? {
-            ...(newRuleFromPath.trim() ? { module: { path: newRuleFromPath.trim() } } : {}),
-            ...(newRuleViaPathNot.trim() ? { via: { pathNot: newRuleViaPathNot.trim() } } : {})
+            ...(trimmedFrom ? { module: { path: trimmedFrom } } : {}),
+            ...(trimmedViaNot ? { via: { pathNot: trimmedViaNot } } : {})
           }
         : {
-            ...(newRuleFromPath.trim() ? { from: { path: newRuleFromPath.trim() } } : {}),
-            ...(newRuleToPath.trim() ? { to: { path: newRuleToPath.trim() } } : {})
+            ...(trimmedFrom ? { from: { path: trimmedFrom } } : {}),
+            ...(trimmedTo ? { to: { path: trimmedTo } } : {})
           }),
       enabled: true
     }
@@ -858,42 +934,39 @@ export function ArchRulesPanel({
     setNewRuleViaPathNot('')
   }
 
-  const granularityCounts = useMemo(() => {
-    const counts: Record<ArchRuleGranularity, number> = { file: 0, folder: 0, block: 0 }
-    for (const v of result?.violations ?? []) {
-      if (v.granularity in counts) counts[v.granularity] += 1
-    }
-    return counts
-  }, [result?.violations])
-
   const baseline = result?.baseline ?? null
   const baselineIsInvalidated = Boolean(baseline && (baseline.stale || baseline.invalidatedReason))
 
-  const displayedViolations = useMemo<Array<{ item: ArchRuleViolation; bucket: 'new' | 'existing' | 'resolved' | 'current' }>>(() => {
+  const bucketedViolations = useMemo<Array<{ item: ArchRuleViolation; bucket: 'new' | 'existing' | 'resolved' | 'current' }>>(() => {
     if (!result) return []
-    let items: Array<{ item: ArchRuleViolation; bucket: 'new' | 'existing' | 'resolved' | 'current' }> = []
     if (baseline && !baselineIsInvalidated) {
       if (baselineBucket === 'all') {
-        items = [
+        return [
           ...baseline.new.map((item) => ({ item, bucket: 'new' as const })),
           ...baseline.existing.map((item) => ({ item, bucket: 'existing' as const })),
           ...baseline.resolved.map((item) => ({ item, bucket: 'resolved' as const }))
         ]
-      } else if (baselineBucket === 'new') {
-        items = baseline.new.map((item) => ({ item, bucket: 'new' as const }))
-      } else if (baselineBucket === 'existing') {
-        items = baseline.existing.map((item) => ({ item, bucket: 'existing' as const }))
-      } else if (baselineBucket === 'resolved') {
-        items = baseline.resolved.map((item) => ({ item, bucket: 'resolved' as const }))
-      } else {
-        items = []
       }
-    } else {
-      items = result.violations.map((item) => ({ item, bucket: 'current' as const }))
+      if (baselineBucket === 'new') return baseline.new.map((item) => ({ item, bucket: 'new' as const }))
+      if (baselineBucket === 'existing') return baseline.existing.map((item) => ({ item, bucket: 'existing' as const }))
+      if (baselineBucket === 'resolved') return baseline.resolved.map((item) => ({ item, bucket: 'resolved' as const }))
+      return []
     }
-    if (granFilter !== 'all') {
-      items = items.filter((entry) => entry.item.granularity === granFilter)
+    return result.violations.map((item) => ({ item, bucket: 'current' as const }))
+  }, [result, baseline, baselineIsInvalidated, baselineBucket])
+
+  const granularityCounts = useMemo(() => {
+    const counts: Record<ArchRuleGranularity, number> = { file: 0, folder: 0, block: 0 }
+    for (const entry of bucketedViolations) {
+      if (entry.item.granularity in counts) counts[entry.item.granularity] += 1
     }
+    return counts
+  }, [bucketedViolations])
+
+  const displayedViolations = useMemo<Array<{ item: ArchRuleViolation; bucket: 'new' | 'existing' | 'resolved' | 'current' }>>(() => {
+    const items = granFilter === 'all'
+      ? [...bucketedViolations]
+      : bucketedViolations.filter((entry) => entry.item.granularity === granFilter)
     if (reduceDebtOnly && baseline && !baselineIsInvalidated && baselineBucket === 'all') {
       // Ưu tiên vi phạm mới lên đầu ở chế độ chỉ giảm nợ
       items.sort((a, b) => {
@@ -902,7 +975,7 @@ export function ArchRulesPanel({
       })
     }
     return items
-  }, [result, baseline, baselineIsInvalidated, baselineBucket, granFilter, reduceDebtOnly])
+  }, [bucketedViolations, granFilter, reduceDebtOnly, baseline, baselineIsInvalidated, baselineBucket])
 
   const openViolationSource = (v: ArchRuleViolation) => {
     if (onOpenCode && v.from_file) {
@@ -1593,7 +1666,7 @@ export function ArchRulesPanel({
                     aria-pressed={granFilter === 'all'}
                     onClick={() => setGranFilter('all')}
                   >
-                    {tr('Tất cả')} ({formatNumber(result.violations.length)})
+                    {tr('Tất cả')} ({formatNumber(bucketedViolations.length)})
                   </button>
                   <button
                     type="button"
@@ -1633,7 +1706,9 @@ export function ArchRulesPanel({
                 <p className="muted" style={{ margin: '6px 0' }}>
                   {baselineIsInvalidated
                     ? tr('Baseline đã vô hiệu — hiển thị {n} vi phạm hiện tại ở mục Tất cả.', { n: result.violations.length })
-                    : tr('Không có vi phạm nào trong nhóm đang chọn.')}
+                    : baselineBucket === 'stale'
+                      ? tr('Baseline hiện đang hợp lệ — không có vi phạm lỗi thời.')
+                      : tr('Không có vi phạm nào trong nhóm đang chọn.')}
                 </p>
               ) : (
                 <ul

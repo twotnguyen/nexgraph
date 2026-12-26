@@ -21,7 +21,7 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
@@ -384,14 +384,18 @@ export function buildApiCsv(catalog: ApiRoutesCatalog): string {
 /** Sinh SVG danh sách endpoint để xuất nhanh. */
 export function buildApiSvg(catalog: ApiRoutesCatalog): string {
   const rows = catalog.routes.slice(0, 24)
-  const height = Math.max(160, 72 + rows.length * 24)
+  const truncated = catalog.routes.length > rows.length
+  const height = Math.max(160, 72 + rows.length * 24 + (truncated ? 28 : 0))
   const body = rows
     .map((r, i) => {
       const y = 64 + i * 24
       return `<text x="20" y="${y}" font-family="monospace" font-size="12" fill="#205eac">${escapeXml(r.method)}</text><text x="90" y="${y}" font-family="monospace" font-size="12" fill="#172536">${escapeXml(r.path)}</text>`
     })
     .join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="${height}" viewBox="0 0 720 ${height}"><rect width="100%" height="100%" fill="#ffffff"/><text x="20" y="34" font-size="16" font-weight="700" fill="#172536">API Catalog (${catalog.stats.total_routes} endpoints)</text>${body}</svg>`
+  const note = truncated
+    ? `<text x="20" y="${64 + rows.length * 24 + 8}" font-family="sans-serif" font-size="11" fill="#64748b">+ ${catalog.routes.length - rows.length} more endpoints omitted</text>`
+    : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="${height}" viewBox="0 0 720 ${height}"><rect width="100%" height="100%" fill="#ffffff"/><text x="20" y="34" font-size="16" font-weight="700" fill="#172536">API Catalog (${catalog.stats.total_routes} endpoints)</text>${body}${note}</svg>`
 }
 
 function triggerDownload(filename: string, content: string, mime: string): void {
@@ -471,6 +475,8 @@ export function ApiView({
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
+  const crossServiceReqRef = useRef(0)
+  const sequenceReqRef = useRef(0)
 
   useEffect(() => {
     void revision
@@ -517,15 +523,18 @@ export function ApiView({
     const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
     const loader = loadCrossService ?? bridge?.apiRoutes?.crossService ?? bridge?.flows?.crossService
     if (!loader) return
+    const reqId = ++crossServiceReqRef.current
     setCrossServiceLoading(true)
     setCrossServiceError(null)
     try {
       const res = await loader(projectId)
+      if (crossServiceReqRef.current !== reqId) return
       setFetchedCrossService(res)
     } catch (err: unknown) {
+      if (crossServiceReqRef.current !== reqId) return
       setCrossServiceError(errorMsg(err))
     } finally {
-      setCrossServiceLoading(false)
+      if (crossServiceReqRef.current === reqId) setCrossServiceLoading(false)
     }
   }, [injectedCrossService, loadCrossService, projectId])
 
@@ -634,7 +643,13 @@ export function ApiView({
       return
     }
     const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
-    const loader = loadRouteContract ?? bridge?.apiRoutes?.contract
+    const explicitLoader = loadRouteContract ?? bridge?.apiRoutes?.contract
+    const seqFn = bridge?.apiRoutes?.sequence
+    const seqFallback = contractOpen && seqFn
+      ? (pid: string, routeId: string) =>
+          seqFn(pid, routeId, { full: false, includeContract: true }).then((seq) => seq.contract ?? null)
+      : undefined
+    const loader = explicitLoader ?? seqFallback
     if (!loader) {
       setLoadedContract(null)
       return
@@ -654,26 +669,29 @@ export function ApiView({
     return () => {
       alive = false
     }
-  }, [effectiveRouteId, selectedRoute, loadRouteContract, projectId])
+  }, [effectiveRouteId, selectedRoute, loadRouteContract, contractOpen, projectId])
 
   const fetchRouteSequence = useCallback(
     async (routeId: string, full: boolean) => {
       const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
       const loader = loadSequence ?? bridge?.apiRoutes?.sequence
       if (!loader) return
+      const reqId = ++sequenceReqRef.current
       setSequenceLoading(true)
       setSequenceError(null)
       try {
         const res = await loader(projectId, routeId, { full, includeContract: true })
+        if (sequenceReqRef.current !== reqId) return
         setSequenceData(res)
         if (res.contract) {
           setLoadedContract(res.contract)
           setContractError(null)
         }
       } catch (err: unknown) {
+        if (sequenceReqRef.current !== reqId) return
         setSequenceError(errorMsg(err))
       } finally {
-        setSequenceLoading(false)
+        if (sequenceReqRef.current === reqId) setSequenceLoading(false)
       }
     },
     [loadSequence, projectId]
@@ -790,9 +808,14 @@ export function ApiView({
         const safeName = (projectName || 'nexgraph-api').replace(/[^a-zA-Z0-9_-]+/g, '-')
         const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
         if (format === 'openapi') {
-          const exported = await bridge?.apiRoutes?.export?.(projectId, { format: 'openapi' })
+          const exported = await bridge?.apiRoutes?.export?.(projectId, {
+            format: 'openapi',
+            ...(methodFilter !== 'ALL' ? { method: methodFilter } : {}),
+            ...(moduleFilter !== 'ALL' ? { module: moduleFilter } : {}),
+            ...(query.trim() ? { q: query.trim() } : {})
+          })
           const remoteYaml = typeof exported === 'string' ? exported : exported?.content
-          const yaml = remoteYaml ?? buildOpenApiYaml(catalog, projectName)
+          const yaml = remoteYaml ?? buildOpenApiYaml({ ...catalog, routes: filteredRoutes }, projectName)
           triggerDownload(`${safeName}-openapi.yaml`, yaml, 'application/yaml;charset=utf-8')
           setNotice(msg('Đã xuất bản phác thảo OpenAPI 3.0 (.yaml).'))
         } else if (format === 'markdown') {
@@ -820,7 +843,7 @@ export function ApiView({
         setBusyAction(null)
       }
     },
-    [catalog, onExport, projectId, projectName, sequenceData]
+    [catalog, filteredRoutes, methodFilter, moduleFilter, onExport, projectId, projectName, query, sequenceData]
   )
 
   const handlePin = useCallback(async () => {
@@ -1634,7 +1657,7 @@ export function ApiView({
                 </header>
                 {matchedRoutes.length > 0 ? (
                   <div className="api-table-wrap">
-                    <table className="api-table">
+                    <table className="api-table api-matrix-table">
                       <thead>
                         <tr>
                           <th>Endpoint</th>

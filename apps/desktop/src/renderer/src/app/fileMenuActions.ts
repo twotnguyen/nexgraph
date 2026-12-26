@@ -17,6 +17,8 @@ export function registerFileMenuActions(next: Actions): () => void {
   }
 }
 
-export function openFileFromMenu(path: string, relative?: string): void {
-  actions.openFile?.(path, relative)
+export function openFileFromMenu(path: string, relative?: string): boolean {
+  if (!actions.openFile) return false
+  actions.openFile(path, relative)
+  return true
 }

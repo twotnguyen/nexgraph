@@ -8,7 +8,9 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, constants, openSync, readFileSync, readSync, renameSync, rmSync, statSync, closeSync } from 'node:fs'
-import { delimiter, extname, join } from 'node:path'
+import { createRequire } from 'node:module'
+import { delimiter, dirname, extname, join, resolve } from 'node:path'
+import { safeProcessEnv } from '../../platform/process-env'
 
 export type SpawnLike = typeof spawn
 
@@ -21,6 +23,8 @@ export interface ScipRunOptions {
   existingScipPath?: string
   /** Tiêm hàm spawn phục vụ kiểm thử mock trên mọi HĐH (kể cả Windows). */
   spawnFn?: SpawnLike
+  /** Ghi đè trạng thái đóng gói (mặc định đọc `electron.app.isPackaged` khi chạy trong Electron). */
+  isPackaged?: boolean
 }
 
 export interface ScipBinaryResolution {
@@ -213,20 +217,121 @@ function findOnPath(name: string, env: NodeJS.ProcessEnv): string | undefined {
   return undefined
 }
 
+const isWinCmdScript = (filePath: string): boolean => /\.(cmd|bat)$/i.test(filePath)
+
+/** Kiểm tra trạng thái đóng gói Electron an toàn cả trong môi trường Node test không có Electron. */
+function isElectronPackaged(override?: boolean): boolean {
+  if (typeof override === 'boolean') return override
+  if (!process.versions?.electron) return false
+  try {
+    const req = createRequire(import.meta.url)
+    const electron = req('electron') as { app?: { isPackaged?: boolean } }
+    return electron.app?.isPackaged === true
+  } catch {
+    return false
+  }
+}
+
 /**
- * Phân giải binary theo thứ tự: `opts.binary` > env `NEXGRAPH_SCIP_BIN` > `scip-typescript` trên PATH >
- * `npx --yes @sourcegraph/scip-typescript`.
+ * Tìm tệp JS entry trong `node_modules/@sourcegraph/scip-typescript` của dự án để chạy thẳng bằng `node`
+ * với `shell: false` (tránh shim `.cmd` và không tải gói từ mạng).
  */
-export function resolveScipBinary(opts: Pick<ScipRunOptions, 'binary' | 'env'> = {}): ScipBinaryResolution {
-  const direct = opts.binary?.trim()
-  if (direct) return { command: direct, argsPrefix: [] }
+function findLocalScipJsEntry(root: string): string | undefined {
+  const pkgRoot = join(root, 'node_modules', '@sourcegraph', 'scip-typescript')
+  const pkgJsonPath = join(pkgRoot, 'package.json')
+  try {
+    if (statSync(pkgJsonPath).isFile()) {
+      const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { bin?: string | Record<string, string> }
+      const relBin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.['scip-typescript']
+      if (typeof relBin === 'string' && relBin.trim()) {
+        const candidate = resolve(pkgRoot, relBin)
+        if (statSync(candidate).isFile() && /\.(?:js|cjs|mjs)$/i.test(candidate)) return candidate
+      }
+    }
+  } catch { /* thử đường dẫn chuẩn bên dưới */ }
+  for (const rel of ['dist/src/main.js', 'dist/main.js']) {
+    const candidate = join(pkgRoot, rel)
+    try {
+      if (statSync(candidate).isFile()) return candidate
+    } catch { /* tiếp */ }
+  }
+  return undefined
+}
+
+/**
+ * Bóc shim `.cmd`/`.bat` chuẩn của npm/pnpm trên Windows sang `node <entry.js>` để tuyệt đối không cần `shell: true`.
+ */
+export function unwrapWindowsCmdShim(
+  cmdPath: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform
+): ScipBinaryResolution | null {
+  if (!isWinCmdScript(cmdPath)) return { command: cmdPath, argsPrefix: [] }
+  try {
+    if (!statSync(cmdPath).isFile()) return null
+    const text = readFileSync(cmdPath, 'utf8')
+    const baseDir = dirname(cmdPath)
+    // npm shim: "%_prog%"  "%dp0%\node_modules\...\main.js" %* hoặc "%~dp0\..."
+    const match = text.match(/["']%(?:~?dp0|basedir)%[/\\]([^"'\r\n]+?\.(?:m?js|cjs))["']/i)
+    if (!match) return null
+    const scriptPath = resolve(baseDir, match[1].replace(/\\/g, '/'))
+    if (!statSync(scriptPath).isFile()) return null
+    const nodeBin = findOnPath('node', env) ?? (platform === 'win32' && !process.versions?.electron ? process.execPath : 'node')
+    return { command: nodeBin, argsPrefix: [scriptPath] }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Phân giải binary cục bộ theo thứ tự: `opts.binary` > env `NEXGRAPH_SCIP_BIN` (chỉ khi `!isPackaged`) >
+ * `@sourcegraph/scip-typescript` trong `root/node_modules` > `scip-typescript` trên PATH.
+ * Tuyệt đối không rơi về `npx --yes` tải gói chưa ghim từ mạng và không chạy `.cmd`/`.bat` qua `shell: true`.
+ */
+export function resolveScipBinary(
+  opts: Pick<ScipRunOptions, 'binary' | 'env' | 'isPackaged'> & { root?: string; platform?: NodeJS.Platform } = {}
+): ScipBinaryResolution {
+  const platform = opts.platform ?? process.platform
   const env = opts.env ?? process.env
-  const fromEnv = env.NEXGRAPH_SCIP_BIN?.trim()
-  if (fromEnv) return { command: fromEnv, argsPrefix: [] }
+  const packaged = isElectronPackaged(opts.isPackaged)
+
+  const finalizeCandidate = (candidate: string, label: string): ScipBinaryResolution => {
+    if (platform === 'win32' && isWinCmdScript(candidate)) {
+      const unwrapped = unwrapWindowsCmdShim(candidate, env, platform)
+      if (unwrapped) return unwrapped
+      throw new ScipRunError(
+        'scip_spawn_failed',
+        `Từ chối chạy shim ${label} (${candidate}) qua shell trên Windows; hãy trỏ tới binary trực tiếp hoặc cài @sourcegraph/scip-typescript cục bộ.`,
+        { fallback: true, fallbackParser: 'tree-sitter' }
+      )
+    }
+    return { command: candidate, argsPrefix: [] }
+  }
+
+  const direct = opts.binary?.trim()
+  if (direct) return finalizeCandidate(direct, 'binary')
+
+  if (!packaged) {
+    const fromEnv = env.NEXGRAPH_SCIP_BIN?.trim()
+    if (fromEnv) return finalizeCandidate(fromEnv, 'NEXGRAPH_SCIP_BIN')
+  }
+
+  if (opts.root) {
+    const localJs = findLocalScipJsEntry(opts.root)
+    if (localJs) {
+      const nodeBin = findOnPath('node', env) ?? (!process.versions?.electron ? process.execPath : 'node')
+      return { command: nodeBin, argsPrefix: [localJs] }
+    }
+  }
+
   const onPath = findOnPath('scip-typescript', env)
-  if (onPath) return { command: onPath, argsPrefix: [] }
-  const npx = process.platform === 'win32' ? findOnPath('npx', env) : undefined
-  return { command: npx ?? 'npx', argsPrefix: ['--yes', '@sourcegraph/scip-typescript'] }
+  if (onPath) return finalizeCandidate(onPath, 'scip-typescript')
+
+  throw new ScipRunError(
+    'scip_spawn_failed',
+    'Không tìm thấy scip-typescript cục bộ (không tự tải gói chưa ghim qua npx). Hãy cài @sourcegraph/scip-typescript cục bộ hoặc chọn tệp .scip có sẵn; giữ parser Tree-sitter chuẩn.',
+    { fallback: true, fallbackParser: 'tree-sitter' }
+  )
 }
 
 /** Tạo argv chuẩn đối chiếu `scip-typescript --help`: `index --no-global-caches --output <path>`. */
@@ -309,8 +414,28 @@ export async function runScipTypescript(root: string, opts: ScipRunOptions = {})
       { fallback: true, fallbackParser: 'tree-sitter', previousHash })
   }
 
-  const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env }
-  const resolved = resolveScipBinary({ binary: opts.binary, env })
+  // Chỉ chuyển tiếp biến hệ thống an toàn (safeProcessEnv) + override tường minh từ caller;
+  // tuyệt đối không rò API key/token từ process.env sang tiến trình con chạy trong repo không tin cậy.
+  const env: NodeJS.ProcessEnv = safeProcessEnv(process.env, opts.env)
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'NEXGRAPH_TOKEN') delete env[key]
+  }
+  const resolveEnv: NodeJS.ProcessEnv = isElectronPackaged(opts.isPackaged)
+    ? env
+    : { ...(process.env.NEXGRAPH_SCIP_BIN ? { NEXGRAPH_SCIP_BIN: process.env.NEXGRAPH_SCIP_BIN } : {}), ...env }
+  let resolved: ScipBinaryResolution
+  try {
+    resolved = resolveScipBinary({ binary: opts.binary, env: resolveEnv, isPackaged: opts.isPackaged, root })
+  } catch (err) {
+    if (err instanceof ScipRunError) {
+      throw new ScipRunError(err.code, err.message, {
+        fallback: err.fallback,
+        fallbackParser: err.fallbackParser,
+        previousHash
+      })
+    }
+    throw err
+  }
   const nodeOptions = env.NODE_OPTIONS ?? ''
   if (!nodeOptions.includes('--max-old-space-size')) {
     env.NODE_OPTIONS = nodeOptions ? `${nodeOptions} ${HEAP_FLAG}` : HEAP_FLAG
@@ -329,7 +454,7 @@ export async function runScipTypescript(root: string, opts: ScipRunOptions = {})
       env,
       windowsHide: true,
       detached: process.platform !== 'win32',
-      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved.command),
+      shell: false,
       stdio: ['ignore', 'pipe', 'pipe']
     })
 

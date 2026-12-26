@@ -439,10 +439,15 @@ function computeRadarBlips(rawDeps: readonly TechDependencyItem[]): RadarBlip[] 
     const count = items.length
     if (count === 0) continue
     const midR = (ringMeta.innerR + ringMeta.outerR) / 2
-    const spreadR = Math.max(4, (ringMeta.outerR - ringMeta.innerR) * 0.28)
+    const spreadR = Math.max(5, (ringMeta.outerR - ringMeta.innerR) * 0.34)
+    // Phân bổ góc né dải nhãn tên vòng ở góc 12h (-π/2.. -π/2 + 0.38 rad) để giảm đè chữ.
+    const startAngle = -Math.PI / 2 + 0.42
+    const spanAngle = 2 * Math.PI - 0.56
     items.forEach((dep, idx) => {
-      const angle = -Math.PI / 2 + (2 * Math.PI * idx) / count + (idx % 2 === 0 ? 0.14 : -0.14)
-      const r = midR + ((idx % 3) - 1) * (spreadR * 0.65)
+      const fraction = count === 1 ? 0.25 : idx / count
+      const angle = startAngle + spanAngle * fraction
+      const track = count <= 4 ? 0 : ((idx % 3) - 1) * (spreadR * 0.72)
+      const r = Math.min(ringMeta.outerR - 6, Math.max(ringMeta.innerR + 6, midR + track))
       blips.push({
         dep,
         x: Math.round((cx + r * Math.cos(angle)) * 10) / 10,
@@ -457,6 +462,7 @@ function computeRadarBlips(rawDeps: readonly TechDependencyItem[]): RadarBlip[] 
 /** Sinh SVG biểu đồ Tech Radar 4 vòng để xuất nhanh. */
 export function buildStackRadarSvg(deps: readonly TechDependencyItem[]): string {
   const blips = computeRadarBlips(deps.slice(0, 48))
+  const labeled = pickRadarLabels(blips, Math.min(20, Math.max(RADAR_MAX_LABELS, blips.length)))
   const circles = RADAR_RINGS.map(
     (r) =>
       `<circle cx="200" cy="200" r="${r.outerR}" fill="none" stroke="${r.color}" stroke-opacity="0.35" stroke-width="1.5" /><text x="204" y="${200 - r.outerR + 14}" font-family="sans-serif" font-size="11" font-weight="700" fill="${r.color}">${r.ring}</text>`
@@ -465,10 +471,13 @@ export function buildStackRadarSvg(deps: readonly TechDependencyItem[]): string 
     .map((b) => `<circle cx="${b.x}" cy="${b.y}" r="5" fill="${b.color}" />`)
     .join('')
   const labels = blips
-    .map(
-      (b) =>
-        `<text x="${b.x + 8}" y="${b.y + 3}" font-family="monospace" font-size="9.5" fill="#172536" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${escapeXml(b.dep.name)}</text>`
-    )
+    .filter((b) => labeled.has(b.dep.id))
+    .map((b) => {
+      const alignLeft = b.x > 245
+      const x = alignLeft ? b.x - 8 : b.x + 8
+      const anchor = alignLeft ? 'end' : 'start'
+      return `<text x="${x}" y="${b.y + 3}" text-anchor="${anchor}" font-family="monospace" font-size="9.5" fill="#172536" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${escapeXml(formatRadarBlipLabel(b.dep.name))}</text>`
+    })
     .join('')
   return `<svg xmlns="http://www.w3.org/2000/svg" width="460" height="400" viewBox="0 0 460 400"><rect width="100%" height="100%" fill="#ffffff" />${circles}<line x1="200" y1="12" x2="200" y2="388" stroke="#ccd7e3" stroke-dasharray="4 4" /><line x1="12" y1="200" x2="388" y2="200" stroke="#ccd7e3" stroke-dasharray="4 4" /><g>${dots}</g><g>${labels}</g></svg>`
 }
@@ -551,7 +560,24 @@ export function TechStackView({
     setInspectedEntry(null)
     setInspectingArchive(false)
     setReleaseError(null)
+    setNotice(null)
+    setActionError(null)
+    setPinned(false)
   }, [projectId, revision])
+
+  useEffect(() => {
+    void projectId
+    setEcosystemFilter('ALL')
+    setCategoryFilter('ALL')
+    setRingFilter('ALL')
+    setUsageFilter('ALL')
+    setUnusedOnly(false)
+    setQuery('')
+    setSelectedDepId(null)
+    setHoveredBlipId(null)
+    setReleaseReloadSeq(0)
+    if (injectedReleaseManifest === undefined) setFetchedRelease(null)
+  }, [projectId, injectedReleaseManifest])
 
   useEffect(() => {
     if (injectedData !== undefined) {
@@ -685,8 +711,8 @@ export function TechStackView({
       } finally {
         if (inspectAbortRef.current === controller) {
           inspectAbortRef.current = null
+          setInspectingArchive(false)
         }
-        setInspectingArchive(false)
       }
     },
     [onInspectArchive, projectId]
@@ -736,13 +762,12 @@ export function TechStackView({
     return counts
   }, [stackData])
 
-  const filteredDeps = useMemo(() => {
+  const baseFilteredDeps = useMemo(() => {
     if (!stackData) return []
     const needle = query.trim().toLowerCase()
     return stackData.dependencies.filter((d) => {
       if (ecosystemFilter !== 'ALL' && d.ecosystem !== ecosystemFilter) return false
       if (categoryFilter !== 'ALL' && d.category !== categoryFilter) return false
-      if (ringFilter !== 'ALL' && d.radar_ring !== ringFilter) return false
       if (usageFilter !== 'ALL' && d.usage_kind !== usageFilter) return false
       if (unusedOnly && !d.unused_declared) return false
       if (!needle) return true
@@ -761,7 +786,12 @@ export function TechStackView({
       ]
       return hay.some((item) => item.toLowerCase().includes(needle))
     })
-  }, [stackData, ecosystemFilter, categoryFilter, ringFilter, usageFilter, unusedOnly, query])
+  }, [stackData, ecosystemFilter, categoryFilter, usageFilter, unusedOnly, query])
+
+  const filteredDeps = useMemo(() => {
+    if (ringFilter === 'ALL') return baseFilteredDeps
+    return baseFilteredDeps.filter((d) => d.radar_ring === ringFilter)
+  }, [baseFilteredDeps, ringFilter])
 
   const filteredDeprecations = useMemo(() => {
     if (!stackData) return []
@@ -789,9 +819,9 @@ export function TechStackView({
   const radarGroups = useMemo(() => {
     return RADAR_RINGS.map((meta) => ({
       ...meta,
-      items: filteredDeps.filter((d) => d.radar_ring === meta.ring)
+      items: baseFilteredDeps.filter((d) => d.radar_ring === meta.ring)
     }))
-  }, [filteredDeps])
+  }, [baseFilteredDeps])
 
   const radarBlips = useMemo(() => computeRadarBlips(filteredDeps.slice(0, 48)), [filteredDeps])
   // Chỉ gắn nhãn cố định cho các thư viện dùng nhiều nhất; còn lại hiện nhãn khi rê chuột để tránh chồng chữ.
@@ -1164,7 +1194,7 @@ export function TechStackView({
                     aria-pressed={ringFilter === 'ALL'}
                     onClick={() => setRingFilter('ALL')}
                   >
-                    {tr('Tất cả')} ({filteredDeps.length})
+                    {tr('Tất cả')} ({baseFilteredDeps.length})
                   </button>
                   {radarGroups.map((g) => (
                     <button
@@ -1274,6 +1304,11 @@ export function TechStackView({
                         })}
                     </g>
                   </svg>
+                  {filteredDeps.length > 48 && (
+                    <p className="stack-muted" style={{ margin: '6px 0 0', textAlign: 'center' }}>
+                      {tr('Hiển thị 48/{total} thư viện trên Radar — xem đủ ở bảng bên dưới.', { total: formatNumber(filteredDeps.length) })}
+                    </p>
+                  )}
                 </div>
 
                 <div className="stack-radar-grid">

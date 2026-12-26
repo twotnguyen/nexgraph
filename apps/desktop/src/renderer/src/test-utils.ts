@@ -223,7 +223,7 @@ export const emptyMergeDriverStatus = (over: Partial<GitMergeDriverStatus> = {})
 export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGraphApi[K]> } = {}) {
   const handlers = new Set<(e: EngineEvent) => void>()
   const agentHandlers = new Set<(pid: string, e: AgentEvent) => void>()
-  const formHandlers = new Set<(pid: string, req: AgentFormRequest | null) => void>()
+  const formHandlers = new Set<(pid: string, req: AgentFormRequest | null, error?: string | null) => void>()
   const watchHandlers = new Set<(failure: { projectId: string; message: string }) => void>()
   const watchRecoveredHandlers = new Set<(projectId: string) => void>()
   const api = {
@@ -1504,7 +1504,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       })),
       queryStudioDelete: vi.fn(async () => ({ deleted: true })),
       onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }),
-      onFormEvent: vi.fn((cb: (pid: string, req: AgentFormRequest | null) => void) => { formHandlers.add(cb); return () => formHandlers.delete(cb) }),
+      onFormEvent: vi.fn((cb: (pid: string, req: AgentFormRequest | null, error?: string | null) => void) => { formHandlers.add(cb); return () => formHandlers.delete(cb) }),
       ...over.agent },
     mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
       stopHttp: vi.fn(async () => {}), httpStatus: vi.fn(async () => null), ...over.mcp },
@@ -1752,12 +1752,14 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
           adapters: []
         })),
         tracebackInvestigate: vi.fn(async () => ({
-          raw_length: 0,
-          truncated: false,
-          truncated_sections: [],
+          raw_truncated: false,
+          separator_truncated: false,
           frames: [],
-          related_diagnostics: [],
-          summary: ''
+          linked_flows: [],
+          linked_diagnostics: [],
+          suggested_checks: [],
+          stale: false,
+          revision: null
         })),
         captureSnapshot: vi.fn(async (pid: string) => ({
           mention: '@debug.snapshot' as const,
@@ -1785,6 +1787,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       search: vi.fn(async () => []), graph: vi.fn(async () => ({ projects: [], nodes: [], edges: [], truncated: false, skipped: [] })),
       export: vi.fn(async () => null),
       contracts: vi.fn(async () => ({
+        active_project_ids: [],
         items: [],
         next_cursor: null,
         has_more: false,
@@ -1906,7 +1909,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
   }
   ;(window as unknown as { nexgraph: unknown }).nexgraph = api
   return { api, emit: (e: EngineEvent) => handlers.forEach((h) => h(e)), emitAgent: (pid: string, e: AgentEvent) => agentHandlers.forEach((h) => h(pid, e)),
-    emitFormEvent: (pid: string, req: AgentFormRequest | null) => formHandlers.forEach((h) => h(pid, req)),
+    emitFormEvent: (pid: string, req: AgentFormRequest | null, error?: string | null) => formHandlers.forEach((h) => h(pid, req, error ?? null)),
     emitWatchError: (failure: { projectId: string; message: string }) => watchHandlers.forEach((handler) => handler(failure)),
     emitWatchRecovered: (projectId: string) => watchRecoveredHandlers.forEach((handler) => handler(projectId)) }
 }

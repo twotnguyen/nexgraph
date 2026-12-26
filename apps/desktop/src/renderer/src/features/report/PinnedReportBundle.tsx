@@ -1,6 +1,6 @@
 import type { ReportBundleExportFormat, ReportBundleExportResult } from '@nexgraph/contracts/m4-views'
 import type { PinnedReportItem, PinnedReportKind } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate, formatNumber, getLocale } from '../../shared/lib/locale'
@@ -140,6 +140,17 @@ export function PinnedReportBundle({
   const [unpinningId, setUnpinningId] = useState<number | null>(null)
   const [exportingFormat, setExportingFormat] = useState<ReportBundleExportFormat | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const [actionError, setActionError] = useState<Message | null>(null)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
+
+  useEffect(() => {
+    void projectId
+    setPreviewId(null)
+    setUnpinningId(null)
+    setNotice(null)
+    setActionError(null)
+  }, [projectId])
 
   useEffect(() => {
     if (injectedItems !== undefined) {
@@ -180,8 +191,10 @@ export function PinnedReportBundle({
 
   const handleUnpin = useCallback(
     async (pinId: number) => {
+      const targetProjectId = projectId
       setUnpinningId(pinId)
       setNotice(null)
+      setActionError(null)
       try {
         if (onUnpin) {
           await onUnpin(pinId)
@@ -190,17 +203,19 @@ export function PinnedReportBundle({
             typeof window !== 'undefined'
               ? (window.nexgraph as unknown as ReportBundleBridge | undefined)
               : undefined
-          await bridge?.report?.unpin?.(projectId, pinId)
+          await bridge?.report?.unpin?.(targetProjectId, pinId)
         }
+        if (projectIdRef.current !== targetProjectId) return
         if (injectedItems === undefined) {
           setFetchedItems((prev) => prev.filter((item) => item.id !== pinId))
         }
         setPreviewId((cur) => (cur === pinId ? null : cur))
         setNotice(msg('Đã bỏ ghim mục khỏi Báo cáo tổng hợp.'))
       } catch (err: unknown) {
-        setNotice(msg('Không bỏ ghim được: {error}', { error: errorMsg(err) }))
+        if (projectIdRef.current !== targetProjectId) return
+        setActionError(msg('Không bỏ ghim được: {error}', { error: errorMsg(err) }))
       } finally {
-        setUnpinningId(null)
+        if (projectIdRef.current === targetProjectId) setUnpinningId(null)
       }
     },
     [injectedItems, onUnpin, projectId]
@@ -208,8 +223,10 @@ export function PinnedReportBundle({
 
   const handleExportBundle = useCallback(
     async (format: ReportBundleExportFormat) => {
+      const targetProjectId = projectId
       setExportingFormat(format)
       setNotice(null)
+      setActionError(null)
       try {
         let result: ReportBundleExportResult | undefined
         if (onExportBundle) {
@@ -219,11 +236,12 @@ export function PinnedReportBundle({
             typeof window !== 'undefined'
               ? (window.nexgraph as unknown as ReportBundleBridge | undefined)
               : undefined
-          result = await bridge?.report?.exportBundle?.(projectId, format, {
+          result = await bridge?.report?.exportBundle?.(targetProjectId, format, {
             ...(projectName ? { title: projectName } : {}),
             lang: getLocale()
           })
         }
+        if (projectIdRef.current !== targetProjectId) return
         if (result?.cancelled) {
           setNotice(msg('Đã huỷ xuất gói báo cáo {format}.', { format: format.toUpperCase() }))
         } else if (result?.path) {
@@ -237,9 +255,10 @@ export function PinnedReportBundle({
           setNotice(msg('Đã xuất gói báo cáo {format}.', { format: format.toUpperCase() }))
         }
       } catch (err: unknown) {
-        setNotice(msg('Xuất báo cáo thất bại: {error}', { error: errorMsg(err) }))
+        if (projectIdRef.current !== targetProjectId) return
+        setActionError(msg('Xuất báo cáo thất bại: {error}', { error: errorMsg(err) }))
       } finally {
-        setExportingFormat(null)
+        if (projectIdRef.current === targetProjectId) setExportingFormat(null)
       }
     },
     [items, onExportBundle, projectId, projectName]
@@ -269,12 +288,14 @@ export function PinnedReportBundle({
         <div className="pinned-bundle-exports" role="group" aria-label={tr('Xuất gói báo cáo')}>
           {BUNDLE_FORMATS.map(({ format, label }) => {
             const isBusy = exportingFormat === format
+            const emptyDisabled = items.length === 0
             return (
               <button
                 key={format}
                 type="button"
                 className="pinned-export-btn"
-                disabled={exportingFormat !== null}
+                disabled={exportingFormat !== null || emptyDisabled}
+                title={emptyDisabled ? tr('Ghim ít nhất 1 góc nhìn để xuất báo cáo tổng hợp') : undefined}
                 onClick={() => void handleExportBundle(format)}
               >
                 <Icon name="export" size={13} />
@@ -285,6 +306,11 @@ export function PinnedReportBundle({
         </div>
       </header>
 
+      {actionError && (
+        <p className="pinned-bundle-notice is-error" role="alert">
+          {msgText(actionError)}
+        </p>
+      )}
       {notice && (
         <p className="pinned-bundle-notice" role="status">
           {msgText(notice)}

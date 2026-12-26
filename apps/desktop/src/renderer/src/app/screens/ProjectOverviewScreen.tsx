@@ -87,7 +87,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onOpenCode, on
     const checkPages = window.nexgraph?.graphPages?.status
     if (!checkPages) { setHasPages(true); return }
     void checkPages(pid).then(
-      (s) => { if (alive) setHasPages(Boolean(s && (s.graph || s.tree || s.callflow))) },
+      (s) => { if (alive) setHasPages(Boolean(s && (s.graph || s.tree || s.callflow || s.stale || (s.nexDiagrams?.length ?? 0) > 0))) },
       () => { if (alive) setHasPages(false) }
     )
     return () => { alive = false }

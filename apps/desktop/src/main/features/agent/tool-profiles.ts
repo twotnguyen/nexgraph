@@ -1,7 +1,9 @@
 import { realpathSync } from 'node:fs'
 import { relative, sep } from 'node:path'
 import type { AgentMode } from '@nexgraph/contracts/agent-types'
+import { readJson } from '../../platform/prefs'
 import { FsError, readProjectFile, resolveInside } from '../../platform/project-fs'
+import { writeJson } from '../../platform/settings'
 import { UserError } from '../../platform/user-error'
 import { toProjectRelative, type WritePreview } from './approval'
 import { TOOL_DEFS } from './tools'
@@ -11,9 +13,43 @@ export const ASK_TOOLS = ['read', 'grep', 'find', 'ls']
 export const EDIT_TOOLS = [...ASK_TOOLS, 'edit', 'write', 'run_process']
 const ALL_TOOLS = [...EDIT_TOOLS, ...GRAPH_TOOLS]
 const ALLOWED = new Set(ALL_TOOLS)
+const DISABLED_TOOLS_PREFIX = 'agentDisabledTools:'
 
-// Hồ sơ trợ lý kiểu Wu: mỗi dự án có thể tắt bớt tool (ví dụ không cho chạy lệnh).
+// Hồ sơ trợ lý kiểu Wu: mỗi dự án có thể tắt bớt tool (ví dụ không cho chạy lệnh), đồng bộ bền vững qua prefs.json khi gắn store.
 const disabledTools = new Map<string, ReadonlySet<string>>()
+let prefsPathProvider: (() => string) | null = null
+const hydratedProjects = new Set<string>()
+
+export function bindDisabledToolsPrefs(getPrefsPath: (() => string) | null): void {
+  prefsPathProvider = getPrefsPath
+  hydratedProjects.clear()
+}
+
+function hydrateDisabledTools(projectId: string): void {
+  if (!prefsPathProvider || hydratedProjects.has(projectId)) return
+  hydratedProjects.add(projectId)
+  if (disabledTools.has(projectId)) return
+  try {
+    const raw = readJson(prefsPathProvider())[`${DISABLED_TOOLS_PREFIX}${projectId}`]
+    if (!raw) return
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return
+    const valid = parsed.filter((t): t is string => typeof t === 'string' && ALLOWED.has(t))
+    if (valid.length) disabledTools.set(projectId, new Set(valid))
+  } catch { /* prefs chưa sẵn sàng hoặc hỏng: giữ mặc định */ }
+}
+
+function persistDisabledTools(projectId: string, tools: readonly string[]): void {
+  if (!prefsPathProvider) return
+  try {
+    const file = prefsPathProvider()
+    const prefs = readJson(file)
+    const key = `${DISABLED_TOOLS_PREFIX}${projectId}`
+    if (tools.length) prefs[key] = JSON.stringify(tools)
+    else delete prefs[key]
+    writeJson(file, prefs)
+  } catch { /* không làm lỗi luồng thiết lập khi ổ đĩa chỉ đọc */ }
+}
 
 /** P0-16 (G050): đã đóng bằng hàng rào cô lập 3 tầng (`nexgraph_reader` chỉ đọc, `subagent_depth=1`, plugin guard + Main) và kiểm chéo 2 HĐH. */
 export const SUBAGENT_DEFERRED_STATUS = {
@@ -29,14 +65,21 @@ export function setDisabledTools(projectId: string, tools: unknown): void {
   if (!Array.isArray(tools) || tools.some((t) => typeof t !== 'string' || !ALLOWED.has(t))) {
     throw new UserError('bad_param', 'Danh sách tool không hợp lệ')
   }
-  if (tools.length) disabledTools.set(projectId, new Set(tools as string[]))
+  const unique = [...new Set(tools as string[])]
+  hydratedProjects.add(projectId)
+  if (unique.length) disabledTools.set(projectId, new Set(unique))
   else disabledTools.delete(projectId)
+  persistDisabledTools(projectId, unique)
 }
 
-export const getDisabledTools = (projectId: string): string[] => [...(disabledTools.get(projectId) ?? [])]
+export const getDisabledTools = (projectId: string): string[] => {
+  hydrateDisabledTools(projectId)
+  return [...(disabledTools.get(projectId) ?? [])]
+}
 
 /** Tool được bật theo chế độ và hồ sơ của dự án. */
 export const toolsFor = (mode: AgentMode, projectId?: string): string[] => {
+  if (projectId) hydrateDisabledTools(projectId)
   const off = projectId ? disabledTools.get(projectId) : undefined
   return [...(mode === 'edit' ? EDIT_TOOLS : ASK_TOOLS), ...GRAPH_TOOLS].filter((name) => !off?.has(name))
 }

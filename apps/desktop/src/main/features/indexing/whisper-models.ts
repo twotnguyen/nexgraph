@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, createWriteStream, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { stat as statAsync } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { WhisperModelInfo, WhisperModelName } from '@nexgraph/contracts/graph-types'
 import whisperSmall from '../../../../whisper-small.json'
@@ -139,8 +140,29 @@ export function missingWhisperModelFiles(dir: string): string[] {
   return missing
 }
 
-/** Băm đồng bộ theo khối để kiểm hash model đóng sẵn/tải sẵn mà không nạp cả tệp 484 MB vào RAM. */
-function sha256FileSync(path: string): string {
+const SHA256_CACHE_MAX = 64
+const sha256StatCache = new Map<string, { size: number; mtimeMs: number; digest: string }>()
+
+function getCachedSha256(path: string, size: number, mtimeMs: number): string | null {
+  const hit = sha256StatCache.get(path)
+  if (hit && hit.size === size && hit.mtimeMs === mtimeMs) return hit.digest
+  return null
+}
+
+function setCachedSha256(path: string, size: number, mtimeMs: number, digest: string): void {
+  if (sha256StatCache.size >= SHA256_CACHE_MAX && !sha256StatCache.has(path)) {
+    const oldest = sha256StatCache.keys().next().value
+    if (oldest !== undefined) sha256StatCache.delete(oldest)
+  }
+  sha256StatCache.set(path, { size, mtimeMs, digest })
+}
+
+/** Băm đồng bộ theo khối (có cache theo size+mtime) cho caller đồng bộ/unit test. */
+function sha256FileSync(path: string, size?: number, mtimeMs?: number): string {
+  if (size !== undefined && mtimeMs !== undefined) {
+    const cached = getCachedSha256(path, size, mtimeMs)
+    if (cached) return cached
+  }
   const fd = openSync(path, 'r')
   try {
     const hash = createHash('sha256')
@@ -150,10 +172,27 @@ function sha256FileSync(path: string): string {
       if (read === 0) break
       hash.update(buf.subarray(0, read))
     }
-    return hash.digest('hex')
+    const digest = hash.digest('hex')
+    if (size !== undefined && mtimeMs !== undefined) setCachedSha256(path, size, mtimeMs, digest)
+    return digest
   } finally {
     closeSync(fd)
   }
+}
+
+/** Băm bất đồng bộ theo luồng (có cache theo size+mtime) — không bao giờ chặn event loop Electron main. */
+async function sha256FileAsync(path: string, size: number, mtimeMs: number): Promise<string> {
+  const cached = getCachedSha256(path, size, mtimeMs)
+  if (cached) return cached
+  const digest = await new Promise<string>((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(path, { highWaterMark: 1024 * 1024 })
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('error', reject)
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+  setCachedSha256(path, size, mtimeMs, digest)
+  return digest
 }
 
 function isWhisperModelReady(dir: string, files?: Readonly<Record<string, WhisperModelFile>>): boolean {
@@ -161,10 +200,28 @@ function isWhisperModelReady(dir: string, files?: Readonly<Record<string, Whispe
   if (!files) return true
   for (const [name, expected] of Object.entries(files)) {
     try {
-      const stat = statSync(join(dir, name))
+      const filePath = join(dir, name)
+      const stat = statSync(filePath)
       if (!stat.isFile() || stat.size === 0) return false
       if (expected.bytes !== undefined && stat.size !== expected.bytes) return false
-      if (sha256FileSync(join(dir, name)) !== expected.sha256.toLowerCase()) return false
+      if (sha256FileSync(filePath, stat.size, stat.mtimeMs) !== expected.sha256.toLowerCase()) return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
+async function isWhisperModelReadyAsync(dir: string, files?: Readonly<Record<string, WhisperModelFile>>): Promise<boolean> {
+  if (missingWhisperModelFiles(dir).length > 0) return false
+  if (!files) return true
+  for (const [name, expected] of Object.entries(files)) {
+    try {
+      const filePath = join(dir, name)
+      const stat = await statAsync(filePath)
+      if (!stat.isFile() || stat.size === 0) return false
+      if (expected.bytes !== undefined && stat.size !== expected.bytes) return false
+      if ((await sha256FileAsync(filePath, stat.size, stat.mtimeMs)) !== expected.sha256.toLowerCase()) return false
     } catch {
       return false
     }
@@ -248,6 +305,7 @@ export class WhisperModelManager {
   private readonly fetchImpl: typeof fetch
   private readonly allowedHosts: ReadonlySet<string>
   private readonly maxBytes: number
+  private readonly inFlightDownloads = new Map<WhisperModelName, Promise<WhisperModelInfo>>()
 
   constructor(private readonly opts: WhisperModelManagerOptions) {
     this.catalog = opts.catalog ?? DEFAULT_WHISPER_CATALOG
@@ -258,6 +316,29 @@ export class WhisperModelManager {
 
   list(): WhisperModelInfo[] {
     return this.catalog.map((entry) => this.inspect(entry))
+  }
+
+  async listAsync(): Promise<WhisperModelInfo[]> {
+    return Promise.all(this.catalog.map((entry) => this.inspectAsync(entry)))
+  }
+
+  private async inspectAsync(entry: WhisperCatalogEntry): Promise<WhisperModelInfo> {
+    const bundledDir = this.opts.bundledModelsDir ? join(this.opts.bundledModelsDir, entry.name) : null
+    const isBundled = bundledDir !== null && (await isWhisperModelReadyAsync(bundledDir, entry.files))
+    const userDir = join(this.opts.userModelsDir, entry.name)
+    const isUserInstalled = await isWhisperModelReadyAsync(userDir, entry.files)
+    const activeDir = isUserInstalled ? userDir : isBundled ? bundledDir : null
+    const sha256 = (activeDir ? readRecordedSha256(activeDir) : '') || entry.sha256
+    return {
+      name: entry.name,
+      sizeMb: entry.sizeMb,
+      bundled: isBundled,
+      installed: isBundled || isUserInstalled,
+      isDefault: entry.isDefault,
+      path: activeDir,
+      sha256,
+      downloadable: true
+    }
   }
 
   private inspect(entry: WhisperCatalogEntry): WhisperModelInfo {
@@ -287,10 +368,7 @@ export class WhisperModelManager {
       throw new UserError('checksum_missing', `Thiếu mã kiểm SHA-256 cho model Whisper ${entry.name}.`)
     }
     const pointerUrl = assertTrustedModelUrl(entry.lfsPointerUrl, this.allowedHosts)
-    const res = await this.fetchImpl(pointerUrl.href, { method: 'GET', redirect: 'error', signal })
-    if (!res.ok) {
-      throw new UserError('download_failed', `Không lấy được mã kiểm SHA-256 cho model ${entry.name} (HTTP ${res.status}).`)
-    }
+    const res = await this.fetchTrustedStream(pointerUrl.href, signal)
     const text = (await res.text()).slice(0, 4096)
     const digest = parseLfsSha256(text)
     if (!digest) {
@@ -327,7 +405,17 @@ export class WhisperModelManager {
     if (!entry) {
       throw new UserError('bad_param', `Không tìm thấy cấu hình cho model Whisper: ${name}`)
     }
-    const existing = this.inspect(entry)
+    const existingFlight = this.inFlightDownloads.get(name)
+    if (existingFlight) return existingFlight
+    const task = this.downloadSingleFlight(entry, name, signal).finally(() => {
+      if (this.inFlightDownloads.get(name) === task) this.inFlightDownloads.delete(name)
+    })
+    this.inFlightDownloads.set(name, task)
+    return task
+  }
+
+  private async downloadSingleFlight(entry: WhisperCatalogEntry, name: WhisperModelName, signal?: AbortSignal): Promise<WhisperModelInfo> {
+    const existing = await this.inspectAsync(entry)
     if (existing.installed) return existing
 
     // Model đã ghim đủ bộ tệp thì kiểm hash cả bộ; model chưa ghim thì lấy SHA model.bin từ con trỏ LFS.
@@ -372,7 +460,7 @@ export class WhisperModelManager {
         downloadedAt: Date.now()
       }, null, 2))
 
-      // Windows: đích vừa xoá có thể còn khoá thoáng qua (AV/indexer) nên rename dễ EPERM; thử lại kèm xoá đích mỗi lượt.
+      // Windows: đích vừa xoá có thể còn khoá thoáng qua (AV/indexer) nên rename dễ EPERM; thử lại bất đồng bộ không chặn main.
       for (let attempt = 0; ; attempt++) {
         try {
           rmSync(finalDir, { recursive: true, force: true })
@@ -381,10 +469,10 @@ export class WhisperModelManager {
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code
           if (attempt >= 4 || (code !== 'EPERM' && code !== 'EBUSY')) throw err
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (attempt + 1))
+          await new Promise<void>((resolve) => setTimeout(resolve, 100 * (attempt + 1)))
         }
       }
-      return this.inspect(entry)
+      return this.inspectAsync(entry)
     } catch (err) {
       rmSync(tmpDir, { recursive: true, force: true })
       throw err

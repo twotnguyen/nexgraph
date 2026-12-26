@@ -165,7 +165,10 @@ export function DataDictionaryMode({
                       type="button"
                       className="db-dict-link"
                       onClick={() => {
-                        if (visibleTableIds.has(column.references?.table_id ?? '')) setActiveId(column.references?.table_id ?? null)
+                        const targetId = column.references?.table_id
+                        if (!targetId) return
+                        if (visibleTableIds.has(targetId)) setActiveId(targetId)
+                        else onInspectTable(targetId)
                       }}
                     >
                       {column.references.table}.{column.references.column}
@@ -212,6 +215,7 @@ export function DataDictionaryMode({
                     className="db-dict-link"
                     onClick={() => {
                       if (visibleTableIds.has(ref.table_id)) setActiveId(ref.table_id)
+                      else onInspectTable(ref.table_id)
                     }}
                   >
                     {ref.table}.{ref.column}

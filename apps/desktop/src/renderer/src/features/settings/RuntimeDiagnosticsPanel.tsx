@@ -7,6 +7,8 @@ export interface RuntimeDiagnosticsPanelProps {
   report: RuntimeCapabilitiesReport | null
   loading?: boolean
   error?: Message | null
+  hideHeading?: boolean
+  emptyHint?: string
   onRefresh?: () => void
   onInspectWithNex?: (report: RuntimeCapabilitiesReport) => void
 }
@@ -39,6 +41,8 @@ export function RuntimeDiagnosticsPanel({
   report,
   loading = false,
   error = null,
+  hideHeading = false,
+  emptyHint,
   onRefresh,
   onInspectWithNex
 }: RuntimeDiagnosticsPanelProps) {
@@ -68,10 +72,10 @@ export function RuntimeDiagnosticsPanel({
         }}
       >
         <div>
-          <strong>{tr('Chẩn đoán runtime Nex')}</strong>
+          {!hideHeading && <strong>{tr('Chẩn đoán runtime Nex')}</strong>}
           {report && (
             <span className="muted">
-              {' · '}
+              {!hideHeading && ' · '}
               {tr('OpenCode {version}', { version: report.runtime_version })}
               {' · '}
               {formatDate(report.checked_at, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
@@ -95,7 +99,7 @@ export function RuntimeDiagnosticsPanel({
       {error && <p role="alert" className="error">{msgText(error)}</p>}
       {loading && !report && <p role="status" className="muted">{tr('Đang đọc cấu hình runtime…')}</p>}
       {!loading && !report && !error && (
-        <p className="muted">{tr('Chưa có dữ liệu chẩn đoán runtime.')}</p>
+        <p className="muted">{emptyHint ?? tr('Chưa có dữ liệu chẩn đoán runtime.')}</p>
       )}
 
       {report && (

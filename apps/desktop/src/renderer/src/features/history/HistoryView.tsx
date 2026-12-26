@@ -487,13 +487,33 @@ export function HistoryView({
   const lastAutoCompareKeyRef = useRef<string | null>(null)
   const prevCompareProjectRef = useRef<string>(projectId)
 
+  const [knownMemoryTicks, setKnownMemoryTicks] = useState<{ validTicks: number[]; knownTicks: number[] }>({
+    validTicks: [],
+    knownTicks: []
+  })
+
   useEffect(() => {
     if (prevCompareProjectRef.current === projectId) return
     prevCompareProjectRef.current = projectId
+    setHotspotScope('')
+    setHotspotWindow('default')
+    setAuthorFilter('ALL')
+    setQuery('')
+    setExpandedCommitSha(null)
+    setExpandedCouplingKey(null)
+    setRewindIndex(0)
+    setFetchedDeltas({})
+    setDeltaLoadingKey(null)
+    setDeltaError(null)
     setCompareDelta(null)
     setCompareDeltaError(null)
     setFetchedCochange(null)
     setCochangeError(null)
+    setAsOfTs(null)
+    setKnownAtTs(null)
+    setKnownMemoryTicks({ validTicks: [], knownTicks: [] })
+    setPinned(false)
+    setNotice(null)
     lastAutoCompareKeyRef.current = null
   }, [projectId])
 
@@ -711,10 +731,30 @@ export function HistoryView({
     [memoryData]
   )
 
+  // Tích luỹ mốc thời gian đã thấy theo projectId để khi lọc as_of/known_at thanh trượt không bị co hẹp phạm vi.
+  useEffect(() => {
+    if (allMemoryRecords.length === 0) return
+    setKnownMemoryTicks((prev) => {
+      const validSet = new Set<number>(prev.validTicks)
+      const knownSet = new Set<number>(prev.knownTicks)
+      for (const m of allMemoryRecords) {
+        if (typeof m.valid_at === 'number' && Number.isFinite(m.valid_at)) validSet.add(m.valid_at)
+        if (typeof m.invalid_at === 'number' && Number.isFinite(m.invalid_at)) validSet.add(m.invalid_at)
+        if (typeof m.created_at === 'number' && Number.isFinite(m.created_at) && m.created_at > 0) knownSet.add(m.created_at)
+        if (typeof m.expired_at === 'number' && Number.isFinite(m.expired_at)) knownSet.add(m.expired_at)
+      }
+      if (validSet.size === prev.validTicks.length && knownSet.size === prev.knownTicks.length) return prev
+      return {
+        validTicks: [...validSet].sort((a, b) => a - b),
+        knownTicks: [...knownSet].sort((a, b) => a - b)
+      }
+    })
+  }, [allMemoryRecords])
+
   // Trích toàn bộ các mốc thời gian phân biệt để kéo thanh trượt 2 trục as_of × known_at
   const memoryAxisTicks = useMemo(() => {
-    const validSet = new Set<number>()
-    const knownSet = new Set<number>()
+    const validSet = new Set<number>(knownMemoryTicks.validTicks)
+    const knownSet = new Set<number>(knownMemoryTicks.knownTicks)
     for (const m of allMemoryRecords) {
       if (typeof m.valid_at === 'number' && Number.isFinite(m.valid_at)) validSet.add(m.valid_at)
       if (typeof m.invalid_at === 'number' && Number.isFinite(m.invalid_at)) validSet.add(m.invalid_at)
@@ -725,7 +765,14 @@ export function HistoryView({
       validTicks: [...validSet].sort((a, b) => a - b),
       knownTicks: [...knownSet].sort((a, b) => a - b)
     }
-  }, [allMemoryRecords])
+  }, [allMemoryRecords, knownMemoryTicks])
+
+  const sliderTickIndex = (ticks: readonly number[], ts: number | null): number => {
+    if (ticks.length === 0) return 0
+    if (ts === null) return ticks.length - 1
+    const idx = ticks.findIndex((t) => t >= ts)
+    return idx === -1 ? ticks.length - 1 : idx
+  }
 
   const visibleMemoryRecords = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -799,14 +846,14 @@ export function HistoryView({
   const prevRewindStep = clampedRewindIndex > 0 ? rewindSteps[clampedRewindIndex - 1] : null
 
   const activeDeltaKey = activeRewindStep
-    ? `${prevRewindStep?.snapshot.commit_sha ?? 'empty'}->${activeRewindStep.snapshot.commit_sha}`
+    ? `${projectId}::${prevRewindStep?.snapshot.commit_sha ?? 'empty'}->${activeRewindStep.snapshot.commit_sha}`
     : null
 
   useEffect(() => {
     if (subView !== 'rewind' || !activeRewindStep || !activeDeltaKey) return
     if (activeRewindStep.delta || fetchedDeltas[activeDeltaKey]) return
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as HistoryBridge | undefined) : undefined
-    const deltaLoader = loadDelta ?? bridge?.arch?.delta
+    const deltaLoader = loadDelta ?? bridge?.git?.archDelta ?? bridge?.arch?.delta
     if (!deltaLoader) return
 
     let alive = true
@@ -972,7 +1019,7 @@ export function HistoryView({
     const effectiveHead = compareHeadRef || defaultHead
     setCompareBaseRef((cur) => cur || defaultBase)
     setCompareHeadRef((cur) => cur || defaultHead)
-    const cachedKey = `${defaultBase}->${defaultHead}`
+    const cachedKey = `${projectId}::${defaultBase}->${defaultHead}`
     if (fetchedDeltas[cachedKey]) {
       setCompareDelta(fetchedDeltas[cachedKey])
       return
@@ -1217,6 +1264,8 @@ export function HistoryView({
           const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'history', hiRes: true })
           if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
         }
+      } catch (err: unknown) {
+        setNotice(errorMsg(err))
       } finally {
         setBusyAction(null)
       }
@@ -1256,6 +1305,8 @@ export function HistoryView({
       }
       setPinned(true)
       setNotice(msg('Đã ghim Lịch sử Git vào Báo cáo.'))
+    } catch (err: unknown) {
+      setNotice(errorMsg(err))
     } finally {
       setBusyAction(null)
     }
@@ -1996,7 +2047,8 @@ export function HistoryView({
                             onClick={() => {
                               setCompareBaseRef(prevRewindStep?.snapshot.commit_sha ?? 'HEAD~1')
                               setCompareHeadRef(activeRewindStep.snapshot.commit_sha)
-                              if (activeDelta) setCompareDelta(activeDelta)
+                              setCompareDelta(activeDelta ?? null)
+                              setCompareDeltaError(null)
                               setSubView('compare')
                             }}
                           >
@@ -2283,12 +2335,7 @@ export function HistoryView({
                         min={0}
                         max={memoryAxisTicks.validTicks.length - 1}
                         step={1}
-                        value={Math.max(
-                          0,
-                          asOfTs !== null
-                            ? memoryAxisTicks.validTicks.findIndex((t) => t >= asOfTs)
-                            : memoryAxisTicks.validTicks.length - 1
-                        )}
+                        value={sliderTickIndex(memoryAxisTicks.validTicks, asOfTs)}
                         onChange={(e) => {
                           const idx = Number(e.target.value)
                           setAsOfTs(memoryAxisTicks.validTicks[idx] ?? null)
@@ -2318,12 +2365,7 @@ export function HistoryView({
                         min={0}
                         max={memoryAxisTicks.knownTicks.length - 1}
                         step={1}
-                        value={Math.max(
-                          0,
-                          knownAtTs !== null
-                            ? memoryAxisTicks.knownTicks.findIndex((t) => t >= knownAtTs)
-                            : memoryAxisTicks.knownTicks.length - 1
-                        )}
+                        value={sliderTickIndex(memoryAxisTicks.knownTicks, knownAtTs)}
                         onChange={(e) => {
                           const idx = Number(e.target.value)
                           setKnownAtTs(memoryAxisTicks.knownTicks[idx] ?? null)

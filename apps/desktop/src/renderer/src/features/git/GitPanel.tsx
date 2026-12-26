@@ -125,10 +125,10 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
       changed()
     } catch (error) {
       setNotice({ parts: [errorMsg(error)], error: true })
+      void refresh()
     } finally {
       busyRef.current = false
       setBusy(false)
-      void refresh()
     }
   }
   const stage = (files: string[]) => api && files.length && act(() => api.stage(projectId, files))
@@ -139,7 +139,7 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
   const commit = () => {
     if (!api || !canCommit) return
     const runCommit = () => void act(async () => {
-      const authors = coAuthor.enabled ? coAuthor.value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean) : []
+      const authors = coAuthor.enabled ? coAuthor.value.split(/[\r\n;]+/).map((item) => item.trim()).filter(Boolean) : []
       const sha = await api.commit(projectId, draft.trim(), amend, authors)
       setDraft('')
       setAmend(false)
@@ -189,25 +189,30 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
   const unstagedFiles = status?.unstaged ?? []
   const rowsOf = (list: GitFileChange[], staged: boolean, conflict = false): GitRow[] => list.map((change) => ({ change, staged, conflict }))
   const allRows = [...rowsOf(conflicts, false, true), ...rowsOf(stagedFiles, true), ...rowsOf(unstagedFiles, false)]
+  const normPath = (p: string) => p.replace(/\\/g, '/')
   const sorted = (rows: GitRow[]) => [...rows].sort((a, b) => {
-    const key = (row: GitRow) => view.sort === 'name' ? row.change.path.slice(row.change.path.lastIndexOf('/') + 1) : row.change.path
+    const key = (row: GitRow) => {
+      const np = normPath(row.change.path)
+      return view.sort === 'name' ? np.slice(np.lastIndexOf('/') + 1) : np
+    }
     return key(a).localeCompare(key(b))
   })
   const row = (change: GitFileChange, staged: boolean, conflict: boolean) => {
-    const cut = change.path.lastIndexOf('/') + 1
+    const displayPath = normPath(change.path)
+    const cut = displayPath.lastIndexOf('/') + 1
     const restore = () => {
-      const question = change.status === '?' ? tr('Chuyển “{path}” vào Thùng rác?', { path: change.path }) : tr('Bỏ thay đổi chưa stage của “{path}”?', { path: change.path })
+      const question = change.status === '?' ? tr('Chuyển “{path}” vào Thùng rác?', { path: displayPath }) : tr('Bỏ thay đổi chưa stage của “{path}”?', { path: displayPath })
       runConfirmed({ message: question, confirmLabel: change.status === '?' ? tr('Chuyển vào Thùng rác') : tr('Bỏ thay đổi'), danger: true }, () => {
         void act(() => api.restore(projectId, change.path))
       })
     }
     return <li key={`${conflict ? 'c' : staged ? 's' : 'u'}:${change.path}`} className="git-row">
-      <button type="button" className="git-file" title={change.from ? `${change.from} → ${change.path}` : change.path}
+      <button type="button" className="git-file" title={change.from ? `${normPath(change.from)} → ${displayPath}` : displayPath}
         onClick={() => conflict ? onOpenFile(change.path) : onOpenDiff(change.path, staged)}>
-        <FileTypeIcon name={change.path} size={14} />
+        <FileTypeIcon name={displayPath} size={14} />
         {view.layout === 'list'
-          ? <span className="git-name" data-status={change.status}>{change.path}</span>
-          : <><span className="git-name" data-status={change.status}>{change.path.slice(cut)}</span>{cut > 0 && <span className="git-dir muted">{change.path.slice(0, cut)}</span>}</>}
+          ? <span className="git-name" data-status={change.status}>{displayPath}</span>
+          : <><span className="git-name" data-status={change.status}>{displayPath.slice(cut)}</span>{cut > 0 && <span className="git-dir muted">{displayPath.slice(0, cut)}</span>}</>}
       </button>
       {(change.added != null || change.deleted != null) && (
         <span className="git-stats">
@@ -231,7 +236,12 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
   const section = (title: string, rows: GitRow[], bulk?: 'stage' | 'unstage') => {
     if (!rows.length) return null
     const items = sorted(rows)
-    const dirs = view.group === 'directory' ? [...new Set(items.map((r) => r.change.path.slice(0, r.change.path.lastIndexOf('/')) || '.'))] : []
+    const dirOf = (p: string) => {
+      const np = normPath(p)
+      const slash = np.lastIndexOf('/')
+      return slash >= 0 ? np.slice(0, slash) : '.'
+    }
+    const dirs = view.group === 'directory' ? [...new Set(items.map((r) => dirOf(r.change.path)))] : []
     return <section className="git-section" aria-label={title}>
       <header><span>{title}</span><span className="git-count">{rows.length}</span>
         {bulk && <button type="button" className="git-link" disabled={busy} onClick={() => void (bulk === 'stage' ? stage(items.map((r) => r.change.path)) : unstage(items.map((r) => r.change.path)))}>{bulk === 'stage' ? tr('Stage tất cả') : tr('Bỏ stage tất cả')}</button>}
@@ -239,7 +249,7 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
       {dirs.length
         ? dirs.map((dir) => <Fragment key={dir}>
             <div className="git-group">{dir}</div>
-            <ul>{items.filter((r) => (r.change.path.slice(0, r.change.path.lastIndexOf('/')) || '.') === dir).map((r) => row(r.change, r.staged, r.conflict))}</ul>
+            <ul>{items.filter((r) => dirOf(r.change.path) === dir).map((r) => row(r.change, r.staged, r.conflict))}</ul>
           </Fragment>)
         : <ul>{items.map((r) => row(r.change, r.staged, r.conflict))}</ul>}
     </section>

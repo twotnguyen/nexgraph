@@ -13,14 +13,13 @@ import { EditorDebug } from '../debug/EditorDebug'
 import { getEditorPrefs, observeEditorPrefs, useBlame, useEditorPrefs, useVimMode } from '../../shared/lib/editorPrefs'
 import { toggleBreakpoint, useDebugState } from '../debug/debugState'
 import { leaveSession, useCollab } from '../collab/collab'
-import { setActiveEditor } from './activeEditor'
+import { getActiveEditor, setActiveEditor, useActiveEditor } from './activeEditor'
 import { useDiagnostics } from './diagnostics'
 import { bindingFor, formatKey, runCommand, useCommand } from '../../shared/lib/commands'
 import { registerFileSaver } from './fileSaveRegistry'
 import { listBookmarks, nextBookmark, subscribeBookmarks, toggleBookmark } from './bookmarks'
 import './editor-tab.css'
 import { enclosingTrailAt } from './syntaxSelection'
-import { useActiveEditor } from './activeEditor'
 import { useDocumentSymbols } from './EditorPanels'
 import { createTaintSliceDecorator, getActiveTaintSlice, type ActiveTaintSliceDetail } from './taintSliceDecoration'
 import { Picker } from '../../shared/ui/Picker'
@@ -65,10 +64,13 @@ type EditorFormat = { language: string; eol: FileContent['eol']; bom: boolean }
 
 const LANGUAGE_NAMES: Record<string, string> = {
   typescript: 'TypeScript', javascript: 'JavaScript',
-  python: 'Python', dart: 'Dart', csharp: 'C#', json: 'JSON', yaml: 'YAML',
-  markdown: 'Markdown', html: 'HTML', css: 'CSS'
+  python: 'Python', dart: 'Dart', csharp: 'C#', java: 'Java', rust: 'Rust', go: 'Go',
+  cpp: 'C/C++', kotlin: 'Kotlin', swift: 'Swift', php: 'PHP', ruby: 'Ruby',
+  sql: 'SQL', graphql: 'GraphQL', shell: 'Shell', powershell: 'PowerShell',
+  dockerfile: 'Dockerfile', json: 'JSON', yaml: 'YAML', xml: 'XML', ini: 'INI',
+  markdown: 'Markdown', html: 'HTML', css: 'CSS', scss: 'SCSS'
 }
-const FUNCTION_KINDS = new Set([6, 8, 9])
+const FUNCTION_KINDS = new Set([6, 9, 12])
 const EOL_OPTIONS = [{ id: '\n', name: 'LF' }, { id: '\r\n', name: 'CRLF' }] as const
 const languageOptions = () => [{ id: 'plaintext', name: tr('Văn bản thuần') }, ...Object.entries(LANGUAGE_NAMES).map(([id, name]) => ({ id, name }))]
 
@@ -130,6 +132,7 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   const [selected, setSelected] = useState(0)
   const [modified, setModified] = useState(false)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [blameRevision, setBlameRevision] = useState(0)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const vim = useVimMode()
   const [vimNode, setVimNode] = useState<HTMLElement | null>(null)
@@ -289,6 +292,7 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
         current.base = { ...b, ...revision, text, eol }
         setError(null)
         setSaveState('saved')
+        setBlameRevision((n) => n + 1)
         settleSave(text, true)
       } catch (e) {
         if (!alive) return
@@ -538,16 +542,16 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
     editor.current?.setVim?.(ready && vim ? vimNode : null)
   }, [ready, vim, vimNode])
 
-  // Inline blame kiểu Wu: lấy lại sau mỗi lần lưu; chỉ hiện khi bộ đệm khớp đĩa để số dòng đúng.
+  // Inline blame kiểu Wu: lấy lại sau mỗi lần lưu xong; chỉ hiện khi bộ đệm khớp đĩa để số dòng đúng.
   useEffect(() => {
-    void saveState
+    void blameRevision
     if (!ready || !blameOn || !window.nexgraph.git) return setBlameLines(null)
     let live = true
     window.nexgraph.git.blame(projectId, file)
       .then((lines) => { if (live) setBlameLines(new Map(lines.map((l) => [l.line, l]))) })
       .catch(() => { if (live) setBlameLines(null) })
     return () => { live = false }
-  }, [ready, blameOn, projectId, file, saveState])
+  }, [ready, blameOn, projectId, file, blameRevision])
   useEffect(() => {
     const hit = blame && !modified ? blame.get(cursor.line) : undefined
     const show = () => editor.current?.setLineNote?.(cursor.line, hit ? blameText(hit, Date.now(), blameSummary) : null)
@@ -607,7 +611,9 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
     if (!ready || !active || !handle) return
     const entry = { file, handle, text: () => handle.getValue() }
     setActiveEditor(entry)
-    return () => setActiveEditor(null)
+    return () => {
+      if (getActiveEditor()?.handle === handle) setActiveEditor(null)
+    }
   }, [ready, active, file])
   const collab = useCollab()
   const sharingThis = collab.role === 'host' && collab.file === file
@@ -735,8 +741,8 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
       {saveAsOpen && createPortal(<Picker label={tr('Lưu thành…')} placeholder={tr('Đường dẫn tệp mới')} items={[] as string[]}
         itemKey={(item) => item} itemText={(item) => item}
         filter={(_items, query) => {
-          const path = query.trim()
-          return path && !/^(?:\/|[A-Za-z]:)/.test(path) && !/[\\\x00-\x1f]/.test(path)
+          const path = query.trim().replace(/\\/g, '/')
+          return path && !/^(?:\/|[A-Za-z]:)/.test(path) && !/[\x00-\x1f]/.test(path)
             && path.split('/').every((part) => part && part !== '.' && part !== '..') ? [{ item: path, positions: [] }] : []
         }}
         empty={tr('Nhập đường dẫn tệp tương đối.')} onCancel={() => setSaveAsOpen(false)}

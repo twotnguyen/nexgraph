@@ -558,6 +558,36 @@ export function ArchitectureCanvas({
   }, [projectId, revision, deltaMode, deltaBase])
 
   const prevScopeRef = useRef<{ projectId: string; revision: number }>({ projectId, revision })
+  const prevProjectIdRef = useRef(projectId)
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return
+    prevProjectIdRef.current = projectId
+    const nextDir = initialParent?.startsWith('file:')
+      ? (initialParent.slice(5).includes('/') ? `dir:${initialParent.slice(5, initialParent.lastIndexOf('/'))}` : undefined)
+      : initialParent
+    setCrumbs([{ id: null }, ...(nextDir ? [{ id: nextDir, label: nextDir }] : [])])
+    cameraStackRef.current = []
+    setCameraStack([])
+    setRestoreViewport(null)
+    setSelectedBlockId(initialParent?.startsWith('file:') ? canonicalBlockId(initialParent) : null)
+    setArchLens('folder')
+    setArchMode('blocks')
+    setActiveLayerId(initialLayerId ?? null)
+    setActiveCapId(null)
+    setDeltaMode(false)
+    setDeltaBase('')
+    setDelta(null)
+    setDeltaError(null)
+    setTopoMode(false)
+    setTopoStepIndex(0)
+    setFetchedTopo(null)
+    setTopoError(null)
+    setHyperedgesOn(false)
+    setFetchedHyperedges(null)
+    setHyperedgeError(null)
+    setPanel(null)
+    setEvidence(null)
+  }, [projectId, initialParent, initialLayerId])
   useEffect(() => {
     void initialParent
     void retry
@@ -818,14 +848,19 @@ export function ArchitectureCanvas({
         list.push(b)
         lanes.set(role, list)
       }
-      let laneCol = 0
+      let laneX = 0
       for (const role of SWIMLANE_ROLES) {
         const items = lanes.get(role)
         if (!items || items.length === 0) continue
-        items.forEach((b, row) => {
-          swimlanePos[b.id] = { x: laneCol * (BOX_W + 72), y: row * (BOX_H + 36) }
-        })
-        laneCol += 1
+        let laneWidth = BOX_W
+        let cursorY = 0
+        for (const b of items) {
+          const dims = groups[b.id] ?? { width: BOX_W, height: BOX_H }
+          swimlanePos[b.id] = { x: laneX, y: cursorY }
+          laneWidth = Math.max(laneWidth, dims.width)
+          cursorY += dims.height + 36
+        }
+        laneX += laneWidth + 72
       }
     }
 
@@ -926,7 +961,7 @@ export function ArchitectureCanvas({
       })
 
       if (childView) {
-        const origin = laid.pos[b.id]
+        const origin = swimlanePos[b.id] ?? laid.pos[b.id] ?? { x: 0, y: 0 }
         childView.blocks.forEach((child) => {
           const point = cluster.pos[child.id]
           const childDiff = !activeDelta && diffOverlayOn ? diffKindForBlockId(child.id, fileDiffMap) : null
@@ -1009,7 +1044,7 @@ export function ArchitectureCanvas({
           target: l.to,
           label: edgeLabel,
           width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),
-          points: laid.routes[key],
+          points: archLens === 'swimlane' ? undefined : laid.routes[key],
           ...(isCycleOrRev
             ? { color: 'var(--color-error-red)', markerColor: '#dc2626', strong: true }
             : added
@@ -1502,6 +1537,8 @@ export function ArchitectureCanvas({
                 pendingSelectionSyncRef.current = undefined
               }
               setSelectedBlockId(cid)
+              setEvidence(null)
+              setArchMode('blocks')
             }}
           />
           {evidence && (
@@ -1597,7 +1634,7 @@ export function ArchitectureCanvas({
               <ZoomLevel />
               <ArchViewportBridge onReady={handleViewportReady} restoreViewport={restoreViewport} />
               <AutoFit
-                padding={0.05}
+                padding={0.12}
                 refit="until-user-moves"
                 resetKey={restoreViewport ? `restore:${restoreViewport.seq}` : `${current ?? 'root'}:${archLens}:${Object.keys(laid.groups).sort().join(',')}`}
                 initialViewport={restoreViewport}

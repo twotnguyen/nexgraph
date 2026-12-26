@@ -314,12 +314,67 @@ export function formatSessionUsageForNex(details: AgentSessionUsageDetails): str
   return lines.join('\n')
 }
 
+export function transcriptUsageEvents(session: StoredSession): UsageEventInput[] {
+  const events: UsageEventInput[] = []
+  let idx = 0
+  for (const entry of session.manager.getBranch()) {
+    if (entry.type !== 'custom' || entry.customType !== 'nexgraph_usage') continue
+    const usage = entry.data as (AgentUsage & { taskId?: string; turnId?: string; eventId?: string; model?: string; provider?: string }) | undefined
+    if (!usage || typeof usage.inputTokens !== 'number' || typeof usage.outputTokens !== 'number') continue
+    idx += 1
+    const turnId = (typeof usage.turnId === 'string' && usage.turnId)
+      ? usage.turnId
+      : (typeof usage.taskId === 'string' && usage.taskId ? usage.taskId : `turn-${idx}`)
+    const timestamp = Date.parse(entry.timestamp)
+    events.push({
+      turnId,
+      eventId: typeof usage.eventId === 'string' && usage.eventId ? usage.eventId : entry.id,
+      ...(typeof usage.model === 'string' && usage.model ? { model: usage.model } : {}),
+      ...(typeof usage.provider === 'string' && usage.provider ? { provider: usage.provider } : {}),
+      inputTokens: Math.max(0, usage.inputTokens),
+      outputTokens: Math.max(0, usage.outputTokens),
+      cacheReadTokens: typeof usage.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens) ? Math.max(0, usage.cacheReadTokens) : 0,
+      cacheWriteTokens: typeof usage.cacheWriteTokens === 'number' && Number.isFinite(usage.cacheWriteTokens) ? Math.max(0, usage.cacheWriteTokens) : 0,
+      costUsd: typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) ? usage.costUsd : null,
+      ...(Number.isFinite(timestamp) ? { timestamp } : {})
+    })
+  }
+  return events
+}
+
 /**
  * Lịch sử hội thoại gọn để phát lại vào phiên OpenCode mới khi `ocId` không còn ở sidecar (404)
- * hoặc khi mở lại phiên đã di trú từ Pi cũ.
+ * hoặc khi mở lại phiên đã di trú từ Pi cũ / vừa nén ngữ cảnh (`nexgraph_compaction`).
  */
 export function replayHistory(session: StoredSession, clean: (text: string, limit?: number) => string): { role: 'user' | 'assistant'; text: string }[] {
-  return transcript(session, clean)
+  const branch = session.manager.getBranch()
+  let lastCompactionIdx = -1
+  let compactionSummary = ''
+  let retainedIds: Set<string> | null = null
+  for (let i = 0; i < branch.length; i++) {
+    const entry = branch[i]
+    if (entry.type === 'custom' && entry.customType === 'nexgraph_compaction') {
+      const data = entry.data as { summary?: unknown; retainedMessageIds?: unknown } | undefined
+      if (typeof data?.summary === 'string' && data.summary.trim()) {
+        lastCompactionIdx = i
+        compactionSummary = clean(data.summary.trim(), 24_000)
+        retainedIds = Array.isArray(data.retainedMessageIds)
+          ? new Set(data.retainedMessageIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+          : null
+      }
+    }
+  }
+  const all = transcript(session, clean)
     .filter((item) => item.text.trim().length > 0)
+  if (lastCompactionIdx === -1) {
+    return all.map((item) => ({ role: item.role, text: item.text }))
+  }
+  const postCompactionIds = new Set<string>()
+  for (let i = lastCompactionIdx + 1; i < branch.length; i++) {
+    if (branch[i].type === 'message') postCompactionIds.add(branch[i].id)
+  }
+  const kept = all
+    .filter((item) => postCompactionIds.has(item.id) || Boolean(retainedIds?.has(item.id)))
     .map((item) => ({ role: item.role, text: item.text }))
+  return [{ role: 'assistant', text: compactionSummary }, ...kept]
 }

@@ -28,7 +28,17 @@
 .canvas-wrap[data-split='up'] .ws-center-tabs > .editor-side { bottom: 50%; top: 0; left: 0; right: 0; border-left: 0; border-bottom: 1px solid var(--color-border); }
 .canvas-wrap[data-split='down'] .ws-center-tabs > .code-viewer.editor-tab:not(.editor-side) { bottom: 50%; top: 0; left: 0; right: 0; }
 .canvas-wrap[data-split='down'] .ws-center-tabs > .editor-side { top: 50%; bottom: 0; left: 0; right: 0; border-left: 0; border-top: 1px solid var(--color-border); }
-.editor-side .editor-path { display: inline-flex; align-items: center; gap: 4px; }
+.editor-side .editor-path { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.editor-side .editor-path > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-viewer.editor-tab { min-width: 0; }
+.code-viewer.editor-tab .code-head { flex-wrap: nowrap; min-width: 0; gap: 6px; }
+.code-viewer.editor-tab .ws-editor-actions { flex-shrink: 0; min-width: 0; }
+@media (max-width: 1120px) {
+  .canvas-wrap.split > .code-viewer.editor-tab:not(.editor-side),
+  .canvas-wrap.split .ws-center-tabs > .code-viewer.editor-tab:not(.editor-side) { right: 44%; }
+  .canvas-wrap.split > .editor-side,
+  .canvas-wrap.split .ws-center-tabs > .editor-side { left: 56%; }
+}
 .vim-status { font-family: var(--font-mono, monospace); font-size: 11px; }
 .vim-status input { width: 12em; border: 0; background: transparent; color: inherit; font: inherit; }
 /* Inline blame: chữ mờ nghiêng cuối dòng có con trỏ. */

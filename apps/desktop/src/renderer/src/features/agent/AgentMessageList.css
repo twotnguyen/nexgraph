@@ -149,5 +149,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-shimmer { animation: none; }
+  .agent-shimmer {
+    background-position: 0 0;
+    animation: nx-pulse-soft 1.8s ease-in-out infinite;
+  }
 }

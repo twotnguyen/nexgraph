@@ -527,6 +527,10 @@ export function matchAstPatternInText(
 
   const out: Array<{ line: number; column: number; end_line: number; end_column: number; matched_text: string; captures: Record<string, string> }> = []
   for (let m = regex.exec(searchTarget); m !== null; m = regex.exec(searchTarget)) {
+    if (m[0].length === 0) {
+      regex.lastIndex += 1
+      continue
+    }
     const rawMatched = code.slice(m.index, m.index + m[0].length)
     if (notPattern) {
       const { regex: notRe } = compileAstPatternRegex(notPattern)

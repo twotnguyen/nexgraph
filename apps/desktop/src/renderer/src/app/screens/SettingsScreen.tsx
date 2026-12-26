@@ -100,6 +100,7 @@ function NumberSetting({ id, value, min, max, onChange }: { id: string; value: n
 /** Màn Tài khoản AI: key theo nhà cung cấp → nhà cung cấp tuỳ chỉnh → OAuth gói đăng ký → chọn model → kiểm tra kết nối. */
 export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel = vi.settings.back }: { onBack: () => void; initialPage?: string; onOpenLicenses?: () => void; backLabel?: string }) {
   const [providers, setProviders] = useState<ProviderInfo[]>([])
+  const [providersLoaded, setProvidersLoaded] = useState(false)
   const [models, setModels] = useState<ModelInfo[]>([])
   const [settings, setSettings] = useState<AiSettings | null>(null)
   const [keyProvider, setKeyProvider] = useState('')
@@ -149,6 +150,8 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const [evalProjects, setEvalProjects] = useState<ProjectSummary[]>([])
   const [evalProjectId, setEvalProjectId] = useState('')
   const [evalProjectsError, setEvalProjectsError] = useState<Message | null>(null)
+  const [toolsProjectId, setToolsProjectId] = useState('')
+  const [toolsAllowCommands, setToolsAllowCommands] = useState(false)
   const [toolsCatalogEntries, setToolsCatalogEntries] = useState<ToolCatalogPopoverEntry[] | undefined>(undefined)
   const [toolsStudioTemplates, setToolsStudioTemplates] = useState<QueryStudioTemplateView[] | undefined>(undefined)
   const [toolsCatalogMode, setToolsCatalogMode] = useState<'ask' | 'plan' | 'edit'>('ask')
@@ -159,6 +162,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       const list = await window.nexgraph.project.list()
       setEvalProjects(list)
       setEvalProjectId((cur) => (cur && list.some((p) => p.project_id === cur) ? cur : (list[0]?.project_id ?? '')))
+      setToolsProjectId((cur) => (cur && list.some((p) => p.project_id === cur) ? cur : (list[0]?.project_id ?? '')))
     } catch (e) {
       setEvalProjectsError(errorMsg(e))
     }
@@ -167,27 +171,36 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
     void loadEvalProjects()
   }, [loadEvalProjects])
   useEffect(() => {
-    if (!evalProjectId) {
+    if (!toolsProjectId) {
       setToolsCatalogEntries(undefined)
       setToolsStudioTemplates(undefined)
+      setToolsAllowCommands(false)
       return
     }
     let alive = true
     setToolsCatalogError(null)
+    const getExecFn = window.nexgraph.agent?.getExecution
+    if (typeof getExecFn === 'function') {
+      void getExecFn(toolsProjectId)
+        .then((ex) => { if (alive) setToolsAllowCommands(Boolean(ex?.allowCommands)) })
+        .catch(() => { if (alive) setToolsAllowCommands(false) })
+    } else {
+      setToolsAllowCommands(false)
+    }
     const catalogFn = window.nexgraph.agent?.toolCatalog
     if (typeof catalogFn === 'function') {
-      void catalogFn(evalProjectId, { mode: toolsCatalogMode })
+      void catalogFn(toolsProjectId, { mode: toolsCatalogMode })
         .then((res) => { if (alive) setToolsCatalogEntries(res.tools) })
         .catch((err) => { if (alive) setToolsCatalogError(errorMsg(err)) })
     }
     const listFn = window.nexgraph.agent?.queryStudioList
     if (typeof listFn === 'function') {
-      void listFn(evalProjectId)
+      void listFn(toolsProjectId)
         .then((res) => { if (alive) setToolsStudioTemplates(res) })
         .catch((err) => { if (alive) setToolsCatalogError(errorMsg(err)) })
     }
     return () => { alive = false }
-  }, [evalProjectId, toolsCatalogMode])
+  }, [toolsProjectId, toolsCatalogMode])
   useEffect(() => {
     let alive = true
     void window.nexgraph.app?.version().then((version) => { if (alive) setAppVersion(version) }).catch(() => {})
@@ -224,9 +237,12 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       const a = window.nexgraph.auth
       const [providers, models] = await Promise.all([a.list(), a.models()])
       setProviders(providers)
+      setProvidersLoaded(true)
       setModels(models)
-      setKeyProvider((prev) => prev || providers.find((p) => !p.custom && p.hasKey)?.id || providers.find((p) => !p.custom)?.id || '')
+      const apiKeyProviders = providers.filter((p) => !p.custom && (p.authMethods?.includes('api_key') ?? true))
+      setKeyProvider((prev) => (prev && apiKeyProviders.some((p) => p.id === prev) ? prev : (apiKeyProviders.find((p) => p.hasKey)?.id || apiKeyProviders[0]?.id || '')))
     } catch (e) {
+      setProvidersLoaded(true)
       setError(errorMsg(e))
     }
     await currentSettings
@@ -580,26 +596,42 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {shows('tools') && <section className="settings-section" aria-labelledby="settings-tools-title">
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <h2 id="settings-tools-title">{tr('Danh mục công cụ & Query Studio')}</h2>
-          <label className="field" style={{ margin: 0, minWidth: 0 }}>
-            <span className="sr-only">{tr('Xem theo chế độ trợ lý')}</span>
-            <select
-              aria-label={tr('Xem theo chế độ trợ lý')}
-              value={toolsCatalogMode}
-              onChange={(e) => setToolsCatalogMode(e.target.value as 'ask' | 'plan' | 'edit')}
-            >
-              <option value="ask">{tr('Chế độ Hỏi (chỉ đọc)')}</option>
-              <option value="plan">{tr('Chế độ Kế hoạch (chỉ đọc)')}</option>
-              <option value="edit">{tr('Chế độ Sửa (cần duyệt)')}</option>
-            </select>
-          </label>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {evalProjects.length > 0 && (
+              <label className="field" style={{ margin: 0, minWidth: 0 }}>
+                <span className="sr-only">{tr('Chọn dự án cho công cụ')}</span>
+                <select
+                  aria-label={tr('Chọn dự án cho công cụ')}
+                  value={toolsProjectId}
+                  onChange={(e) => setToolsProjectId(e.target.value)}
+                >
+                  {evalProjects.map((p) => (
+                    <option key={p.project_id} value={p.project_id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="field" style={{ margin: 0, minWidth: 0 }}>
+              <span className="sr-only">{tr('Xem theo chế độ trợ lý')}</span>
+              <select
+                aria-label={tr('Xem theo chế độ trợ lý')}
+                value={toolsCatalogMode}
+                onChange={(e) => setToolsCatalogMode(e.target.value as 'ask' | 'plan' | 'edit')}
+              >
+                <option value="ask">{tr('Chế độ Hỏi (chỉ đọc)')}</option>
+                <option value="plan">{tr('Chế độ Kế hoạch (chỉ đọc)')}</option>
+                <option value="edit">{tr('Chế độ Sửa (cần duyệt)')}</option>
+              </select>
+            </label>
+          </div>
         </div>
         <p className="muted">
           {tr('Tác tử con (subagent): BẬT chỉ đọc (nexgraph_reader · cô lập 3 tầng: gỡ general/explore, depth=1, steps=8, 0 quyền ghi/lệnh/mạng).')}
         </p>
         {toolsCatalogError && <p role="alert" className="inline-message error">{msgText(toolsCatalogError)}</p>}
         {(() => {
-          const saveStudioFn = evalProjectId ? window.nexgraph.agent?.queryStudioSave : undefined
-          const delStudioFn = evalProjectId ? window.nexgraph.agent?.queryStudioDelete : undefined
+          const saveStudioFn = toolsProjectId ? window.nexgraph.agent?.queryStudioSave : undefined
+          const delStudioFn = toolsProjectId ? window.nexgraph.agent?.queryStudioDelete : undefined
           const copyToolSnippet = (snippet: string) => {
             const text = snippet.trim()
             if (!text) return
@@ -613,28 +645,28 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
             )
           }
           return (
-            <div style={{ maxWidth: '100%', overflowX: 'auto' }}>
+            <div style={{ maxWidth: '100%' }}>
               <ToolCatalogPopover
                 open
                 embedded
                 mode={toolsCatalogMode}
-                allowCommands={false}
+                allowCommands={toolsAllowCommands}
                 subagentEnabled
-                projectId={evalProjectId || undefined}
+                projectId={toolsProjectId || undefined}
                 entries={toolsCatalogEntries}
                 templates={toolsStudioTemplates}
                 onInsert={copyToolSnippet}
                 onInsertCatalog={copyToolSnippet}
-                onSaveTemplate={evalProjectId && typeof saveStudioFn === 'function'
+                onSaveTemplate={toolsProjectId && typeof saveStudioFn === 'function'
                   ? async (draft) => {
-                      const saved = await saveStudioFn(evalProjectId, draft)
+                      const saved = await saveStudioFn(toolsProjectId, draft)
                       setToolsStudioTemplates((prev) => [saved, ...(prev ?? []).filter((t) => t.id !== saved.id)])
                       return saved
                     }
                   : undefined}
-                onDeleteTemplate={evalProjectId && typeof delStudioFn === 'function'
+                onDeleteTemplate={toolsProjectId && typeof delStudioFn === 'function'
                   ? async (tid) => {
-                      await delStudioFn(evalProjectId, tid)
+                      await delStudioFn(toolsProjectId, tid)
                       setToolsStudioTemplates((prev) => (prev ?? []).filter((t) => t.id !== tid))
                     }
                   : undefined}
@@ -667,10 +699,11 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
         <h2>{vi.accounts.apiKeyTitle}</h2>
         <p className="muted">{vi.accounts.apiKeyLead}</p>
         <label className="field">{vi.accounts.provider}
-          <select value={keyProvider} disabled={busy} onChange={(e) => {
+          <select value={keyProvider} disabled={busy || !providersLoaded} onChange={(e) => {
             setKeyProvider(e.target.value)
             setKeyInput('')
           }}>
+            {!providersLoaded && <option value="">{tr('Đang tải nhà cung cấp…')}</option>}
             {providers.filter((p) => !p.custom && (p.authMethods?.includes('api_key') ?? true)).map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
         </label>
@@ -821,6 +854,8 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
             report={runtimeReport}
             loading={runtimeLoading}
             error={runtimeError}
+            hideHeading
+            emptyHint={evalProjects.length === 0 ? tr('Hãy mở ít nhất một dự án để kiểm tra chẩn đoán runtime Nex.') : undefined}
             onRefresh={() => { void loadRuntimeCapabilities(true) }}
           />
         )}

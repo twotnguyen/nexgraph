@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  GRAPH_JSON_WORKER_THRESHOLD_BYTES, LIB_URLS, LOCAL_LIBS_PREFIX, PAGE_CSP, VIS_INTEGRITY, discoverGraphPages,
+  GRAPH_JSON_WORKER_THRESHOLD_BYTES, LIB_URLS, LOCAL_LIBS_PREFIX, PAGE_CSP, VIS_INTEGRITY, WIKI_CSP, discoverGraphPages,
   handlePageRequest, handleWebRequest, injectCsp, isAllowedRequest, lineFromSourceLocation, localLibFor, localLibUrl,
-  optimizeLargeGraphHtml, readGraphJsonCommunity, readGraphJsonIndex, rebrandHtml, resolveGraphPage, rewriteLocalLibUrls
+  optimizeCallflowHtml, optimizeLargeGraphHtml, readGraphJsonCommunity, readGraphJsonIndex, rebrandHtml, resolveGraphPage,
+  rewriteLocalLibUrls
 } from '../src/main/features/graph-pages/pages'
 import { canOpenPageSource } from '@nexgraph/contracts/graph-pages'
 
@@ -472,5 +473,48 @@ network.once('stabilizationIterationsDone', () => {
     const scriptMatch = out.match(/<script>([\s\S]*?)<\/script>/)
     expect(scriptMatch).not.toBeNull()
     expect(() => new Function(scriptMatch?.[1] ?? '')).not.toThrow()
+  })
+
+  it('P1-3: wiki Markdown áp dụng WIKI_CSP script-src none và chặn link javascript:/entity-encoded XSS', async () => {
+    const { root, dir } = fixture()
+    const wikiDir = join(dir, 'demo-wiki')
+    mkdirSync(wikiDir)
+    writeFileSync(
+      join(wikiDir, 'xss.md'),
+      [
+        '# Bảo mật Wiki',
+        '[js](javascript:alert(1))',
+        '[entity](&#106;avascript:alert(2))',
+        '[data](data:text/html,<script>alert(3)</script>)',
+        '[safe](https://example.com/docs)',
+        '<script>alert(4)</script>',
+        '<img src="x" onerror="alert(5)">'
+      ].join('\n\n')
+    )
+    const res = await handlePageRequest(
+      `nxpage://p1/${encodeURIComponent('demo-wiki/xss.md')}`,
+      { roots: roots('p1', root), libsDir: libs() }
+    )
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-security-policy')).toBe(WIKI_CSP)
+    expect(WIKI_CSP).toContain("script-src 'none'")
+    const html = await res.text()
+    expect(html).not.toMatch(/href\s*=\s*["']\s*(?:javascript|vbscript|data):/i)
+    expect(html).not.toContain('&#106;avascript:')
+    expect(html).not.toContain('<script>alert(4)</script>')
+    expect(html).not.toMatch(/<img\b[^>]*\sonerror\s*=/i)
+    expect(html).toContain('&lt;img src=&quot;x&quot;')
+    expect(html).toContain('https://example.com/docs')
+  })
+
+  it('LIVE-P0-05: optimizeCallflowHtml đưa thẻ script mermaid ra khỏi <head> để không chặn sơn khung đầu', () => {
+    const raw = `<!DOCTYPE html><html><head><title>Call Flow</title><script src="/${LOCAL_LIBS_PREFIX}mermaid-11.min.js"></script></head><body><div class="mermaid">graph TD\nA-->B</div><script>mermaid.initialize({startOnLoad:true});</script></body></html>`
+    const out = optimizeCallflowHtml(raw)
+    const headClose = out.indexOf('</head>')
+    const mermaidIdx = out.indexOf('mermaid-11.min.js')
+    const initIdx = out.indexOf('mermaid.initialize')
+    expect(headClose).toBeGreaterThan(0)
+    expect(mermaidIdx).toBeGreaterThan(headClose)
+    expect(mermaidIdx).toBeLessThan(initIdx)
   })
 })

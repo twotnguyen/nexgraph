@@ -7,11 +7,15 @@ import { useLocale } from '../../shared/lib/locale'
 import { tr } from '../../i18n/strings'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
+import { initializeTheme } from '../../shared/lib/useTheme'
 import '@fontsource/be-vietnam-pro/400.css'
 import '@fontsource/be-vietnam-pro/500.css'
 import '@fontsource/be-vietnam-pro/600.css'
 import '@fontsource/jetbrains-mono/400.css'
 import '../../styles.css'
+import '../../styles/tab-motion.css'
+
+initializeTheme()
 
 function AgentView() {
   useLocale()

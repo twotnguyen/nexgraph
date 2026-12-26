@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GitMergeDriverStatus, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import { Icon } from '../../shared/ui/icons'
 import { tr, vi } from '../../i18n/strings'
@@ -11,24 +11,45 @@ export function HookCard({ project }: { project: ProjectSummary }) {
   const [status, setStatus] = useState<Status | null>(null)
   const [mergeStatus, setMergeStatus] = useState<GitMergeDriverStatus | null>(null)
   const [mergeBusy, setMergeBusy] = useState(false)
+  const [hookBusy, setHookBusy] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
   const [error, setError] = useState<Message | null>(null)
+  const loadSeqRef = useRef(0)
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     try {
       const s = await window.nexgraph.hook.status(project.project_id)
+      if (seq !== loadSeqRef.current) return
       setStatus(s)
     } catch (e) {
+      if (seq !== loadSeqRef.current) return
       setError(errorMsg(e))
     }
     try {
       const m = await window.nexgraph.hook.mergeDriverStatus?.(project.project_id)
+      if (seq !== loadSeqRef.current) return
       if (m) setMergeStatus(m)
     } catch {
       // Không chặn thẻ hook chính nếu không kiểm tra được merge-driver.
     }
   }, [project.project_id])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    setStatus(null)
+    setMergeStatus(null)
+    setPreview(null)
+    setError(null)
+    void load()
+    return () => { loadSeqRef.current++ }
+  }, [load])
+  useEffect(() => {
+    if (preview == null) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !hookBusy && !mergeBusy) setPreview(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [preview, hookBusy, mergeBusy])
 
   const openDialog = async () => {
     setError(null)
@@ -41,12 +62,17 @@ export function HookCard({ project }: { project: ProjectSummary }) {
     }
   }
   const apply = async (install: boolean) => {
+    if (hookBusy) return
+    setHookBusy(true)
+    setError(null)
     try {
       await (install ? window.nexgraph.hook.install(project.project_id) : window.nexgraph.hook.uninstall(project.project_id))
       setPreview(null)
       await load()
     } catch (e) {
       setError(errorMsg(e))
+    } finally {
+      setHookBusy(false)
     }
   }
   const toggleMergeDriver = async () => {
@@ -78,9 +104,9 @@ export function HookCard({ project }: { project: ProjectSummary }) {
       </button>
       {error && preview == null && <p role="alert" className="error">{msgText(error)}</p>}
       {preview != null && (
-        <div className="modal-backdrop">
-          <div role="dialog" aria-label={vi.hook.title} className="modal">
-            <header><h2>{vi.hook.title}</h2><button type="button" aria-label={vi.hook.close} onClick={() => setPreview(null)}>×</button></header>
+        <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget && !hookBusy && !mergeBusy) setPreview(null) }}>
+          <div role="dialog" aria-modal="true" aria-label={vi.hook.title} className="modal">
+            <header><h2>{vi.hook.title}</h2><button type="button" aria-label={vi.hook.close} disabled={hookBusy || mergeBusy} onClick={() => setPreview(null)}>×</button></header>
             <p className="muted">{vi.hook.preview}</p>
             <pre className="mono">{preview}</pre>
             {status === 'outdated' && <p className="muted">{vi.hook.outdated}</p>}
@@ -116,8 +142,8 @@ export function HookCard({ project }: { project: ProjectSummary }) {
             )}
             {error && <p role="alert" className="error">{msgText(error)}</p>}
             <div className="row">
-              {status !== 'on' && <button type="button" className="primary" onClick={() => void apply(true)}>{vi.hook.install}</button>}
-              {(status === 'on' || status === 'outdated') && <button type="button" onClick={() => void apply(false)}>{vi.hook.uninstall}</button>}
+              {status !== 'on' && <button type="button" className="primary" disabled={hookBusy} onClick={() => void apply(true)}>{vi.hook.install}</button>}
+              {(status === 'on' || status === 'outdated') && <button type="button" disabled={hookBusy} onClick={() => void apply(false)}>{vi.hook.uninstall}</button>}
             </div>
           </div>
         </div>

@@ -137,6 +137,7 @@ export class McpHttpManager {
           child.off('error', onError)
           child.off('exit', onExit)
           lines.off('line', onLine)
+          lines.close()
         }
         const fail = (msg: string) => {
           cleanup()

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
@@ -40,6 +40,8 @@ function ProjectAgentPanel(props: AgentPanelProps) {
     onOpenSettings,
     dock,
     onToggleDock,
+    placement,
+    onTogglePlacement,
     onDiagramPinned
   } = props
   const c = useAgentController(props)
@@ -64,6 +66,22 @@ function ProjectAgentPanel(props: AgentPanelProps) {
   }, [c.msgs, c.work.tools, c.work.usage.inputTokens, c.effectiveContext?.tokens])
   const [compactionPreview, setCompactionPreview] = useState<CompactionPreviewResult | null>(null)
   const [compactionLoading, setCompactionLoading] = useState(false)
+  const compactionSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      compactionSeqRef.current += 1
+    }
+  }, [])
+  const activeSessionId = c.work.sessionId
+  useEffect(() => {
+    void activeSessionId
+    compactionSeqRef.current += 1
+    setCompactionLoading(false)
+    setCompactionPreview(null)
+  }, [activeSessionId])
   const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false)
   const [tasksTree, setTasksTree] = useState<SubagentTaskTree | null>(null)
   const [tasksLoading, setTasksLoading] = useState(false)
@@ -93,16 +111,24 @@ function ProjectAgentPanel(props: AgentPanelProps) {
 
   useEffect(() => {
     const onFormEvent = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string; request?: QuestionFormRequest | null }>).detail
+      const detail = (event as CustomEvent<{ projectId?: string; request?: QuestionFormRequest | null; error?: string | null }>).detail
       if (!detail || (detail.projectId && detail.projectId !== projectId)) return
+      if (detail.error) {
+        setFormError(msg(detail.error))
+        return
+      }
       setActiveFormRequest(detail.request ?? null)
       setFormError(null)
     }
     window.addEventListener('nexgraph:agent-form', onFormEvent)
     const subscribeForm = window.nexgraph.agent?.onFormEvent
     const unsubForm = typeof subscribeForm === 'function'
-      ? subscribeForm((pid, req) => {
+      ? subscribeForm((pid, req, err) => {
           if (pid !== projectId) return
+          if (err) {
+            setFormError(msg(err))
+            return
+          }
           setActiveFormRequest(req ?? null)
           setFormError(null)
         })
@@ -164,23 +190,31 @@ function ProjectAgentPanel(props: AgentPanelProps) {
 
   const handlePreviewCompaction = previewCompactionFn
     ? () => {
+        const seq = ++compactionSeqRef.current
         setCompactionLoading(true)
         void previewCompactionFn(projectId, c.work.sessionId ? { sessionId: c.work.sessionId } : undefined)
-          .then((res) => setCompactionPreview(res))
-          .catch((err) => c.setError(errorMsg(err)))
-          .finally(() => setCompactionLoading(false))
+          .then((res) => { if (mountedRef.current && compactionSeqRef.current === seq) setCompactionPreview(res) })
+          .catch((err) => { if (mountedRef.current && compactionSeqRef.current === seq) c.setError(errorMsg(err)) })
+          .finally(() => { if (mountedRef.current && compactionSeqRef.current === seq) setCompactionLoading(false) })
       }
     : undefined
 
   const handleExecuteCompaction = executeCompactionFn
     ? () => {
+        const seq = ++compactionSeqRef.current
         setCompactionLoading(true)
         void executeCompactionFn(projectId, c.work.sessionId ? { sessionId: c.work.sessionId } : undefined)
-          .then((res) => setCompactionPreview(res))
-          .catch((err) => c.setError(errorMsg(err)))
-          .finally(() => setCompactionLoading(false))
+          .then((res) => { if (mountedRef.current && compactionSeqRef.current === seq) setCompactionPreview(res) })
+          .catch((err) => { if (mountedRef.current && compactionSeqRef.current === seq) c.setError(errorMsg(err)) })
+          .finally(() => { if (mountedRef.current && compactionSeqRef.current === seq) setCompactionLoading(false) })
       }
     : undefined
+
+  const handleCancelCompaction = () => {
+    compactionSeqRef.current += 1
+    setCompactionLoading(false)
+    setCompactionPreview(null)
+  }
 
   const pinDiagramFn = window.nexgraph.graphPages?.pinDiagram
   const handlePinDiagram = pinDiagramFn
@@ -215,6 +249,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
         checking={c.checking}
         workLocked={c.workLocked}
         dock={dock}
+        placement={placement}
         onSetView={c.setView}
         onToggleHistory={() => {
           c.setView(c.view === 'history' ? 'chat' : 'history')
@@ -227,6 +262,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
         onOpenConnect={() => c.setConnect(true)}
         onConnectOpenCode={onConnectOpenCode}
         onToggleDock={onToggleDock}
+        onTogglePlacement={onTogglePlacement}
         onOpenSettings={onOpenSettings}
         onClose={onClose}
       />
@@ -255,7 +291,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
             loading={compactionLoading}
             onPreview={handlePreviewCompaction}
             onConfirmCompact={handleExecuteCompaction}
-            onCancel={() => setCompactionPreview(null)}
+            onCancel={handleCancelCompaction}
             onAttachForNex={(preview) => {
               c.setAttachments((current) => {
                 if (current.some((item) => item.kind === 'context_compaction')) return current
@@ -415,6 +451,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           toolsUnavailable={c.toolsUnavailable}
           modeHint={c.modeHint}
           disabledTools={c.disabledTools}
+          allowCommands={c.work.execution.allowCommands}
           profiles={c.profiles}
           activeProfile={c.activeProfile}
           availableModels={c.availableModels}

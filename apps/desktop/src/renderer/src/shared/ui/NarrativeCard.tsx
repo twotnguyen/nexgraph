@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { NarrativeCitation, NarrativeResult, NarrativeSection } from '@nexgraph/contracts/graph-types'
 import { tr } from '../../i18n/strings'
 import { useLocale } from '../lib/locale'
@@ -96,20 +96,39 @@ export function NarrativeCard({
   const [data, setData] = useState<NarrativePayload | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Message | null>(null)
+  const reqSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    void projectId
+    void target
+    reqSeqRef.current += 1
+    setData(null)
+    setError(null)
+    setLoading(false)
+  }, [projectId, target])
 
   const run = async (noCache = false) => {
     const narrative = window.nexgraph?.semantic?.narrative
     if (typeof narrative !== 'function' || loading) return
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
     try {
       const res = await narrative(projectId, target, { lang: locale, noCache })
+      if (!mountedRef.current || reqSeqRef.current !== seq) return
       setData(res)
       if (res.labels && onLabelsLoaded) onLabelsLoaded(res.labels)
     } catch (err: unknown) {
+      if (!mountedRef.current || reqSeqRef.current !== seq) return
       setError(errorMsg(err))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && reqSeqRef.current === seq) setLoading(false)
     }
   }
 

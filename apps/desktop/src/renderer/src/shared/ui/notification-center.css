@@ -5,10 +5,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 28px;
+  width: 26px;
+  height: 24px;
   padding: 0;
-  border-radius: 7px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
   color: var(--color-muted);
 }
 .notification-bell:hover,
@@ -48,5 +50,6 @@
 .notification-head button:disabled { opacity: .5; cursor: default; }
 .notification-panel ul { list-style: none; margin: 0; padding: 0; }
 .notification-panel li { display: flex; align-items: flex-start; gap: 6px; padding: 7px 6px; border-top: 1px solid var(--color-border); font-size: 12px; }
+.notification-panel li > span.notification-msg,
 .notification-panel li > span[role='status'] { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .notification-panel .muted { margin: 6px; font-size: 12px; }

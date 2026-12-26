@@ -4,7 +4,7 @@ import type {
   TracebackFrameCandidate,
   TracebackInvestigationResult
 } from '@nexgraph/contracts/m3-analysis'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
@@ -114,6 +114,16 @@ export function TracebackInvestigationPanel({
   const [hypothesisText, setHypothesisText] = useState('')
   const [pinning, setPinning] = useState(false)
   const [pinnedNotice, setPinnedNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    void projectId
+    setRawTraceback('')
+    setSelectedCandidates({})
+    setResult(null)
+    setError(null)
+    setHypothesisText('')
+    setPinnedNotice(null)
+  }, [projectId])
 
   const runInvestigation = async (
     textToAnalyze: string,

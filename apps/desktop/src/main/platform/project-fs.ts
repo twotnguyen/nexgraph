@@ -31,6 +31,25 @@ const conflict = (relPath: string): FsError => new FsError('conflict', `Tệp đ
 const PROTECTED_NAMES = new Set(['.git', '.nexgraph', '.opencode', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'])
 const PROTECTED_PREFIXES = ['.env', 'credentials', 'kubeconfig', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']
 const SQLITE_EXTERNAL_RE = /\.(?:sqlite|sqlite3|db)$/i
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+const CONTROL_CHAR_RE = /[\x00-\x1f]/
+
+/**
+ * Chặn thành phần đường dẫn không an toàn đa nền tảng (Windows device names như CON/NUL/COM1-9/LPT1-9,
+ * dấu chấm hoặc khoảng trắng ở cuối tên tệp/thư mục như `new.pem.`, và ký tự điều khiển).
+ */
+export function hasUnsafeWindowsPathSegment(relPath: string): boolean {
+  if (CONTROL_CHAR_RE.test(relPath)) return true
+  for (const segment of relPath.split(/[/\\]/)) {
+    if (!segment || segment === '.' || segment === '..') continue
+    if (/[. ]$/.test(segment)) return true
+    if (WINDOWS_RESERVED_DEVICE_RE.test(segment)) return true
+  }
+  return false
+}
+
+const samePathForPlatform = (a: string, b: string): boolean =>
+  process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 
 /** Tệp SQLite ngoài chỉ mở ở mức metadata (ủy quyền đọc truy vấn sang Engine Python `PRAGMA trusted_schema = OFF`). */
 export function isSqliteExternalFile(relPath: string): boolean {
@@ -76,6 +95,9 @@ function realpathLoose(p: string): string {
 export function resolveInside(root: string, relPath: string): string {
   // NTFS có luồng dữ liệu thay thế (file:stream), không phải tệp thường trong cây dự án.
   if (isAbsolute(relPath) || (process.platform === 'win32' && relPath.includes(':'))) throw outside(relPath)
+  if (hasUnsafeWindowsPathSegment(relPath)) {
+    throw new FsError('bad_param', `Đường dẫn chứa tên tệp không hợp lệ trên Windows: ${relPath}`)
+  }
   if (isProtectedRel(relPath)) throw protectedPath(relPath)
   const realRoot = realpathSync.native(root)
   let abs: string
@@ -114,6 +136,9 @@ export function resolveAbsoluteInside(root: string, absPath: string): string {
   }
   const rel = relative(realRoot, abs)
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside(absPath)
+  if (hasUnsafeWindowsPathSegment(rel)) {
+    throw new FsError('bad_param', `Đường dẫn chứa tên tệp không hợp lệ trên Windows: ${absPath}`)
+  }
   if (isProtectedRel(rel)) throw protectedPath(absPath)
   return abs
 }
@@ -129,7 +154,7 @@ async function listProjectDirectory(root: string, directory: string): Promise<Pr
   const realRoot = realpathSync.native(root)
   const path = resolveInside(realRoot, directory)
   const before = lstatIfPresent(path)
-  if (resolve(realRoot, directory) !== path) throw outside(directory)
+  if (!samePathForPlatform(resolve(realRoot, directory), path)) throw outside(directory)
   if (!before?.isDirectory()) throw new FsError('file_not_found', `Không tìm thấy thư mục: ${directory}`)
 
   const prefix = relative(realRoot, path).split(sep).join('/')

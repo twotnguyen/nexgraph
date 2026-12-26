@@ -189,7 +189,7 @@ it('summary có bản Anh', async () => {
   Object.assign(window, { nexgraph: { fs: { searchText } } })
   render(<ProjectSearch projectId="p1" onOpen={vi.fn()} dirtyFiles={new Set()} />)
 
-  fireEvent.change(screen.getByRole('textbox', { name: 'Find in files' }), { target: { value: 'twice' } })
+  fireEvent.change(screen.getByRole('textbox', { name: /^Find in files$/i }), { target: { value: 'twice' } })
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('4 results in 2 files — Limit reached'))
   expect(tr('Xóa tìm kiếm')).toBe('Clear search')
   expect(tr('Mở rộng tất cả')).toBe('Expand all')
@@ -235,30 +235,47 @@ it('thanh summary gọi đúng refresh, clear, collapse-all, mở editor và l�
   expect(screen.queryByTitle('src/a.ts')).toBeNull()
 })
 
-it('nút Replace trên dòng kết quả thay đúng tệp khi hover', async () => {
+it('nút Replace trên dòng tệp thay cả tệp và nút trên dòng khớp chỉ thay đúng chỗ khớp đó', async () => {
   const searchText = vi.fn().mockResolvedValue({ truncated: false, files: [
     { file: 'src/a.ts', matches: [hit(3), hit(5)] },
     { file: 'src/b.ts', matches: [hit(7)] }
   ] })
   const replaceText = vi.fn().mockResolvedValue({ files: 1, replacements: 2, skipped: [] })
-  Object.assign(window, { nexgraph: { fs: { searchText, replaceText } } })
+  const read = vi.fn().mockResolvedValue({
+    text: 'line1\nline2\ntwice()\nline4\ntwice()',
+    eol: '\n' as const, bom: false, mtimeMs: 1, version: 'v1', readOnly: false
+  })
+  const write = vi.fn().mockResolvedValue({ mtimeMs: 2, version: 'v2' })
+  Object.assign(window, { nexgraph: { fs: { searchText, replaceText, read, write } } })
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   render(<ProjectSearch projectId="p1" onOpen={vi.fn()} dirtyFiles={new Set(['src/b.ts'])} />)
 
-  fireEvent.change(screen.getByRole('textbox', { name: 'Tìm trong tệp' }), { target: { value: 'foo' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Tìm trong tệp' }), { target: { value: 'twice' } })
   await screen.findByText('3 kết quả trong 2 tệp')
   fireEvent.click(screen.getByRole('button', { name: 'Hiện ô thay' }))
   fireEvent.change(screen.getByRole('textbox', { name: 'Thay bằng' }), { target: { value: 'bar' } })
 
-  const replaceButtons = screen.getAllByRole('button', { name: 'Thay trong tệp này' })
+  // 1) Thay đơn lẻ đúng 1 chỗ khớp trên dòng kết quả (.ps-hit)
+  const singleReplaceButtons = screen.getAllByRole('button', { name: 'Thay chỗ khớp này' })
   const row = screen.getByTitle('Dòng 3').closest('li')
-  fireEvent.mouseEnter(row as Element)
   expect(row?.classList.contains('ps-hit')).toBe(true)
-  expect(replaceButtons[0].closest('li')).toBe(row)
-  fireEvent.click(replaceButtons[0])
-  await waitFor(() => expect(replaceText).toHaveBeenCalledWith('p1', { query: 'foo' }, 'bar', ['src/a.ts']))
+  expect(singleReplaceButtons[0].closest('li')).toBe(row)
+  fireEvent.click(singleReplaceButtons[0])
+  await waitFor(() => expect(write).toHaveBeenCalledWith(
+    'p1',
+    'src/a.ts',
+    'line1\nline2\nbar()\nline4\ntwice()',
+    expect.objectContaining({ expectedVersion: 'v1' })
+  ))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Đã thay 1 chỗ trong src/a.ts.'))
+
+  // 2) Thay toàn bộ trong tệp trên dòng tiêu đề tệp (.ps-file-row)
+  const fileReplaceButtons = screen.getAllByRole('button', { name: 'Thay trong tệp này' })
+  fireEvent.click(fileReplaceButtons[0])
+  await waitFor(() => expect(replaceText).toHaveBeenCalledWith('p1', { query: 'twice' }, 'bar', ['src/a.ts']))
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Đã thay 2 chỗ trong 1 tệp.'))
-  expect(replaceButtons[2]).toBeDisabled()
+  expect(singleReplaceButtons[2]).toBeDisabled()
+  expect(fileReplaceButtons[1]).toBeDisabled()
 })
 
 it('chế độ Mẫu AST gọi astSearch đúng tham số, hiện kết quả và mở mã + locate khi bấm', async () => {

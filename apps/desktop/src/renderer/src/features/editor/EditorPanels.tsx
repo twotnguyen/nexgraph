@@ -27,8 +27,7 @@ import {
 } from './syntaxSelection'
 import {
   computeTaintSliceLinePlan,
-  createTaintSliceDecorator,
-  type TaintSliceEditorLike
+  getActiveTaintSlice
 } from './taintSliceDecoration'
 import './editor-tools.css'
 
@@ -336,6 +335,8 @@ export function EditorLineAffordance({
 
   useEffect(() => {
     if (typeof window === 'undefined') return
+    const initial = getActiveTaintSlice(projectId)
+    setSliceOverlay(initial ? { slice: initial.slice, enabled: initial.enabled } : null)
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ projectId?: string; slice?: TaintSliceResult | null; enabled?: boolean }>).detail
       if (!detail || (projectId && detail.projectId && detail.projectId !== projectId)) return
@@ -355,21 +356,8 @@ export function EditorLineAffordance({
     })
   }, [editor, sliceOverlay])
 
-  useEffect(() => {
-    const target = editor.handle as unknown as TaintSliceEditorLike
-    if (typeof target.createDecorationsCollection !== 'function' && typeof target.deltaDecorations !== 'function') {
-      return
-    }
-    const decorator = createTaintSliceDecorator(target)
-    const totalLines = editor.handle.getLineCount?.() ?? editor.text().split('\n').length
-    decorator.apply({
-      file: editor.file,
-      totalLines,
-      slice: sliceOverlay?.slice ?? null,
-      enabled: Boolean(sliceOverlay?.enabled)
-    })
-    return () => decorator.dispose()
-  }, [editor, sliceOverlay])
+  // Taint slice Monaco decorations thuộc quyền sở hữu duy nhất của EditorTab;
+  // EditorLineAffordance chỉ hiển thị chip tóm tắt và phát sự kiện tắt lát cắt.
 
   useEffect(() => {
     const hunksFn = window.nexgraph?.git?.hunks
@@ -398,14 +386,24 @@ export function EditorLineAffordance({
   useEffect(() => {
     if (!editor.handle.setLineNote) return
     if (activeHunk) {
-      editor.handle.setLineNote(line, `${activeHunk.header}`)
+      editor.handle.setLineNote(line, `${activeHunk.header}`, 'hunk')
     } else {
-      editor.handle.setLineNote(line, null)
+      editor.handle.setLineNote(line, null, 'hunk')
     }
     return () => {
-      editor.handle.setLineNote?.(line, null)
+      editor.handle.setLineNote?.(line, null, 'hunk')
     }
   }, [editor, line, activeHunk])
+
+  useEffect(() => {
+    void projectId
+    void editor.file
+    void line
+    setLocatedNode(null)
+    setImpact(null)
+    setTestsRes(null)
+    setError(null)
+  }, [projectId, editor.file, line])
 
   useEffect(() => {
     if (!overlayOpen || !projectId) return
@@ -452,11 +450,16 @@ export function EditorLineAffordance({
   }
 
   const handleQuickImpact = () => {
-    if (onOpenImpact && locatedNode) {
-      onOpenImpact(locatedNode.id, { file: editor.file, line })
-      return
-    }
     setOverlayOpen((prev) => !prev)
+  }
+
+  const dismissTaintSlice = () => {
+    setSliceOverlay(null)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('nexgraph:taint-slice', {
+        detail: { projectId, slice: null, enabled: false }
+      }))
+    }
   }
 
   const tests = testsRes?.tests ?? impact?.tests ?? []
@@ -492,7 +495,7 @@ export function EditorLineAffordance({
         {taintSlicePlan.active && (
           <button
             type="button"
-            onClick={() => setSliceOverlay(null)}
+            onClick={dismissTaintSlice}
             title={tr('Tắt tô lát cắt taint ({n} dòng)', { n: taintSlicePlan.includedLines.length })}
           >
             {tr('Lát cắt: {n} dòng ×', { n: taintSlicePlan.includedLines.length })}
@@ -534,6 +537,15 @@ export function EditorLineAffordance({
           {!loading && !error && locatedNode && (
             <div className="small">
               <div className="mono">{locatedNode.qualified_name || locatedNode.label}</div>
+              {onOpenImpact && (
+                <button
+                  type="button"
+                  className="link small"
+                  onClick={() => onOpenImpact(locatedNode.id, { file: editor.file, line })}
+                >
+                  {tr('Mở bảng ảnh hưởng')}
+                </button>
+              )}
               {impact && (
                 <div className="muted">
                   {tr('{n} nút bị ảnh hưởng', { n: impact.impacted.length })}
@@ -624,7 +636,7 @@ export function OutlinePanel({
     const target = shown.editor
     if (!target) { setCursor(null); return }
     const position = target.handle.getPosition?.()
-    setCursor(position ? { line: position.line, character: position.column - 1 } : null)
+    setCursor(position ? { line: Math.max(0, position.line - 1), character: Math.max(0, position.column - 1) } : null)
     return target.handle.onCursor?.((line, column) => setCursor({ line: line - 1, character: column - 1 }))
   }, [shown.editor])
 

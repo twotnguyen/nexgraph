@@ -341,10 +341,13 @@ it('F05: hiển thị bảng diff tĩnh vs vết chạy và bảng adapter tách
   expect(diffToggle).toHaveAttribute('aria-expanded', 'false')
   fireEvent.click(diffToggle)
 
-  fireEvent.click(screen.getByRole('button', { name: 'Đối chiếu lại' }))
   await waitFor(() => expect(screen.getByText(/45 samples \(mẫu CPU, không phải lượt gọi\)/)).toBeInTheDocument())
   expect(screen.getByText('Không nhận dạng được (unrecognized)')).toBeInTheDocument()
   expect(screen.getByText('Bị cắt cụt (truncated)')).toBeInTheDocument()
+  expect(runtimeDiff).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Đối chiếu lại' }))
+  await waitFor(() => expect(runtimeDiff).toHaveBeenCalledTimes(2))
 })
 
 it('nối đúng window.nexgraph.debug.tracebackInvestigate mặc định của preload và giữ flex-shrink: 0 cho các mục thu gọn', async () => {

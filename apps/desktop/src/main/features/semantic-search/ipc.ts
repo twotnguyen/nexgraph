@@ -9,7 +9,9 @@ import type {
   SemanticSearchStatus,
   VectorProvenanceStatus
 } from '@nexgraph/contracts/semantic-search-types'
-import { BrowserWindow } from 'electron'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { app, BrowserWindow } from 'electron'
 import { EngineApiError } from '../../platform/engine/api'
 import type { IpcContext } from '../../platform/ipc-context'
 import { resolveInside } from '../../platform/project-fs'
@@ -74,6 +76,49 @@ export interface SavedSliceInput {
 }
 
 const savedSlicesByProject = new Map<string, SemanticSavedSlice[]>()
+let savedSlicesLoadedPath: string | null = null
+
+function savedSlicesStorePath(): string | null {
+  try {
+    if (typeof app?.getPath !== 'function') return null
+    const dir = app.getPath('userData')
+    return dir ? join(dir, 'semantic-saved-slices.json') : null
+  } catch {
+    return null
+  }
+}
+
+function hydrateSavedSlices(): void {
+  const storePath = savedSlicesStorePath()
+  if (!storePath || savedSlicesLoadedPath === storePath) return
+  savedSlicesLoadedPath = storePath
+  try {
+    const raw = JSON.parse(readFileSync(storePath, 'utf8')) as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    for (const [pid, list] of Object.entries(raw as Record<string, unknown>)) {
+      if (!Array.isArray(list)) continue
+      try {
+        const safePid = assertSemanticProjectId(pid)
+        if (!savedSlicesByProject.has(safePid)) {
+          savedSlicesByProject.set(safePid, (list as SemanticSavedSlice[]).slice(0, MAX_SLICES_PER_PROJECT))
+        }
+      } catch { /* bỏ qua khóa project không hợp lệ */ }
+    }
+  } catch { /* chưa có tệp lưu hoặc JSON lỗi */ }
+}
+
+function persistSavedSlices(): void {
+  const storePath = savedSlicesStorePath()
+  if (!storePath) return
+  savedSlicesLoadedPath = storePath
+  try {
+    mkdirSync(dirname(storePath), { recursive: true })
+    const payload = JSON.stringify(Object.fromEntries(savedSlicesByProject.entries()), null, 2)
+    const tmpPath = `${storePath}.${process.pid}.${Date.now()}.tmp`
+    writeFileSync(tmpPath, payload, 'utf8')
+    renameSync(tmpPath, storePath)
+  } catch { /* bỏ qua lỗi đĩa không làm hỏng phiên đang chạy */ }
+}
 
 export function assertSemanticProjectId(pid: unknown): string {
   if (
@@ -262,11 +307,13 @@ export function sanitizeSavedSliceInput(raw: unknown): SavedSliceInput {
 
 export function listSavedSlices(projectId: string): SemanticSavedSlice[] {
   const pid = assertSemanticProjectId(projectId)
+  hydrateSavedSlices()
   return [...(savedSlicesByProject.get(pid) ?? [])]
 }
 
 export function saveSearchSlice(projectId: string, raw: unknown): SemanticSavedSlice {
   const pid = assertSemanticProjectId(projectId)
+  hydrateSavedSlices()
   const input = sanitizeSavedSliceInput(raw)
   const now = Date.now()
   const existing = savedSlicesByProject.get(pid) ?? []
@@ -285,11 +332,13 @@ export function saveSearchSlice(projectId: string, raw: unknown): SemanticSavedS
   const filtered = existing.filter((entry) => entry.id !== sliceId)
   const next = [item, ...filtered].slice(0, MAX_SLICES_PER_PROJECT)
   savedSlicesByProject.set(pid, next)
+  persistSavedSlices()
   return item
 }
 
 export function deleteSearchSlice(projectId: string, sliceId: string): boolean {
   const pid = assertSemanticProjectId(projectId)
+  hydrateSavedSlices()
   const sid = assertCleanString(sliceId, 'sliceId', 128)
   const existing = savedSlicesByProject.get(pid)
   if (!existing) return false
@@ -297,11 +346,13 @@ export function deleteSearchSlice(projectId: string, sliceId: string): boolean {
   if (next.length === existing.length) return false
   if (next.length === 0) savedSlicesByProject.delete(pid)
   else savedSlicesByProject.set(pid, next)
+  persistSavedSlices()
   return true
 }
 
 export function clearSavedSlicesForProject(projectId: string): void {
-  savedSlicesByProject.delete(projectId)
+  hydrateSavedSlices()
+  if (savedSlicesByProject.delete(projectId)) persistSavedSlices()
 }
 
 async function fetchEngineJson<T>(ctx: IpcContext, method: string, path: string, body?: unknown): Promise<T> {
@@ -380,7 +431,10 @@ export async function handleSemanticChunks(ctx: IpcContext, projectId: unknown, 
   const pid = assertSemanticProjectId(projectId)
   const opts = sanitizeChunkInspectOpts(rawOpts)
   const root = await ctx.rootOf(pid)
-  if (opts.file) resolveInside(root, opts.file)
+  if (opts.file) {
+    resolveInside(root, opts.file)
+    opts.file = opts.file.replace(/\\/g, '/').replace(/^\.\//, '')
+  }
   const engineApi = ctx.api()
   if (typeof engineApi.semanticSearchChunks === 'function') {
     const res = (await engineApi.semanticSearchChunks(pid, opts)) as SemanticChunkListResponse

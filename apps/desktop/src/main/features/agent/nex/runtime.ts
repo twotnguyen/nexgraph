@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type { EngineCommand } from '../../../platform/engine/launcher'
-import type { CrashLoopGuard } from '../loop-guard'
+import type { CrashLoopGuard, SseReconnectGuard } from '../loop-guard'
 import { findLatestOpencodeDbBackup } from '../runtime-capabilities'
 import type { SessionSpec } from '../session'
 import type { AgentSession } from '../types'
@@ -42,6 +42,8 @@ export type NexRuntimeOptions = {
   threadOverrides?: NexThreadOverrides
   /** Bộ chống khởi động vòng lặp khi sidecar chết liên tục (`K11`). */
   crashLoopGuard?: CrashLoopGuard
+  /** Bảo vệ phục hồi khi mất SSE (`K11`): thu hồi duyệt chờ và đối chiếu trạng thái khi nối lại. */
+  sseReconnectGuard?: SseReconnectGuard
   /** Thông báo đường dẫn sao lưu `opencode.db` mới nhất sau khi khởi động/nâng cấp (`P0-18`). */
   onDbBackup?: (backupPath: string | null) => void
   /** G049: cầu nối `Form.Service` của runtime OpenCode 2.6.7 sang `FormBridge`. */
@@ -161,6 +163,9 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       getPolicy: spec.getPolicy,
       getCheckpoints: () => spec.getTask?.()?.checkpoints ?? null,
       assertEditable: spec.assertEditable,
+      sourceExcludes: spec.sourceExcludes,
+      sseReconnectGuard: o.sseReconnectGuard,
+      sessionKey: spec.projectId ?? root,
       onCheckpoint: spec.onCheckpoint,
       stopSidecar: async () => {
         unwatchCrash?.()

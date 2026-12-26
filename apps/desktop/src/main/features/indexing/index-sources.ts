@@ -19,15 +19,18 @@ export class IndexSourceStore {
 
   /** Gỡ dự án: không để lại DSN hay lựa chọn của dự án không còn trong danh sách. */
   forget(pid: string): void {
+    if (!pid || pid === '__proto__' || pid === 'constructor' || pid === 'prototype') return
     this.secrets.remove(`pg:${pid}`)
     const all = readJson(this.file)
-    if (!(pid in all)) return
+    if (!Object.hasOwn(all, pid)) return
     delete all[pid]
     writeJson(this.file, all)
   }
 
   remembered(pid: string): IndexSources | null {
-    return (readJson(this.file)[pid] as IndexSources | undefined) ?? null
+    if (!pid || pid === '__proto__' || pid === 'constructor' || pid === 'prototype') return null
+    const all = readJson(this.file)
+    return Object.hasOwn(all, pid) ? ((all[pid] as IndexSources | undefined) ?? null) : null
   }
 
   /** Hộp thoại gửi `sources` thì nhớ lại; nút "Index lại" không gửi thì dùng bản đã nhớ để nguồn không bị rơi. */

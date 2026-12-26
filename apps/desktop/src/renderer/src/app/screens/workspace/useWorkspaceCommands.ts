@@ -19,7 +19,7 @@ import { mergeExcerpts, requestMultiBuffer, type MultiBufferRequest } from '../.
 import { confirmAction } from '../../../shared/ui/ConfirmDialog'
 import { msg, type Message } from '../../../shared/lib/messages'
 import { tr } from '../../../i18n/strings'
-import { isMarkdownFile, MAIN_TABS, type MainTab, type OpenFile, type Panel, type SplitSide, type Tab, type TerminalState } from './types'
+import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Panel, type SplitSide, type Tab, type TerminalState } from './types'
 
 interface UseWorkspaceCommandsOptions {
   projectId: string
@@ -35,6 +35,7 @@ interface UseWorkspaceCommandsOptions {
   orderedFiles: OpenFile[]
   pinned: ReadonlySet<string>
   dirtyFiles: ReadonlySet<string>
+  diffs: DiffTab[]
   multiBuffers: MultiBufferRequest[]
   setPreviews: Dispatch<SetStateAction<string[]>>
   setInspections: Dispatch<SetStateAction<AgentInspection[]>>
@@ -43,6 +44,7 @@ interface UseWorkspaceCommandsOptions {
   openCode: (file: string, line?: number, lineEnd?: number, column?: number, record?: boolean) => void
   closeFile: (file: string) => void
   closePreview: (file: string) => void
+  closeDiff: (d: DiffTab) => void
   closeMulti: (request: MultiBufferRequest) => void
   togglePinned: (file: string) => void
   toggleLocked: (file: string) => void
@@ -270,6 +272,9 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('tab.close', () => {
     const currentMulti = o.multiBuffers.find((item) => `multi:${item.id}` === o.tab)
     if (currentMulti) return o.closeMulti(currentMulti)
+    if (o.previewFile) return o.closePreview(o.previewFile)
+    const currentDiff = o.diffs.find((item) => diffKey(item) === o.tab)
+    if (currentDiff) return o.closeDiff(currentDiff)
     if (o.activeFile && o.pinned.has(o.activeFile)) {
       const next = o.orderedFiles.find((item) => !o.pinned.has(item.file))
       if (next) o.setTab(`file:${next.file}`)

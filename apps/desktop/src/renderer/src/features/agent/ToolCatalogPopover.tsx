@@ -121,6 +121,20 @@ const TOOL_CATALOG_POPOVER_CSS = `
   font-size: 13px;
   line-height: 1.42;
 }
+.ng-tool-catalog-popover.is-embedded {
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+  padding: 12px 14px;
+  border-radius: 10px;
+  box-shadow: none;
+  background: color-mix(in srgb, var(--panel) 50%, var(--color-surface));
+}
+.ng-tool-catalog-popover.is-embedded .ng-tc-list {
+  max-height: 540px;
+  overflow-y: auto;
+}
 .ng-tc-head {
   display: flex;
   flex-wrap: wrap;
@@ -1175,7 +1189,7 @@ export function ToolCatalogPopover({
 
   return (
     <section
-      className={className ? `ng-tool-catalog-popover ${className}` : 'ng-tool-catalog-popover'}
+      className={`ng-tool-catalog-popover${embedded ? ' is-embedded' : ''}${className ? ` ${className}` : ''}`}
       role={embedded ? 'region' : 'dialog'}
       aria-label={tr('Danh mục công cụ @tools.catalog và Query Studio')}
       data-testid="tool-catalog-popover"
@@ -1204,9 +1218,10 @@ export function ToolCatalogPopover({
           <button
             type="button"
             className="ng-tc-btn ng-tc-btn-primary"
+            style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
             onClick={handleInsertCatalog}
           >
-            {tr('Chèn @tools.catalog')}
+            {embedded ? tr('Sao chép @tools.catalog') : tr('Chèn @tools.catalog')}
           </button>
           {onClose && (
             <button
@@ -1323,10 +1338,10 @@ export function ToolCatalogPopover({
                           <button
                             type="button"
                             className="ng-tc-btn"
-                            aria-label={tr('Chèn công cụ {name}', { name: cleanName })}
+                            aria-label={embedded ? tr('Sao chép công cụ {name}', { name: cleanName }) : tr('Chèn công cụ {name}', { name: cleanName })}
                             onClick={() => handleInsertTool(entry)}
                           >
-                            {tr('Chèn công cụ')}
+                            {embedded ? tr('Sao chép') : tr('Chèn công cụ')}
                           </button>
                         )}
                       </div>

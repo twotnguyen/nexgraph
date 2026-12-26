@@ -82,10 +82,25 @@ export interface GuestBinding {
   root: string
 }
 
-interface PendingAttach { projectId: string; root: string }
+interface PendingAttach { projectId: string; root: string; createdAt: number }
+const PENDING_ATTACH_TTL_MS = 30_000
+const PENDING_ATTACH_MAX_PER_OWNER = 16
 /** Hàng đợi attach theo cửa sổ chủ; web-contents-created lấy ra để gắn cho guest. */
 const pendingByOwner = new Map<number, PendingAttach[]>()
 const guestBindings = new Map<number, GuestBinding>()
+
+function prunePendingQueue(ownerId: number, now = Date.now()): PendingAttach[] {
+  const queue = pendingByOwner.get(ownerId)
+  if (!queue) return []
+  const fresh = queue.filter((item) => now - item.createdAt <= PENDING_ATTACH_TTL_MS)
+  if (fresh.length === 0) pendingByOwner.delete(ownerId)
+  else if (fresh.length !== queue.length) pendingByOwner.set(ownerId, fresh)
+  return fresh
+}
+
+export function clearPendingGraphPageOwner(ownerId: number): void {
+  pendingByOwner.delete(ownerId)
+}
 
 /** Binding của một guest đã gắn (dùng cho cả điều hướng lẫn IPC cầu nối). */
 export function guestBinding(guestId: number): GuestBinding | null {
@@ -109,14 +124,14 @@ export function bindGraphPageGuest(contents: {
   if (contents.getType() !== 'webview') return null
   const owner = contents.hostWebContents
   if (!owner) return null
-  const queue = pendingByOwner.get(owner.id)
-  if (!queue?.length) return null
+  const queue = prunePendingQueue(owner.id)
+  if (!queue.length) return null
   const url = contents.getURL?.() ?? ''
   const index = url ? queue.findIndex((pending) => pending.projectId === projectFromPageUrl(url)) : 0
   if (index < 0) return null
   const [pending] = queue.splice(index, 1)
   if (!queue.length) pendingByOwner.delete(owner.id)
-  const binding: GuestBinding = { guestId: contents.id, ownerId: owner.id, ...pending }
+  const binding: GuestBinding = { guestId: contents.id, ownerId: owner.id, projectId: pending.projectId, root: pending.root }
   guestBindings.set(contents.id, binding)
   return binding
 }
@@ -163,8 +178,12 @@ export function attachGraphPageWebview(
   webPreferences.nodeIntegration = false
   webPreferences.contextIsolation = true
   webPreferences.sandbox = true
-  const queue = pendingByOwner.get(owner.id) ?? []
-  queue.push({ projectId, root })
+  const now = Date.now()
+  const queue = prunePendingQueue(owner.id, now)
+  queue.push({ projectId, root, createdAt: now })
+  if (queue.length > PENDING_ATTACH_MAX_PER_OWNER) {
+    queue.splice(0, queue.length - PENDING_ATTACH_MAX_PER_OWNER)
+  }
   pendingByOwner.set(owner.id, queue)
   return true
 }

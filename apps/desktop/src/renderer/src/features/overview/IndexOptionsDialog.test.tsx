@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { installNexgraph } from '../../test-utils'
@@ -292,7 +292,7 @@ describe('IndexOptionsDialog', () => {
 
       await userEvent.type(screen.getByRole('textbox', { name: 'Mẫu bỏ qua' }), 'tmp/')
       await userEvent.type(screen.getByRole('textbox', { name: 'Mẫu chỉ gồm (include globs)' }), 'src/**')
-      expect(scan.mock.calls.length).toBeGreaterThanOrEqual(2)
+      await waitFor(() => expect(scan.mock.calls.length).toBeGreaterThanOrEqual(2))
 
       // Huỷ hộp thoại: beforeConfirm = 0
       await userEvent.click(screen.getByRole('button', { name: 'Huỷ' }))

@@ -65,9 +65,13 @@ export function normalizePythonName(name) {
     .replace(/[-_.]+/g, '-')
 }
 
+const UNSPECIFIED_LICENSE_RE = /^(?:UNSPECIFIED|UNKNOWN|NONE|UNLICENSED|SEE\s+LICENSE(?:\s+IN\s+.*)?)$/i
+
 function checkAtomicLicense(atom) {
   const text = atom.trim()
-  if (!text) return { allowed: true, reasons: [] }
+  if (!text || UNSPECIFIED_LICENSE_RE.test(text)) {
+    return { allowed: false, reasons: [`UNSPECIFIED (${text || 'trống'})`] }
+  }
   // Không bắt nhầm LGPL khi kiểm tra GPL (chuỗi `Lesser General Public License` không khớp `\bGNU General Public License\b`,
   // nhưng kiểm tra rõ thêm cho chuỗi như `GNU LGPL` hoặc `Library GPL`).
   const cleaned = text.replace(/\b(?:GNU\s+)?(?:Lesser|Library)\s+General\s+Public\s+License\b/gi, '')
@@ -126,7 +130,7 @@ function tokenizeSpdx(expr) {
  */
 export function evaluateLicenseExpression(raw) {
   const expr = String(raw || '').trim()
-  if (!expr) return { allowed: true, reasons: [] }
+  if (!expr) return { allowed: false, reasons: ['UNSPECIFIED (trống)'] }
 
   const tokens = tokenizeSpdx(expr)
   let pos = 0
@@ -235,7 +239,9 @@ export function checkPythonPackageMetadata(meta) {
     .map((l) => l.trim())
     .filter(Boolean)
   const licSample = licLines.length <= 2 ? licLines.join(' ') : licLines.slice(0, 3).join(' ')
-  const licResult = licSample ? evaluateLicenseExpression(licSample) : { allowed: true, reasons: [] }
+  // Python packaging cũ hay ghi `License: UNKNOWN` rồi khai giấy phép thật qua `Classifier: License :: ...`.
+  const effectiveLicSample = UNSPECIFIED_LICENSE_RE.test(licSample) ? '' : licSample
+  const licResult = effectiveLicSample ? evaluateLicenseExpression(effectiveLicSample) : { allowed: true, reasons: [] }
 
   if (meta.classifiers.length > 0) {
     const clsResults = meta.classifiers.map((c) => {
@@ -252,8 +258,8 @@ export function checkPythonPackageMetadata(meta) {
     const gplClassifiers = clsResults.filter((r) => !r.allowed)
     if (gplClassifiers.length > 0) {
       const hasPermissiveClassifier = clsResults.some((r) => r.allowed)
-      const isDualDeclared = /\b(?:dual|or)\b/i.test(licSample)
-      const hasLicException = EXCEPTION_RE.test(licSample)
+      const isDualDeclared = /\b(?:dual|or)\b/i.test(effectiveLicSample)
+      const hasLicException = EXCEPTION_RE.test(effectiveLicSample)
       if (!hasLicException && !(hasPermissiveClassifier && isDualDeclared)) {
         const reasons = gplClassifiers.flatMap((r) => r.reasons)
         return { allowed: false, reasons, declared: meta.classifiers.join('; ') }
@@ -262,13 +268,22 @@ export function checkPythonPackageMetadata(meta) {
   }
 
   if (!licResult.allowed) {
-    return { ...licResult, declared: licSample }
+    return { ...licResult, declared: effectiveLicSample }
+  }
+
+  const declared = effectiveLicSample || meta.classifiers.map((c) => c.split('::').pop().trim()).join('; ') || 'UNSPECIFIED'
+  if (declared === 'UNSPECIFIED' || UNSPECIFIED_LICENSE_RE.test(declared)) {
+    return {
+      allowed: false,
+      reasons: [`UNSPECIFIED (${licSample || declared})`],
+      declared: licSample || declared,
+    }
   }
 
   return {
     allowed: true,
     reasons: [],
-    declared: licSample || meta.classifiers.map((c) => c.split('::').pop().trim()).join('; ') || 'UNSPECIFIED',
+    declared,
   }
 }
 

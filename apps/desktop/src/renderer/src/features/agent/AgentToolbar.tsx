@@ -12,12 +12,14 @@ export interface AgentToolbarProps {
   checking: boolean
   workLocked: boolean
   dock?: 'left' | 'right'
+  placement?: 'dock' | 'center'
   onSetView: (view: AgentViewMode) => void
   onToggleHistory: () => void
   onNewSession: () => void
   onOpenConnect: () => void
   onConnectOpenCode?: () => void
   onToggleDock?: () => void
+  onTogglePlacement?: () => void
   onOpenSettings: () => void
   onClose?: () => void
 }
@@ -31,12 +33,14 @@ export function AgentToolbar({
   checking,
   workLocked,
   dock,
+  placement = 'dock',
   onSetView,
   onToggleHistory,
   onNewSession,
   onOpenConnect,
   onConnectOpenCode,
   onToggleDock,
+  onTogglePlacement,
   onOpenSettings,
   onClose
 }: AgentToolbarProps) {
@@ -71,6 +75,27 @@ export function AgentToolbar({
         <button type="button" className="agent-icon-button" aria-label={tr('Phiên mới')} title={tr('Phiên mới')} disabled={workLocked} onClick={onNewSession}>
           <Icon name="plus" size={16} />
         </button>
+        {onTogglePlacement && (
+          <button
+            type="button"
+            className="agent-icon-button"
+            aria-label={placement === 'center' ? tr('Đưa chat về thanh bên') : tr('Mở chat ở vùng giữa')}
+            title={placement === 'center' ? tr('Đưa về thanh bên') : tr('Mở ở vùng giữa')}
+            aria-pressed={placement === 'center'}
+            onClick={onTogglePlacement}
+          >
+            {placement === 'center' ? (
+              <Icon name={dock === 'left' ? 'panelLeft' : 'panelRight'} size={15} />
+            ) : (
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            )}
+          </button>
+        )}
         <PopoverMenu label={tr('Thêm thao tác')} buttonClass="agent-icon-button" trigger={<Icon name="more" size={16} />} items={menu} />
         {onClose && (
           <button type="button" className="agent-icon-button" onClick={onClose} aria-label={vi.chat.close} title={vi.chat.close}>

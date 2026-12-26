@@ -151,6 +151,7 @@ export interface SplitEditorProps {
   /** Vùng chọn tường minh do người dùng chọn trong mã nguồn. */
   selectedRange?: SplitEditorSelection | null
   onRevealRange?: (file: string, lineStart: number, lineEnd: number) => void
+  onOpenFile?: (file: string, line: number, column?: number) => void
   onSyncScrollLine?: (file: string, lineStart: number, lineEnd: number) => void
   onSendToNex?: (selection: SplitEditorSelection) => void
 }
@@ -173,6 +174,7 @@ export function SplitEditor({
   activeLine = null,
   selectedRange = null,
   onRevealRange,
+  onOpenFile,
   onSyncScrollLine,
   onSendToNex
 }: SplitEditorProps) {
@@ -197,6 +199,10 @@ export function SplitEditor({
   closeRef.current = onClose
   const lockedRef = useRef(locked)
   lockedRef.current = locked
+  const openFileRef = useRef(onOpenFile)
+  openFileRef.current = onOpenFile
+  const revealRangeRef = useRef(onRevealRange)
+  revealRangeRef.current = onRevealRange
 
   const mode = controlledMode ?? internalMode
   const setMode = (next: 'mirror' | 'twin') => {
@@ -285,7 +291,15 @@ export function SplitEditor({
     // Thẻ tệp có thể chưa nạp xong model: thử lại vài lần.
     const attach = () => {
       if (!host.current) return
-      mirror.current = createMirror(host.current, file, projectId, lockedRef.current)
+      const openHandler = openFileRef.current || revealRangeRef.current
+        ? (target: string, line: number, column?: number) => {
+            if (openFileRef.current) openFileRef.current(target, line, column)
+            else revealRangeRef.current?.(target, line, line)
+          }
+        : undefined
+      mirror.current = openHandler
+        ? createMirror(host.current, file, projectId, lockedRef.current, openHandler)
+        : createMirror(host.current, file, projectId, lockedRef.current)
       if (mirror.current) {
         setMissing(false)
         mirror.current.onDisposeModel(() => closeRef.current())

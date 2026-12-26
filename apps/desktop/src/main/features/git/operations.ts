@@ -20,7 +20,7 @@ export async function gitRestore(root: string, file: unknown, trashItem: (path: 
 
 export async function gitBranches(root: string): Promise<string[]> {
   const out = await git(root, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/'])
-  return out.split('\n').filter(Boolean)
+  return out.split(/\r?\n/).filter(Boolean)
 }
 
 export async function gitSwitchBranch(root: string, name: unknown, create: boolean): Promise<void> {
@@ -39,13 +39,15 @@ export async function gitSwitchBranch(root: string, name: unknown, create: boole
 const remoteJobs = new Map<string, Promise<void>>()
 
 
+const REMOTE_GIT_TIMEOUT_MS = 120_000
+
 export async function gitRemote(root: string, op: 'fetch' | 'pull' | 'push'): Promise<string> {
   if (op !== 'fetch' && op !== 'pull' && op !== 'push') throw fail('bad_param', 'Thao tác remote không hợp lệ')
-  const common = (await git(root, ['rev-parse', '--git-common-dir'])).replace(/\n$/, '')
+  const common = (await git(root, ['rev-parse', '--git-common-dir'])).replace(/\r?\n$/, '')
   const key = await realpath(resolve(root, common))
   const previous = remoteJobs.get(key) ?? Promise.resolve()
   const job = previous.then(async () => {
-    if (op !== 'push') return git(root, op === 'pull' ? ['pull', '--no-edit'] : ['fetch'], { includeStderr: true })
+    if (op !== 'push') return git(root, op === 'pull' ? ['pull', '--no-edit'] : ['fetch'], { includeStderr: true, timeoutMs: REMOTE_GIT_TIMEOUT_MS })
     const branch = (await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { okCodes: [1] })).trim()
     if (!branch) throw fail('git_failed', 'Cần chọn nhánh trước khi push')
     const config = async (name: string) => (await git(root, ['config', '--get', name], { okCodes: [1] })).trim()
@@ -53,13 +55,13 @@ export async function gitRemote(root: string, op: 'fetch' | 'pull' | 'push'): Pr
       config(`branch.${branch}.remote`), config(`branch.${branch}.pushRemote`), config('remote.pushDefault'),
       config(`branch.${branch}.merge`), git(root, ['remote'])
     ])
-    const remotes = remoteList.split('\n').filter(Boolean)
+    const remotes = remoteList.split(/\r?\n/).filter(Boolean)
     const remote = pushRemote || defaultRemote || (branchRemote !== '.' ? branchRemote : '') || (remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : '')
     if (!remote || !remotes.includes(remote)) throw fail('git_failed', 'Không xác định được remote để push')
     const destination = branchRemote === remote && merge ? merge : `refs/heads/${branch}`
     if (!destination.startsWith('refs/heads/')) throw fail('git_failed', 'Nhánh đích không hợp lệ')
     await git(root, ['check-ref-format', destination])
-    return git(root, ['push', '--no-force', ...(!branchRemote ? ['--set-upstream'] : []), '--', remote, `HEAD:${destination}`], { includeStderr: true })
+    return git(root, ['push', '--no-force', ...(!branchRemote ? ['--set-upstream'] : []), '--', remote, `HEAD:${destination}`], { includeStderr: true, timeoutMs: REMOTE_GIT_TIMEOUT_MS })
   })
   const settled = job.then(() => {}, () => {})
   remoteJobs.set(key, settled)

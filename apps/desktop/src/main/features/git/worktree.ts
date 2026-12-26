@@ -1,7 +1,13 @@
-import { realpathSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { GitWorktree } from '@nexgraph/contracts/api'
 import { fail, git } from './repo'
+
+const samePath = (a: string, b: string): boolean =>
+  process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+
+const WIN_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 
 /** Porcelain trả `C:/...` hoặc tên ngắn; `resolve` cũng đổi separator về dạng native khi thư mục đã mất. */
 export const canonicalPath = (path: string): string => {
@@ -33,7 +39,7 @@ export async function gitWorktrees(root: string): Promise<GitWorktree[]> {
   const here = canonicalPath(top.replace(/\r?\n$/, ''))
   return parseWorktrees(raw).map((worktree) => {
     const path = canonicalPath(worktree.path)
-    return { ...worktree, path, current: path === here }
+    return { ...worktree, path, current: samePath(path, here) }
   })
 }
 
@@ -51,14 +57,24 @@ export async function gitWorktreeAdd(root: string, branch: unknown, existing: un
   const list = await gitWorktrees(root)
   const anchor = (list.find((item) => item.main) ?? list[0])?.path
   if (!anchor) throw fail('git_failed', 'Không tìm thấy worktree chính của kho')
-  const path = join(dirname(anchor), `${basename(anchor)}-worktrees`, branch.replace(/[\\/:*?"<>|]/g, '-'))
+  const baseDir = join(dirname(anchor), `${basename(anchor)}-worktrees`)
+  let slug = branch.replace(/[\\/:*?"<>|]/g, '-').replace(/[. ]+$/, '') || 'wt'
+  if (WIN_RESERVED_RE.test(slug)) slug = `wt-${slug}`
+  let path = join(baseDir, slug)
+  const usedByOtherBranch = list.some((item) => samePath(item.path, canonicalPath(path)) && item.branch !== branch)
+  if (usedByOtherBranch || (existsSync(path) && !list.some((item) => item.branch === branch))) {
+    const suffix = createHash('sha256').update(branch).digest('hex').slice(0, 6)
+    path = join(baseDir, `${slug}-${suffix}`)
+  }
   await git(root, existing ? ['worktree', 'add', '--', path, branch] : ['worktree', 'add', '-b', branch, '--', path])
   return path
 }
 
 /** Không `--force`: worktree còn thay đổi chưa commit hoặc tệp chưa theo dõi thì từ chối. Chỉ xoá được worktree git đang liệt kê. */
 export async function gitWorktreeRemove(root: string, path: unknown): Promise<void> {
-  const target = typeof path === 'string' ? (await gitWorktrees(root)).find((item) => item.path === path) : undefined
+  const target = typeof path === 'string'
+    ? (await gitWorktrees(root)).find((item) => samePath(item.path, canonicalPath(path)))
+    : undefined
   if (!target) throw fail('bad_param', 'Không tìm thấy worktree')
   if (target.main) throw fail('bad_param', 'Không thể xóa worktree chính của kho')
   if (target.current) throw fail('bad_param', 'Không thể xóa worktree đang mở. Hãy mở worktree khác trước.')

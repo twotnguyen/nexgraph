@@ -21,7 +21,7 @@ import type {
   DiagramKind,
   DiagramPlanSuggestion
 } from '@nexgraph/contracts/m3-analysis'
-import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { useLocale } from '../../shared/lib/locale'
@@ -88,7 +88,12 @@ interface LocalWikiBridge {
     loadDirectEditDraft?: (projectId: string, diagramId: string) => Promise<DiagramDirectEditPatch | null>
     diagramDiff?: (
       projectId: string,
-      req: { diagramSource: string; diagramFormat?: DiagramInputFormat; scopeNodeIds?: string[] }
+      req: {
+        diagramSource: string
+        diagramFormat?: DiagramInputFormat
+        scopeNodeIds?: string[]
+        manualBindings?: Record<string, string>
+      }
     ) => Promise<DiagramDiffResult>
   }
 }
@@ -210,6 +215,46 @@ function findClientDuplicateAttrs(source: string): string[] {
   return dups
 }
 
+function humanizeWikiText(raw: string): string {
+  // Đổi ID route thô kiểu `src/apps/a.controller.ts::__route__GET__/access/check/{}#route` -> `GET /access/check/{} (a.controller.ts)`
+  let out = raw.replace(
+    /(?:([-A-Za-z0-9_./\\]+\.[A-Za-z0-9]+)::)?__route__(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS|ANY)__([^\s`#)]+?)(?:#route)?(?=$|[\s`),.;\]])/g,
+    (_m, filePath: string | undefined, method: string, routePath: string) => {
+      const base = filePath ? filePath.replace(/\\/g, '/').split('/').pop() : ''
+      return base ? `${method} ${routePath} (${base})` : `${method} ${routePath}`
+    }
+  )
+  // Đổi ID symbol thô kiểu `src/a.ts::Foo.bar#method` -> `Foo.bar (a.ts)`
+  out = out.replace(
+    /([-A-Za-z0-9_./\\]+\.[A-Za-z0-9]+)::([A-Za-z0-9_.$]+)#(?:method|function|class|interface|type|const|var|table|screen|widget|file)\b/g,
+    (_m, filePath: string, symbol: string) => {
+      const base = filePath.replace(/\\/g, '/').split('/').pop() ?? filePath
+      return `${symbol} (${base})`
+    }
+  )
+  return out
+}
+
+function renderWikiInlineCode(text?: string | null): ReactNode {
+  if (!text) return text ?? ''
+  const humanized = humanizeWikiText(text)
+  if (!humanized.includes('`')) return humanized
+  const parts = humanized.split(/`([^`]+)`/g)
+  let offset = 0
+  return parts.map((part, index) => {
+    const start = offset
+    offset += part.length + 1
+    return index % 2 === 1 ? <code key={`${start}:${part}`} className="mono">{part}</code> : part
+  })
+}
+
+const CLIENT_INLINE_EVENT_HANDLER_RE =
+  /<\s*[a-z][a-z0-9:-]*\b[^>]*\bon[a-z]{3,24}\s*=|\bon(?:click|dblclick|mousedown|mouseup|mouseover|mouseout|mousemove|mouseenter|mouseleave|keydown|keyup|keypress|load|error|focus|blur|change|input|submit|reset|scroll|resize|wheel|drag|drop|copy|cut|paste|contextmenu|touchstart|touchend|pointerdown|pointerup|animationstart|transitionend|toggle)\s*=/i
+
+function sanitizeMermaidLabel(label: string): string {
+  return label.replace(/[\r\n]+/g, ' ').replace(/"/g, "'").trim() || 'node'
+}
+
 function scanClientDiagramSecurity(format: DiagramInputFormat, content: string): string[] {
   const issues: string[] = []
   const noComments = content.replace(/\/\*[\s\S]*?\*\//g, '')
@@ -221,7 +266,7 @@ function scanClientDiagramSecurity(format: DiagramInputFormat, content: string):
   if (/(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(/i.test(noComments)) issues.push('css_image_set')
   if (/<\s*\/?\s*script\b/i.test(content)) issues.push('script_tag')
   if (/<\s*\/?\s*iframe\b/i.test(content)) issues.push('iframe_tag')
-  if (/\bon[a-z0-9_-]+\s*=/i.test(content)) issues.push('inline_event_handler')
+  if (CLIENT_INLINE_EVENT_HANDLER_RE.test(content)) issues.push('inline_event_handler')
   if (/(?:javascript|vbscript)\s*:/i.test(content)) issues.push('javascript_uri')
   const allowXmlns = format === 'svg' || format === 'drawio'
   const urlMasked = allowXmlns
@@ -326,7 +371,7 @@ function compareDiagramClient(opts: {
     for (const line of opts.content.split(/\r?\n/)) {
       const t = line.trim()
       if (!t || /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|erDiagram)\b/i.test(t) || t.startsWith('%%')) continue
-      const parts = t.split(/\s+(?:-->|-\.->|==>|->>|-->>|---)\s+/)
+      const parts = t.split(/\s*(?:-->|-\.->|==>|->>|-->>|---)\s*/)
       const extract = (tok: string) => {
         const m = /^([A-Za-z0-9_.:-]+)(?:\[(?:"([^"]*)"|'([^']*)'|([^\]]*))\])?/.exec(tok.trim())
         if (!m) return null
@@ -573,6 +618,7 @@ interface Props {
 
 interface FrameElement extends HTMLElement {
   send?: (channel: string, ...args: unknown[]) => void
+  executeJavaScript?: (code: string) => Promise<unknown>
 }
 
 /** NG-ACT-1/3: câu hỏi gửi agent có đủ ngữ cảnh (nút + tệp:dòng, hoặc cộng đồng + số thành viên). */
@@ -611,6 +657,11 @@ export function GraphPagesView({
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const [selection, setSelection] = useState<GraphPageSelection | null>(null)
   const [frameError, setFrameError] = useState<Message | null>(null)
+  const [frameLoading, setFrameLoading] = useState(false)
+  const [studioBusy, setStudioBusy] = useState(false)
+  const studioReqRef = useRef(0)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
   // NG-ACT-3: đang xem đồ thị thành viên của một cộng đồng (null = trang tổng).
   const [community, setCommunity] = useState<{ id: number; name: string } | null>(null)
   const [fetchedLocalWiki, setFetchedLocalWiki] = useState<LocalWikiData | null>(injectedLocalWiki ?? null)
@@ -655,6 +706,7 @@ export function GraphPagesView({
 
   useEffect(() => {
     void projectId
+    studioReqRef.current += 1
     setSelectedWikiCommunityId('')
     setWikiGoal('learn')
     setShowWikiGlossary(false)
@@ -664,8 +716,32 @@ export function GraphPagesView({
     setDraftStatusMsg(null)
     setValidateMessage(null)
     setStudioError(null)
+    setStudioBusy(false)
     setManualBindings({})
-  }, [projectId])
+    setPendingDraft(initialDirectEditDraft ?? null)
+    setDiffContent('')
+    setDiffResult(initialDiagramDiff ?? null)
+    setPlanSuggestion(
+      initialDiagramIr
+        ? {
+            kind: initialDiagramIr.kind,
+            title: initialDiagramIr.intent ?? initialDiagramIr.id,
+            intent: initialDiagramIr.intent ?? initialDiagramIr.id,
+            node_ids: initialDiagramIr.nodes.map((n) => n.id),
+            coverage_pct: 100,
+            warnings: [],
+            ir: initialDiagramIr
+          }
+        : null
+    )
+    return () => {
+      studioReqRef.current += 1
+    }
+  }, [projectId, initialDiagramIr, initialDirectEditDraft, initialDiagramDiff])
+
+  useEffect(() => {
+    if (studioTab !== 'none') setSelection(null)
+  }, [studioTab])
 
   useEffect(() => {
     void revision
@@ -767,12 +843,27 @@ export function GraphPagesView({
 
   const sendAppearance = useCallback(() => {
     const frame = frameRef.current
-    if (!frame?.send) return
-    try {
-      frame.send(GRAPH_PAGE_THEME_CHANNEL, theme)
-      frame.send(GRAPH_PAGE_LOCALE_CHANNEL, locale)
-    } catch {
-      // Khung chưa dom-ready: sự kiện dom-ready sẽ gửi lại.
+    if (!frame) return
+    if (typeof frame.send === 'function') {
+      try {
+        frame.send(GRAPH_PAGE_THEME_CHANNEL, theme)
+        frame.send(GRAPH_PAGE_LOCALE_CHANNEL, locale)
+      } catch {
+        // Khung chưa dom-ready: sự kiện dom-ready sẽ gửi lại.
+      }
+    }
+    if (typeof frame.executeJavaScript === 'function') {
+      const safeTheme = theme === 'light' ? 'light' : 'dark'
+      const isLight = safeTheme === 'light'
+      try {
+        void frame
+          .executeJavaScript(
+            `(() => { try { document.documentElement.dataset.theme = '${safeTheme}'; document.documentElement.classList.toggle('nx-light', ${isLight}); document.documentElement.classList.toggle('nx-dark', ${!isLight}); if (typeof window.applyTheme === 'function') window.applyTheme('${safeTheme}'); } catch {} })()`
+          )
+          ?.catch?.(() => {})
+      } catch {
+        // Bỏ qua nếu webview chưa gắn webContents.
+      }
     }
   }, [theme, locale])
   useEffect(() => { sendAppearance() }, [sendAppearance])
@@ -782,14 +873,26 @@ export function GraphPagesView({
     void currentNexFile
     void revision
     void community?.id
+    void studioTab
+    void wikiSubMode
     setFrameError(null)
     const frame = frameRef.current
-    if (!frame) return
+    if (!frame || studioTab !== 'none' || (isWiki && wikiSubMode === 'guide')) {
+      setFrameLoading(false)
+      return
+    }
+    const isLiveWebview = typeof frame.send === 'function' || typeof frame.executeJavaScript === 'function'
+    if (isLiveWebview) setFrameLoading(true)
+    const fallbackTimer = isLiveWebview ? window.setTimeout(() => setFrameLoading(false), 6000) : null
     const onReady = () => {
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer)
+      setFrameLoading(false)
       setFrameError(null)
       sendAppearance()
     }
     const onFailLoad = (event: Event) => {
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer)
+      setFrameLoading(false)
       const detail = event as Event & { errorCode?: number }
       // Mã -3 là ERR_ABORTED khi người dùng chuyển tab nhanh trước khi trang cũ tải xong.
       if (detail.errorCode === -3) return
@@ -799,11 +902,12 @@ export function GraphPagesView({
     frame.addEventListener('did-finish-load', onReady)
     frame.addEventListener('did-fail-load', onFailLoad)
     return () => {
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer)
       frame.removeEventListener('dom-ready', onReady)
       frame.removeEventListener('did-finish-load', onReady)
       frame.removeEventListener('did-fail-load', onFailLoad)
     }
-  }, [sendAppearance, page, currentWikiFile, currentNexFile, revision, community?.id])
+  }, [sendAppearance, page, currentWikiFile, currentNexFile, revision, community?.id, studioTab, wikiSubMode, isWiki])
 
   // Panel nhỏ của app (NG-UI-3): nút vừa chọn trong trang + tệp:dòng từ engine.
   useEffect(() => {
@@ -859,21 +963,26 @@ export function GraphPagesView({
   }, [studioTab, initialDirectEditDraft, effectiveIr?.id, projectId])
 
   const handleRunPlan = useCallback(async () => {
+    const req = ++studioReqRef.current
+    const targetProjectId = projectId
+    setStudioBusy(true)
     setStudioError(null)
     setValidateMessage(null)
     try {
       const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as LocalWikiBridge | undefined) : undefined
       if (onPlanDiagram) {
         const res = await onPlanDiagram({ intent: planIntent, kind: planKind })
+        if (req !== studioReqRef.current || projectIdRef.current !== targetProjectId) return
         setPlanSuggestion(res)
         return
       }
       if (bridge?.graphPages?.diagramPlan) {
-        const res = await bridge.graphPages.diagramPlan(projectId, {
+        const res = await bridge.graphPages.diagramPlan(targetProjectId, {
           intent: planIntent,
           kind: planKind,
           lang: locale
         })
+        if (req !== studioReqRef.current || projectIdRef.current !== targetProjectId) return
         setPlanSuggestion(res)
         return
       }
@@ -905,11 +1014,20 @@ export function GraphPagesView({
         })
       )
     } catch (err: unknown) {
-      setStudioError(errorMsg(err))
+      if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+        setStudioError(errorMsg(err))
+      }
+    } finally {
+      if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+        setStudioBusy(false)
+      }
     }
   }, [diagramGraphEdges, diagramGraphNodes, effectiveIr, locale, onPlanDiagram, planIntent, planKind, projectId])
 
   const handleSaveSessionDraft = useCallback(async () => {
+    const req = ++studioReqRef.current
+    const targetProjectId = projectId
+    setStudioBusy(true)
     setStudioError(null)
     try {
       const diagramId = effectiveIr?.id ?? `diag-${planKind}`
@@ -926,13 +1044,20 @@ export function GraphPagesView({
       if (onSaveDirectEdit) {
         await onSaveDirectEdit(patch)
       } else if (bridge?.graphPages?.saveDirectEditDraft) {
-        await bridge.graphPages.saveDirectEditDraft(projectId, diagramId, patch)
+        await bridge.graphPages.saveDirectEditDraft(targetProjectId, diagramId, patch)
       }
+      if (req !== studioReqRef.current || projectIdRef.current !== targetProjectId) return
       setAppliedDraft(patch)
       setPendingDraft(null)
       setDraftStatusMsg(msg('Đã lưu nháp phiên (.patch.json) — không ghi đè tệp hay IR gốc.'))
     } catch (err: unknown) {
-      setStudioError(errorMsg(err))
+      if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+        setStudioError(errorMsg(err))
+      }
+    } finally {
+      if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+        setStudioBusy(false)
+      }
     }
   }, [activeDirectEditMode, draftLabels, draftPositions, effectiveIr, onSaveDirectEdit, planKind, projectId])
 
@@ -947,15 +1072,25 @@ export function GraphPagesView({
   }, [activeDirectEditMode, pendingDraft])
 
   const handleValidateCurrentPlan = useCallback(async () => {
+    const req = ++studioReqRef.current
+    const targetProjectId = projectId
+    setStudioBusy(true)
     setStudioError(null)
     try {
       const nodes = effectiveIr?.nodes ?? []
       const edges = effectiveIr?.edges ?? []
-      const mermaidLines = [
-        planKind === 'sequence' ? 'sequenceDiagram' : 'flowchart TD',
-        ...nodes.map((n) => `  ${n.id}["${draftLabels[n.id] ?? n.label}"]`),
-        ...edges.map((e) => `  ${e.from} --> ${e.to}`)
-      ].join('\n')
+      const isSequence = (effectiveIr?.kind ?? planKind) === 'sequence'
+      const mermaidLines = isSequence
+        ? [
+            'sequenceDiagram',
+            ...nodes.map((n) => `  participant ${n.id} as ${sanitizeMermaidLabel(draftLabels[n.id] ?? n.label)}`),
+            ...edges.map((e) => `  ${e.from}->>${e.to}: ${sanitizeMermaidLabel(e.label ?? 'call')}`)
+          ].join('\n')
+        : [
+            'flowchart TD',
+            ...nodes.map((n) => `  ${n.id}["${sanitizeMermaidLabel(draftLabels[n.id] ?? n.label)}"]`),
+            ...edges.map((e) => `  ${e.from} --> ${e.to}`)
+          ].join('\n')
       const secIssues = scanClientDiagramSecurity('mermaid', mermaidLines)
       if (secIssues.length > 0) {
         setValidateMessage(msg('Chặn xuất sơ đồ do vi phạm bảo mật: {issues}', { issues: secIssues.join(', ') }))
@@ -967,13 +1102,14 @@ export function GraphPagesView({
         onValidateDiagram ??
         (bridgeValidate
           ? (source: string) =>
-              bridgeValidate(projectId, {
+              bridgeValidate(targetProjectId, {
                 source,
                 allowedNodeIds: nodes.map((n) => n.id)
               })
           : undefined)
       if (validator) {
         const res = await validator(mermaidLines)
+        if (req !== studioReqRef.current || projectIdRef.current !== targetProjectId) return
         setValidateMessage(
           res.valid
             ? msg('Hợp lệ ({n} cạnh) — sẵn sàng ghim hoặc xuất.', { n: res.edgeCount })
@@ -983,12 +1119,21 @@ export function GraphPagesView({
       }
       setValidateMessage(msg('Hợp lệ ({n} cạnh) — sẵn sàng ghim hoặc xuất.', { n: edges.length }))
     } catch (err: unknown) {
-      setStudioError(errorMsg(err))
+      if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+        setStudioError(errorMsg(err))
+      }
+    } finally {
+      if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+        setStudioBusy(false)
+      }
     }
   }, [draftLabels, effectiveIr, onValidateDiagram, planKind, projectId])
 
   const handleRunCompare = useCallback(
     async (overrideBindings?: Record<string, string>) => {
+      const req = ++studioReqRef.current
+      const targetProjectId = projectId
+      setStudioBusy(true)
       setStudioError(null)
       try {
         const bindings = overrideBindings ?? manualBindings
@@ -998,6 +1143,7 @@ export function GraphPagesView({
             content: diffContent,
             manualBindings: bindings
           })
+          if (req !== studioReqRef.current || projectIdRef.current !== targetProjectId) return
           setDiffResult(res)
           return
         }
@@ -1014,42 +1160,24 @@ export function GraphPagesView({
         }
         const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as LocalWikiBridge | undefined) : undefined
         if (bridge?.graphPages?.diagramDiff && (!diagramGraphNodes || diagramGraphNodes.length === 0)) {
-          const liveRes = await bridge.graphPages.diagramDiff(projectId, {
+          const liveRes = await bridge.graphPages.diagramDiff(targetProjectId, {
             diagramSource: diffContent,
-            diagramFormat: diffFormat
+            diagramFormat: diffFormat,
+            ...(Object.keys(bindings).length > 0 ? { manualBindings: bindings } : {})
           })
-          if (Object.keys(bindings).length > 0) {
-            let resolvedCount = 0
-            const nextItems = liveRes.items.map((it) => {
-              if (it.status !== 'ambiguous_node') return it
-              const key = it.diagram_source ?? it.label ?? ''
-              const boundId = bindings[key]
-              if (!boundId) return it
-              resolvedCount++
-              return {
-                ...it,
-                status: 'matched' as const,
-                graph_source_id: boundId,
-                note: tr('Đã gắn neo thủ công tới {id}.', { id: boundId })
-              }
-            })
-            setDiffResult({
-              ...liveRes,
-              summary: {
-                ...liveRes.summary,
-                ambiguous: Math.max(0, liveRes.summary.ambiguous - resolvedCount),
-                match: liveRes.summary.match + resolvedCount
-              },
-              items: nextItems
-            })
-            return
-          }
+          if (req !== studioReqRef.current || projectIdRef.current !== targetProjectId) return
           setDiffResult(liveRes)
           return
         }
         setDiffResult(preCheck)
       } catch (err: unknown) {
-        setStudioError(errorMsg(err))
+        if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+          setStudioError(errorMsg(err))
+        }
+      } finally {
+        if (req === studioReqRef.current && projectIdRef.current === targetProjectId) {
+          setStudioBusy(false)
+        }
       }
     },
     [diagramGraphEdges, diagramGraphNodes, diffContent, diffFormat, manualBindings, onCompareDiagram, projectId]
@@ -1069,28 +1197,30 @@ export function GraphPagesView({
   }
   return (
     <div className="graph-pages" ref={rootRef}>
-      <div className="graph-pages-modes" role="tablist" aria-label={vi.workspace.pagesModes}>
-        {modes.map((item) => {
-          const isActiveMode = studioTab === 'none' && !isWiki && !isNex && item.id === active?.id
-          return (
-            <button key={item.id} type="button" role="tab" aria-selected={isActiveMode}
-              className={`graph-pages-mode${isActiveMode ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage(item.id) }}>
-              {item.label}
+      <div className="graph-pages-modes">
+        <div role="tablist" aria-label={vi.workspace.pagesModes} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+          {modes.map((item) => {
+            const isActiveMode = studioTab === 'none' && !isWiki && !isNex && item.id === active?.id
+            return (
+              <button key={item.id} type="button" role="tab" aria-selected={isActiveMode}
+                className={`graph-pages-mode${isActiveMode ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage(item.id) }}>
+                {item.label}
+              </button>
+            )
+          })}
+          {hasAnyWiki && (
+            <button type="button" role="tab" aria-selected={studioTab === 'none' && isWiki}
+              className={`graph-pages-mode${studioTab === 'none' && isWiki ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('wiki') }}>
+              {vi.workspace.pagesWiki}
             </button>
-          )
-        })}
-        {hasAnyWiki && (
-          <button type="button" role="tab" aria-selected={studioTab === 'none' && isWiki}
-            className={`graph-pages-mode${studioTab === 'none' && isWiki ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('wiki') }}>
-            {vi.workspace.pagesWiki}
-          </button>
-        )}
-        {nexFiles.length > 0 && (
-          <button type="button" role="tab" aria-selected={studioTab === 'none' && isNex}
-            className={`graph-pages-mode${studioTab === 'none' && isNex ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('nex') }}>
-            {tr('Sơ đồ Nex')}
-          </button>
-        )}
+          )}
+          {nexFiles.length > 0 && (
+            <button type="button" role="tab" aria-selected={studioTab === 'none' && isNex}
+              className={`graph-pages-mode${studioTab === 'none' && isNex ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('nex') }}>
+              {tr('Sơ đồ Nex')}
+            </button>
+          )}
+        </div>
         <button
           type="button"
           className={`graph-pages-mode${studioTab === 'plan' ? ' active' : ''}`}
@@ -1209,7 +1339,7 @@ export function GraphPagesView({
                   onChange={(e) => setPlanIntent(e.target.value)}
                   placeholder={tr('Ví dụ: Luồng xác thực người dùng…')}
                 />
-                <button type="button" className="graph-pages-action" onClick={() => void handleRunPlan()}>
+                <button type="button" className="graph-pages-action" disabled={studioBusy} onClick={() => void handleRunPlan()}>
                   {tr('Gợi ý sơ đồ (@diagram.plan)')}
                 </button>
               </div>
@@ -1318,10 +1448,10 @@ export function GraphPagesView({
                   </div>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  <button type="button" className="graph-pages-action" onClick={() => void handleSaveSessionDraft()}>
+                  <button type="button" className="graph-pages-action" disabled={studioBusy} onClick={() => void handleSaveSessionDraft()}>
                     {tr('Lưu nháp .patch.json')}
                   </button>
-                  <button type="button" className="graph-pages-action" onClick={() => void handleValidateCurrentPlan()}>
+                  <button type="button" className="graph-pages-action" disabled={studioBusy} onClick={() => void handleValidateCurrentPlan()}>
                     {tr('Kiểm tra @diagram.validate')}
                   </button>
                 </div>
@@ -1347,7 +1477,7 @@ export function GraphPagesView({
                     <option key={opt.format} value={opt.format}>{opt.label}</option>
                   ))}
                 </select>
-                <button type="button" className="graph-pages-action" onClick={() => void handleRunCompare()}>
+                <button type="button" className="graph-pages-action" disabled={studioBusy} onClick={() => void handleRunCompare()}>
                   {tr('Đối sánh với mã')}
                 </button>
                 {onAsk && diffResult && (
@@ -1520,15 +1650,31 @@ export function GraphPagesView({
               </p>
             )}
 
-            <p>{activeWikiPage.synopsis}</p>
+            <p>{renderWikiInlineCode(activeWikiPage.synopsis)}</p>
 
             {activeWikiPage.goal_views?.[wikiGoal] && (
               <div className="graph-pages-wiki-section">
                 <h4>{activeWikiPage.goal_views[wikiGoal].title}</h4>
                 <ul>
-                  {activeWikiPage.goal_views[wikiGoal].steps.map((st) => (
-                    <li key={`${wikiGoal}:${st}`} className="mono small">{st}</li>
-                  ))}
+                  {activeWikiPage.goal_views[wikiGoal].steps.map((st) => {
+                    const matchedFile = activeWikiPage.files.find((f) => st.includes(f.path))
+                    return (
+                      <li key={`${wikiGoal}:${st}`} className="small">
+                        {matchedFile && onOpenCode ? (
+                          <button
+                            type="button"
+                            className="link mono small"
+                            style={{ padding: 0, textAlign: 'left' }}
+                            onClick={() => onOpenCode(matchedFile.path, 1)}
+                          >
+                            {renderWikiInlineCode(st)}
+                          </button>
+                        ) : (
+                          <span className="mono">{renderWikiInlineCode(st)}</span>
+                        )}
+                      </li>
+                    )
+                  })}
                 </ul>
               </div>
             )}
@@ -1560,7 +1706,7 @@ export function GraphPagesView({
                         className="graph-pages-action mono"
                         onClick={() => onOpenCode ? onOpenCode(ex.file, ex.line_start) : onOpenNode?.(ex.id)}
                       >
-                        {ex.label} · {ex.kind} ({ex.file}:{ex.line_start})
+                        {humanizeWikiText(ex.label)} · {ex.kind} ({ex.file}:{ex.line_start})
                       </button>
                     </li>
                   ))}
@@ -1574,7 +1720,15 @@ export function GraphPagesView({
                 <ul>
                   {activeWikiPage.adrs.map((adr) => (
                     <li key={adr.id}>
-                      <strong>{adr.title}</strong> — <span className="muted small">{adr.content}</span>
+                      <strong>{adr.title}</strong> — <span className="muted small">{renderWikiInlineCode(adr.content)}</span>
+                      {adr.file && canOpenPageSource(adr.file) && onOpenCode && (
+                        <>
+                          {' '}
+                          <button type="button" className="link mono small" onClick={() => onOpenCode(adr.file as string, 1)}>
+                            ({adr.file})
+                          </button>
+                        </>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -1587,7 +1741,14 @@ export function GraphPagesView({
                 <ul>
                   {activeWikiPage.blind_spots.map((bs) => (
                     <li key={`${bs.kind}:${bs.file ?? ''}:${bs.line ?? 0}:${bs.ref_name ?? bs.label ?? ''}`} className="small">
-                      [{bs.kind}] {bs.ref_name ?? bs.label ?? bs.detail ?? ''} {bs.file ? `(${bs.file}${bs.line ? `:${bs.line}` : ''})` : ''}
+                      [{bs.kind}] {renderWikiInlineCode(bs.ref_name ?? bs.label ?? bs.detail ?? '')}{' '}
+                      {bs.file && canOpenPageSource(bs.file) && onOpenCode ? (
+                        <button type="button" className="link mono small" onClick={() => onOpenCode(bs.file as string, bs.line ?? 1)}>
+                          ({bs.file}{bs.line ? `:${bs.line}` : ''})
+                        </button>
+                      ) : bs.file ? (
+                        `(${bs.file}${bs.line ? `:${bs.line}` : ''})`
+                      ) : null}
                     </li>
                   ))}
                 </ul>
@@ -1647,22 +1808,51 @@ export function GraphPagesView({
               </div>
             )}
           </section>
-        ) : createElement('webview', {
-          key: `${isNex ? `nex:${currentNexFile}` : isWiki ? `wiki:${currentWikiFile}` : active?.id ?? page}:${community?.id ?? ''}:${revision}`,
-          ref: (element: FrameElement | null) => { frameRef.current = element },
-          className: 'graph-pages-frame',
-          src: community ? communityPageUrl(projectId, community.id)
-            : isNex ? graphPageUrl(projectId, currentNexFile)
-              : isWiki ? wikiPageUrl(projectId, currentWikiFile)
-                : graphPageUrl(projectId, active?.file ?? ''),
-          partition: status.partition,
-          preload: status.preload,
-          webpreferences: 'sandbox=yes, contextIsolation=yes, nodeIntegration=no',
-          title: community ? tr('Cộng đồng: {name}', { name: community.name })
-            : isNex ? `${tr('Sơ đồ Nex')}: ${nexDiagramLabel(currentNexFile)}`
-              : isWiki ? `${vi.workspace.pagesWiki}: ${wikiLabel(currentWikiFile)}`
-                : active?.label ?? page
-        })}
+        ) : (
+          <>
+            {frameLoading && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 5,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '5px 12px',
+                  borderRadius: 999,
+                  border: '1px solid var(--color-border)',
+                  background: 'var(--color-surface)',
+                  color: 'var(--color-muted)',
+                  fontSize: 12,
+                  pointerEvents: 'none'
+                }}
+              >
+                <span className="canvas-spinner" />
+                <span>{tr('Đang dựng trang sơ đồ…')}</span>
+              </div>
+            )}
+            {createElement('webview', {
+              key: `${isNex ? `nex:${currentNexFile}` : isWiki ? `wiki:${currentWikiFile}` : active?.id ?? page}:${community?.id ?? ''}:${revision}`,
+              ref: (element: FrameElement | null) => { frameRef.current = element },
+              className: 'graph-pages-frame',
+              src: community ? communityPageUrl(projectId, community.id)
+                : isNex ? graphPageUrl(projectId, currentNexFile)
+                  : isWiki ? wikiPageUrl(projectId, currentWikiFile)
+                    : graphPageUrl(projectId, active?.file ?? ''),
+              partition: status.partition,
+              preload: status.preload,
+              webpreferences: 'sandbox=yes, contextIsolation=yes, nodeIntegration=no',
+              title: community ? tr('Cộng đồng: {name}', { name: community.name })
+                : isNex ? `${tr('Sơ đồ Nex')}: ${nexDiagramLabel(currentNexFile)}`
+                  : isWiki ? `${vi.workspace.pagesWiki}: ${wikiLabel(currentWikiFile)}`
+                    : active?.label ?? page
+            })}
+          </>
+        )}
         {selection && (
           <aside role="status" aria-label={vi.workspace.pagesSelection} className="graph-pages-selection">
             <div className="graph-pages-selection-head">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { availableCommands, bindingFor, eventToStroke, formatKey, runCommand, setBinding, useCommand, useKeybindings, type CommandDef } from '../../shared/lib/commands'
 import { localizeCommand } from '../../shared/lib/commandLabels'
+import { fuzzyFilter } from '../../shared/lib/fuzzy'
 import { useLocale } from '../../shared/lib/locale'
 import { tr } from '../../i18n/strings'
 import { Highlight, Picker } from '../../shared/ui/Picker'
@@ -19,21 +20,27 @@ const readHits = (): Record<string, number> => {
   }
 }
 const commandKey = (command: CommandDef) => command.id
+const commandLabel = (command: CommandDef) => {
+  const { title, category } = localizeCommand(command)
+  return `${category}: ${title}`
+}
 
 function Recorder({ onDone }: { onDone: (key: string | undefined, restoreFocus?: boolean) => void }) {
   const [strokes, setStrokes] = useState<string[]>([])
+  const elRef = useRef<HTMLSpanElement>(null)
+  useEffect(() => { elRef.current?.focus() }, [])
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     event.preventDefault()
     event.stopPropagation()
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
     if (plain && event.key === 'Escape') return onDone(undefined)
-    if (plain && event.key === 'Enter') return onDone(strokes.join(' '))
+    if (plain && event.key === 'Enter') return onDone(strokes.length ? strokes.join(' ') : undefined)
     if (plain && event.key === 'Backspace') return setStrokes([])
     const stroke = eventToStroke(event.nativeEvent)
     if (stroke) setStrokes((current) => [...current, stroke].slice(-2))
   }
   return <span className="picker-recorder" data-keymap-recorder tabIndex={0} role="textbox" aria-label={tr('Nhấn tổ hợp phím mới')}
-    ref={(element) => element?.focus()} onKeyDown={onKeyDown} onBlur={() => onDone(undefined, false)}>
+    ref={elRef} onKeyDown={onKeyDown} onBlur={() => onDone(undefined, false)}>
     {strokes.length ? formatKey(strokes.join(' ')) : tr('Nhấn phím… (Enter lưu, Esc huỷ)')}
   </span>
 }
@@ -41,10 +48,6 @@ function Recorder({ onDone }: { onDone: (key: string | undefined, restoreFocus?:
 /** Gắn một lần ở gốc app: ⌘⇧P mở bảng lệnh, ⌘K (hoặc ⌘K ⌘K khi có hợp âm) ưu tiên hành động đồ thị; lệnh dùng nhiều đứng trước khi chưa gõ. */
 export function CommandPaletteHost() {
   useLocale()
-  const label = (command: CommandDef) => {
-    const { title, category } = localizeCommand(command)
-    return `${category}: ${title}`
-  }
   const [items, setItems] = useState<CommandDef[] | null>(null)
   const [initialQuery, setInitialQuery] = useState('')
   const [recording, setRecording] = useState<string | null>(null)
@@ -87,10 +90,20 @@ export function CommandPaletteHost() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [openPalette])
 
+  const filterCommands = useCallback((list: readonly CommandDef[], query: string) => {
+    const primary = fuzzyFilter(list, query, commandLabel)
+    if (!query.trim()) return primary
+    const matchedIds = new Set(primary.map((r) => r.item.id))
+    const remaining = list.filter((c) => !matchedIds.has(c.id))
+    const byAlias = fuzzyFilter(remaining, query, (c) => `${c.id.replace(/[._]/g, ' ')} ${c.keywords ?? ''}`)
+      .map(({ item }) => ({ item, positions: [] as number[] }))
+    return [...primary, ...byAlias]
+  }, [])
   if (!items) return null
   const close = () => { setRecording(null); setItems(null) }
   return (
-    <Picker label={tr('Bảng lệnh')} placeholder={tr('Chạy lệnh…')} className="command-palette" items={items} itemKey={commandKey} itemText={label}
+    <Picker label={tr('Bảng lệnh')} placeholder={tr('Chạy lệnh…')} className="command-palette" items={items} itemKey={commandKey} itemText={commandLabel}
+      filter={filterCommands}
       initialQuery={initialQuery}
       empty={tr('Không có lệnh khớp')} onCancel={close} inputRef={inputRef}
       onActive={(command) => setRecording((current) => current && current !== command.id ? null : current)}
@@ -117,7 +130,7 @@ export function CommandPaletteHost() {
       renderItem={(command, positions) => {
         const key = bindingFor(command.id)
         return <>
-          <span><Highlight text={label(command)} positions={positions} /></span>
+          <span><Highlight text={commandLabel(command)} positions={positions} /></span>
           <kbd>{key ? formatKey(key) : '—'}</kbd>
         </>
       }} />

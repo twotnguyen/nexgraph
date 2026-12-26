@@ -33,10 +33,29 @@ export function ThemePicker({ onClose }: { onClose: () => void }) {
       onPick={(theme) => { setTheme(theme.id); onClose() }}
       renderItem={(theme, positions) => {
         const appearanceLabel = theme.appearance === 'dark' ? tr('Tối') : tr('Sáng')
-        const redundant = theme.name.toLocaleLowerCase('vi').includes(appearanceLabel.toLocaleLowerCase('vi'))
+        const redundantTone = theme.name.toLocaleLowerCase('vi').includes(appearanceLabel.toLocaleLowerCase('vi'))
         return <>
-          <span><Highlight text={theme.name} positions={positions} /></span>
-          {!redundant && <small>{appearanceLabel}</small>}
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            {theme.swatches && (
+              <span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                {theme.swatches.map((hex, i) => (
+                  <span
+                    key={`${theme.id}-sw-${i}`}
+                    style={{
+                      width: 10,
+                      height: 10,
+                      borderRadius: '50%',
+                      background: hex,
+                      border: '1px solid var(--color-border)',
+                      display: 'inline-block'
+                    }}
+                  />
+                ))}
+              </span>
+            )}
+            <Highlight text={theme.name} positions={positions} />
+          </span>
+          {!redundantTone && <small>{appearanceLabel}</small>}
           {theme.id === original.current && <Icon name="check" size={14} />}
         </>
       }} />

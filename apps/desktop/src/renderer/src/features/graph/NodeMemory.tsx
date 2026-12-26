@@ -43,12 +43,14 @@ export function NodeMemory({
   projectId,
   nodeId,
   relPath,
-  line = 1
+  line = 1,
+  onJumpToLine
 }: {
   projectId: string
   nodeId: string
   relPath?: string | null
   line?: number
+  onJumpToLine?: (relPath: string, line: number) => void
 }) {
   const [data, setData] = useState<MemoryRecall | null>(null)
   const [recallError, setRecallError] = useState<Message | null>(null)
@@ -59,6 +61,7 @@ export function NodeMemory({
   const [text, setText] = useState('')
   const [superseding, setSuperseding] = useState<MemoryItem | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
+  const [submitting, setSubmitting] = useState(false)
   const [extraNodes, setExtraNodes] = useState<GraphNode[]>([])
   const [anchorQuery, setAnchorQuery] = useState('')
   const [anchorHits, setAnchorHits] = useState<SearchHit[]>([])
@@ -170,14 +173,19 @@ export function NodeMemory({
       return
     }
     let alive = true
-    window.nexgraph.graph.search(projectId, q, { limit: 8 })
-      .then((hits) => {
-        if (!alive) return
-        const existing = new Set([nodeId, ...extraNodes.map((n) => n.id)])
-        setAnchorHits(hits.filter((h) => !existing.has(h.node.id)))
-      })
-      .catch(() => { if (alive) setAnchorHits([]) })
-    return () => { alive = false }
+    const timer = window.setTimeout(() => {
+      window.nexgraph.graph.search(projectId, q, { limit: 8 })
+        .then((hits) => {
+          if (!alive) return
+          const existing = new Set([nodeId, ...extraNodes.map((n) => n.id)])
+          setAnchorHits(hits.filter((h) => !existing.has(h.node.id)))
+        })
+        .catch(() => { if (alive) setAnchorHits([]) })
+    }, 200)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
   }, [projectId, nodeId, anchorQuery, showAnchorPicker, extraNodes])
 
   const submitSearch = (e: FormEvent) => {
@@ -252,6 +260,8 @@ export function NodeMemory({
 
   const add = async (e: FormEvent) => {
     e.preventDefault()
+    if (submitting || !text.trim()) return
+    setSubmitting(true)
     setNote(null)
     const nodeIds = [nodeId, ...extraNodes.map((n) => n.id)]
     try {
@@ -267,6 +277,8 @@ export function NodeMemory({
       setReload((n) => n + 1)
     } catch (err) {
       setNote(msg('Không lưu được: {error}', { error: errorMsg(err) }))
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -318,6 +330,7 @@ export function NodeMemory({
             line={line}
             nodeId={nodeId}
             annotations={nodeAnnotations ?? undefined}
+            onJumpToLine={onJumpToLine}
           />
         </>
       ) : (
@@ -503,8 +516,8 @@ export function NodeMemory({
                 </div>
               )}
             </div>
-            <textarea aria-label={vi.memory.textLabel} placeholder={tr('Ghi chú kiến trúc, quyết định hoặc lưu ý cho nút này…')} rows={2} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} />
-            <button type="submit" disabled={!text.trim()}>{superseding ? tr('Lưu bản thay thế') : vi.memory.add}</button>
+            <textarea aria-label={vi.memory.textLabel} placeholder={tr('Ghi chú kiến trúc, quyết định hoặc lưu ý cho nút này…')} rows={2} maxLength={4000} disabled={submitting} value={text} onChange={(e) => setText(e.target.value)} />
+            <button type="submit" disabled={submitting || !text.trim()}>{superseding ? tr('Lưu bản thay thế') : vi.memory.add}</button>
           </form>
           {note && <p role="status" className="small">{msgText(note)}</p>}
         </>

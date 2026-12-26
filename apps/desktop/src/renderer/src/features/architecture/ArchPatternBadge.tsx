@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { ArchPattern } from '@nexgraph/contracts/graph-types'
 import { Icon } from '../../shared/ui/icons'
+import { useLocale } from '../../shared/lib/locale'
 import { tr, vi } from '../../i18n/strings'
 import { buildArchAskPrompt, confidenceLabel, hasVisiblePattern, layerColor } from './archPatternModel'
 import './archPattern.css'
@@ -13,6 +14,7 @@ export interface ArchPatternBadgeProps {
 
 /** Chip gọn trên thanh tiêu đề Workspace kèm popover mô hình kiến trúc, phân tầng thực tế và vi phạm chiều phụ thuộc. */
 export function ArchPatternBadge({ pattern, onOpenArch, onAskNex }: ArchPatternBadgeProps) {
+  useLocale()
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
 

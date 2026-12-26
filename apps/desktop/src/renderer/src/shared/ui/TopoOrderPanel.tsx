@@ -90,7 +90,11 @@ export function TopoOrderPanel({ projectId, revision = 0, onOpenNode, onOpenCode
       {!loading && !error && data && (
         <>
           <div className="topo-meta muted small">
-            <span>{tr('{n} mục', { n: data.items.length })}</span>
+            <span>
+              {data.truncated && typeof data.total === 'number'
+                ? tr('Hiện {shown}/{total} mục', { shown: data.items.length, total: data.total })
+                : tr('{n} mục', { n: data.items.length })}
+            </span>
             {typeof data.scc_count === 'number' && data.scc_count > 0 && (
               <span className="topo-cycle-pill">{tr('{n} cụm vòng phụ thuộc', { n: data.scc_count })}</span>
             )}

@@ -271,3 +271,8 @@
   overflow-wrap: anywhere;
   box-sizing: border-box;
 }
+
+.search-panel .search-tabs button,
+.search-panel [role='tablist'] button {
+  white-space: nowrap;
+}

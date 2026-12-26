@@ -1,5 +1,5 @@
 import type { PrDiffTourHunk, PrDiffTourResult, PrHunkKind, PrReviewGoal } from '@nexgraph/contracts/m4-review'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -434,6 +434,14 @@ export function PrDiffTourPanel({
   const [showFormat, setShowFormat] = useState(false)
   const [showLockfile, setShowLockfile] = useState(false)
 
+  useEffect(() => {
+    void projectId
+    void prNumber
+    setKindFilter('all')
+    setShowFormat(false)
+    setShowLockfile(false)
+  }, [projectId, prNumber])
+
   const activeGoal: PrReviewGoal = goal ?? (tour?.goal as PrReviewGoal | undefined) ?? localGoal
 
   const handleGoalClick = (nextGoal: PrReviewGoal) => {
@@ -597,7 +605,7 @@ export function PrDiffTourPanel({
       )}
 
       {!loading && !error && tour && visibleHunks.length === 0 && (
-        allHunks.length > 0 && (hiddenFormatVisibleNow > 0 || hiddenLockfileVisibleNow > 0) ? (
+        kindFilter === 'all' && allHunks.length > 0 && (hiddenFormatVisibleNow > 0 || hiddenLockfileVisibleNow > 0) ? (
           <div className="pr-tour-hidden-banner" role="status">
             <span>
               {tr('Đang ẩn {n} hunk định dạng / lockfile theo mặc định. Bật chip để kiểm tra chi tiết.', {
@@ -606,12 +614,12 @@ export function PrDiffTourPanel({
             </span>
             <div className="pr-tour-chip-group">
               {hiddenFormatVisibleNow > 0 && (
-                <button type="button" className="pr-tour-chip" onClick={() => setShowFormat(true)}>
+                <button type="button" className="pr-tour-chip" onClick={() => { setKindFilter('all'); setShowFormat(true) }}>
                   {tr('Mở hunk định dạng')}
                 </button>
               )}
               {hiddenLockfileVisibleNow > 0 && (
-                <button type="button" className="pr-tour-chip" onClick={() => setShowLockfile(true)}>
+                <button type="button" className="pr-tour-chip" onClick={() => { setKindFilter('all'); setShowLockfile(true) }}>
                   {tr('Mở thay đổi lockfile')}
                 </button>
               )}

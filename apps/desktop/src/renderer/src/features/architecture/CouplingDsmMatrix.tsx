@@ -228,6 +228,15 @@ export function CouplingDsmMatrix({
   const [activeScatterModuleId, setActiveScatterModuleId] = useState<string | null>(null)
 
   useEffect(() => {
+    void projectId
+    setFetchedReport(null)
+    setLastValidReport(null)
+    setError(null)
+    setSelectedCellKey(null)
+    setActiveScatterModuleId(null)
+  }, [projectId])
+
+  useEffect(() => {
     if (externalReport !== undefined) {
       if (externalReport) setLastValidReport(externalReport)
       setFetchedReport(null)
@@ -264,14 +273,15 @@ export function CouplingDsmMatrix({
     }
   }, [projectId, parent, scope, externalReport])
 
+  const hasServerReport = externalReport !== undefined || fetchedReport !== null
   const localReport = useMemo(
-    () => computeLocalCouplingReport(blocks, links, scope),
-    [blocks, links, scope]
+    () => (hasServerReport ? null : computeLocalCouplingReport(blocks, links, scope)),
+    [hasServerReport, blocks, links, scope]
   )
 
   const resolvedReport = useMemo(() => {
     const base = externalReport ?? fetchedReport
-    if (!base) return localReport
+    if (!base) return localReport ?? computeLocalCouplingReport(blocks, links, scope)
     if (base.cancelled && lastValidReport) {
       return {
         ...lastValidReport,
@@ -280,7 +290,7 @@ export function CouplingDsmMatrix({
       }
     }
     return base
-  }, [externalReport, fetchedReport, localReport, lastValidReport])
+  }, [externalReport, fetchedReport, localReport, lastValidReport, blocks, links, scope])
 
   const moduleMap = useMemo(
     () => new Map(resolvedReport.modules.map((m) => [m.id, m])),
@@ -421,6 +431,8 @@ export function CouplingDsmMatrix({
 
       {resolvedReport.modules.length === 0 ? (
         <p className="muted">{tr('Chưa có khối kiến trúc nào để lập ma trận phụ thuộc.')}</p>
+      ) : subView === 'matrix' && onlyViolations && visibleModules.length === 0 ? (
+        <p className="muted" role="status">{tr('Không có vi phạm SDP nào trong phạm vi hiện tại.')}</p>
       ) : subView === 'matrix' ? (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' }}>
           <div style={{ flex: '1 1 520px', overflow: 'auto', border: '1px solid var(--color-border)', borderRadius: 8 }}>
@@ -774,6 +786,12 @@ export function CouplingDsmMatrix({
                     onFocus={() => setActiveScatterModuleId(m.id)}
                     onBlur={() => setActiveScatterModuleId((cur) => (cur === m.id ? null : cur))}
                     onClick={() => onSelectModule?.(m.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onSelectModule?.(m.id)
+                      }
+                    }}
                   >
                     {pt.showLeader && (
                       <line

@@ -156,13 +156,14 @@ export function normalizeDiagnosticUri(
   }
 
   const directRel = checkRel(relFromRoot)
-  if (!directRel) {
-    return { file: normalizedSlashes, inScope: false, rawUri }
-  }
-
   const realTarget = safeRealpath(targetAbs)
   const realRel = checkRel(relative(realRoot, realTarget))
   if (!realRel) {
+    return { file: normalizedSlashes, inScope: false, rawUri }
+  }
+  // Cho phép projectRoot nằm dưới symlink/junction (VD: /var -> /private/var hoặc NTFS junction)
+  // khi đường dẫn thật nằm trong realRoot, tương đồng với `protocol.ts:projectFile`.
+  if (!directRel && !checkRel(relative(realRoot, targetAbs))) {
     return { file: normalizedSlashes, inScope: false, rawUri }
   }
 

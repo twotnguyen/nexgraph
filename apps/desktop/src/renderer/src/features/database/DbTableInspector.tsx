@@ -165,6 +165,7 @@ export function DbTableInspector({
   }, [tableId])
 
   useEffect(() => {
+    void refreshKey
     if (!tableId) {
       setUsage(null)
       setUsageLoading(false)
@@ -192,7 +193,7 @@ export function DbTableInspector({
     return () => {
       alive = false
     }
-  }, [projectId, tableId])
+  }, [projectId, tableId, refreshKey])
 
   const tableDiagnostics = table ? diagnostics.filter((d) => d.table_id === table.id) : diagnostics
   const shownDiagnostics = table && diagScope === 'table' ? tableDiagnostics : diagnostics

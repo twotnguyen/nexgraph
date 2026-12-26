@@ -32,7 +32,7 @@ export interface EvalMetricsSectionProps {
   onRetry?: () => void
   onOpenNode?: (id: string) => void
   onAsk?: (question: string) => void
-  /** Khi nhúng trong `ReportView`, ẩn gọn nếu dự án chưa có dữ liệu eval (trừ khi có lỗi). */
+  /** Đánh dấu hiển thị dạng nhúng trong `ReportView` (`data-embedded`). */
   embedded?: boolean
 }
 

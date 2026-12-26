@@ -522,13 +522,17 @@ function SymbolSearch({ projectId, revision = 0, policyDigest, indexFingerprint,
     if (!semanticReady && searchMode !== 'keyword') setSearchMode('keyword')
   }, [semanticReady, searchMode])
 
+  const semanticPolling = Boolean(
+    semantic &&
+    (semantic.download?.state === 'downloading' || semantic.index?.state === 'running')
+  )
   useEffect(() => {
-    if (!semantic || !semantic.enabled || semantic.available) return
+    if (!semanticPolling) return
     const timer = setInterval(() => {
       window.nexgraph.semanticSearch.status(projectId).then(setSemantic).catch(() => {})
     }, 1000)
     return () => clearInterval(timer)
-  }, [projectId, semantic])
+  }, [projectId, semanticPolling])
 
   useEffect(() => {
     void projectId
@@ -885,7 +889,7 @@ function SymbolSearch({ projectId, revision = 0, policyDigest, indexFingerprint,
       sliceQuery: lockedSlice.query,
       sliceMode: lockedSlice.mode,
       scope: lockedSlice.scope,
-      kinds: selectedKinds,
+      kinds: lockedSlice.kindsKey ? (lockedSlice.kindsKey.split(',') as NodeKind[]) : [],
       kindsStr: lockedSlice.kindsKey,
       size: lockedSlice.pageSize,
       snap: lockedSlice.snapshot,

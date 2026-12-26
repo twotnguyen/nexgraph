@@ -11,14 +11,14 @@
 .licenses-header {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) minmax(180px, 260px);
-  align-items: end;
+  align-items: center;
   gap: 12px;
 }
 
 .licenses-back {
-  align-self: start;
-  height: 26px;
-  padding: 0 8px;
+  align-self: center;
+  height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--color-border);
   border-radius: 6px;
   background: var(--color-surface);

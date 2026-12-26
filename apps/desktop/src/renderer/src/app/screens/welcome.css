@@ -143,7 +143,10 @@
   background: color-mix(in srgb, var(--blue) 10%, var(--color-surface));
   color: var(--blue);
 }
-.indexing-wu .welcome-icon[data-running] svg { animation: welcome-spin 1.6s linear infinite; }
+.indexing-wu .welcome-icon[data-running] svg {
+  transform-origin: center;
+  animation: nx-spin 1.15s linear infinite;
+}
 .indexing-wu .welcome-icon[data-done] {
   border-color: color-mix(in srgb, var(--green) 45%, var(--color-border));
   background: color-mix(in srgb, var(--green) 12%, var(--color-surface));
@@ -163,17 +166,32 @@
   background: color-mix(in srgb, var(--color-text) 9%, transparent);
 }
 .indexing-wu .bar-fill {
+  position: relative;
+  overflow: hidden;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--blue), var(--teal));
   transition: width .35s cubic-bezier(.22, .9, .25, 1);
+}
+.indexing-wu .bar:not(.indeterminate) .bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 32%), transparent);
+  animation: nx-bar-sheen 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+.indexing-wu .bar[aria-valuenow='1'][aria-valuemax='1'] .bar-fill::after {
+  animation: none;
+  opacity: 0;
 }
 .indexing-wu .phase-note, .indexing-wu .task-panel > p { margin: 0 4px 6px; font-size: 12px; }
 .indexing-wu .task-panel > .inline-message { margin: 6px 0 0; }
 .indexing-wu .task-panel > .inline-message:not(.warning):not(.error):not(.success) { padding: 4px; background: transparent; }
 /* Ô ghi chú tiến độ: gọn 1–2 dòng, cắt phần dài (đủ câu ở title) để thẻ không đổi chiều cao đột ngột. */
 .indexing-wu .phase-note { min-height: 1.45em; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-@keyframes welcome-spin { to { rotate: 360deg; } }
+@keyframes welcome-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .indexing-wu .welcome-icon svg { animation: none; }
   .indexing-wu .bar-fill { transition: none; }
+  .indexing-wu .bar:not(.indeterminate) .bar-fill::after { animation: none; opacity: 0; }
 }

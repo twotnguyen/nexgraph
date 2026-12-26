@@ -388,9 +388,12 @@ describe('DatabaseView: Ma trận CRUD', () => {
       </div>
     )
 
-    // Cảnh báo DDL hỏng một phần hiện rõ mà không làm mất bảng hợp lệ.
+    // Cảnh báo DDL hỏng một phần thu gọn mặc định (tránh bóp chiều cao ERD) và mở chi tiết khi bấm.
     const ddlSection = await screen.findByRole('region', { name: 'Cảnh báo phân tích DDL' })
     expect(ddlSection).toHaveTextContent('1 cảnh báo DDL hỏng một phần — các bảng hợp lệ vẫn được giữ nguyên')
+    const toggleBtn = within(ddlSection).getByRole('button', { name: 'Xem chi tiết' })
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(toggleBtn)
     expect(ddlSection).toHaveTextContent('Giữ bảng hợp lệ')
     await userEvent.click(within(ddlSection).getByRole('button', { name: 'db/migrations/002_broken_middle.sql:14' }))
     expect(onOpenCode).toHaveBeenCalledWith('db/migrations/002_broken_middle.sql', 14)

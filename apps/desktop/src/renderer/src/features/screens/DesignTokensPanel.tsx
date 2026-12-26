@@ -233,16 +233,17 @@ export function DesignTokensPanel({
   const stats = useMemo(() => {
     let overriddenCount = 0
     let cycleTokenCount = 0
+    let overrideOrCycleCount = 0
     let usageCount = 0
     for (const tok of tokens) {
       const hasCycle = tok.declarations.some((d) => d.cycle_detected)
+      const hasOverride = tok.overridden_in_scopes.length > 1 || tok.declarations.length > 1
       if (hasCycle) cycleTokenCount += 1
-      if (tok.overridden_in_scopes.length > 1 || tok.declarations.length > 1) {
-        overriddenCount += 1
-      }
+      if (hasOverride) overriddenCount += 1
+      if (hasCycle || hasOverride) overrideOrCycleCount += 1
       usageCount += tok.usages.length
     }
-    return { overriddenCount, cycleTokenCount, usageCount }
+    return { overriddenCount, cycleTokenCount, overrideOrCycleCount, usageCount }
   }, [tokens])
 
   const filteredTokens = useMemo(() => {
@@ -468,7 +469,7 @@ export function DesignTokensPanel({
                 onClick={() => setOnlyIssuesOrOverrides((v) => !v)}
               >
                 {tr('Ghi đè & Vòng lặp ({n})', {
-                  n: formatNumber(Math.max(stats.overriddenCount, stats.cycleTokenCount))
+                  n: formatNumber(stats.overrideOrCycleCount)
                 })}
               </button>
 

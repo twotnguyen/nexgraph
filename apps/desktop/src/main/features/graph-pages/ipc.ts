@@ -26,6 +26,7 @@ import {
   saveDirectEditDraft
 } from './direct-edit'
 import {
+  clearGraphJsonIndexCache,
   discoverGraphPages,
   readGraphJsonIndex,
   registerFallbackPagesDir,
@@ -63,8 +64,10 @@ function assertGraphPageProjectId(pid: unknown): string {
 export function registerGraphPagesIpc(ctx: IpcContext, preloadDir: string): void {
   const { onTrusted, api, rootOf, dataDir } = ctx
   ctx.onProjectRemove((pid) => {
+    const prevRoot = pageRoots.get(pid)
     pageRoots.delete(pid)
     unregisterFallbackPagesDir(pid)
+    if (prevRoot) clearGraphJsonIndexCache(prevRoot)
   })
   // NG-UI-1: trang HTML trong <root>/.nexgraph/. Đăng ký gốc dự án TẠI ĐÂY (chỉ dự án đã mở mới
   // phục vụ được qua nxpage://) và chỉ trả tên tệp, không trả đường dẫn tuyệt đối cho renderer.
@@ -223,6 +226,21 @@ export function registerGraphPagesIpc(ctx: IpcContext, preloadDir: string): void
       const scopeNodeIds = Array.isArray(obj.scopeNodeIds)
         ? obj.scopeNodeIds.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(0, 500)
         : undefined
+      const manualBindings =
+        obj.manualBindings && typeof obj.manualBindings === 'object' && !Array.isArray(obj.manualBindings)
+          ? Object.fromEntries(
+              Object.entries(obj.manualBindings as Record<string, unknown>).filter(
+                ([k, v]) => typeof k === 'string' && Boolean(k.trim()) && typeof v === 'string' && Boolean(v.trim())
+              )
+            )
+          : undefined
+      if (manualBindings && Object.keys(manualBindings).length > 0) {
+        return diffDiagramFromIpc(ctx, cleanPid, {
+          format: diagramFormat ?? 'mermaid',
+          content: source,
+          manualBindings
+        })
+      }
       if (typeof engineApi.diagramDiff === 'function') {
         return engineApi.diagramDiff(cleanPid, {
           diagramSource: source,

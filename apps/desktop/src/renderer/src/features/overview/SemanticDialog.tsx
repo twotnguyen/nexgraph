@@ -113,6 +113,7 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const [chunkFilter, setChunkFilter] = useState<'all' | VectorProvenanceStatus>('all')
   const [chunkOffset, setChunkOffset] = useState(0)
   const [selectedChunkKey, setSelectedChunkKey] = useState<string | null>(null)
+  const [cachedAllVerifiedCount, setCachedAllVerifiedCount] = useState<number | null>(null)
 
   const onSettingsRef = useRef(onSettings)
   onSettingsRef.current = onSettings
@@ -124,14 +125,26 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
     onSettingsRef.current?.(s)
   }, [])
   useEffect(() => {
-    window.nexgraph.semantic.getSettings(projectId).then(apply, (e) => setError(errorMsg(e)))
+    let alive = true
+    window.nexgraph.semantic.getSettings(projectId).then(
+      (s) => { if (alive) apply(s) },
+      (e) => { if (alive) setError(errorMsg(e)) }
+    )
+    return () => { alive = false }
   }, [projectId, apply])
   useEffect(() => {
     void projectId
     setChunkOffset(0)
     setChunkFilter('all')
     setSelectedChunkKey(null)
+    setCachedAllVerifiedCount(null)
   }, [projectId])
+  useEffect(() => {
+    void projectId
+    void target
+    setResult(null)
+    setAppUsage(null)
+  }, [projectId, target])
   useEffect(() => {
     let live = true
     const semanticSearchApi = window.nexgraph?.semanticSearch as SemanticSearchInspectorApi | undefined
@@ -154,6 +167,9 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
               ? payload.chunks
               : (Array.isArray(payload.items) ? payload.items : [])
             setChunksPayload({ ...payload, chunks: normalizedChunks })
+            if (chunkFilter === 'all') {
+              setCachedAllVerifiedCount(normalizedChunks.filter((c) => c.provenance_status === 'verified').length)
+            }
           }
         })
         .catch(() => {
@@ -276,7 +292,9 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const incompatibleCount = chunksPayload?.incompatible_count
     ?? vectorStatus?.index.incompatible_count
     ?? chunksList.filter((c) => c.provenance_status === 'incompatible_encoder').length
-  const verifiedCount = chunksList.filter((c) => c.provenance_status === 'verified').length
+  const verifiedCount = chunkFilter === 'all'
+    ? chunksList.filter((c) => c.provenance_status === 'verified').length
+    : (cachedAllVerifiedCount ?? Math.max(0, (vectorStatus?.index.embedded ?? totalChunks) - unverifiedCount - orphanedCount - incompatibleCount))
   const hasVectorInspector = Boolean(
     vectorStatus && (
       vectorStatus.enabled ||

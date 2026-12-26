@@ -1,4 +1,4 @@
-import type { VerificationReport, VerifyOptions } from '@nexgraph/contracts/graph-types'
+import type { VerificationReport } from '@nexgraph/contracts/graph-types'
 import type {
   VerifyCallerSnapshot,
   VerifyChanges,
@@ -6,7 +6,7 @@ import type {
   VerifySignatureDiffItem,
   VerifyTaintDelta
 } from '@nexgraph/contracts/m4-review'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
@@ -392,29 +392,40 @@ export function VerifyCard({
     [onOpenHunk, openCodeTarget]
   )
 
+  const reqSeqRef = useRef(0)
+
+  useEffect(() => {
+    void projectId
+    reqSeqRef.current += 1
+    setReport(null)
+    setError(null)
+    setBusy(false)
+  }, [projectId])
+
   const runVerify = useCallback(async () => {
     const runFn = window.nexgraph?.verify?.run
     if (typeof runFn !== 'function') {
       setError(msg('Chức năng kiểm chứng chưa sẵn sàng (thiếu bridge verify.run).'))
       return
     }
+    const seq = ++reqSeqRef.current
     setBusy(true)
     setError(null)
     try {
       const hasCustomOpts = includeDetails || sessionScope
-      if (hasCustomOpts) {
-        const opts: VerifyOptions = {
-          ...(includeDetails ? { include_hunks: true, sections: ['doc_drift', 'taint_delta', 'caller_snapshots', 'signature_diff'] } : {}),
-          ...(sessionScope ? { scope: 'session' } : {})
-        }
-        setReport((await runFn(projectId, opts)) as VerificationReport & Partial<VerifyChanges>)
-      } else {
-        setReport((await runFn(projectId)) as VerificationReport & Partial<VerifyChanges>)
-      }
+      const next = hasCustomOpts
+        ? await runFn(projectId, {
+            ...(includeDetails ? { include_hunks: true, sections: ['doc_drift', 'taint_delta', 'caller_snapshots', 'signature_diff'] } : {}),
+            ...(sessionScope ? { scope: 'session' } : {})
+          })
+        : await runFn(projectId)
+      if (reqSeqRef.current !== seq) return
+      setReport(next as VerificationReport & Partial<VerifyChanges>)
     } catch (e) {
+      if (reqSeqRef.current !== seq) return
       setError(errorMsg(e))
     } finally {
-      setBusy(false)
+      if (reqSeqRef.current === seq) setBusy(false)
     }
   }, [projectId, includeDetails, sessionScope])
 

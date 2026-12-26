@@ -1,6 +1,11 @@
 :root,
 :root[data-theme='light'] {
   color-scheme: light;
+  --nx-ease-out: cubic-bezier(.22, .9, .25, 1);
+  --nx-ease-standard: cubic-bezier(.4, 0, .2, 1);
+  --nx-dur-fast: 130ms;
+  --nx-dur-base: 180ms;
+  --nx-dur-slow: 280ms;
   --font-sans: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
   --color-bg: #f4f6f9;
@@ -36,6 +41,12 @@
 }
 
 :root[data-appearance='dark'],
+:root[data-theme='dark'],
+:root[data-theme='wu-dark'],
+:root[data-theme='one-dark'],
+:root[data-theme='catppuccin-frappe'],
+:root[data-theme='catppuccin-macchiato'],
+:root[data-theme='catppuccin-mocha'],
 .hosted body.vscode-dark,
 .hosted body.vscode-high-contrast {
   color-scheme: dark;
@@ -393,6 +404,44 @@
 
 * {
   box-sizing: border-box;
+}
+
+/* Cuộn mảnh đồng bộ sáng/tối trên Windows & macOS (không ghi đè scrollbar riêng của Monaco). */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--color-muted) 38%, transparent);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--color-muted) 64%, transparent);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 body {
@@ -1076,7 +1125,7 @@ textarea {
   background: var(--overlay);
   display: grid;
   place-items: center;
-  z-index: 50;
+  z-index: 200;
 }
 
 .modal {
@@ -1286,7 +1335,8 @@ textarea {
 
 .segmented button.active {
   background: var(--color-map-blue);
-  color: var(--on-primary);
+  color: var(--on-accent);
+  font-weight: 600;
 }
 
 .small {
@@ -1509,6 +1559,7 @@ button.card:hover:not(:disabled) {
   border: 0;
   position: relative;
   box-sizing: border-box;
+  transition: background-color 160ms ease;
 }
 
 .switch span {
@@ -1517,7 +1568,7 @@ button.card:hover:not(:disabled) {
   height: 16px;
   border-radius: 50%;
   background: var(--color-surface);
-  transition: transform 0.15s;
+  transition: transform 180ms var(--nx-ease-out);
 }
 
 .switch.on {
@@ -1636,7 +1687,7 @@ button.card:hover:not(:disabled) {
   padding: 8px 10px;
   background: var(--color-surface);
   cursor: pointer;
-  transition: all .15s;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .flow-card:hover, .flow-item:hover {
@@ -1954,15 +2005,22 @@ button.card:hover:not(:disabled) {
 }
 
 .map-spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
   width: 24px;
   height: 24px;
+  vertical-align: middle;
   border: 2.5px solid color-mix(in srgb, var(--blue) 22%, transparent);
   border-top-color: var(--blue);
+  border-right-color: color-mix(in srgb, var(--blue) 52%, transparent);
   border-radius: 50%;
-  animation: map-spin 0.75s linear infinite;
+  transform-origin: center;
+  animation: nx-spin 0.75s linear infinite;
 }
 
 @keyframes map-spin {
+  from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 
@@ -2568,6 +2626,8 @@ button.card:hover:not(:disabled) .card-icon {
 
 .segmented button.active {
   background: var(--blue);
+  color: var(--on-accent);
+  font-weight: 600;
 }
 
 /* --- Luồng: màu magenta của thẻ Luồng --- */
@@ -2844,6 +2904,9 @@ button.card:hover:not(:disabled) .card-icon {
 }
 .theme-toggle { gap: 6px; height: 24px; padding: 0 8px; color: var(--color-muted); border: 0; border-radius: 6px; background: transparent; font-size: 12px; }
 .theme-toggle:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 7%, transparent); }
+.workbench-bar .notification-bell { width: 26px; height: 24px; border: 0; border-radius: 6px; background: transparent; }
+.workbench-bar .notification-bell:hover,
+.workbench-bar .notification-bell[aria-expanded='true'] { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 7%, transparent); }
 .icon-button { min-width: 30px; padding: 5px; }
 
 /* backwards, không both: animation transform giữ sau khi chạy làm .screen thành khung chứa của position:fixed (hộp thoại bị cuộn theo trang). */
@@ -2931,8 +2994,25 @@ button.card:hover:not(:disabled) .card-icon {
 .phase-note { color: var(--color-muted); margin: -3px 0 15px; }
 .phase-next { color: var(--color-muted); border-top: 1px solid var(--color-border); padding-top: 12px; }
 .bar { height: 7px; overflow: hidden; }
-.bar.indeterminate .bar-fill { width: 35%; animation: bar-travel 1.35s ease-in-out infinite; }
-.skeleton-line { width: min(100%, 310px); height: 10px; border-radius: 4px; margin: 6px 0 10px; background: var(--track); animation: skeleton-pulse 1.5s ease-in-out infinite alternate; }
+.bar.indeterminate .bar-fill {
+  width: 38%;
+  transform-origin: left center;
+  animation: nx-bar-indeterminate 1.45s var(--nx-ease-standard) infinite;
+}
+.skeleton-line {
+  width: min(100%, 310px);
+  height: 10px;
+  border-radius: 4px;
+  margin: 6px 0 10px;
+  background: linear-gradient(
+    90deg,
+    var(--track) 25%,
+    color-mix(in srgb, var(--color-text) 14%, var(--track)) 50%,
+    var(--track) 75%
+  );
+  background-size: 200% 100%;
+  animation: nx-shimmer 1.4s linear infinite;
+}
 .skeleton-line.short { width: min(64%, 190px); }
 
 .settings-section { padding: 16px; margin: 0 0 12px; }
@@ -2942,7 +3022,7 @@ button.card:hover:not(:disabled) .card-icon {
 .settings-section .field { max-width: 570px; }
 .settings-section select { width: 100%; }
 
-.modal, .modal-backdrop { animation: modal-enter 145ms ease-out both; }
+.modal-backdrop { animation: nx-backdrop-in 140ms ease-out backwards; }
 dialog.modal[open] { display: block; color: var(--color-text); background: var(--panel-raised); }
 dialog.modal::backdrop { background: var(--overlay); }
 .toast {
@@ -2961,7 +3041,7 @@ dialog.modal::backdrop { background: var(--overlay); }
   color: var(--color-text);
   background: var(--panel-raised);
   box-shadow: var(--shadow);
-  animation: screen-enter 160ms ease-out both;
+  animation: nx-toast-in 200ms var(--nx-ease-out) backwards;
 }
 .toast > svg { color: var(--green); flex: none; }
 .toast.is-error { border-inline-start-color: var(--color-error-red); }
@@ -2969,7 +3049,7 @@ dialog.modal::backdrop { background: var(--overlay); }
 .toast.is-info { border-inline-start-color: var(--blue); }
 .toast.is-info > svg { color: var(--blue); }
 .toast .icon-button { margin-inline-start: auto; }
-/* Nhiều thông báo cùng lúc: xếp chồng, không chồng lên nhau ở góc dưới phải. */
+/* Nhiều thông báo cùng lúc: xếp chồng, không chồng lên nhau ở góc dưới phải; đẩy lên góc trên phải khi mở hộp thoại. */
 .toast-stack {
   position: fixed;
   right: 18px;
@@ -2980,8 +3060,15 @@ dialog.modal::backdrop { background: var(--overlay); }
   gap: 8px;
   align-items: stretch;
   max-width: min(410px, calc(100vw - 36px));
+  pointer-events: none;
 }
-.toast-stack .toast { position: static; right: auto; bottom: auto; max-width: none; }
+.toast-stack .toast { position: static; right: auto; bottom: auto; max-width: none; pointer-events: auto; }
+body[data-modal-open='true'] .toast-stack,
+.app:has(.modal-backdrop, dialog.modal[open]) .toast-stack {
+  top: 44px;
+  right: 16px;
+  bottom: auto;
+}
 .chat .me { color: var(--color-text); background: var(--accent-soft); border-radius: 7px; }
 .chat > header { border-top: 0; }
 /* Thanh trạng thái kiểu Wu: đệm 4px, mục là nút ma chữ 12px cao 22px bo 6; trái là engine, phải là mục của thẻ đang mở. */
@@ -3002,8 +3089,88 @@ dialog.modal::backdrop { background: var(--overlay); }
 .quick-action-button:is(:hover, [aria-expanded='true']) { background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text); }
 .quick-actions .popover-menu { right: auto; left: 0; }
 
+/* Hệ thống vòng xoay & hiệu ứng chuẩn toàn ứng dụng (nạp ở cả desktop lẫn hosted AgentView). */
+.nx-spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--nx-spinner-size, 15px);
+  height: var(--nx-spinner-size, 15px);
+  color: var(--blue);
+  vertical-align: middle;
+  transform-origin: center;
+  animation: nx-spin 0.85s linear infinite;
+}
+.nx-spinner--xs { --nx-spinner-size: 12px; }
+.nx-spinner--sm { --nx-spinner-size: 15px; }
+.nx-spinner--md { --nx-spinner-size: 20px; }
+.nx-spinner--lg { --nx-spinner-size: 24px; }
+.nx-spinner-track {
+  fill: none;
+  stroke: color-mix(in srgb, currentColor 22%, transparent);
+  stroke-width: 2.25;
+}
+.nx-spinner-arc {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-dasharray: 26 48;
+  animation: nx-spinner-dash 1.4s var(--nx-ease-standard) infinite;
+}
+[data-nx-spinner]:not(.nx-spinner) {
+  display: inline-block;
+  flex: none;
+  transform-origin: center;
+  animation: nx-spin 0.85s linear infinite;
+}
+.canvas-spinner,
+.agent-spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+  border: 2px solid color-mix(in srgb, var(--blue) 22%, transparent);
+  border-top-color: var(--blue);
+  border-right-color: color-mix(in srgb, var(--blue) 52%, transparent);
+  border-radius: 50%;
+  transform-origin: center;
+  animation: nx-spin 0.78s linear infinite;
+}
+.status-bar[data-state='starting']::before,
+.engine-dot[data-starting] {
+  animation: nx-pulse-dot 1.4s ease-in-out infinite;
+}
+.freshness-pill[data-refreshing='true'] svg,
+.freshness-refresh-btn[data-refreshing='true'] svg {
+  transform-origin: center;
+  animation: nx-spin 0.9s linear infinite;
+}
+
+@keyframes nx-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes workspace-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes welcome-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes nx-spinner-dash {
+  0% { stroke-dasharray: 4 44; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 28 44; stroke-dashoffset: -12; }
+  100% { stroke-dasharray: 4 44; stroke-dashoffset: -44; }
+}
+@keyframes nx-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@keyframes nx-bar-indeterminate {
+  0% { transform: translateX(-100%) scaleX(0.45); }
+  50% { transform: translateX(65%) scaleX(0.88); }
+  100% { transform: translateX(265%) scaleX(0.45); }
+}
+@keyframes nx-bar-sheen { from { transform: translateX(-100%); } to { transform: translateX(240%); } }
+@keyframes nx-pulse-dot { 0%, 100% { opacity: .45; transform: scale(.88); } 50% { opacity: 1; transform: scale(1.12); } }
+@keyframes nx-pulse-soft { 0%, 100% { opacity: .48; } 50% { opacity: 1; } }
+@keyframes nx-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes nx-toast-in { from { opacity: 0; transform: translateX(14px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes nx-popover-in { from { opacity: 0; transform: translateY(-3px) scale(.985); } to { opacity: 1; transform: none; } }
 @keyframes screen-enter { from { opacity: .55; transform: translateY(3px); } to { opacity: 1; transform: none; } }
-@keyframes modal-enter { from { opacity: 0; transform: translateY(-4px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes modal-enter { from { opacity: 0; transform: translateY(-5px) scale(.982); } to { opacity: 1; transform: none; } }
 @keyframes skeleton-pulse { from { opacity: .55; } to { opacity: 1; } }
 @keyframes bar-travel { from { transform: translateX(-100%); } to { transform: translateX(285%); } }
 
@@ -3015,11 +3182,11 @@ dialog.modal::backdrop { background: var(--overlay); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi transition/animation. */
+    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi transition/animation trang trí. */
     animation-duration: .01ms !important;
-    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi animation-iteration-count. */
+    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi animation-iteration-count trang trí. */
     animation-iteration-count: 1 !important;
-    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi transition-duration. */
+    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi transition-duration trang trí. */
     transition-duration: .01ms !important;
     /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần tắt smooth scroll. */
     scroll-behavior: auto !important;
@@ -3037,6 +3204,52 @@ dialog.modal::backdrop { background: var(--overlay); }
     transition-duration: 0s !important;
     /* biome-ignore lint/complexity/noImportantStyles: bắt buộc 0s để ghi đè 0.01ms ở trên khi Monaco đo kích thước hover widget. */
     animation-duration: 0s !important;
+  }
+  /* Giữ chuyển động tải thiết yếu ở nhịp dịu, liên tục ngay cả khi Windows tắt Animation Effects
+     (prefers-reduced-motion: reduce) để vòng tròn tải và thanh tiến độ không bị đóng băng trông như treo. */
+  .nx-spinner,
+  .canvas-spinner,
+  .agent-spinner,
+  .map-spinner,
+  [data-nx-spinner],
+  .indexing-wu .welcome-icon[data-running] svg,
+  .freshness-pill[data-refreshing='true'] svg,
+  .freshness-refresh-btn[data-refreshing='true'] svg,
+  .md-mermaid-loading::before {
+    /* biome-ignore lint/complexity/noImportantStyles: giữ vòng xoay tải thiết yếu không bị quy tắc toàn cục 0.01ms đóng băng. */
+    animation-name: nx-spin !important;
+    /* biome-ignore lint/complexity/noImportantStyles: nhịp xoay dịu liên tục trong chế độ giảm chuyển động. */
+    animation-duration: 1.25s !important;
+    /* biome-ignore lint/complexity/noImportantStyles: giữ chuyển động tuyến tính mượt cho vòng xoay tải. */
+    animation-timing-function: linear !important;
+    /* biome-ignore lint/complexity/noImportantStyles: vòng xoay tải phải lặp liên tục cho đến khi tải xong. */
+    animation-iteration-count: infinite !important;
+    /* biome-ignore lint/complexity/noImportantStyles: bảo đảm trạng thái đang chạy cho vòng xoay tải. */
+    animation-play-state: running !important;
+  }
+  .nx-spinner-arc {
+    /* biome-ignore lint/complexity/noImportantStyles: tắt co giãn nét trong reduced-motion, giữ cung tĩnh để vòng ngoài xoay êm. */
+    animation: none !important;
+    stroke-dasharray: 20 48;
+  }
+  .bar.indeterminate .bar-fill {
+    /* biome-ignore lint/complexity/noImportantStyles: giữ thanh tiến độ vô định rõ trạng thái đang chạy trong reduced-motion. */
+    animation-name: nx-bar-indeterminate !important;
+    /* biome-ignore lint/complexity/noImportantStyles: nhịp di chuyển chậm dịu cho thanh tiến độ vô định. */
+    animation-duration: 2.2s !important;
+    /* biome-ignore lint/complexity/noImportantStyles: thanh tiến độ vô định cần lặp liên tục. */
+    animation-iteration-count: infinite !important;
+  }
+  .status-bar[data-state='starting']::before,
+  .engine-dot[data-starting],
+  .skeleton-line,
+  .agent-shimmer {
+    /* biome-ignore lint/complexity/noImportantStyles: nhịp mờ nhẹ không gây chóng mặt cho chấm khởi động và khung chờ. */
+    animation-name: nx-pulse-soft !important;
+    /* biome-ignore lint/complexity/noImportantStyles: chu kỳ chậm dịu cho trạng thái đang chờ. */
+    animation-duration: 1.8s !important;
+    /* biome-ignore lint/complexity/noImportantStyles: lặp liên tục trong lúc chờ. */
+    animation-iteration-count: infinite !important;
   }
 }
 
@@ -3382,7 +3595,7 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 
 /* 8. Hộp thoại xác nhận tiếng Việt + hiệu ứng mở modal mượt. */
 :is(.modal-backdrop > .modal, dialog.modal) {
-  animation: modal-enter .15s cubic-bezier(.22, .9, .25, 1) backwards;
+  animation: modal-enter 180ms var(--nx-ease-out) backwards;
 }
 .confirm-dialog-message {
   margin: 4px 0 8px;
@@ -4084,8 +4297,6 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .cycle-jump-btn { text-align: left; }
 .map-hull-canvas { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
 .map-control-hulls.active { background: var(--accent-soft); color: var(--blue); border-color: var(--blue); }
-.player-progress { height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
-.player-progress > span { display: block; height: 100%; background: var(--blue); border-radius: 999px; transition: width 160ms ease; }
 
 .code-card-board { display: flex; flex-direction: column; height: 100%; }
 .code-card-toolbar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--color-border); }
@@ -4127,6 +4338,172 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .map-blindspot-head p { margin: 3px 0 0; }
 .map-blindspot-list { margin: 0; padding: 0; list-style: none; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
 .map-blindspot-file { text-align: left; font-size: 12px; word-break: break-all; }
+
+/* === Đợt hoàn thiện tương phản WCAG AA, Mermaid lightbox & vi tương tác toàn app === */
+
+/* Tương phản >= 4.5:1 trên nút CTA màu tím ở cả nền tối (chữ tối trên tím sáng) lẫn nền sáng (chữ trắng trên tím đậm). */
+.report-view button.report-advisor-cta,
+.advisor-view button.adv-btn.adv-btn-primary {
+  border-color: var(--violet);
+  background: var(--violet);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.report-view button.report-advisor-cta:hover:not(:disabled),
+.advisor-view button.adv-btn.adv-btn-primary:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--violet) 88%, var(--on-accent));
+  background: color-mix(in srgb, var(--violet) 88%, var(--on-accent));
+}
+
+/* MermaidBlock: nút phóng to, hộp đèn toàn màn hình, trạng thái đang dựng có spinner & khung lỗi chỉnh sửa. */
+.md-mermaid-wrap {
+  position: relative;
+  margin: 8px 0;
+}
+.md-mermaid-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.md-mermaid-zoom-btn {
+  padding: 2px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--panel-raised, var(--color-surface));
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.md-mermaid-zoom-btn:hover {
+  border-color: color-mix(in srgb, var(--blue) 50%, var(--color-border));
+  color: var(--color-text);
+  background: var(--accent-soft);
+}
+.md-mermaid-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 20px;
+  background: var(--overlay);
+  backdrop-filter: blur(4px);
+  animation: nx-backdrop-in 150ms ease-out backwards;
+}
+.md-mermaid-lightbox-bar {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  flex: none;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--panel-raised, var(--color-surface));
+  box-shadow: var(--shadow);
+}
+.md-mermaid-lightbox-bar button {
+  min-width: 30px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.md-mermaid-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 20px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow);
+  transition: transform 160ms var(--nx-ease-out);
+}
+.md-mermaid-lightbox-stage svg {
+  max-width: none;
+  height: auto;
+}
+.md-mermaid-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+.md-mermaid-loading::before {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border: 2px solid color-mix(in srgb, var(--blue) 22%, transparent);
+  border-top-color: var(--blue);
+  border-right-color: color-mix(in srgb, var(--blue) 52%, transparent);
+  border-radius: 50%;
+  transform-origin: center;
+  animation: nx-spin 0.8s linear infinite;
+}
+.md-mermaid-error-wrap {
+  display: grid;
+  gap: 8px;
+}
+.md-mermaid-source-editor {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.md-mermaid-raw {
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  font-size: 12px;
+}
+
+/* Chuyển động mượt cho mũi tên cây/ngăn xếp, popover, toast Git và lớp phủ xem trước/kéo thả. */
+.tree-compact .tree-row .twisty svg,
+.pane-toggle svg {
+  transition: transform 140ms var(--nx-ease-out);
+}
+.notification-panel,
+.freshness-popover,
+.arch-pattern-popover,
+.agent-context-popover,
+.graph-pages-selection {
+  animation: nx-popover-in 130ms var(--nx-ease-out) backwards;
+}
+.git-toast {
+  animation: nx-toast-in 200ms var(--nx-ease-out) backwards;
+}
+.ws-preview-overlay-backdrop,
+.projects-drop-overlay {
+  animation: nx-backdrop-in 140ms ease-out backwards;
+}
+.ws-preview-overlay,
+.projects-drop-overlay-card {
+  animation: modal-enter 180ms var(--nx-ease-out) backwards;
+}
 
 html.nx-theme-switching,
 html.nx-theme-switching *,

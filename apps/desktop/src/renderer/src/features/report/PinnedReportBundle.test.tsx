@@ -157,7 +157,7 @@ describe('PinnedReportBundle — xử lý huỷ và lỗi xuất ngoại tuyến
     )
 
     await user.click(screen.getByRole('button', { name: /Xuất HTML/ }))
-    expect(await screen.findByRole('status')).toHaveTextContent('Xuất báo cáo thất bại')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Xuất báo cáo thất bại')
   })
 
   it('gọi cầu nối window.nexgraph.report.exportBundle kèm title và lang khi không truyền onExportBundle', async () => {

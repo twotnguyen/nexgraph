@@ -8,6 +8,7 @@ import { normalizeDiagnostics, normalizeSignatureHelp, normalizeWorkspaceEdit, p
 let base: string
 let root: string
 let uri: string
+let hasSymlink = false
 const range = { start: { line: 0, character: 1 }, end: { line: 0, character: 4 } }
 
 beforeEach(() => {
@@ -16,7 +17,13 @@ beforeEach(() => {
   mkdirSync(join(root, 'src'), { recursive: true })
   writeFileSync(join(root, 'src', 'one file.ts'), 'hello')
   writeFileSync(join(base, 'outside.ts'), 'private')
-  symlinkSync(join(base, 'outside.ts'), join(root, 'src', 'escape.ts'))
+  hasSymlink = false
+  try {
+    symlinkSync(join(base, 'outside.ts'), join(root, 'src', 'escape.ts'))
+    hasSymlink = true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'EPERM') throw err
+  }
   uri = pathToFileURL(join(root, 'src', 'one file.ts')).href
 })
 afterEach(() => rmSync(base, { recursive: true, force: true }))
@@ -25,7 +32,7 @@ describe('language server URI boundaries', () => {
   it('decodes local project URIs while rejecting outside, protected, malformed and symlink escapes', () => {
     expect(projectFile(root, uri)).toBe('src/one file.ts')
     expect(projectFile(root, pathToFileURL(join(base, 'outside.ts')).href)).toBeNull()
-    expect(projectFile(root, pathToFileURL(join(root, 'src', 'escape.ts')).href)).toBeNull()
+    if (hasSymlink) expect(projectFile(root, pathToFileURL(join(root, 'src', 'escape.ts')).href)).toBeNull()
     expect(projectFile(root, pathToFileURL(join(root, '.env')).href)).toBeNull()
     expect(projectFile(root, 'https://example.com/file.ts')).toBeNull()
     expect(projectFile(root, 'file://remote.example/path')).toBeNull()
@@ -44,7 +51,8 @@ describe('workspace edit normalization', () => {
 
   it('rejects resource operations, unsafe targets, invalid edits and stale document versions', () => {
     expect(() => normalizeWorkspaceEdit(root, { documentChanges: [{ kind: 'rename', oldUri: uri, newUri: uri }] })).toThrow()
-    expect(() => normalizeWorkspaceEdit(root, { changes: { [pathToFileURL(join(root, 'src', 'escape.ts')).href]: [{ range, newText: 'x' }] } })).toThrow()
+    expect(() => normalizeWorkspaceEdit(root, { changes: { [pathToFileURL(join(base, 'outside.ts')).href]: [{ range, newText: 'x' }] } })).toThrow()
+    if (hasSymlink) expect(() => normalizeWorkspaceEdit(root, { changes: { [pathToFileURL(join(root, 'src', 'escape.ts')).href]: [{ range, newText: 'x' }] } })).toThrow()
     expect(() => normalizeWorkspaceEdit(root, { changes: { [uri]: [{ range, insertText: 'snippet' }] } })).toThrow()
     expect(() => normalizeWorkspaceEdit(root, { documentChanges: [{ textDocument: { uri, version: 2 }, edits: [{ range, newText: 'x' }] }] }, () => 3)).toThrow()
     expect(() => normalizeWorkspaceEdit(root, { changes: { [uri]: [{ range: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } }, newText: 'x' }] } })).toThrow()
@@ -61,7 +69,8 @@ describe('diagnostics normalization', () => {
   })
 
   it('ignores unsafe notification URIs and malformed diagnostics without accepting an invalid clear', () => {
-    expect(normalizeDiagnostics(root, { uri: pathToFileURL(join(root, 'src', 'escape.ts')).href, diagnostics: [] })).toBeNull()
+    expect(normalizeDiagnostics(root, { uri: pathToFileURL(join(base, 'outside.ts')).href, diagnostics: [] })).toBeNull()
+    if (hasSymlink) expect(normalizeDiagnostics(root, { uri: pathToFileURL(join(root, 'src', 'escape.ts')).href, diagnostics: [] })).toBeNull()
     expect(normalizeDiagnostics(root, { uri, diagnostics: 'invalid' })).toBeNull()
     expect(normalizeDiagnostics(root, { uri, diagnostics: [{ range: null, message: 'bad' }] })).toBeNull()
   })

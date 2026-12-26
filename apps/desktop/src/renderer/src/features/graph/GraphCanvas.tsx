@@ -24,6 +24,7 @@ import { EdgeEvidenceDrawer, type GraphEdgeWithEvidence } from './NodeInspector'
 import { isVirtualSource } from './virtualSource'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
+import './graph-layout.css'
 
 const LIMIT = 2000 // không bao giờ vẽ quá ~2.000 nút (spec §5.9)
 const FOCUS_COL_PAGE_SIZE = 8
@@ -330,6 +331,7 @@ export function GraphCanvas({
   const focusExplainReqRef = useRef(0)
   const focusNodeReqRef = useRef(0)
   const focusFlowSitesReqRef = useRef(0)
+  const focusCopyTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
   const projectIdRef = useRef(projectId)
   projectIdRef.current = projectId
@@ -341,6 +343,10 @@ export function GraphCanvas({
       mountedRef.current = false
       focusNodeReqRef.current += 1
       focusFlowSitesReqRef.current += 1
+      if (focusCopyTimerRef.current !== null) {
+        window.clearTimeout(focusCopyTimerRef.current)
+        focusCopyTimerRef.current = null
+      }
     }
   }, [])
 
@@ -375,6 +381,7 @@ export function GraphCanvas({
     if (focusNodeId) {
       setCenter(focusNodeId)
       setFocusOverrideId(null)
+      setIsolatedNodeId(null)
     }
   }, [focusNodeId])
   useEffect(() => {
@@ -447,6 +454,11 @@ export function GraphCanvas({
         size,
         rawEdges: hood.edges as GraphEdgeWithEvidence[],
         edges: toFlowEdges(hood.edges, effectiveOverlay != null, routes)
+      })
+      setMultiSelectedIds((prev) => {
+        if (prev.length === 0) return prev
+        const pruned = prev.filter((id) => nextRaw.has(id))
+        return pruned.length === prev.length ? prev : pruned
       })
       if (pendingSelectIdRef.current) {
         const pendingNode = nextRaw.get(pendingSelectIdRef.current)
@@ -539,6 +551,8 @@ export function GraphCanvas({
       if (!effectiveOverlay && n.id !== center) {
         pushCameraSnapshot({ selection: center })
         setInternalRestoreViewport(null)
+        setIsolatedNodeId(null)
+        setHover(null)
         setCenter(n.id)
       }
     },
@@ -907,6 +921,12 @@ export function GraphCanvas({
 
     return { keptNodes, keptEdges, keptNodeIds, focusPos, focusSummary }
   }, [view, kindFilter, edgeTypeFilter, confidenceFilter, communityFilter, isolatedNodeId, activeFocusId, focusMode])
+
+  useEffect(() => {
+    if (hover && (!filtered || !filtered.keptNodeIds.has(hover))) {
+      setHover(null)
+    }
+  }, [hover, filtered])
 
   // Dữ liệu cho chế độ đọc Tập trung 3 cột (`C01`): giữ nguyên hai chiều A ↔ B, đệ quy và danh sách nhiều call sites.
   const focusColumns = useMemo(() => {
@@ -1398,11 +1418,13 @@ export function GraphCanvas({
     void navigator.clipboard?.writeText?.(formatted).then(() => {
       if (mountedRef.current) {
         setFocusCopied(true)
-        window.setTimeout(() => {
+        if (focusCopyTimerRef.current !== null) window.clearTimeout(focusCopyTimerRef.current)
+        focusCopyTimerRef.current = window.setTimeout(() => {
+          focusCopyTimerRef.current = null
           if (mountedRef.current) setFocusCopied(false)
         }, 1800)
       }
-    })
+    }).catch(() => {})
   }, [activeFocusNode, focusCode.start, focusCode.text])
 
   const toolbar = useMemo(() => {
@@ -1676,7 +1698,6 @@ export function GraphCanvas({
         <div
           className="graph-focus-banner"
           role="status"
-          style={insetRight > 0 ? { marginRight: insetRight } : undefined}
         >
           <span className="focus-in">{tr('Gọi tới ({n})', { n: filtered.focusSummary.callers })}</span>
           <span aria-hidden="true"> ──▶ </span>
@@ -1699,19 +1720,6 @@ export function GraphCanvas({
         <section
           className="focus-three-column-board"
           aria-label={tr('Đọc tập trung 3 cột')}
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(150px, 1fr) minmax(220px, 1.35fr) minmax(150px, 1fr)',
-            gap: 10,
-            padding: '10px',
-            marginRight: insetRight > 0 ? insetRight : undefined,
-            minWidth: 0,
-            borderBottom: '1px solid var(--color-border)',
-            background: 'var(--color-surface)',
-            maxHeight: '58%',
-            minHeight: 220,
-            overflow: 'hidden'
-          }}
         >
           <section
             className="focus-col focus-col-callers"

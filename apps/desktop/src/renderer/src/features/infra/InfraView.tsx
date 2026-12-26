@@ -16,7 +16,7 @@ import type {
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { formatNumber } from '../../shared/lib/locale'
+import { formatNumber, getLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
@@ -29,7 +29,7 @@ type InfraConfigDataWithRelease = InfraConfigData & {
 
 interface InfraBridge {
   infra?: {
-    get?: (projectId: string) => Promise<InfraConfigDataWithRelease>
+    get?: (projectId: string, lang?: 'vi' | 'en') => Promise<InfraConfigDataWithRelease>
     releaseManifest?: (projectId: string) => Promise<ReleaseManifestPayload | null>
   }
   stack?: {
@@ -179,11 +179,12 @@ export function buildInfraMarkdown(data: InfraConfigData): string {
       lines.push('')
     }
   }
+  const mdCell = (value: string) => value.replace(/\|/g, '\\|')
   if (data.oci_artifacts && data.oci_artifacts.length > 0) {
     lines.push('## OCI Artifacts', '', '| Image | Tag | Context | Namespace | Workflow |', '| --- | --- | --- | --- | --- |')
     for (const art of data.oci_artifacts) {
       lines.push(
-        `| \`${art.image}\` | ${art.tag ?? '—'} | ${art.build_context ?? '—'} | ${art.namespace ?? '—'} | ${art.workflow_file ? `\`${art.workflow_file}\`` : '—'} |`
+        `| \`${mdCell(art.image)}\` | ${mdCell(art.tag ?? '—')} | ${mdCell(art.build_context ?? '—')} | ${mdCell(art.namespace ?? '—')} | ${art.workflow_file ? `\`${mdCell(art.workflow_file)}\`` : '—'} |`
       )
     }
     lines.push('')
@@ -192,7 +193,7 @@ export function buildInfraMarkdown(data: InfraConfigData): string {
     lines.push('## Helm .Values', '', '| Key | Template | Values | Chart |', '| --- | --- | --- | --- |')
     for (const link of data.helm_values_links) {
       lines.push(
-        `| \`${link.value_key}\` | \`${link.template_file}:${link.line ?? 1}\` | \`${link.values_file}\` | \`${link.chart_path}\` |`
+        `| \`${mdCell(link.value_key)}\` | \`${mdCell(link.template_file)}:${link.line ?? 1}\` | \`${mdCell(link.values_file)}\` | \`${mdCell(link.chart_path)}\` |`
       )
     }
     lines.push('')
@@ -200,9 +201,9 @@ export function buildInfraMarkdown(data: InfraConfigData): string {
   if (data.env_vars.length > 0) {
     lines.push('## Biến môi trường', '', '| Biến | Giá trị | Trong .env.example | Thiếu trong mẫu | Sử dụng ở |', '| --- | --- | --- | --- | --- |')
     for (const ev of data.env_vars) {
-      const used = ev.used_in.map((u) => `\`${u.file}:${u.line}\``).join(', ') || '—'
+      const used = ev.used_in.map((u) => `\`${mdCell(u.file)}:${u.line}\``).join(', ') || '—'
       lines.push(
-        `| \`${ev.key}\` | Đã ẩn giá trị | ${ev.defined_in_example ? 'Có' : 'Không'} | ${ev.missing_in_example ? 'missing_in_example' : 'OK'} | ${used} |`
+        `| \`${mdCell(ev.key)}\` | Đã ẩn giá trị | ${ev.defined_in_example ? 'Có' : 'Không'} | ${ev.missing_in_example ? 'missing_in_example' : 'OK'} | ${used} |`
       )
     }
   }
@@ -398,7 +399,8 @@ export function InfraView({
     let alive = true
     setLoading(true)
     setError(null)
-    void loader(projectId)
+    const call = loadInfra ? loadInfra(projectId) : loader(projectId, getLocale())
+    void call
       .then((res) => {
         if (!alive) return
         setFetchedData(res)
@@ -479,6 +481,28 @@ export function InfraView({
       ].some((v) => v.toLowerCase().includes(needle))
     )
   }, [activeReleaseManifest, query])
+
+  const filteredContainers = useMemo(() => {
+    if (!infraData) return []
+    const needle = query.trim().toLowerCase()
+    if (!needle) return infraData.containers
+    return infraData.containers.filter((c) =>
+      [c.name, c.kind, c.image ?? '', c.base_image ?? '', c.file, ...(c.ports ?? []), ...(c.env_keys ?? [])].some((v) =>
+        v.toLowerCase().includes(needle)
+      )
+    )
+  }, [infraData, query])
+
+  const filteredPipelines = useMemo(() => {
+    if (!infraData) return []
+    const needle = query.trim().toLowerCase()
+    if (!needle) return infraData.pipelines
+    return infraData.pipelines.filter((p) =>
+      [p.name, p.provider, p.file, ...p.steps.map((s) => `${s.name} ${s.job ?? ''} ${s.stage ?? ''} ${s.uses_or_run ?? ''}`)].some(
+        (v) => v.toLowerCase().includes(needle)
+      )
+    )
+  }, [infraData, query])
 
   const filteredEnvVars = useMemo(() => {
     if (!infraData) return []
@@ -755,16 +779,18 @@ export function InfraView({
       infraData.oci_artifacts.length === 0 &&
       !hasReleaseEntries)
 
-  const toolbar = !isEmpty && (
+  const toolbar = (
     <div className="infra-toolbar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-      <button
-        type="button"
-        className="infra-toggle-btn"
-        aria-pressed={missingOnly}
-        onClick={() => setMissingOnly((v) => !v)}
-      >
-        {tr('Chỉ biến thiếu trong mẫu')} ({infraData.stats.missing_in_example})
-      </button>
+      {!isEmpty && infraData && (
+        <button
+          type="button"
+          className="infra-toggle-btn"
+          aria-pressed={missingOnly}
+          onClick={() => setMissingOnly((v) => !v)}
+        >
+          {tr('Chỉ biến thiếu trong mẫu')} ({infraData.stats.missing_in_example})
+        </button>
+      )}
       <button
         type="button"
         className="infra-toggle-btn"
@@ -774,14 +800,16 @@ export function InfraView({
         {tr('Bản phát hành (Release Metadata)')}
         {activeReleaseManifest ? ` (${formatNumber(activeReleaseManifest.entries.length)})` : ''}
       </button>
-      <input
-        type="search"
-        className="infra-search"
-        aria-label={tr('Tìm biến môi trường hoặc tệp sử dụng')}
-        placeholder={tr('Tìm tên biến môi trường, tệp…')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+      {!isEmpty && (
+        <input
+          type="search"
+          className="infra-search"
+          aria-label={tr('Tìm biến môi trường hoặc tệp sử dụng')}
+          placeholder={tr('Tìm container, pipeline, biến môi trường, tệp…')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
     </div>
   )
 
@@ -834,10 +862,11 @@ export function InfraView({
           <div className="infra-security-banner" role="note">
             <Icon name="shield" size={15} />
             <span>
-              {infraData.security_note ||
-                tr(
-                  'Bảo mật: NexGraph tuyệt đối không đọc giá trị từ các tệp .env thật; chỉ trích xuất tên khóa từ .env.example/.env.sample/.env.template, tệp CI/Container và tham chiếu trong mã.'
-                )}
+              {infraData.security_note && !/^Secret values and dotenv files are never read/i.test(infraData.security_note.trim())
+                ? infraData.security_note
+                : tr(
+                    'Bảo mật: NexGraph tuyệt đối không đọc giá trị từ các tệp .env thật; chỉ trích xuất tên khóa từ .env.example/.env.sample/.env.template, tệp CI/Container và tham chiếu trong mã.'
+                  )}
             </span>
           </div>
 
@@ -845,13 +874,17 @@ export function InfraView({
           <section className="infra-section" aria-label={tr('Topology Container & Kubernetes')}>
             <header className="infra-section-head">
               <h3 className="infra-section-title">{tr('Topology Container & Kubernetes')}</h3>
-              <span className="infra-count">{formatNumber(infraData.containers.length)}</span>
+              <span className="infra-count">{formatNumber(filteredContainers.length)}</span>
             </header>
-            {infraData.containers.length === 0 ? (
-              <p className="infra-empty-sub">{tr('Không phát hiện Dockerfile, docker-compose hay Kubernetes manifest.')}</p>
+            {filteredContainers.length === 0 ? (
+              <p className="infra-empty-sub">
+                {infraData.containers.length === 0
+                  ? tr('Không phát hiện Dockerfile, docker-compose hay Kubernetes manifest.')
+                  : tr('Không có container hoặc K8s workload nào khớp bộ lọc.')}
+              </p>
             ) : (
               <div className="infra-card-grid">
-                {infraData.containers.map((c) => {
+                {filteredContainers.map((c) => {
                   const sub = containerCardSubtitle(c)
                   return (
                     <article key={c.id} className="infra-card">
@@ -902,13 +935,17 @@ export function InfraView({
           <section className="infra-section" aria-label={tr('CI/CD Pipelines')}>
             <header className="infra-section-head">
               <h3 className="infra-section-title">{tr('Luồng bước CI/CD Pipeline')}</h3>
-              <span className="infra-count">{formatNumber(infraData.pipelines.length)}</span>
+              <span className="infra-count">{formatNumber(filteredPipelines.length)}</span>
             </header>
-            {infraData.pipelines.length === 0 ? (
-              <p className="infra-empty-sub">{tr('Không phát hiện cấu hình GitHub Actions hoặc GitLab CI.')}</p>
+            {filteredPipelines.length === 0 ? (
+              <p className="infra-empty-sub">
+                {infraData.pipelines.length === 0
+                  ? tr('Không phát hiện cấu hình GitHub Actions hoặc GitLab CI.')
+                  : tr('Không có pipeline CI/CD nào khớp bộ lọc.')}
+              </p>
             ) : (
               <div className="infra-pipeline-list">
-                {infraData.pipelines.map((p) => (
+                {filteredPipelines.map((p) => (
                   <article key={p.id} className="infra-pipeline-card">
                     <div className="infra-pipeline-head">
                       <div className="infra-pipeline-title-wrap">

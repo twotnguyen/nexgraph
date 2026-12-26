@@ -55,6 +55,19 @@ function layerDisplayName(layer: string): string {
   return LAYER_LABELS[layer] ?? layer
 }
 
+function shortAtlasLabel(label: string): string {
+  const cleaned = label.replace(/\\/g, '/').trim()
+  if (cleaned.length <= 22) return cleaned
+  const segs = cleaned.split('/').filter(Boolean)
+  if (segs.length >= 2) {
+    const base = segs[segs.length - 1]
+    const pair = `${segs[segs.length - 2]}/${base}`
+    if (pair.length <= 22) return pair
+    return base.length <= 22 ? base : `${base.slice(0, 19)}…`
+  }
+  return `${cleaned.slice(0, 19)}…`
+}
+
 function edgeCacheKeyOf(source: string, target: string): string {
   return `${source}\0${target}`
 }
@@ -180,12 +193,19 @@ export function AtlasCanvas({
   const fallbackActive = !effectiveWebgl || effectiveReducedMotion
   const [userModeOverride, setUserModeOverride] = useState<'2d' | '3d' | 'list' | null>(null)
   useEffect(() => {
-    if (fallbackActive) {
+    if (!effectiveWebgl) {
       setUserModeOverride(null)
+    } else if (effectiveReducedMotion) {
+      setUserModeOverride((cur) => (cur === '3d' ? '2d' : cur))
     }
-  }, [fallbackActive])
+  }, [effectiveWebgl, effectiveReducedMotion])
 
-  const activeMode: '2d' | '3d' | 'list' = userModeOverride ?? (fallbackActive ? 'list' : resolvedPayload?.mode ?? '2d')
+  const defaultMode: '2d' | '3d' | 'list' = !effectiveWebgl
+    ? 'list'
+    : effectiveReducedMotion
+      ? '2d'
+      : (resolvedPayload?.mode ?? '2d')
+  const activeMode: '2d' | '3d' | 'list' = userModeOverride ?? defaultMode
 
   const videoCodec = useMemo(() => probeVideoCodecSupport(), [])
   const [videoExporting, setVideoExporting] = useState(false)
@@ -248,12 +268,30 @@ export function AtlasCanvas({
 
   useEffect(() => {
     void projectId
+    stopActiveVideoCapture()
+    setVideoExporting(false)
+    setVideoProgress(0)
+    setVideoStatus(null)
+    setSearchQuery('')
+    setLayerFilter('all')
+    setCommunityFilter('all')
+    setEvidenceOnly(false)
+    setZoomScale(1)
+    setUserModeOverride(null)
+    if (selectedNodeIdProp === undefined) setInternalSelectedId(null)
+  }, [projectId, selectedNodeIdProp, stopActiveVideoCapture])
+
+  useEffect(() => {
+    void projectId
     void resolvedPayload
     setSelectedEdgeKey(null)
     setEvidenceCache(new Map())
     setEvidenceError(null)
     setEvidenceLoading(false)
     evidenceReqRef.current += 1
+    return () => {
+      evidenceReqRef.current += 1
+    }
   }, [projectId, resolvedPayload])
 
   useEffect(() => {
@@ -608,6 +646,45 @@ export function AtlasCanvas({
     [activeScene]
   )
 
+  const visibleSvgLabelIds = useMemo<ReadonlySet<string>>(() => {
+    const nodes = geometry.nodes
+    if (nodes.length <= 18) {
+      return new Set(nodes.map((n) => n.id))
+    }
+    const degreeById = new Map<string, number>()
+    for (const e of filterResult.visibleEdges) {
+      degreeById.set(e.source, (degreeById.get(e.source) ?? 0) + 1)
+      degreeById.set(e.target, (degreeById.get(e.target) ?? 0) + 1)
+    }
+    const ordered = [...nodes].sort((a, b) => {
+      const aPri = a.id === activeSelectedId ? 3 : sceneFocusSet.has(a.id) ? 2 : 0
+      const bPri = b.id === activeSelectedId ? 3 : sceneFocusSet.has(b.id) ? 2 : 0
+      if (aPri !== bPri) return bPri - aPri
+      const aScore = (degreeById.get(a.id) ?? 0) * 4 + a.symbol_count + a.file_count * 2
+      const bScore = (degreeById.get(b.id) ?? 0) * 4 + b.symbol_count + b.file_count * 2
+      if (aScore !== bScore) return bScore - aScore
+      return a.id.localeCompare(b.id)
+    })
+    const maxLabels = Math.min(nodes.length, Math.max(18, Math.round(28 * zoomScale)))
+    const invZoom = 1 / Math.max(0.6, zoomScale)
+    const boxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
+    const kept = new Set<string>()
+    for (const n of ordered) {
+      const isForced = n.id === activeSelectedId || sceneFocusSet.has(n.id)
+      if (!isForced && kept.size >= maxLabels) break
+      const text = shortAtlasLabel(n.label)
+      const halfW = (Math.max(32, text.length * 6.2) / 2 + 6) * invZoom
+      const yCenter = n.y + n.radius + 11
+      const halfH = 8 * invZoom
+      const box = { x1: n.x - halfW, y1: yCenter - halfH, x2: n.x + halfW, y2: yCenter + halfH }
+      const overlaps = !isForced && boxes.some((b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2))
+      if (overlaps) continue
+      boxes.push(box)
+      kept.add(n.id)
+    }
+    return kept
+  }, [geometry.nodes, filterResult.visibleEdges, activeSelectedId, sceneFocusSet, zoomScale])
+
   const selectedNode: AtlasNodeMetric | null = activeSelectedId ? nodeById.get(activeSelectedId) ?? null : null
 
   const selectedEdge: AtlasEdgeEvidence | null = useMemo(() => {
@@ -753,8 +830,11 @@ export function AtlasCanvas({
       <header style={headerBarStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
           <strong style={{ fontSize: 13 }}>{tr('Atlas kiến trúc')}</strong>
-          <span style={readyBannerStyle}>
-            {tr('Hỗ trợ Atlas 2D · 3D tương tác · Danh sách · Xuất WebM (VP9/VP8 thuần Apache-2.0)')}
+          <span
+            style={readyBannerStyle}
+            title={tr('Hỗ trợ Atlas 2D · 3D tương tác · Danh sách · Xuất WebM (VP9/VP8 thuần Apache-2.0)')}
+          >
+            {tr('Atlas 2D · 3D · Danh sách · WebM')}
           </span>
           {fallbackActive && (
             <span role="status" aria-label={tr('Trạng thái chế độ thay thế Atlas')} style={fallbackPillStyle}>
@@ -1065,6 +1145,14 @@ export function AtlasCanvas({
                     <span aria-hidden="true" style={dotStyle('var(--amber)')}>?</span>
                     <span>{tr('Chưa có bằng chứng')}</span>
                   </span>
+                  {visibleSvgLabelIds.size < geometry.nodes.length && (
+                    <span className="muted">
+                      {tr('Nhãn: {shown}/{total} (rê chuột hoặc phóng to)', {
+                        shown: formatNumber(visibleSvgLabelIds.size),
+                        total: formatNumber(geometry.nodes.length)
+                      })}
+                    </span>
+                  )}
                 </div>
                 <div role="group" aria-label={tr('Thu phóng Atlas 2D')} style={zoomGroupStyle}>
                   <button
@@ -1100,7 +1188,8 @@ export function AtlasCanvas({
                 style={{
                   display: 'block',
                   width: `${Math.round(zoomScale * 100)}%`,
-                  minWidth: '100%',
+                  minWidth: zoomScale >= 1 ? '100%' : undefined,
+                  marginInline: zoomScale < 1 ? 'auto' : undefined,
                   height: 'auto',
                   minHeight: 340,
                   ...motionStyle
@@ -1205,6 +1294,8 @@ export function AtlasCanvas({
                 {keyedGeometryNodes.map(({ key: nodeKey, item: node }) => {
                   const isSelected = activeSelectedId === node.id
                   const isFocusedByScene = sceneFocusSet.has(node.id)
+                  const showLabel = visibleSvgLabelIds.has(node.id)
+                  const displayLabel = geometry.nodes.length <= 18 ? node.label : shortAtlasLabel(node.label)
                   const clusterIdx = geometry.clusters.findIndex(
                     (c) => c.id === (node.community_id?.trim() || '__ungrouped__')
                   )
@@ -1222,6 +1313,7 @@ export function AtlasCanvas({
                       onClick={() => selectNode(node.id)}
                       onKeyDown={(ev) => onSvgKeyActivate(ev, () => selectNode(node.id))}
                     >
+                      <title>{`${node.label} · ${layerDisplayName(node.layer)} · ${node.file_count} tệp`}</title>
                       {(isSelected || isFocusedByScene) && (
                         <circle
                           cx={node.x}
@@ -1241,16 +1333,24 @@ export function AtlasCanvas({
                         stroke="var(--color-surface)"
                         strokeWidth={2}
                       />
-                      <text
-                        x={node.x}
-                        y={node.y + node.radius + 13}
-                        textAnchor="middle"
-                        fontSize={11}
-                        fontWeight={isSelected ? 700 : 500}
-                        fill="var(--color-text)"
-                      >
-                        {node.label}
-                      </text>
+                      {showLabel && (
+                        <text
+                          x={node.x}
+                          y={node.y + node.radius + 13}
+                          textAnchor="middle"
+                          fontSize={11}
+                          fontWeight={isSelected ? 700 : 500}
+                          fill="var(--color-text)"
+                          style={{
+                            paintOrder: 'stroke',
+                            stroke: 'var(--color-surface)',
+                            strokeWidth: 3,
+                            strokeLinejoin: 'round'
+                          }}
+                        >
+                          {displayLabel}
+                        </text>
+                      )}
                     </g>
                   )
                 })}

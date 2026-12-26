@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AGENT_IDS, type AgentId, type IntegrationOptions, type IntegrationPlan, type IntegrationScope } from '@nexgraph/contracts/integration-types'
 import type { DetectedAgent } from '@nexgraph/contracts/runtime-agents'
 import type { ProjectSummary } from '@nexgraph/contracts/graph-types'
@@ -59,7 +59,10 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
   const [error, setError] = useState<Message | null>(null)
   const [detected, setDetected] = useState<DetectedAgent[] | null>(null)
   const [detecting, setDetecting] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [detectError, setDetectError] = useState<Message | null>(null)
+  const busyRef = useRef(false)
+  busyRef.current = busy
   const hasStrict = STRICT_AGENTS.includes(agent)
   const planOpts = buildPlanOpts(hasStrict, strict, scope, includeReferences)
   const removeOpts = buildRemoveOpts(scope, includeReferences)
@@ -77,16 +80,25 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
     }
   }
   const connectDetected = async (d: DetectedAgent): Promise<void> => {
+    if (busyRef.current) return
+    setBusy(true)
     setDetectError(null)
     try {
       await window.nexgraph.mcp.apply(d.id, project.project_id, { scope: 'project' })
       setAgent(d.id)
+      setScope('project')
       setRemoving(false)
       setDone([msg('Đã nối NexGraph cho {ten}', { ten: d.ten })])
-      const list = await window.nexgraph.integrations.detectAgents(project.project_id, { refresh: true })
+      const [list, refreshedPlans] = await Promise.all([
+        window.nexgraph.integrations.detectAgents(project.project_id, { refresh: true }),
+        window.nexgraph.mcp.plan(d.id, project.project_id, buildPlanOpts(STRICT_AGENTS.includes(d.id), strict, 'project', includeReferences))
+      ])
       setDetected(Array.isArray(list) ? list : [])
+      setPlans(refreshedPlans)
     } catch (e) {
       setDetectError(errMsg(e))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -119,6 +131,7 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
   useEffect(() => {
     let alive = true
     const reload = () => {
+      if (busyRef.current) return
       const opts = buildPlanOpts(hasStrict, strict, scope, includeReferences)
       const rmOpts = buildRemoveOpts(scope, includeReferences)
       const pending = removing
@@ -143,6 +156,8 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
 
   const pick = (next: AgentId) => { setAgent(next); setRemoving(false); setDone(null) }
   const run = async () => {
+    if (busyRef.current) return
+    setBusy(true)
     setError(null)
     try {
       const p = removing
@@ -154,11 +169,18 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
       setPlans(p.map((x) => (WRITES.has(x.status) ? { ...x, status: 'up_to_date' } : x)))
     } catch (e) {
       setError(errMsg(e))
+    } finally {
+      setBusy(false)
     }
   }
   const copy = async (p: IntegrationPlan) => {
-    await navigator.clipboard.writeText(p.snippet)
-    setCopied(p.path + p.part)
+    setError(null)
+    try {
+      await navigator.clipboard.writeText(p.snippet)
+      setCopied(p.path + p.part)
+    } catch (e) {
+      setError(errMsg(e))
+    }
   }
 
   const mainPlans = plans?.filter((p) => !p.referenceName) ?? null
@@ -182,7 +204,7 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
                 <li key={d.id} className="agent-detect-row" aria-label={d.ten}>
                   <span><b>{d.ten}</b> <small className="muted">{detectedStatus(d)}</small></span>
                   {d.installed && !d.nexgraphConfigured && (
-                    <button type="button" onClick={() => void connectDetected(d)}>{vi.integration.connect}</button>
+                    <button type="button" disabled={busy} onClick={() => void connectDetected(d)}>{vi.integration.connect}</button>
                   )}
                 </li>
               ))}
@@ -258,8 +280,8 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
         {error && <p role="alert" className="error">{msgText(error)}</p>}
         <p className="muted small">{removing ? vi.integration.sharedNote : vi.integrate.note}</p>
         <footer>
-          <button type="button" onClick={() => { setRemoving(!removing); setDone(null) }}>{removing ? vi.integration.back : vi.integration.remove}</button>
-          <button type="button" className="primary" disabled={!plans || pendingWrites.length === 0} onClick={() => void run()}>
+          <button type="button" disabled={busy} onClick={() => { setRemoving(!removing); setDone(null) }}>{removing ? vi.integration.back : vi.integration.remove}</button>
+          <button type="button" className="primary" disabled={busy || !plans || pendingWrites.length === 0} onClick={() => void run()}>
             {removing ? vi.integration.confirmRemove : updating ? vi.integrate.update : vi.integrate.writeAll}
           </button>
         </footer>

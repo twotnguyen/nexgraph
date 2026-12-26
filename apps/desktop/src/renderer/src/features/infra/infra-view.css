@@ -252,9 +252,9 @@
   align-items: center;
 }
 
-.infra-step-item:not(:last-child)::after {
+.infra-step-item:not(:first-child)::before {
   content: '→';
-  margin-left: 8px;
+  margin-right: 8px;
   color: var(--color-muted);
   font-weight: 600;
 }

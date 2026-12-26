@@ -40,3 +40,21 @@ it('thay bằng regex có nhóm, chữ thường giữ $ nguyên văn, giữ CRL
   // Tệp không được chọn thì không đổi.
   expect(readFileSync(join(root, 'secret.ts'), 'utf8')).toBe('total\n')
 })
+
+it('hỗ trợ regex ^/$ đa dòng, glob dấu \\ kiểu Windows và bỏ qua khớp độ dài 0 khi thay thế', async () => {
+  const multi = await searchText(root, { query: '^function\\s+totalOf', regex: true })
+  expect(multi.files).toEqual([{
+    file: 'src/a.ts',
+    matches: [expect.objectContaining({ line: 2, column: 1 })]
+  }])
+
+  const winGlob = await searchText(root, { query: 'TOTAL', include: 'src\\*.py' })
+  expect(winGlob.files.map((f) => f.file)).toEqual(['src/b.py'])
+
+  // Khớp rỗng (zero-length) bị bỏ qua ở cả tìm lẫn thay để không làm lệch nội dung tệp.
+  const emptyHit = await searchText(root, { query: '^', regex: true, include: 'src/b.py' })
+  expect(emptyHit.files).toEqual([])
+  const emptyRep = await replaceText(root, { query: '^', regex: true }, 'PREFIX:', ['src/b.py'])
+  expect(emptyRep).toEqual({ files: 0, replacements: 0, skipped: [] })
+  expect(readFileSync(join(root, 'src/b.py'), 'utf8')).toBe('TOTAL = 1\nsubtotal = 2\n')
+})

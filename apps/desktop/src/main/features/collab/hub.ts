@@ -15,9 +15,52 @@ const CLOSE_UNAUTHORIZED = 4001
 const TOKEN = /^[A-Za-z0-9_-]{22}$/
 const fail = (code: string, message: string) => new UserError(code, message)
 
-/** Địa chỉ IPv4 trong mạng LAN của máy (bỏ loopback), để người khác nhập khi tham gia. */
+const VIRTUAL_IFACE_RE =
+  /^(?:vethernet|wsl|hyper-v|docker|br-|veth|virbr|vboxnet|vmnet|utun|tun|tap|wg|tailscale|zerotier|hamachi|loopback|npcap)|(?:\b(?:wsl|default switch|hyper-v|virtual|docker)\b)/i
+const HOST_ONLY_VIRTUAL_RE =
+  /^(?:vethernet|wsl|hyper-v|docker|br-|veth|virbr|vboxnet|vmnet|loopback|npcap)|(?:\b(?:wsl|default switch|hyper-v|virtualbox|vmware|docker)\b)/i
+
+function isApipaIpv4(addr: string): boolean {
+  return addr.startsWith('169.254.')
+}
+
+function isPrimaryLanIpv4(addr: string): boolean {
+  return addr.startsWith('192.168.') || addr.startsWith('10.')
+}
+
+function ifacePriority(name: string, addr: string): number {
+  if (HOST_ONLY_VIRTUAL_RE.test(name)) return 3
+  if (VIRTUAL_IFACE_RE.test(name)) return 2
+  if (isPrimaryLanIpv4(addr)) return 0
+  return 1
+}
+
+/** Chọn và xếp hạng địa chỉ IPv4 LAN từ danh sách interface (bỏ loopback & APIPA 169.254.*, ưu tiên card vật lý trước vEthernet/WSL/Docker). */
+export function selectLanAddresses(ifaces: ReturnType<typeof networkInterfaces>): string[] {
+  const candidates: { addr: string; rank: number; order: number }[] = []
+  let order = 0
+  for (const [name, entries] of Object.entries(ifaces)) {
+    if (!entries) continue
+    for (const entry of entries) {
+      if (!entry || entry.family !== 'IPv4' || entry.internal) continue
+      if (isApipaIpv4(entry.address)) continue
+      candidates.push({ addr: entry.address, rank: ifacePriority(name, entry.address), order: order++ })
+    }
+  }
+  candidates.sort((a, b) => a.rank - b.rank || a.order - b.order)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of candidates) {
+    if (seen.has(item.addr)) continue
+    seen.add(item.addr)
+    out.push(item.addr)
+  }
+  return out
+}
+
+/** Địa chỉ IPv4 trong mạng LAN của máy (bỏ loopback & link-local APIPA, ưu tiên LAN vật lý), để người khác nhập khi tham gia. */
 export function lanAddresses(): string[] {
-  return Object.values(networkInterfaces()).flat().filter((n): n is NonNullable<typeof n> => !!n && n.family === 'IPv4' && !n.internal).map((n) => n.address)
+  return selectLanAddresses(networkInterfaces())
 }
 
 /** Chuẩn hoá địa chỉ tham gia (`192.168.1.5:41234` hoặc `ws://192.168.1.5:41234`), từ chối query `?token=`. */

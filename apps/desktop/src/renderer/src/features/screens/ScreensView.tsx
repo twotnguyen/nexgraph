@@ -296,7 +296,8 @@ export function ScreensView({
     }
     let alive = true
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as ScreensBridge | undefined) : undefined
-    const fallbackOpts = { sections: 'props', includeEvents: true } as const
+    const locale = getLocale()
+    const fallbackOpts = { lang: locale, sections: 'props', includeEvents: true } as const
     const bridgeBundle = bridge?.screens?.bundle
     const bridgeStoryboard = bridge?.screens?.storyboard
     const bridgeComponents = bridge?.screens?.components
@@ -313,10 +314,20 @@ export function ScreensView({
     const compLoader = loadComponents
       ? (pid: string) => loadComponents(pid)
       : bridgeComponents
-        ? (pid: string) => bridgeComponents(pid, { lang: getLocale(), includeEvents: true })
+        ? (pid: string) => bridgeComponents(pid, { lang: locale, includeEvents: true })
         : undefined
-    const stateLoader = loadState ?? bridge?.screens?.state
-    const journeyLoader = loadJourneys ?? bridge?.screens?.journeys
+    const bridgeState = bridge?.screens?.state
+    const stateLoader = loadState
+      ? (pid: string) => loadState(pid)
+      : bridgeState
+        ? (pid: string) => bridgeState(pid, locale)
+        : undefined
+    const bridgeJourneys = bridge?.screens?.journeys
+    const journeyLoader = loadJourneys
+      ? (pid: string) => loadJourneys(pid)
+      : bridgeJourneys
+        ? (pid: string) => bridgeJourneys(pid, locale)
+        : undefined
 
     if (!bundleLoader && !sbLoader && !compLoader && !stateLoader && !journeyLoader) {
       setLoading(false)
@@ -369,6 +380,14 @@ export function ScreensView({
 
   const bundle = injectedData !== undefined ? injectedData : fetchedData
   const bundleTokens = (bundle as BundleWithOptionalTokens | null)?.design_tokens ?? null
+
+  useEffect(() => {
+    void projectId
+    if (injectedTokens === undefined) {
+      setFetchedTokens(null)
+      tokensLoadedKeyRef.current = ''
+    }
+  }, [projectId, injectedTokens])
 
   useEffect(() => {
     if (injectedTokens !== undefined) {
@@ -514,7 +533,10 @@ export function ScreensView({
   }, [filteredScreens, navEdges])
 
   const totalUnresolvedNavCount = useMemo(() => {
-    let count = navEdges.filter((e) => e.unresolved || e.dynamic).length
+    const visibleIds = new Set(filteredScreens.map((s) => s.id))
+    let count = navEdges.filter(
+      (e) => (e.unresolved || e.dynamic) && (visibleIds.has(e.source) || visibleIds.has(e.target))
+    ).length
     for (const s of filteredScreens) {
       count += s.unresolved_navigation?.length ?? 0
     }
@@ -534,7 +556,7 @@ export function ScreensView({
       metaByKey.set(k, { dynamic: e.dynamic, unresolved: e.unresolved })
     }
     const edges = base.edges.map((edge) => {
-      const meta = metaByKey.get(edge.id)
+      const meta = metaByKey.get(edge.id) ?? metaByKey.get(edge.id.replace(/#\d+$/, ''))
       if (!meta?.dynamic) return edge
       const baseLabel = typeof edge.label === 'string' && edge.label ? edge.label : tr('điều hướng')
       return {
@@ -926,7 +948,7 @@ export function ScreensView({
           type="search"
           className="screens-search"
           aria-label={tr('Tìm màn hình, route, component hoặc state')}
-          placeholder={tr('Tìm tên màn hình, route, component, state…')}
+          placeholder={tr('Tìm màn hình, route, component…')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -1040,7 +1062,7 @@ export function ScreensView({
                         <Controls showInteractive={false} />
                         <StoryboardFitSync
                           containerRef={flowCanvasRef}
-                          resetKey={`${filteredScreens.length}:${filteredEdges.length}:${effectiveScreenId ?? ''}`}
+                          resetKey={`${projectId}:${filteredScreens.length}:${filteredEdges.length}`}
                         />
                       </ReactFlow>
                     </div>

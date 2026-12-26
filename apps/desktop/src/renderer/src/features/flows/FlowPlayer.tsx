@@ -120,6 +120,16 @@ export function FlowPlayer({
   }
 
   const onKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return
+    }
     if (e.key === 'ArrowRight') {
       e.preventDefault()
       if (index < count - 1) onChange(index + 1)

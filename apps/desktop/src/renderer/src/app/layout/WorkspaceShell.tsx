@@ -76,17 +76,41 @@ export function WorkspaceShell({ rail, sidebar, center, dock, statusbar, childre
   const savedChat = useChatWidth()
   const resizeTools = !!sidebar && !!sidebarId && space > 780
   const resizeChat = !!dock && !!openDockId && space >= 980
-  const available = space - (rail ? 44 : 0) - CENTER_MIN
-    - SPLITTER_WIDTH * (Number(resizeTools) + Number(resizeChat))
-  // Khi cửa sổ thu nhỏ, thu Nex trước tới mức tối thiểu; không ghi đè độ rộng người dùng đã lưu.
-  const toolsWidth = resizeTools
-    ? clamp(savedTools ?? clamp(Math.round(space * 0.18), 194, 266), TOOLS_WIDTH.min, available - (resizeChat ? CHAT_WIDTH.min : 0))
-    : 0
-  const chatMax = Math.min(CHAT_WIDTH.max, available - toolsWidth)
-  const chatWidth = resizeChat ? clamp(savedChat, CHAT_WIDTH.min, chatMax) : savedChat
+  const available = Math.max(
+    0,
+    space - (rail ? 44 : 0) - CENTER_MIN - SPLITTER_WIDTH * (Number(resizeTools) + Number(resizeChat))
+  )
+  // Bảo đảm vùng giữa luôn đạt ít nhất CENTER_MIN (440px), kể cả ở cửa sổ 1024×700 khi mở đồng thời cây tệp và khung chat.
+  let toolsWidth = 0
+  let chatWidth = savedChat
+  let toolsMax = TOOLS_WIDTH.max
+  let chatMax = CHAT_WIDTH.max
+  if (resizeTools && resizeChat) {
+    const desiredTools = savedTools ?? clamp(Math.round(space * 0.18), 184, 240)
+    const minBoth = TOOLS_WIDTH.min + CHAT_WIDTH.min
+    if (available < minBoth) {
+      const ratio = available > 0 ? available / minBoth : 0
+      toolsWidth = Math.max(120, Math.floor(TOOLS_WIDTH.min * ratio))
+      chatWidth = Math.max(200, available - toolsWidth)
+      toolsMax = toolsWidth
+      chatMax = chatWidth
+    } else {
+      const maxToolsForBoth = Math.min(TOOLS_WIDTH.max, available - CHAT_WIDTH.min)
+      toolsWidth = clamp(desiredTools, TOOLS_WIDTH.min, maxToolsForBoth)
+      chatMax = Math.max(CHAT_WIDTH.min, Math.min(CHAT_WIDTH.max, available - toolsWidth))
+      chatWidth = clamp(savedChat, CHAT_WIDTH.min, chatMax)
+      toolsMax = Math.max(TOOLS_WIDTH.min, Math.min(TOOLS_WIDTH.max, available - chatWidth))
+    }
+  } else if (resizeTools) {
+    toolsMax = Math.max(TOOLS_WIDTH.min, Math.min(TOOLS_WIDTH.max, available))
+    toolsWidth = clamp(savedTools ?? clamp(Math.round(space * 0.18), 194, 266), TOOLS_WIDTH.min, toolsMax)
+  } else if (resizeChat) {
+    chatMax = Math.max(CHAT_WIDTH.min, Math.min(CHAT_WIDTH.max, available))
+    chatWidth = clamp(savedChat, CHAT_WIDTH.min, chatMax)
+  }
   const chatSplitter = resizeChat && openDockId && (
     <ColumnSplitter label={tr('Độ rộng trợ lý AI')} controls={openDockId} direction={dockSide === 'left' ? 1 : -1}
-      width={chatWidth} min={CHAT_WIDTH.min} max={chatMax} onResize={setChatWidth} />
+      width={chatWidth} min={Math.min(CHAT_WIDTH.min, chatMax)} max={chatMax} onResize={setChatWidth} />
   )
   const slot = (name: string, node: ReactNode) => node
     ? <div key={name} data-ws-part={name} className={`ws-part ws-part-${name}`}>{node}</div>
@@ -105,8 +129,8 @@ export function WorkspaceShell({ rail, sidebar, center, dock, statusbar, childre
       {slot('sidebar', sidebar)}
       {resizeTools && sidebarId && (
         <ColumnSplitter label={tr('Độ rộng thanh bên')} controls={sidebarId} direction={1}
-          width={toolsWidth} min={TOOLS_WIDTH.min}
-          max={Math.min(TOOLS_WIDTH.max, available - (resizeChat ? chatWidth : 0))} onResize={setToolsWidth} />
+          width={toolsWidth} min={Math.min(TOOLS_WIDTH.min, toolsMax)}
+          max={toolsMax} onResize={setToolsWidth} />
       )}
       {slot('center', center)}
       {dockSide === 'right' && chatSplitter}

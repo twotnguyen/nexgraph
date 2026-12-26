@@ -123,17 +123,33 @@ export function inferAtlasLayer(node: {
   return node.kind || 'module'
 }
 
-/** Kiểm tra an toàn khả năng dùng WebGL trong môi trường trình duyệt hiện tại. */
+let cachedWebGLSupport: boolean | null = null
+
+/** Kiểm tra an toàn khả năng dùng WebGL trong môi trường trình duyệt hiện tại (có giải phóng context tránh rò tài nguyên). */
 export function probeWebGLSupport(): boolean {
   if (typeof document === 'undefined') return false
+  if (cachedWebGLSupport !== null) return cachedWebGLSupport
   try {
     const canvas = document.createElement('canvas')
-    if (typeof canvas.getContext !== 'function') return false
-    const gl2 = canvas.getContext('webgl2')
-    if (gl2) return true
-    const gl1 = canvas.getContext('webgl') ?? canvas.getContext('experimental-webgl')
-    return Boolean(gl1)
+    if (typeof canvas.getContext !== 'function') {
+      cachedWebGLSupport = false
+      return false
+    }
+    const gl = (canvas.getContext('webgl2') ?? canvas.getContext('webgl') ?? canvas.getContext('experimental-webgl')) as
+      | (WebGLRenderingContext & { getExtension?: (name: string) => { loseContext?: () => void } | null })
+      | null
+    const supported = Boolean(gl)
+    if (gl && typeof gl.getExtension === 'function') {
+      try {
+        gl.getExtension('WEBGL_lose_context')?.loseContext?.()
+      } catch {
+        // Bỏ qua nếu môi trường không có WEBGL_lose_context
+      }
+    }
+    cachedWebGLSupport = supported
+    return supported
   } catch {
+    cachedWebGLSupport = false
     return false
   }
 }
@@ -288,7 +304,7 @@ export function buildAtlasPayloadFromMap(
   const reducedMotion = opts?.reducedMotion ?? false
   return {
     view: 'atlas',
-    mode: !webglAvailable || reducedMotion ? 'list' : '2d',
+    mode: !webglAvailable ? 'list' : '2d',
     reduced_motion: reducedMotion,
     webgl_available: webglAvailable,
     nodes,

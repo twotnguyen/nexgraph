@@ -340,9 +340,9 @@ export function AccessFlowMode({
       <p className="db-crud-summary" role="status">
         {tr('{flows} luồng chạm bảng · {tables} bảng được chạm', {
           flows: filtered.length,
-          tables: data.stats.tables_touched,
+          tables: new Set(filtered.flatMap((flow) => flow.tables)).size,
           flowCount: filtered.length,
-          tableCount: data.stats.tables_touched
+          tableCount: new Set(filtered.flatMap((flow) => flow.tables)).size
         })}
         {data.stats.flows_total > data.stats.flows_with_access &&
           ` · ${tr('{count} luồng khác không chạm bảng nào', { count: data.stats.flows_total - data.stats.flows_with_access })}`}

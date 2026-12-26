@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { IndexOptions, WatcherStatus, WhisperModelInfo, WhisperModelName } from '@nexgraph/contracts/graph-types'
 import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
 import { tr, vi } from '../../i18n/strings'
@@ -126,8 +126,12 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
   const [includeConfig, setConfig] = useState(false)
   const [graphifyCompat, setGraphifyCompat] = useState(false)
   const [precisionMode, setPrecisionMode] = useState<'standard' | 'scip'>('standard')
+  const [loadedPrecisionMode, setLoadedPrecisionMode] = useState<'standard' | 'scip'>('standard')
   const [force, setForce] = useState(false)
   const [workersText, setWorkers] = useState('')
+  const [loadedHasWorkers, setLoadedHasWorkers] = useState(false)
+  const [workersError, setWorkersError] = useState<Message | null>(null)
+  const scanInitializedRef = useRef(false)
   const [whisperMissing, setWhisperMissing] = useState(false)
   const [pgMissing, setPgMissing] = useState(false)
   const [gwsStatus, setGwsStatus] = useState<boolean | null>(null)
@@ -185,8 +189,12 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
       setText((Array.isArray(o.exclude) ? o.exclude : []).join('\n')); setDocs(o.includeDocs === true)
       setMedia(o.includeMedia === true); setImages(o.includeImages === true); setConfig(o.includeConfig === true)
       setGraphifyCompat(o.graphifyCompat === true)
-      setPrecisionMode(o.precisionMode === 'scip' ? 'scip' : 'standard')
-      setWorkers(Number.isInteger(o.workers) ? String(o.workers) : '')
+      const loadedMode = o.precisionMode === 'scip' ? 'scip' : 'standard'
+      setPrecisionMode(loadedMode)
+      setLoadedPrecisionMode(loadedMode)
+      const hasSavedWorkers = Number.isInteger(o.workers) && (o.workers as number) >= 1
+      setWorkers(hasSavedWorkers ? String(o.workers) : '')
+      setLoadedHasWorkers(hasSavedWorkers)
       if (o.whisperModel) {
         setWhisperModel(o.whisperModel)
         setWhisperModelTouched(true)
@@ -209,7 +217,10 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
 
   const exclude = text.split('\n').map((l) => l.trim()).filter(Boolean)
   const includeGlobs = includeGlobsText.split('\n').map((l) => l.trim()).filter(Boolean)
-  const workers = Number.parseInt(workersText, 10)
+  const trimmedWorkers = workersText.trim()
+  const parsedWorkers = /^\d+$/.test(trimmedWorkers) ? Number.parseInt(trimmedWorkers, 10) : Number.NaN
+  const workersValid = trimmedWorkers === '' || (Number.isInteger(parsedWorkers) && parsedWorkers >= 1 && parsedWorkers <= 64)
+  const workers = parsedWorkers
   const scipFiles = lines(scipText)
   const mcpFiles = lines(mcpText)
   const usePostgres = postgres && !pgMissing
@@ -221,30 +232,46 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
     let active = true
     const scanFn = window.nexgraph.index.scan
     if (!scanFn) return
-    const nextExclude = text.split('\n').map((l) => l.trim()).filter(Boolean)
-    const nextIncludeGlobs = includeGlobsText.split('\n').map((l) => l.trim()).filter(Boolean)
-    setScanError(null)
-    scanFn(projectId, {
-      ...(nextExclude.length ? { exclude: nextExclude } : {}),
-      ...(nextIncludeGlobs.length ? { includeGlobs: nextIncludeGlobs } : {}),
-      includeDocs,
-      includeMedia,
-      includeImages,
-      includeConfig
-    })
-      .then((res) => {
-        if (active && res) {
-          setScanError(null)
-          setScanInfo(res as ExtendedScanData)
-        }
+    const runScan = (): void => {
+      const nextExclude = text.split('\n').map((l) => l.trim()).filter(Boolean)
+      const nextIncludeGlobs = includeGlobsText.split('\n').map((l) => l.trim()).filter(Boolean)
+      setScanError(null)
+      scanFn(projectId, {
+        ...(nextExclude.length ? { exclude: nextExclude } : {}),
+        ...(nextIncludeGlobs.length ? { includeGlobs: nextIncludeGlobs } : {}),
+        includeDocs,
+        includeMedia,
+        includeImages,
+        includeConfig
       })
-      .catch((err: unknown) => {
-        if (active) setScanError(errorMsg(err))
-      })
-    return () => { active = false }
+        .then((res) => {
+          if (active && res) {
+            setScanError(null)
+            setScanInfo(res as ExtendedScanData)
+          }
+        })
+        .catch((err: unknown) => {
+          if (active) setScanError(errorMsg(err))
+        })
+    }
+    if (!scanInitializedRef.current) {
+      scanInitializedRef.current = true
+      runScan()
+      return () => { active = false }
+    }
+    const timer = setTimeout(runScan, 180)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
   }, [projectId, text, includeGlobsText, includeDocs, includeMedia, includeImages, includeConfig])
 
   const submit = async (): Promise<void> => {
+    if (!workersValid) {
+      setWorkersError(msg('Số tiến trình phải là số nguyên từ 1 đến 64 (hoặc để trống để tự chọn).'))
+      return
+    }
+    setWorkersError(null)
     // DSN đi thẳng xuống kho khoá của main; tuỳ chọn index chỉ mang cờ `postgres`.
     if (usePostgres && dsn.trim()) {
       try {
@@ -255,6 +282,10 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
       }
     }
     const includeWhisper = includeMedia || whisperModelTouched || whisperModel !== 'small'
+    const workersField = workers >= 1 && workers <= 64
+      ? { workers }
+      : (trimmedWorkers === '' && loadedHasWorkers ? { workers: 0 } : {})
+    const precisionField = precisionMode === 'scip' || loadedPrecisionMode === 'scip' ? { precisionMode } : {}
     const frozenSnapshot: FrozenScopeSnapshot = Object.freeze({
       projectId,
       exclude: Object.freeze([...exclude]),
@@ -273,9 +304,9 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
     onSubmit({ exclude, includeDocs, includeMedia, includeImages, includeConfig, graphifyCompat, force,
       ...(includeGlobs.length ? { includeGlobs } : {}),
       ...(scanInfo?.preflight?.scope_snapshot || includeGlobs.length ? { scopeSnapshot: frozenSnapshot } : {}),
-      ...(workers >= 1 && workers <= 64 ? { workers } : {}),
+      ...workersField,
       ...(includeWhisper ? { whisperModel } : {}),
-      ...(precisionMode === 'scip' ? { precisionMode } : {}),
+      ...precisionField,
       ...sources })
   }
   const downloadWhisper = async (name: WhisperModelName): Promise<void> => {
@@ -319,14 +350,17 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
     return () => { alive = false; off() }
   }, [projectId])
 
-  const semanticActive = !!semantic && (semantic.download.state === 'downloading' || semantic.index.state === 'running'
-    || (semantic.enabled && semantic.model.installed && semantic.index.embedded === 0 && semantic.index.state !== 'error'))
+  const semanticActive = !!semantic && (semantic.download.state === 'downloading' || semantic.index.state === 'running')
   useEffect(() => {
     if (!semanticActive) return
+    let alive = true
     const timer = setInterval(() => {
-      window.nexgraph.semanticSearch.status(projectId).then(setSemantic).catch(() => {})
+      window.nexgraph.semanticSearch.status(projectId).then((st) => { if (alive) setSemantic(st) }).catch(() => {})
     }, 500)
-    return () => clearInterval(timer)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
   }, [projectId, semanticActive])
 
   const semanticAction = async (action: () => Promise<SemanticSearchStatus>): Promise<void> => {
@@ -346,11 +380,14 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
   const cancelSemanticDownload = (): Promise<void> => semanticAction(() => window.nexgraph.semanticSearch.cancelDownload(projectId))
   const reindexSemantic = (force: boolean): Promise<void> => semanticAction(() => window.nexgraph.semanticSearch.startIndex(projectId, force))
   const forgetDsn = (): void => {
-    window.nexgraph.indexSources.saveDsn(projectId, null).then(() => setHasDsn(false)).catch(() => {})
+    setDsnError(null)
+    window.nexgraph.indexSources.saveDsn(projectId, null)
+      .then(() => setHasDsn(false))
+      .catch((e) => setDsnError(msg('Không xoá được chuỗi kết nối: {error}', { error: errorMsg(e) })))
   }
   const unreadablePaths = liveUnreadablePaths.length > 0 ? liveUnreadablePaths : initialUnreadablePaths
   return (
-    <div className="modal-backdrop">
+    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div role="dialog" aria-modal="true" aria-label={vi.overview.optionsTitle} className="modal">
         <header>
           <b>{vi.overview.optionsTitle}</b>
@@ -437,7 +474,8 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
         <label className="field">
           <span>{vi.overview.workers}</span>
           <input type="number" min={1} max={64} aria-label={vi.overview.workers} placeholder={vi.overview.workersHint}
-            value={workersText} onChange={(e) => setWorkers(e.target.value)} />
+            value={workersText} onChange={(e) => { setWorkers(e.target.value); setWorkersError(null) }} />
+          {workersError && <small role="alert" className="error">{msgText(workersError)}</small>}
         </label>
         <label><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> {vi.overview.force}</label>
         <label><input type="checkbox" checked={graphifyCompat} onChange={(e) => setGraphifyCompat(e.target.checked)} /> {vi.overview.graphifyCompat}</label>

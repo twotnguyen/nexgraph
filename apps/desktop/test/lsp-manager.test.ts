@@ -14,7 +14,10 @@ beforeAll(() => {
   writeFileSync(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n')
   writeFileSync(join(root, 'helpers.py'), 'def greet(name):\n    return "hi " + name\n')
 })
-afterAll(() => { lsp.stopAll(); rmSync(root, { recursive: true, force: true }) })
+afterAll(() => {
+  lsp.stopAll()
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* Windows file handle release delay */ }
+})
 
 it('TypeScript: nhảy tới định nghĩa ở tệp khác và gợi ý thành viên', async () => {
   const text = "import { addTwo } from './math'\nconst n = addTwo(1)\nconst list = [1, 2]\nlist.\n"
@@ -30,7 +33,8 @@ it('TypeScript: nhảy tới định nghĩa ở tệp khác và gợi ý thành 
 it('Python: nhảy tới định nghĩa qua pyright', async () => {
   const text = 'from helpers import greet\nprint(greet("a"))\n'
   writeFileSync(join(root, 'app.py'), text)
-  expect(await lsp.definition(root, 'app.py', text, 1, 7)).toEqual([{ file: 'helpers.py', line: 1, column: 5 }])
+  await lsp.open(root, 'app.py', text)
+  await vi.waitFor(async () => expect(await lsp.definition(root, 'app.py', text, 1, 7)).toEqual([{ file: 'helpers.py', line: 1, column: 5 }]), { timeout: 25_000, interval: 300 })
 }, 60_000)
 
 it('TypeScript: khai báo lùi về định nghĩa khi server thiếu declarationProvider, định nghĩa kiểu trả interface', async () => {

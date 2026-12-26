@@ -189,6 +189,8 @@ export interface StudyQuizQuestion {
   stage_id?: string
   question: string
   choices: string[]
+  /** Bí danh thô từ Engine JSON trước khi `EngineApi` chuẩn hoá sang `choices`. */
+  options?: string[]
   correct_index: number
   explanation: string
   file?: string | null
@@ -209,7 +211,11 @@ export interface StudyStage {
   updated_at?: number | null
   estimated_minutes?: number
   focus_nodes?: StudyStageNodeRef[]
+  /** Bí danh thô từ Engine JSON trước khi `EngineApi` chuẩn hoá sang `focus_nodes`. */
+  items?: StudyStageNodeRef[]
   quizzes: StudyQuizQuestion[]
+  /** Bí danh thô từ Engine JSON trước khi `EngineApi` chuẩn hoá sang `quizzes`. */
+  quiz?: StudyQuizQuestion[]
   evidence?: ViewEvidenceItem[]
 }
 
@@ -219,6 +225,8 @@ export interface StudyGlossaryEntry {
   term: string
   kind: 'class' | 'table' | 'route' | 'function' | 'module' | 'concept' | string
   summary: string
+  /** Bí danh thô từ Engine JSON trước khi `EngineApi` chuẩn hoá sang `summary`. */
+  definition?: string
   file?: string | null
   line?: number | null
   node_id?: string | null
@@ -232,13 +240,25 @@ export interface StudyProgressInput {
   quiz_score?: number | null
 }
 
-/** Kết quả trả về sau khi lưu tiến độ học. */
+/** Bản ghi tiến độ từng chặng do Engine `PUT /study/progress` trả về. */
+export interface StudyProgressItemRecord {
+  stage_id: string
+  status: StudyStageStatus
+  quiz_score?: number | null
+  updated_at?: number | null
+}
+
+/** Kết quả trả về sau khi lưu tiến độ học (đã chuẩn hoá ở Desktop và tương thích trường tổng hợp từ Engine). */
 export interface StudyProgressResult {
   stage_id: string
   status: StudyStageStatus
   quiz_score?: number | null
   understood_pct: number
   updated_at: number
+  items?: StudyProgressItemRecord[]
+  total_stages?: number
+  completed_stages?: number
+  in_progress_stages?: number
 }
 
 export type StudySubView = 'stages' | 'glossary' | 'lessons' | 'challenges' | 'investigation'
@@ -480,6 +500,13 @@ export interface StudyPlanData {
   understood_pct: number
   stages_total?: number
   stages_done?: number
+  /** Đối tượng tổng hợp tiến độ thô do Engine `GET /study` trả về. */
+  progress?: {
+    total_stages: number
+    completed_stages: number
+    in_progress_stages?: number
+    understood_pct: number
+  }
   stages: StudyStage[]
   glossary: StudyGlossaryEntry[]
   feature_lessons?: FeatureLesson[] | null
@@ -495,13 +522,25 @@ export interface StudyPlanData {
 /** Định dạng xuất gói báo cáo tổng hợp từ các mục đã ghim (M4). */
 export type ReportBundleExportFormat = 'html' | 'docx' | 'pdf'
 
-/** Kết quả xuất gói báo cáo tổng hợp (HTML / DOCX / PDF). */
+/** Phản hồi HTTP thô từ Engine `GET /v1/projects/{id}/report/bundle` (`html` | `docx`). */
+export interface EngineReportBundleResponse {
+  format: 'html' | 'docx'
+  filename: string
+  content: string | null
+  content_base64: string | null
+  pins_count: number
+}
+
+/** Kết quả xuất gói báo cáo tổng hợp (HTML / DOCX / PDF) sau khi Main lưu đĩa. */
 export interface ReportBundleExportResult {
   format: ReportBundleExportFormat
   path?: string | null
   filename?: string
   bytes?: number
   pinned_count?: number
+  /** Bí danh thô từ Engine (`pins_count`) khi đối chiếu không qua tầng lưu tệp. */
+  pins_count?: number
   content?: string
+  content_base64?: string | null
   cancelled?: boolean
 }

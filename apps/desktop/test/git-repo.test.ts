@@ -368,3 +368,20 @@ it('gitCommitDiff bắt tệp nhị phân không có byte NUL trước khi giả
   // Commit không tồn tại hoặc repo lỗi -> throw git_failed, không nuốt
   await expect(gitCommitDiff(root, '0'.repeat(40), 'raw.dat')).rejects.toMatchObject({ code: 'git_failed' })
 })
+
+it('CG-01/CG-02: gitStatus ẩn tệp nhạy cảm (.env/.pem) và gitBlame từ chối tệp được bảo vệ', async () => {
+  writeFileSync(join(root, '.env'), 'SECRET=1\n')
+  writeFileSync(join(root, 'cert.pem'), 'PRIVATE\n')
+  writeFileSync(join(root, 'src/ok.ts'), 'export const ok = 1\n')
+
+  const status = await gitStatus(root)
+  const paths = [...status.staged, ...status.unstaged, ...status.conflicts].map((f) => f.path)
+  expect(paths).toContain('src/ok.ts')
+  expect(paths).not.toContain('.env')
+  expect(paths).not.toContain('cert.pem')
+
+  await expect(gitBlame(root, '.env')).rejects.toMatchObject({ code: 'protected_path' })
+  const blamed = await gitBlame(root, 'src/a.ts')
+  expect(blamed.length).toBeGreaterThanOrEqual(2)
+  expect(blamed[0].line).toBe(1)
+})

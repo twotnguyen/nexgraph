@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { cp, lstat, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { join, relative, resolve, sep } from 'node:path'
 import type { ExtensionCommand, ExtensionInfo, ExtensionTheme } from '@nexgraph/contracts/api'
 import { UserError } from '../../platform/user-error'
 
@@ -91,7 +92,7 @@ export class ExtensionRegistry {
     const errors: { folder: string; message: string }[] = []
     if (!existsSync(this.root)) return { extensions, errors }
     for (const entry of await readdir(this.root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       try {
         extensions.push(await readExtension(join(this.root, entry.name)))
       } catch (e) {
@@ -101,16 +102,41 @@ export class ExtensionRegistry {
     return { extensions: extensions.sort((a, b) => a.name.localeCompare(b.name)), errors }
   }
 
-  /** Chép thư mục extension vào thư mục cài (thay bản cũ cùng id). */
+  /** Chép thư mục extension vào thư mục cài (thay bản cũ cùng id một cách nguyên tử qua thư mục tạm). */
   async install(source: string): Promise<ExtensionInfo> {
     const info = await readExtension(source)
+    const sourceRoot = resolve(source)
     const target = join(this.root, info.id)
-    if (resolve(source) === resolve(target)) return info
+    if (sourceRoot === resolve(target)) return info
     await mkdir(this.root, { recursive: true })
-    await rm(target, { recursive: true, force: true })
-    // Chỉ chép tệp thường và thư mục; bỏ symlink để không kéo tệp ngoài thư mục extension vào.
-    await cp(source, target, { recursive: true, filter: async (src) => !(await lstat(src)).isSymbolicLink() && !src.split(sep).includes('node_modules') })
-    return info
+    const token = randomUUID().slice(0, 8)
+    const staging = join(this.root, `.tmp-${info.id}-${token}`)
+    const backup = join(this.root, `.bak-${info.id}-${token}`)
+    try {
+      // Chỉ chép tệp thường và thư mục; bỏ symlink và node_modules tính theo đường dẫn tương đối trong nguồn.
+      await cp(sourceRoot, staging, {
+        recursive: true,
+        filter: async (src) => {
+          if ((await lstat(src)).isSymbolicLink()) return false
+          const rel = relative(sourceRoot, src)
+          return !rel || !rel.split(sep).includes('node_modules')
+        }
+      })
+      const hadTarget = existsSync(target)
+      if (hadTarget) await rename(target, backup)
+      try {
+        await rename(staging, target)
+      } catch (err) {
+        if (hadTarget && existsSync(backup) && !existsSync(target)) {
+          await rename(backup, target).catch(() => {})
+        }
+        throw err
+      }
+      if (hadTarget) await rm(backup, { recursive: true, force: true }).catch(() => {})
+      return info
+    } finally {
+      await rm(staging, { recursive: true, force: true }).catch(() => {})
+    }
   }
 
   async remove(id: string): Promise<void> {

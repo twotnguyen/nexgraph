@@ -5,6 +5,7 @@ import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadg
 import { FreshnessStatus } from '../../../features/changes/FreshnessStatus'
 import { CollabBar } from '../../../features/collab/CollabUi'
 import { tr, vi } from '../../../i18n/strings'
+import { bindingFor, formatKey, useKeybindings } from '../../../shared/lib/commands'
 import { shortPath } from '../../../shared/lib/formatPath'
 import type { Message } from '../../../shared/lib/messages'
 import { Icon } from '../../../shared/ui/icons'
@@ -19,6 +20,7 @@ interface WorkspaceHeaderProps {
   freshnessError?: Message | null
   hosted: boolean
   hidden?: boolean
+  showQuickActions?: boolean
   chatOpen: boolean
   chatId: string
   backLabel: string
@@ -56,6 +58,7 @@ export function WorkspaceHeader({
   freshnessError = null,
   hosted,
   hidden = false,
+  showQuickActions = false,
   chatOpen,
   chatId,
   backLabel,
@@ -133,6 +136,8 @@ export function WorkspaceHeader({
     }
   }, [hosted, hidden, titlebarSlot])
 
+  useKeybindings()
+  const chatToggleShortcut = formatKey(bindingFor('agent.toggle') || 'mod+l')
   const header = (
     <header className="ws-head">
       {onBack && (
@@ -159,15 +164,15 @@ export function WorkspaceHeader({
           onOpenCode={onOpenCode}
         />
       )}
-      <QuickActionBar />
-      <span className="ws-actions">
+      {showQuickActions && <QuickActionBar />}
+      <span className="ws-actions" style={{ flexShrink: 0 }}>
         {!hosted && (
-          <button type="button" aria-label={vi.chat.toggle} title={`${vi.chat.toggle} · Ctrl+L`} aria-pressed={chatOpen}
-            aria-controls={chatId} onClick={onToggleChat}>
+          <button type="button" aria-label={vi.chat.toggle} title={chatToggleShortcut ? `${vi.chat.toggle} · ${chatToggleShortcut}` : vi.chat.toggle} aria-pressed={chatOpen}
+            aria-controls={chatId} onClick={onToggleChat} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
             <Icon name="spark" size={16} /><span>{vi.chat.title}</span>
           </button>
         )}
-        <button type="button" aria-label={vi.workspace.export} title={vi.workspace.export} onClick={onExport}>
+        <button type="button" aria-label={vi.workspace.export} title={vi.workspace.export} onClick={onExport} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
           <Icon name="export" size={16} /><span>{vi.workspace.export}</span>
         </button>
       </span>

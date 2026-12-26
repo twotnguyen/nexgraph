@@ -153,6 +153,7 @@ describe('PatternCompareView', () => {
     expect(onPinReport).toHaveBeenCalledWith(expect.objectContaining({ view_id: 'pattern-compare', kind: 'diagram' }))
 
     expect(buildPatternCompareMarkdown(compare)).toContain('src/domain/order.entity.ts:19')
-    expect(buildPatternCompareMermaid(compare)).toContain('linkStyle')
+    // 2 cạnh trong subgraph Canonical + 1 cạnh hợp lệ ở Actual → cạnh vi phạm nằm ở chỉ số 3
+    expect(buildPatternCompareMermaid(compare)).toContain('linkStyle 3 stroke:#ac2636,stroke-width:2px')
   })
 })

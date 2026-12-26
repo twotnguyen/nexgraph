@@ -111,7 +111,8 @@ export function parseJsonc(input: string): unknown {
 
 const DANGEROUS_TASK_ENV_NAMES = new Set([
   'ld_preload', 'ld_library_path', 'ld_audit', 'node_options', 'node_extra_ca_certs',
-  'pythonstartup', 'pythonpath', 'bash_env', 'env', 'zdotdir', 'ifs'
+  'pythonstartup', 'pythonpath', 'pythonhome', 'bash_env', 'env', 'zdotdir', 'ifs',
+  'psmodulepath', 'comspec'
 ])
 
 /** H-06: loại biến môi trường tiêm nạp thư viện / mã khởi động khỏi `task.env` của repo không tin cậy. */
@@ -130,13 +131,12 @@ const SHELL_UNSAFE_POSIX = /[\s"'$`\\&|;<>()*?[\]{}!~#%]/
 // Trên Windows, `\` là dấu phân cách đường dẫn hợp lệ (không phải ký tự thoát shell); vẫn bọc nháy với khoảng trắng, `^`, `%`, `&`, `|`, `;`…
 const SHELL_UNSAFE_WIN = /[\s"'$`^&|;<>()*?[\]{}!~#%]/
 
-function quoteShellExpansion(value: string, quoteContext: '"' | "'" | null): string {
-  if (process.platform === 'win32') {
-    if (quoteContext === '"') return value.replace(/(\\*)"/g, '$1$1\\"').replace(/%/g, '"^%"')
+function quoteShellExpansion(value: string, quoteContext: '"' | "'" | null, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    // Trên Windows, defaultShell() dùng PowerShell: nháy đơn vô hiệu hoá hoàn toàn $(...), $env:..., backtick và %.
     if (quoteContext === "'") return value.replace(/'/g, "''")
-    return SHELL_UNSAFE_WIN.test(value)
-      ? `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"^%"')}"`
-      : value
+    if (quoteContext === '"') return value.replace(/[`"$]/g, '`$&')
+    return SHELL_UNSAFE_WIN.test(value) ? `'${value.replace(/'/g, "''")}'` : value
   }
   if (quoteContext === "'") return value.replace(/'/g, `'\\''`)
   if (quoteContext === '"') return value.replace(/[$`"\\]/g, '\\$&')
@@ -144,18 +144,24 @@ function quoteShellExpansion(value: string, quoteContext: '"' | "'" | null): str
 }
 
 /** Xác định trạng thái dấu nháy đơn/kép bao quanh vị trí `offset` trong chuỗi lệnh shell. */
-function quoteContextAt(input: string, offset: number): '"' | "'" | null {
+function quoteContextAt(input: string, offset: number, platform: NodeJS.Platform = process.platform): '"' | "'" | null {
+  const win = platform === 'win32'
   let state: '"' | "'" | null = null
   for (let i = 0; i < offset; i++) {
     const c = input[i]
     if (state === "'") {
-      if (c === "'") state = null
+      if (c === "'") {
+        if (win && i + 1 < offset && input[i + 1] === "'") i++
+        else state = null
+      }
     } else if (state === '"') {
-      if (c === '\\' && i + 1 < offset) i++
-      else if (c === '"') state = null
+      if (win ? c === '`' : c === '\\') {
+        if (i + 1 < offset) i++
+      } else if (c === '"') state = null
     } else {
-      if (c === '\\' && i + 1 < offset) i++
-      else if (c === "'" || c === '"') state = c
+      if (win ? c === '`' : c === '\\') {
+        if (i + 1 < offset) i++
+      } else if (c === "'" || c === '"') state = c
     }
   }
   return state

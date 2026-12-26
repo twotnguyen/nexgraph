@@ -170,12 +170,13 @@ export function buildProtocolStatusRows(
 
   return CROSS_SERVICE_CHANNEL_TYPES.map((channelType) => {
     const existing = byType.get(channelType)
-    const detected = existing?.detected_count ?? (linkedCounts.get(channelType) ?? 0)
-    const unlinked = existing?.unlinked_count ?? (unlinkedCounts.get(channelType) ?? 0)
     if (existing) {
       return existing
     }
-    const hasData = detected > 0 || unlinked > 0
+    const linked = linkedCounts.get(channelType) ?? 0
+    const unlinked = unlinkedCounts.get(channelType) ?? 0
+    const detected = linked + unlinked
+    const hasData = detected > 0
     return {
       channel_type: channelType,
       supported: hasData,

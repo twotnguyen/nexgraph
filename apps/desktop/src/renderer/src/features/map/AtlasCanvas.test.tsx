@@ -155,7 +155,7 @@ describe('G045 · AtlasCanvas & atlasLayout', () => {
     const root = screen.getByRole('region', { name: 'Atlas 2D kiến trúc' })
     expect(root).toHaveAttribute('data-mode', '2d')
     // Huy hiệu Atlas 2D + 3D + WebM sạch giấy phép Apache-2.0
-    expect(screen.getByText(/Atlas 2D · 3D tương tác · Danh sách · Xuất WebM/)).toBeInTheDocument()
+    expect(screen.getByText(/Atlas 2D · 3D · Danh sách · WebM/)).toBeInTheDocument()
 
     // Chọn nút S và kiểm tra marker bằng chứng trên SVG 2D
     const svg = screen.getByRole('img', { name: 'Sơ đồ Atlas 2D theo cụm' })
@@ -280,15 +280,14 @@ describe('G045 · AtlasCanvas & atlasLayout', () => {
     expect(root).toHaveAttribute('data-mode', '2d')
     expect(screen.getByRole('img', { name: 'Sơ đồ Atlas 2D theo cụm' })).toBeInTheDocument()
 
-    // 2. Bật prefers-reduced-motion qua matchMedia -> tự chuyển về danh sách tĩnh và tắt transition/animation
+    // 2. Bật prefers-reduced-motion qua matchMedia (WebGL sẵn sàng) -> giữ SVG tĩnh 2D (không đẩy sang list) và tắt transition/animation
     rerender(<AtlasCanvas projectId="p1" payload={samplePayload} webglAvailable={true} />)
     expect(root).toHaveAttribute('data-mode', '2d')
     act(() => {
       mq.setReduced(true)
     })
     await waitFor(() => expect(root).toHaveAttribute('data-reduced-motion', 'true'))
-    expect(root).toHaveAttribute('data-mode', 'list')
-    await user.click(screen.getByRole('button', { name: 'SVG tĩnh 2D' }))
+    expect(root).toHaveAttribute('data-mode', '2d')
     const svg = screen.getByRole('img', { name: 'Sơ đồ Atlas 2D theo cụm' }) as unknown as SVGSVGElement
     expect(svg.style.transition).toBe('none')
   })
@@ -600,10 +599,12 @@ describe('G045 · AtlasCanvas & atlasLayout', () => {
 
     rerender(<AtlasCanvas projectId="p1" payload={samplePayload} webglAvailable={true} reducedMotion={true} />)
     await user.click(screen.getByRole('button', { name: 'Xuất Video WebM' }))
-    await waitFor(() =>
-      expect(screen.getByRole('status', { name: 'Trạng thái xuất video WebM' })).toHaveTextContent(
-        /Đã xuất video WebM \(video\/webm;codecs=vp9, 3 cảnh/
-      )
+    await waitFor(
+      () =>
+        expect(screen.getByRole('status', { name: 'Trạng thái xuất video WebM' })).toHaveTextContent(
+          /Đã xuất video WebM \(video\/webm;codecs=vp9, 3 cảnh/
+        ),
+      { timeout: 5000 }
     )
     expect(anchorClickSpy).toHaveBeenCalledTimes(1)
     expect(revokeSpy).toHaveBeenCalledWith('blob:mock-atlas-webm')

@@ -129,7 +129,7 @@ export async function gitPermalink(root: string, file: unknown, start?: unknown,
     throw fail('not_committed', 'Tệp chưa có trong commit HEAD. Hãy commit trước khi tạo permalink.')
   }
 
-  const remotes = remoteList.split('\n').filter(Boolean)
+  const remotes = remoteList.split(/\r?\n/).filter(Boolean)
   const branch = branchRaw.trim()
   const upstream = branch ? (await git(root, ['config', '--get', `branch.${branch}.remote`], { okCodes: [1] })).trim() : ''
   const remote = remotes.includes(upstream) ? upstream : remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : ''
