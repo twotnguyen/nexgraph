@@ -88,7 +88,8 @@ def windows_relative_source(raw: str, root: PureWindowsPath) -> str | None:
 def resolve_inside_root(root_real: Path, rel_path: str) -> Path | None:
     """Đường dẫn tuyệt đối thật của `rel_path` nếu nằm trong `root_real`; `None` nếu ra ngoài.
 
-    Chặn trước I/O: đường dẫn tuyệt đối, `..`, và symlink có đích thật ra ngoài gốc.
+    Chặn trước I/O: đường dẫn tuyệt đối, `..`, symlink/junction treo hoặc có đích thật ra ngoài gốc.
+    Symlink/junction có đích thật nằm trong `root_real` (vd. `alias.py -> app.py`) vẫn được chấp nhận.
     `root_real` phải là kết quả của `root_realpath` (đã resolve).
     """
     if not rel_path or has_nul(rel_path) or is_absolute_source(rel_path):
@@ -101,12 +102,20 @@ def resolve_inside_root(root_real: Path, rel_path: str) -> Path | None:
             return None
         cursor = cursor / part
         if is_reparse_or_symlink(cursor):
-            return None
+            try:
+                resolved_cursor = cursor.resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
+                return None
+            try:
+                resolved_cursor.relative_to(root_real)
+            except ValueError:
+                return None
+            cursor = resolved_cursor
     try:
-        candidate = (root_real / rel_path).resolve()
+        candidate = cursor.resolve()
     except (OSError, RuntimeError, ValueError):
         return None
-    if candidate == root_real or is_reparse_or_symlink(candidate):
+    if candidate == root_real:
         return None
     try:
         candidate.relative_to(root_real)

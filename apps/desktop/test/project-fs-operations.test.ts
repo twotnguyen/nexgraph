@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -247,6 +247,9 @@ describe('project filesystem operations', () => {
     await fs.rename('p1', 'readme.txt', 'Readme.txt')
     expect(readdirSync(root)).toContain('Readme.txt')
     expect(readFileSync(join(root, 'Readme.txt'), 'utf8')).toBe('case-only')
+    await expect(fs.rename('p1', 'Readme.txt', 'Readme.txt')).rejects.toMatchObject({ code: 'conflict' })
+    linkSync(join(root, 'Readme.txt'), join(root, 'hard.txt'))
+    await expect(fs.rename('p1', 'Readme.txt', 'hard.txt')).rejects.toMatchObject({ code: 'conflict' })
     if (process.platform === 'win32') {
       await expect(fs.createFile('p1', 'CON.txt')).rejects.toMatchObject({ code: 'bad_param' })
       await expect(fs.createFile('p1', 'trail.')).rejects.toMatchObject({ code: 'bad_param' })

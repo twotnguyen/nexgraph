@@ -32,14 +32,16 @@ const PROTECTED_NAMES = new Set(['.git', '.nexgraph', '.opencode', '.npmrc', '.n
 const PROTECTED_PREFIXES = ['.env', 'credentials', 'kubeconfig', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']
 const SQLITE_EXTERNAL_RE = /\.(?:sqlite|sqlite3|db)$/i
 const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
-const CONTROL_CHAR_RE = /[\x00-\x1f]/
+const WINDOWS_CONTROL_CHAR_RE = /[\x01-\x1f]/
 
 /**
- * Chặn thành phần đường dẫn không an toàn đa nền tảng (Windows device names như CON/NUL/COM1-9/LPT1-9,
- * dấu chấm hoặc khoảng trắng ở cuối tên tệp/thư mục như `new.pem.`, và ký tự điều khiển).
+ * Chặn thành phần đường dẫn không an toàn: byte NUL ở mọi nền tảng, ký tự điều khiển (`0x01–0x1f`,
+ * gồm `\t`/`\n`) trên Windows (POSIX vẫn cho phép tên tệp literal trong Git), Windows device names
+ * (`CON`/`NUL`/`COM1-9`/`LPT1-9`) và dấu chấm/khoảng trắng ở cuối đoạn như `new.pem.`.
  */
-export function hasUnsafeWindowsPathSegment(relPath: string): boolean {
-  if (CONTROL_CHAR_RE.test(relPath)) return true
+export function hasUnsafeWindowsPathSegment(relPath: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (relPath.includes('\0')) return true
+  if (platform === 'win32' && WINDOWS_CONTROL_CHAR_RE.test(relPath)) return true
   for (const segment of relPath.split(/[/\\]/)) {
     if (!segment || segment === '.' || segment === '..') continue
     if (/[. ]$/.test(segment)) return true

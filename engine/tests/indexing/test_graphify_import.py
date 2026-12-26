@@ -523,6 +523,46 @@ def test_rejects_paths_outside_root_before_io(tmp_path):
     assert store.get_node("link_out#function").file == "__(graphify-external)"
 
 
+def test_resolve_inside_root_allows_in_root_link_and_rejects_escape_or_dangling(tmp_path):
+    """H-04 + QA #67.2: junction/symlink trong root vẫn hợp lệ; trỏ ngoài root hoặc treo bị chặn trước I/O."""
+    import subprocess
+    import sys
+
+    from nexgraph_engine.indexing.graphify_import.paths import resolve_inside_root, root_realpath
+
+    root = tmp_path / "proj"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    inside = sub / "inside.py"
+    inside.write_text("x = 1\n", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_text("secret = 1\n", encoding="utf-8")
+
+    def make_dir_link(link: Path, target: Path) -> bool:
+        if sys.platform == "win32":
+            proc = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc.returncode == 0
+        os.symlink(target, link, target_is_directory=True)
+        return True
+
+    assert make_dir_link(root / "in_link", sub)
+    assert make_dir_link(root / "out_link", outside)
+    assert make_dir_link(root / "dangling_link", outside / "gone")
+
+    root_real = root_realpath(root)
+    assert resolve_inside_root(root_real, "in_link/inside.py") == inside.resolve()
+    assert resolve_inside_root(root_real, "out_link/secret.py") is None
+    assert resolve_inside_root(root_real, "out_link/missing.py") is None
+    assert resolve_inside_root(root_real, "dangling_link/a.py") is None
+
+
 def test_file_records_and_enrich_skip_outside_root(tmp_path, monkeypatch):
     """Cùng một bước xác thực cho hash (file_records) và span (enrich): không I/O trước khi chặn."""
     from nexgraph_engine.indexing.graphify_import import enrich as enrich_module

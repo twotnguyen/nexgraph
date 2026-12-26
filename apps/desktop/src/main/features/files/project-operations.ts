@@ -16,7 +16,9 @@ const sameInode = (a: BigIntStats, b: BigIntStats): boolean => a.dev === b.dev &
 const sameVersion = (a: BigIntStats, b: BigIntStats): boolean =>
   sameInode(a, b) && a.mode === b.mode && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 const sameFsPath = (a: string, b: string): boolean =>
-  process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+  process.platform === 'win32' || process.platform === 'darwin'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b
 const WIN_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const conflict = (path: string): FsError => new FsError('conflict', `Tệp hoặc thư mục đã tồn tại hoặc thay đổi: ${path}`)
 const notFound = (path: string): FsError => new FsError('file_not_found', `Không tìm thấy tệp hoặc thư mục: ${path}`)
@@ -278,11 +280,14 @@ export function projectOperations(listProjects: ProjectLookup, shell: ProjectShe
         existingDest !== null &&
         sameInode(existingDest, source.stat) &&
         sourcePath !== requestedDest &&
+        sameFsPath(sourcePath, requestedDest) &&
+        basename(sourcePath) !== basename(requestedDest) &&
         sameFsPath(dirname(sourcePath), dirname(requestedDest))
       if (source.stat.isDirectory() && !isCaseOnlyRename && insideDirectory(sourcePath, dest)) throw new FsError('bad_param', 'Không thể chuyển thư mục vào chính nó')
+      const caseRenameTarget = isCaseOnlyRename ? join(dirname(sourcePath), basename(requestedDest)) : requestedDest
       const entries = tree(base, source)
       for (const entry of entries) {
-        const movedPath = relative(base, join(requestedDest, relative(sourcePath, entry.path)))
+        const movedPath = relative(base, join(caseRenameTarget, relative(sourcePath, entry.path)))
         if (isProtectedRel(movedPath)) throw new FsError('protected_path', `Tệp hoặc thư mục được bảo vệ: ${movedPath}`)
       }
       if (existingDest && !isCaseOnlyRename) throw conflict(to)
@@ -290,7 +295,7 @@ export function projectOperations(listProjects: ProjectLookup, shell: ProjectShe
       checkEntry(base, parent)
       if (isCaseOnlyRename) {
         for (const entry of entries) checkEntry(base, entry)
-        renameSync(sourcePath, requestedDest)
+        renameSync(sourcePath, caseRenameTarget)
         return
       }
       if (source.stat.isFile()) {

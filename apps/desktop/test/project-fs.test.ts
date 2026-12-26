@@ -2,7 +2,7 @@ import { chmodSync, statSync, existsSync, mkdirSync, mkdtempSync, readdirSync, r
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { FsError, fsHandlers, readProjectFile, resolveInside, writeProjectFile } from '../src/main/platform/project-fs'
+import { FsError, fsHandlers, hasUnsafeWindowsPathSegment, readProjectFile, resolveInside, writeProjectFile } from '../src/main/platform/project-fs'
 import { toIpcResult } from '../src/main/platform/ipc-result'
 import { UserError } from '../src/main/platform/user-error'
 
@@ -32,6 +32,14 @@ describe('project-fs', () => {
     expect(resolveInside(root, '.eslintrc.json').endsWith('.eslintrc.json')).toBe(true)
     expect(resolveInside(root, './src/app.ts').endsWith(join('src', 'app.ts'))).toBe(true)
     expect(resolveInside(root, '.')).toBeTruthy()
+    // Byte NUL bị chặn trên mọi OS; tab/newline chỉ bị chặn trên Windows để giữ tên tệp Git literal trên POSIX.
+    expect(hasUnsafeWindowsPathSegment('a\0b.txt', 'darwin')).toBe(true)
+    expect(hasUnsafeWindowsPathSegment('a\0b.txt', 'win32')).toBe(true)
+    expect(hasUnsafeWindowsPathSegment('[name] space\tfile.txt', 'win32')).toBe(true)
+    expect(hasUnsafeWindowsPathSegment('tab\tline\n.txt', 'win32')).toBe(true)
+    expect(hasUnsafeWindowsPathSegment('[name] space\tfile.txt', 'darwin')).toBe(false)
+    expect(hasUnsafeWindowsPathSegment('tab\tline\n.txt', 'darwin')).toBe(false)
+    expect(hasUnsafeWindowsPathSegment('tab\tline\n.txt', 'linux')).toBe(false)
   })
   it.skipIf(process.platform !== 'win32')('list chấp nhận thư mục chỉ khác hoa/thường trên Windows', async () => {
     mkdirSync(join(root, 'src', 'nested'), { recursive: true })
