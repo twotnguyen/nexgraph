@@ -14,7 +14,10 @@ Giao tiếp với người dùng bằng tiếng Việt, giữ thuật ngữ kỹ
    - Khi người dùng nói **`"push"`**: chạy đủ bộ kiểm thử dưới đây rồi `git push`.
    - **Gắn tag phát hành (`v*`):** luôn chờ người dùng duyệt riêng (xem `docs/release/runbook.md`).
 3. **An toàn Git:** luôn `git add` từng đường dẫn cụ thể (**cấm `git add -A` / `git add .`**); commit theo Conventional Commits, **không thêm `Co-Authored-By`**; trên Windows giữ nguyên EOL gốc của tệp để tránh diff CRLF toàn tệp (không phá `.gitattributes` `-text` của `apps/desktop/resources/graph-pages/**`).
-4. **Không tự mở app kiểm UI** (CDP / GUI automation) trừ khi người dùng yêu cầu.
+4. **Chạy & kiểm thử ứng dụng thực tế (Full màn hình + `cua-driver`):**
+   - Không tự mở app kiểm UI với các thay đổi thuần backend/CLI trừ khi người dùng yêu cầu.
+   - **Bắt buộc chạy ở chế độ toàn màn hình (Full screen / Maximized):** mỗi khi chạy và kiểm thử ứng dụng desktop, luôn đặt cửa sổ ứng dụng ở chế độ toàn màn hình trước khi kiểm tra (chỉ thu nhỏ tạm thời khi kiểm responsive như `1024×700`, sau đó trả về toàn màn hình).
+   - **Bắt buộc dùng `cua-driver` để quan sát trực quan từng chức năng + giao diện:** khi kiểm thử từng chức năng và giao diện, phải dùng `cua-driver` (MCP hoặc CLI, mặc định `delivery_mode: "background"`, dùng `get_window_state` có chụp ảnh màn hình + `zoom` khi cần; có thể phối hợp thêm CDP `browser_*` để đọc DOM/CSS chi tiết) để trực tiếp quan sát hiển thị thực tế của từng màn hình/trạng thái. Nếu phát hiện lỗi hiển thị, tràn/cắt chữ, đè thành phần, tương phản kém, hiệu ứng/spinner đứng yên hay vấn đề UI/UX phải can thiệp sửa ngay và quan sát xác minh lại trước khi báo hoàn tất.
 5. **CI GitHub Actions (`.github/workflows/ci.yml`):** push `main` tự hủy lượt cũ (`cancel-in-progress: true`) và chạy nhanh (`lint`, `module-rules`, `engine`×2, `desktop` 2 OS × 2 phần, `audit`); Push `main` chỉ chạy bước nặng của phần bị đổi so với lượt xanh gần nhất. `package` chỉ chạy khi push tag `v*` hoặc chạy tay `workflow_dispatch`; `e2e` thêm lịch Chủ nhật, và kịch bản `@critical` (macOS + Windows) chặn `release`.
 
 **Viết test ở giai đoạn phát triển nhanh:**
