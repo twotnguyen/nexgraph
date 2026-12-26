@@ -18,8 +18,12 @@ describe('ConnectionDialog', () => {
     const close = vi.fn()
     const view = render(<ConnectionDialog onConnected={vi.fn()} onClose={close} />)
     expect(screen.getByRole('button', { name: 'Đóng kết nối AI' })).toHaveFocus()
+    // Biểu mẫu kết nối phải đứng trên khối Định tuyến model để người dùng thấy form đăng nhập ngay khi mở hộp thoại
+    const detail = document.querySelector('.connection-provider-detail') as HTMLElement
+    const routing = await screen.findByRole('region', { name: 'Định tuyến model' })
+    expect(detail.compareDocumentPosition(routing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await userEvent.tab({ shift: true })
-    expect(screen.getByRole('button', { name: 'Đóng' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Lưu định tuyến model' })).toHaveFocus()
     await userEvent.tab()
     expect(screen.getByRole('button', { name: 'Đóng kết nối AI' })).toHaveFocus()
     await userEvent.keyboard('{Escape}')

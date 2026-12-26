@@ -728,6 +728,13 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     return entries
   }, [e04Matrix, schemaFilter, query])
 
+  const e04UnresolvedQueries = useMemo(() => {
+    const raw = e04Matrix?.unresolved_dynamic_queries ?? []
+    const q = query.trim().toLowerCase()
+    if (!q) return raw
+    return raw.filter((item) => `${item.file}:${item.line} ${item.snippet ?? ''}`.toLowerCase().includes(q))
+  }, [e04Matrix, query])
+
   const e04Counts = useMemo(() => {
     let staticOps = 0
     let dynamicOps = 0
@@ -741,16 +748,19 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
       if (entry.ref.transaction) withTransaction += 1
       if (entry.ref.schema_ambiguous) ambiguousSchema += 1
     }
+    const unresolvedDynamic = e04Matrix?.unresolved_dynamic_count ?? e04UnresolvedQueries.length
     return {
-      total: e04Entries.length,
+      total: e04Entries.length + unresolvedDynamic,
       staticOps,
-      dynamicOps,
+      dynamicOps: dynamicOps + unresolvedDynamic,
       withColumn,
       withTransaction,
       ambiguousSchema,
-      unresolvedDynamic: e04Matrix?.unresolved_dynamic_count ?? 0
+      unresolvedDynamic
     }
-  }, [e04Entries, e04Matrix])
+  }, [e04Entries, e04Matrix, e04UnresolvedQueries.length])
+
+  const e04ShowUnresolvedDynamic = (e04Filter === 'all' || e04Filter === 'dynamic') && e04Counts.unresolvedDynamic > 0
 
   const e04FilteredEntries = useMemo(() => {
     switch (e04Filter) {
@@ -1327,7 +1337,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
                 </button>
               </div>
 
-              {e04FilteredEntries.length === 0 ? (
+              {e04FilteredEntries.length === 0 && !e04ShowUnresolvedDynamic ? (
                 <p className="muted db-e04-status">{tr('Không có thao tác nào khớp bộ lọc hiện tại.')}</p>
               ) : (
                 <div className="db-e04-table-wrap">
@@ -1343,6 +1353,49 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
                       </tr>
                     </thead>
                     <tbody>
+                      {e04ShowUnresolvedDynamic && e04UnresolvedQueries.map((dq) => (
+                        <tr key={`unresolved-dyn:${dq.file}:${dq.line}`}>
+                          <td>
+                            <div className="db-e04-fn-cell">
+                              <span className="db-e04-fn-name">{tr('Truy vấn SQL động')}</span>
+                              <button
+                                type="button"
+                                className="db-e04-path mono"
+                                title={`${dq.file}:${dq.line}`}
+                                onClick={() => onOpenCode(dq.file, dq.line)}
+                              >
+                                {`${dq.file}:${dq.line}`}
+                              </button>
+                            </div>
+                          </td>
+                          <td>
+                            <span className="muted">{tr('(Chưa phân giải bảng)')}</span>
+                          </td>
+                          <td className="mono">—</td>
+                          <td>
+                            <span className="db-crud-chip">?</span>
+                          </td>
+                          <td>
+                            <span className="db-e04-source-badge is-dynamic">
+                              {tr('SQL động · chưa phân giải')}
+                            </span>
+                          </td>
+                          <td>
+                            <span className="muted mono" title={dq.snippet}>
+                              {dq.snippet ? dq.snippet.slice(0, 72) : tr('Không tự đoán bảng')}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                      {e04ShowUnresolvedDynamic && e04UnresolvedQueries.length === 0 && e04FilteredEntries.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="muted">
+                            {tr('Phát hiện {count} truy vấn SQL động chưa phân giải được bảng đích (không tự đoán bảng).', {
+                              count: e04Counts.unresolvedDynamic
+                            })}
+                          </td>
+                        </tr>
+                      )}
                       {e04FilteredEntries.map((entry) => {
                         const filePath = entry.ref.file ?? entry.row.file
                         const lineNum = entry.ref.line ?? entry.row.line

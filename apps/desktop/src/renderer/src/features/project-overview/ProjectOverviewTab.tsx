@@ -86,6 +86,31 @@ const OVERVIEW_GOALS: readonly { id: OverviewGoal; label: string; rationale: str
   }
 ]
 
+const PREVIEW_CARD_STATUS_LABELS: Record<string, () => string> = {
+  empty: () => tr('Trống'),
+  unavailable: () => tr('Chưa khả dụng'),
+  partial: () => tr('Một phần'),
+  stale: () => tr('Cần cập nhật'),
+  pending: () => tr('Đang xử lý'),
+  error: () => tr('Lỗi')
+}
+
+function previewCardStatusLabel(status: string): string {
+  const key = status.trim().toLowerCase()
+  return PREVIEW_CARD_STATUS_LABELS[key]?.() ?? tr(status)
+}
+
+/** Gắn khoá React duy nhất cho danh sách có thể chứa mục trùng `node_id` mà không dùng chỉ số mảng. */
+function withUniqueKeys<T>(items: readonly T[], baseKey: (item: T) => string): Array<{ key: string; item: T }> {
+  const seen = new Map<string, number>()
+  return items.map((item) => {
+    const base = baseKey(item)
+    const count = (seen.get(base) ?? 0) + 1
+    seen.set(base, count)
+    return { key: count === 1 ? base : `${base}#dup${count}`, item }
+  })
+}
+
 function normalizeFeatureGroups(data: OverviewDataWithCompat): FeatureGroup[] {
   const raw = data.feature_groups ?? data.start_here?.feature_groups
   return Array.isArray(raw) ? raw : []
@@ -996,12 +1021,23 @@ export function ProjectOverviewTab({
 
   const activeReadingOrder = useMemo(() => {
     if (!data || !norm) return { rationale: '', items: [] as OverviewReadingOrderItem[], source: 'entries' as const }
+    const dedupeItems = (items: readonly OverviewReadingOrderItem[]): OverviewReadingOrderItem[] => {
+      const seen = new Set<string>()
+      const out: OverviewReadingOrderItem[] = []
+      for (const item of items) {
+        const key = `${item.label}\0${item.file ?? ''}\0${item.line ?? ''}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(item)
+      }
+      return out
+    }
     const goalMeta = OVERVIEW_GOALS.find((g) => g.id === readingGoal) ?? OVERVIEW_GOALS[0]
     const explicit = extData ? readingOrderFromData(extData, readingGoal) : null
     if (explicit && explicit.items.length > 0) {
       return {
         rationale: explicit.rationale || tr(goalMeta.rationale),
-        items: explicit.items,
+        items: dedupeItems(explicit.items),
         source: 'reading_orders' as const
       }
     }
@@ -1024,19 +1060,21 @@ export function ProjectOverviewTab({
       }))
       return {
         rationale: tr(goalMeta.rationale),
-        items: rankedTopo,
+        items: dedupeItems(rankedTopo),
         source: 'topo' as const
       }
     }
     return {
       rationale: tr(goalMeta.rationale),
-      items: rankEntriesByGoal(
-        norm.entryPoints,
-        readingGoal,
-        norm.centralFiles,
-        parseErrorFileSet,
-        changedFileSet,
-        data.metrics.tests > 0
+      items: dedupeItems(
+        rankEntriesByGoal(
+          norm.entryPoints,
+          readingGoal,
+          norm.centralFiles,
+          parseErrorFileSet,
+          changedFileSet,
+          data.metrics.tests > 0
+        )
       ),
       source: 'entries' as const
     }
@@ -1058,6 +1096,20 @@ export function ProjectOverviewTab({
     )
   }
 
+  const hasCoverageFiles = Boolean(
+    coverage &&
+    ((coverage.candidates != null && coverage.candidates > 0) ||
+      coverage.included > 0 ||
+      coverage.partial > 0 ||
+      coverage.failed > 0 ||
+      coverage.unindexed > 0)
+  )
+  const hasUngroupedFiles = Boolean(
+    explicitUngrouped &&
+    (explicitUngrouped.files.length > 0 ||
+      (explicitUngrouped.total_files ?? 0) > 0 ||
+      explicitUngrouped.edges.length > 0)
+  )
   const isEmpty =
     !data ||
     !norm ||
@@ -1065,12 +1117,12 @@ export function ProjectOverviewTab({
       norm.languages.length === 0 &&
       norm.entryPoints.length === 0 &&
       featureGroups.length === 0 &&
-      !explicitUngrouped &&
-      !coverage)
+      !hasUngroupedFiles &&
+      !hasCoverageFiles)
   const hasNarrativeApi = typeof window !== 'undefined' && typeof window.nexgraph?.semantic?.narrative === 'function'
   const canRefreshIndex = typeof window !== 'undefined' && typeof window.nexgraph?.index?.refresh === 'function'
 
-  const headerExtras = (norm?.health || freshness) ? (
+  const headerExtras = !isEmpty && (norm?.health || freshness) ? (
     <>
       {norm?.health && (
         <span className="po-health-pill" data-grade={norm.health.grade} title={norm.health.scopeNote}>
@@ -1095,7 +1147,7 @@ export function ProjectOverviewTab({
     <ViewShell
       viewId="overview"
       title={tr('Tổng quan dự án')}
-      summary={summaryData}
+      summary={isEmpty ? undefined : summaryData}
       headerExtra={headerExtras}
       aiSlot={
         !isEmpty && hasNarrativeApi ? (
@@ -1484,11 +1536,11 @@ export function ProjectOverviewTab({
                             <h5 className="po-subhead">{tr('Điểm vào & Ký hiệu')}</h5>
                             {entries.length > 0 || screens.length > 0 ? (
                               <ul className="po-list">
-                                {entries.map((ep, idx) => {
+                                {withUniqueKeys(entries, (ep) => ep.node_id ?? ep.id ?? `${ep.label}:${ep.file ?? ''}:${ep.line ?? ''}`).map(({ key, item: ep }) => {
                                   const canonicalId = ep.node_id ?? ep.id ?? null
                                   return (
                                     <li
-                                      key={canonicalId ?? `${ep.label}:${ep.file ?? ''}:${ep.line ?? idx}`}
+                                      key={key}
                                       className="po-row"
                                       data-node-id={canonicalId ?? undefined}
                                     >
@@ -1511,11 +1563,11 @@ export function ProjectOverviewTab({
                                     </li>
                                   )
                                 })}
-                                {screens.map((sc, idx) => {
+                                {withUniqueKeys(screens, (sc) => sc.node_id ?? sc.id ?? `${sc.label}:${sc.file ?? ''}`).map(({ key, item: sc }) => {
                                   const canonicalId = sc.node_id ?? sc.id ?? null
                                   return (
                                     <li
-                                      key={canonicalId ?? `${sc.label}:${sc.file ?? ''}:${idx}`}
+                                      key={key}
                                       className="po-row"
                                       data-node-id={canonicalId ?? undefined}
                                     >
@@ -1548,11 +1600,11 @@ export function ProjectOverviewTab({
                             <h5 className="po-subhead">{tr('Luồng & Route')}</h5>
                             {flows.length > 0 || routes.length > 0 ? (
                               <ul className="po-list">
-                                {flows.map((fl, idx) => {
+                                {withUniqueKeys(flows, (fl) => `flow:${String(fl.flow_id ?? fl.id ?? fl.name ?? fl.label ?? fl.file ?? '')}`).map(({ key, item: fl }) => {
                                   const fid = fl.flow_id ?? fl.id
-                                  const label = fl.name ?? fl.label ?? tr('Luồng #{n}', { n: String(fid ?? idx + 1) })
+                                  const label = fl.name ?? fl.label ?? tr('Luồng #{n}', { n: String(fid ?? key) })
                                   return (
-                                    <li key={`flow:${String(fid ?? label)}`} className="po-row">
+                                    <li key={key} className="po-row">
                                       <div className="po-row-main">
                                         <span className="po-row-title">{label}</span>
                                         {fl.file && (
@@ -1577,11 +1629,14 @@ export function ProjectOverviewTab({
                                     </li>
                                   )
                                 })}
-                                {routes.map((rt, idx) => {
-                                  const rid = rt.node_id ?? rt.id ?? `${rt.method ?? 'ANY'}:${rt.path ?? idx}`
+                                {withUniqueKeys(routes, (rt) => {
+                                  const rid = rt.node_id ?? rt.id ?? `${rt.method ?? 'ANY'}:${rt.path ?? ''}:${rt.file ?? ''}:${rt.line ?? ''}`
+                                  return `route:${rid}`
+                                }).map(({ key, item: rt }) => {
+                                  const rid = rt.node_id ?? rt.id ?? `${rt.method ?? 'ANY'}:${rt.path ?? ''}`
                                   const title = [rt.method, rt.path].filter(Boolean).join(' ') || rt.label || rid
                                   return (
-                                    <li key={`route:${rid}`} className="po-row" data-node-id={rt.node_id ?? rt.id ?? undefined}>
+                                    <li key={key} className="po-row" data-node-id={rt.node_id ?? rt.id ?? undefined}>
                                       <div className="po-row-main">
                                         <span className="po-row-title">{title}</span>
                                         {rt.file && (
@@ -1608,15 +1663,19 @@ export function ProjectOverviewTab({
                             <h5 className="po-subhead">{tr('Cơ sở dữ liệu (cạnh thật)')}</h5>
                             {dbEdges.length > 0 ? (
                               <ul className="po-list">
-                                {dbEdges.map((db, idx) => {
-                                  const tblName = db.full_name ?? db.table ?? db.name ?? String(db.id ?? idx)
+                                {withUniqueKeys(dbEdges, (db) => {
+                                  const tblName = db.full_name ?? db.table ?? db.name ?? String(db.id ?? '')
+                                  const dbFile = db.source_file ?? db.file ?? ''
+                                  return `db:${tblName}:${dbFile}:${db.line ?? 0}`
+                                }).map(({ key, item: db }) => {
+                                  const tblName = db.full_name ?? db.table ?? db.name ?? String(db.id ?? key)
                                   const opsLabel =
                                     db.ops && db.ops.length > 0
                                       ? db.ops.join(', ')
                                       : (db.op ?? db.relation ?? 'DB')
                                   const dbFile = db.source_file ?? db.file
                                   return (
-                                    <li key={`db:${tblName}:${dbFile ?? ''}:${db.line ?? 0}`} className="po-row">
+                                    <li key={key} className="po-row">
                                       <div className="po-row-main">
                                         <span className="po-row-title">{tblName}</span>
                                         {dbFile && (
@@ -1645,9 +1704,9 @@ export function ProjectOverviewTab({
                             {crossRefs.length > 0 && (
                               <div className="po-chips">
                                 <span className="po-lang-meta">{tr('Dùng chung nút với')}:</span>
-                                {crossRefs.map((ref) => (
+                                {withUniqueKeys(crossRefs, (ref) => ref.group_id).map(({ key, item: ref }) => (
                                   <button
-                                    key={ref.group_id}
+                                    key={key}
                                     type="button"
                                     className="po-link-btn"
                                     onClick={() => setSelectedFeatureId(ref.group_id)}
@@ -1692,10 +1751,10 @@ export function ProjectOverviewTab({
                   <h4 className="po-subhead">{tr('Tệp đã quét')}</h4>
                   {ungroupedFallback.files.length > 0 ? (
                     <ul className="po-list">
-                      {ungroupedFallback.files.map((item) => {
+                      {withUniqueKeys(ungroupedFallback.files, (item) => (typeof item === 'string' ? item : item.file)).map(({ key, item }) => {
                         const fileObj = typeof item === 'string' ? { file: item } : item
                         return (
-                          <li key={fileObj.file} className="po-row">
+                          <li key={key} className="po-row">
                             <div className="po-row-main">
                               <button
                                 type="button"
@@ -1732,12 +1791,16 @@ export function ProjectOverviewTab({
                   <h4 className="po-subhead">{tr('Cạnh liên tệp thực tế')}</h4>
                   {ungroupedFallback.edges.length > 0 ? (
                     <ul className="po-list">
-                      {ungroupedFallback.edges.map((edge) => {
+                      {withUniqueKeys(ungroupedFallback.edges, (edge) => {
+                        const src = edge.source_file ?? edge.source ?? ''
+                        const dst = edge.target_file ?? edge.target ?? ''
+                        return `${src}->${dst}:${edgeTypesSummary(edge)}`
+                      }).map(({ key, item: edge }) => {
                         const src = edge.source_file ?? edge.source ?? ''
                         const dst = edge.target_file ?? edge.target ?? ''
                         const label = edgeTypesSummary(edge)
                         return (
-                          <li key={`${src}->${dst}:${label}`} className="po-row">
+                          <li key={key} className="po-row">
                             <div className="po-row-main">
                               <div className="po-edge-pair">
                                 {src && (
@@ -1820,12 +1883,12 @@ export function ProjectOverviewTab({
                 <h4 className="po-subhead">{tr('Điểm vào thực thi')}</h4>
                 {activeReadingOrder.items.length > 0 ? (
                   <ul className="po-list">
-                    {activeReadingOrder.items.map((item, idx) => {
+                    {withUniqueKeys(activeReadingOrder.items, (item) => item.node_id ?? item.id ?? `${item.label}:${item.file ?? ''}`).map(({ key, item }) => {
                       const canonicalId = item.node_id ?? item.id ?? null
                       const kindLabel = item.step_kind ?? item.kind ?? 'entry'
                       return (
                         <li
-                          key={canonicalId ?? `${item.label}:${item.file ?? ''}:${idx}`}
+                          key={key}
                           className="po-row"
                           data-node-id={canonicalId ?? undefined}
                         >
@@ -1866,8 +1929,8 @@ export function ProjectOverviewTab({
                 <h4 className="po-subhead">{tr('Top 5 tệp trung tâm')}</h4>
                 {norm.centralFiles.length > 0 ? (
                   <ul className="po-list">
-                    {norm.centralFiles.slice(0, 5).map((cf) => (
-                      <li key={cf.id ?? cf.file} className="po-row">
+                    {withUniqueKeys(norm.centralFiles.slice(0, 5), (cf) => cf.id ?? cf.file).map(({ key, item: cf }) => (
+                      <li key={key} className="po-row">
                         <div className="po-row-main">
                           <button
                             type="button"
@@ -1922,7 +1985,7 @@ export function ProjectOverviewTab({
                       </div>
                       {description && <p className="po-preview-desc">{description}</p>}
                       {card.status && card.status !== 'ready' && (
-                        <span className="po-preview-status">{card.status}</span>
+                        <span className="po-preview-status">{previewCardStatusLabel(card.status)}</span>
                       )}
                     </button>
                   )

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { SemanticTwinBlock, SemanticTwinData } from '@nexgraph/contracts/graph-types'
+import { useActiveEditor } from './activeEditor'
 import { createMirror, type MirrorHandle } from './monaco'
 import { Icon } from '../../shared/ui/icons'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
@@ -7,8 +8,123 @@ import { useVimMode } from '../../shared/lib/editorPrefs'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { tr } from '../../i18n/strings'
+import { bindingFor, formatKey } from '../../shared/lib/commands'
+import './editor-tab.css'
 
 export type { SemanticTwinBlock, SemanticTwinData }
+
+const TWIN_KIND_LABELS: Record<string, string> = {
+  statement: 'Câu lệnh',
+  call: 'Lời gọi',
+  early_exit: 'Thoát sớm',
+  branch: 'Rẽ nhánh',
+  condition: 'Điều kiện',
+  loop: 'Vòng lặp',
+  return: 'Trả về',
+  comment: 'Ghi chú',
+  error_handling: 'Xử lý lỗi',
+  declaration: 'Khai báo'
+}
+
+function twinKindLabel(kind: string): string {
+  const mapped = TWIN_KIND_LABELS[kind.trim().toLowerCase()]
+  return mapped ? tr(mapped) : kind
+}
+
+function dedupeSideEffects(summary: string): string {
+  return summary.replace(/(Tác dụng phụ|Side effects):\s*([^.\n]+)(\.?)/gi, (_full, prefix: string, list: string, dot: string) => {
+    const seen = new Set<string>()
+    const unique: string[] = []
+    for (const part of list.split(',')) {
+      const trimmed = part.trim()
+      if (!trimmed) continue
+      const key = trimmed.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      unique.push(trimmed)
+    }
+    if (unique.length === 0) return ''
+    return `${prefix}: ${unique.join(', ')}${dot}`
+  })
+}
+
+const COMMENT_EXEC_VI_RE = /^Thực thi\s+`?\s*((?:\/\/|\/\*|#|<!--|--).*?)`?\s+tại\s+(L\d+(?:[–-]L?\d+)?)\.?$/i
+const COMMENT_EXEC_EN_RE = /^Executes?\s+`?\s*((?:\/\/|\/\*|#|<!--|--).*?)`?\s+at\s+(L\d+(?:[–-]L?\d+)?)\.?$/i
+
+function cleanCommentText(raw: string): string {
+  return raw
+    .replace(/^\/\*\s*/, '')
+    .replace(/\s*\*\/$/, '')
+    .replace(/^\/\/+\s*/, '')
+    .replace(/^#+\s*/, '')
+    .replace(/^<!--\s*/, '')
+    .replace(/\s*-->$/, '')
+    .replace(/^--\s*/, '')
+    .trim()
+}
+
+function normalizeTwinBlocks(rawBlocks: readonly SemanticTwinBlock[]): Array<SemanticTwinBlock & { displayIndex: number }> {
+  const seen = new Set<string>()
+  const out: Array<SemanticTwinBlock & { displayIndex: number }> = []
+  for (const block of rawBlocks) {
+    let kind = block.kind
+    let summary = dedupeSideEffects(block.summary)
+    const commentMatch = COMMENT_EXEC_VI_RE.exec(summary.trim()) ?? COMMENT_EXEC_EN_RE.exec(summary.trim())
+    if (commentMatch) {
+      const commentBody = cleanCommentText(commentMatch[1])
+      const lineTag = commentMatch[2]
+      kind = 'comment'
+      summary = commentBody
+        ? tr('Ghi chú: {text} ({line}).', { text: commentBody, line: lineTag })
+        : tr('Ghi chú mã nguồn ({line}).', { line: lineTag })
+    }
+    const dedupeKey = [
+      block.file ?? '',
+      block.line_start,
+      block.line_end,
+      kind.toLowerCase(),
+      summary.trim().toLowerCase(),
+      (block.guard_expression ?? '').trim().toLowerCase()
+    ].join('|')
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    out.push({ ...block, kind, summary, displayIndex: out.length + 1 })
+  }
+  return out
+}
+
+function renderTwinSummary(summary: string): ReactNode {
+  const tokenRe = /`([^`\n]+)`/g
+  const nodes: ReactNode[] = []
+  let last = 0
+  let match: RegExpExecArray | null = tokenRe.exec(summary)
+  while (match !== null) {
+    if (match.index > last) {
+      nodes.push(<Fragment key={`t:${last}`}>{summary.slice(last, match.index)}</Fragment>)
+    }
+    nodes.push(
+      <code
+        key={`c:${match.index}`}
+        className="mono"
+        style={{
+          padding: '0 4px',
+          borderRadius: 4,
+          background: 'color-mix(in srgb, var(--color-text) 8%, transparent)',
+          fontSize: '0.92em'
+        }}
+      >
+        {match[1]}
+      </code>
+    )
+    last = match.index + match[0].length
+    match = tokenRe.exec(summary)
+  }
+  if (nodes.length === 0) return summary
+  if (last < summary.length) {
+    nodes.push(<Fragment key={`t:${last}`}>{summary.slice(last)}</Fragment>)
+  }
+  return nodes
+}
 
 export interface SplitEditorSelection {
   file: string
@@ -68,6 +184,12 @@ export function SplitEditor({
   const [twinError, setTwinError] = useState<Message | null>(null)
   const [internalMode, setInternalMode] = useState<'mirror' | 'twin'>(twin ? 'twin' : 'mirror')
   const [pickedBlockId, setPickedBlockId] = useState<string | null>(null)
+  const activeEditor = useActiveEditor()
+  const [trackedEditorState, setTrackedEditorState] = useState<{
+    file: string
+    line: number | null
+    selection: SplitEditorSelection | null
+  } | null>(null)
   const vim = useVimMode()
   const [vimNode, setVimNode] = useState<HTMLElement | null>(null)
   const mirror = useRef<MirrorHandle | null>(null)
@@ -75,6 +197,52 @@ export function SplitEditor({
   closeRef.current = onClose
   const lockedRef = useRef(locked)
   lockedRef.current = locked
+
+  const mode = controlledMode ?? internalMode
+  const setMode = (next: 'mirror' | 'twin') => {
+    if (controlledMode === undefined) setInternalMode(next)
+    onModeChange?.(next)
+  }
+
+  // Ở chế độ Giải mã (không ghim twin tĩnh), đồng bộ theo tệp đang active ở khung trái.
+  const effectiveFile = mode === 'twin' && twin === undefined && activeEditor?.file ? activeEditor.file : file
+
+  useEffect(() => {
+    if (mode !== 'twin' || !activeEditor || activeEditor.file !== effectiveFile) {
+      setTrackedEditorState(null)
+      return
+    }
+    const readSelection = (): SplitEditorSelection | null => {
+      const sel = activeEditor.handle.getSelection?.()
+      return sel && sel.text.trim().length > 0
+        ? { file: effectiveFile, lineStart: sel.start, lineEnd: sel.end, text: sel.text }
+        : null
+    }
+    setTrackedEditorState({
+      file: effectiveFile,
+      line: activeEditor.handle.getPosition?.()?.line ?? null,
+      selection: readSelection()
+    })
+    const offCursor = activeEditor.handle.onCursor?.((line) => {
+      setTrackedEditorState((prev) => ({
+        file: effectiveFile,
+        line,
+        selection: prev?.file === effectiveFile ? prev.selection : readSelection()
+      }))
+    })
+    const offSelection = activeEditor.handle.onSelection?.(() => {
+      const nextSelection = readSelection()
+      setTrackedEditorState((prev) => ({
+        file: effectiveFile,
+        line: prev?.file === effectiveFile ? prev.line : (activeEditor.handle.getPosition?.()?.line ?? null),
+        selection: nextSelection
+      }))
+    })
+    return () => {
+      offCursor?.()
+      offSelection?.()
+    }
+  }, [mode, activeEditor, effectiveFile])
 
   useEffect(() => {
     if (twin !== undefined) {
@@ -87,7 +255,7 @@ export function SplitEditor({
     let alive = true
     setFetchedTwin(null)
     setTwinError(null)
-    void fetcher(projectId, { file })
+    void fetcher(projectId, { file: effectiveFile })
       .then((res) => {
         if (!alive) return
         if (res && (res.deterministic || Array.isArray(res.twins) || Array.isArray(res.blocks))) {
@@ -98,14 +266,13 @@ export function SplitEditor({
         if (alive) setTwinError(errorMsg(err))
       })
     return () => { alive = false }
-  }, [projectId, file, twin])
+  }, [projectId, effectiveFile, twin])
 
   const effectiveTwin = twin !== undefined ? twin : fetchedTwin
-  const mode = controlledMode ?? internalMode
-  const setMode = (next: 'mirror' | 'twin') => {
-    if (controlledMode === undefined) setInternalMode(next)
-    onModeChange?.(next)
-  }
+  const effectiveActiveLine = (trackedEditorState?.file === effectiveFile ? trackedEditorState.line : null)
+    ?? (effectiveFile === file ? activeLine : null)
+  const effectiveSelectedRange = (trackedEditorState?.file === effectiveFile ? trackedEditorState.selection : null)
+    ?? (selectedRange && selectedRange.file === effectiveFile ? selectedRange : null)
 
   useEffect(() => {
     if (mode !== 'mirror') {
@@ -155,19 +322,19 @@ export function SplitEditor({
 
   const blocks = useMemo(() => {
     if (!effectiveTwin) return []
-    if (effectiveTwin.deterministic?.blocks) return effectiveTwin.deterministic.blocks
-    if (Array.isArray(effectiveTwin.blocks) && effectiveTwin.blocks.length > 0) return effectiveTwin.blocks
+    if (effectiveTwin.deterministic?.blocks) return normalizeTwinBlocks(effectiveTwin.deterministic.blocks)
+    if (Array.isArray(effectiveTwin.blocks) && effectiveTwin.blocks.length > 0) return normalizeTwinBlocks(effectiveTwin.blocks)
     if (Array.isArray(effectiveTwin.twins)) {
-      return effectiveTwin.twins.flatMap((t) => t.deterministic?.blocks ?? [])
+      return effectiveTwin.twins.flatMap((t) => normalizeTwinBlocks(t.deterministic?.blocks ?? []))
     }
     return []
   }, [effectiveTwin])
 
   const activeBlock = useMemo(() => {
-    if (syncFrozen || !effectiveTwin || (effectiveTwin.file && effectiveTwin.file !== file)) return null
-    if (activeLine != null) {
+    if (syncFrozen || !effectiveTwin || (effectiveTwin.file && effectiveTwin.file !== effectiveFile)) return null
+    if (effectiveActiveLine != null) {
       const matched = blocks.find(
-        (b) => (!b.file || b.file === file) && activeLine >= b.line_start && activeLine <= b.line_end
+        (b) => (!b.file || b.file === effectiveFile) && effectiveActiveLine >= b.line_start && effectiveActiveLine <= b.line_end
       )
       if (matched) return matched
     }
@@ -175,7 +342,7 @@ export function SplitEditor({
       return blocks.find((b) => b.id === pickedBlockId) ?? null
     }
     return null
-  }, [syncFrozen, effectiveTwin, file, blocks, activeLine, pickedBlockId])
+  }, [syncFrozen, effectiveTwin, effectiveFile, blocks, effectiveActiveLine, pickedBlockId])
 
   useEffect(() => {
     if (syncFrozen || mode !== 'twin' || !activeBlock) return
@@ -188,7 +355,7 @@ export function SplitEditor({
   const handleSelectBlock = (block: SemanticTwinBlock) => {
     if (syncFrozen) return
     setPickedBlockId(block.id)
-    onRevealRange?.(block.file ?? file, block.line_start, block.line_end)
+    onRevealRange?.(block.file ?? effectiveFile, block.line_start, block.line_end)
   }
 
   const handleTwinScroll = () => {
@@ -200,20 +367,20 @@ export function SplitEditor({
       if (!el) continue
       const rect = el.getBoundingClientRect()
       if (rect.bottom >= containerTop) {
-        onSyncScrollLine(block.file ?? file, block.line_start, block.line_end)
+        onSyncScrollLine(block.file ?? effectiveFile, block.line_start, block.line_end)
         break
       }
     }
   }
 
   const hasExplicitUserSelection = Boolean(
-    selectedRange && selectedRange.file === file && selectedRange.text.trim().length > 0
+    effectiveSelectedRange && effectiveSelectedRange.file === effectiveFile && effectiveSelectedRange.text.trim().length > 0
   )
   const canSendSelectionToNex = Boolean(
     onSendToNex && hasExplicitUserSelection
   )
 
-  const renderBlockCard = (block: SemanticTwinBlock) => {
+  const renderBlockCard = (block: SemanticTwinBlock & { displayIndex: number }) => {
     const isActive = !syncFrozen && activeBlock?.id === block.id
     return (
       <button
@@ -240,10 +407,10 @@ export function SplitEditor({
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-          <strong>{`${block.index}. ${block.kind}`}</strong>
+          <strong>{`${block.displayIndex}. ${twinKindLabel(block.kind)}`}</strong>
           <span className="mono muted small">{`L${block.line_start}–L${block.line_end}`}</span>
         </div>
-        <div style={{ marginTop: 4 }}>{block.summary}</div>
+        <div style={{ marginTop: 4 }}>{renderTwinSummary(block.summary)}</div>
         {block.guard_expression && (
           <div className="muted small" style={{ marginTop: 4 }}>
             {tr('Điều kiện: {expr}', { expr: block.guard_expression })}
@@ -256,14 +423,14 @@ export function SplitEditor({
   return (
     <div
       className="code-viewer editor-tab editor-side"
-      data-mirror-file={file}
+      data-mirror-file={effectiveFile}
       data-split-mode={mode}
       data-sync-state={syncFrozen ? 'frozen' : 'active'}
     >
       <header className="code-head">
-        <span className="editor-path mono" title={file}>
-          <FileTypeIcon name={file} size={14} />{' '}
-          <span>{mode === 'twin' ? `${file.split('/').pop()} · ${tr('Giải mã')}` : file.split('/').pop()}</span>
+        <span className="editor-path mono" title={effectiveFile}>
+          <FileTypeIcon name={effectiveFile} size={14} />{' '}
+          <span>{mode === 'twin' ? `${effectiveFile.split('/').pop()} · ${tr('Giải mã')}` : effectiveFile.split('/').pop()}</span>
         </span>
         <span className="ws-editor-actions">
           {effectiveTwin && (
@@ -293,7 +460,7 @@ export function SplitEditor({
             type="button"
             className="ws-icon-button"
             aria-label={tr('Đóng khung chia đôi')}
-            title={tr('Đóng khung chia đôi (⌘\\)')}
+            title={tr('Đóng khung chia đôi ({key})', { key: formatKey(bindingFor('editor.split_right') || 'mod+\\') })}
             onClick={onClose}
           >
             <Icon name="close" size={15} />
@@ -343,8 +510,8 @@ export function SplitEditor({
                         : tr('Gửi đoạn mã đã chọn sang Nex')
                     }
                     onClick={() => {
-                      if (selectedRange && canSendSelectionToNex) {
-                        onSendToNex(selectedRange)
+                      if (effectiveSelectedRange && canSendSelectionToNex) {
+                        onSendToNex(effectiveSelectedRange)
                       }
                     }}
                   >
@@ -363,7 +530,7 @@ export function SplitEditor({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {twinEntries.map((entry, idx) => {
                     const det = entry.deterministic
-                    const entryBlocks = det?.blocks ?? []
+                    const entryBlocks = normalizeTwinBlocks(det?.blocks ?? [])
                     return (
                       <div key={entry.node_id ?? `${entry.label ?? 'twin'}:${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         {twinEntries.length > 1 && entry.label && (

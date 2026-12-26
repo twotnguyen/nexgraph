@@ -1673,7 +1673,11 @@ export function GraphCanvas({
         </div>
       )}
       {filtered?.focusSummary && (
-        <div className="graph-focus-banner" role="status">
+        <div
+          className="graph-focus-banner"
+          role="status"
+          style={insetRight > 0 ? { marginRight: insetRight } : undefined}
+        >
           <span className="focus-in">{tr('Gọi tới ({n})', { n: filtered.focusSummary.callers })}</span>
           <span aria-hidden="true"> ──▶ </span>
           <strong>{filtered.focusSummary.activeLabel}</strong>
@@ -1697,9 +1701,11 @@ export function GraphCanvas({
           aria-label={tr('Đọc tập trung 3 cột')}
           style={{
             display: 'grid',
-            gridTemplateColumns: 'minmax(200px, 1fr) minmax(300px, 1.4fr) minmax(200px, 1fr)',
+            gridTemplateColumns: 'minmax(150px, 1fr) minmax(220px, 1.35fr) minmax(150px, 1fr)',
             gap: 10,
             padding: '10px',
+            marginRight: insetRight > 0 ? insetRight : undefined,
+            minWidth: 0,
             borderBottom: '1px solid var(--color-border)',
             background: 'var(--color-surface)',
             maxHeight: '58%',
@@ -1921,7 +1927,16 @@ export function GraphCanvas({
       {selectedEdge && (
         <div
           className="inspector edge-evidence-overlay"
-          style={{ left: 16, right: 'auto', top: 56, width: 320, maxHeight: '75%', overflow: 'auto' }}
+          style={{
+            left: 'auto',
+            right: Math.max(16, insetRight + 16),
+            top: 'auto',
+            bottom: 16,
+            width: 320,
+            maxHeight: '55%',
+            overflow: 'auto',
+            zIndex: 14
+          }}
         >
           <EdgeEvidenceDrawer
             projectId={projectId}
@@ -2018,6 +2033,7 @@ export function GraphCanvas({
           }}
           nodesDraggable={false}
           minZoom={0.2}
+          proOptions={{ hideAttribution: true }}
         >
           <Background />
           <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />

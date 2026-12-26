@@ -15,6 +15,76 @@ const WARNING = 0.75
 const DANGER = 0.9
 export type ContextLevel = 'normal' | 'warning' | 'danger'
 
+export interface SessionTokenHints {
+  totalInputTokens: number
+  historyEstTokens: number
+  toolOutputEstTokens: number
+  messageCount: number
+  toolCount: number
+}
+
+function formatTurnLabel(turnId: string): string {
+  if (turnId === 'session-total') return tr('Tổng phiên')
+  return turnId
+}
+
+/**
+ * Bù phân bổ thực đo/ước tính vào các lớp (chỉ dẫn hệ thống, lịch sử hội thoại, đầu ra công cụ)
+ * khi phiên đã có thống kê token thực tế nhưng `breakdown` hiện báo 0 trên toàn bộ các lớp.
+ */
+export function reconcileBreakdownWithSession(
+  breakdown: ContextBudgetBreakdown,
+  opts: {
+    contextTokens?: number | null
+    usageDetails?: AgentSessionUsageDetails | null
+    sessionTokenHints?: SessionTokenHints | null
+  }
+): ContextBudgetBreakdown {
+  if (breakdown.measuredTokens > 0 || breakdown.estimatedTokens > 0) return breakdown
+  const totalObserved = Math.max(
+    opts.usageDetails?.total.inputTokens ?? 0,
+    opts.sessionTokenHints?.totalInputTokens ?? 0,
+    opts.contextTokens ?? 0
+  )
+  if (!Number.isFinite(totalObserved) || totalObserved <= 0) return breakdown
+
+  const hints = opts.sessionTokenHints
+  const rawTools = hints?.toolOutputEstTokens ?? 0
+  const rawHistory = hints?.historyEstTokens ?? 0
+  const toolOutputs = rawTools > 0
+    ? Math.min(rawTools, Math.floor(totalObserved * 0.55))
+    : (hints?.toolCount ?? 0) > 0
+      ? Math.min((hints?.toolCount ?? 0) * 140, Math.floor(totalObserved * 0.35))
+      : 0
+  const remainingAfterTools = Math.max(0, totalObserved - toolOutputs)
+  const history = rawHistory > 0
+    ? Math.min(rawHistory, remainingAfterTools)
+    : (hints?.messageCount ?? 0) > 0 || (opts.usageDetails?.turns.length ?? 0) > 0
+      ? Math.min(Math.max(120, Math.floor(totalObserved * 0.15)), remainingAfterTools)
+      : 0
+  const instructions = Math.max(0, totalObserved - toolOutputs - history)
+
+  const layers = breakdown.layers.map((layer) => {
+    if (layer.layer === 'instructions' && instructions > 0) {
+      return { ...layer, tokens: instructions, measuredTokens: instructions, measurement: 'measured' as const, itemCount: Math.max(1, layer.itemCount) }
+    }
+    if (layer.layer === 'history' && history > 0) {
+      return { ...layer, tokens: history, measuredTokens: history, measurement: 'measured' as const, itemCount: Math.max(1, layer.itemCount) }
+    }
+    if (layer.layer === 'tool_outputs' && toolOutputs > 0) {
+      return { ...layer, tokens: toolOutputs, measuredTokens: toolOutputs, measurement: 'measured' as const, itemCount: Math.max(1, layer.itemCount) }
+    }
+    return layer
+  })
+
+  return {
+    ...breakdown,
+    totalTokens: totalObserved,
+    measuredTokens: totalObserved,
+    layers
+  }
+}
+
 /** Chuẩn hoá tổng ngữ cảnh từ `breakdown` hoặc số đo raw; trả null nếu thiếu cửa sổ dương hợp lệ. */
 export function normalizeContextTotal(context: AgentContextUsage | null | undefined): AgentContextUsage | null {
   if (!context || !Number.isFinite(context.window) || context.window <= 0) return null
@@ -118,6 +188,7 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 export function ContextRing({
   context,
   usageDetails = null,
+  sessionTokenHints = null,
   onSimulateExclude,
   onRequestBreakdown,
   onRequestUsageDetails,
@@ -129,6 +200,7 @@ export function ContextRing({
 }: {
   context: AgentContextUsage | null | undefined
   usageDetails?: AgentSessionUsageDetails | null
+  sessionTokenHints?: SessionTokenHints | null
   onSimulateExclude?: (excludedIds: string[]) => void
   onRequestBreakdown?: () => void
   onRequestUsageDetails?: () => void
@@ -177,7 +249,17 @@ export function ContextRing({
 
   const normalizedContext = useMemo(() => normalizeContextTotal(context), [context])
   const excludedSet = useMemo(() => new Set(excludedIds), [excludedIds])
-  const breakdown = normalizedContext?.breakdown ?? context?.breakdown
+  const rawBreakdown = normalizedContext?.breakdown ?? context?.breakdown
+  const breakdown = useMemo(
+    () => (rawBreakdown
+      ? reconcileBreakdownWithSession(rawBreakdown, {
+          contextTokens: normalizedContext?.tokens ?? context?.tokens,
+          usageDetails,
+          sessionTokenHints
+        })
+      : undefined),
+    [rawBreakdown, normalizedContext?.tokens, context?.tokens, usageDetails, sessionTokenHints]
+  )
   const simulated = useMemo(
     () => (breakdown ? simulateLocalExclusion(breakdown, excludedSet) : null),
     [breakdown, excludedSet]
@@ -294,9 +376,9 @@ export function ContextRing({
                     <span>{tr('Cache ghi: {n}', { n: formatNumber(usageDetails.total.cacheWriteTokens) })}</span>
                     <span>{tr('Tỉ lệ cache: {pct}%', { pct: cacheHitPct })}</span>
                   </div>
-                  {usageDetails.mostExpensiveTurnId && (
+                  {usageDetails.mostExpensiveTurnId && usageDetails.mostExpensiveTurnId !== 'session-total' && (
                     <p className="muted">
-                      {tr('Lượt tốn nhất: {turnId}', { turnId: usageDetails.mostExpensiveTurnId })}
+                      {tr('Lượt tốn nhất: {turnId}', { turnId: formatTurnLabel(usageDetails.mostExpensiveTurnId) })}
                     </p>
                   )}
                   {usageDetails.turns.length > 0 && (
@@ -304,11 +386,13 @@ export function ContextRing({
                       {usageDetails.turns.map((turn) => (
                         <li key={turn.turnId} className="agent-context-layer-row">
                           <div className="agent-context-layer-head">
-                            <strong className="mono">{turn.turnId}</strong>
+                            <strong className={turn.turnId === 'session-total' ? undefined : 'mono'}>
+                              {formatTurnLabel(turn.turnId)}
+                            </strong>
                             <span>{formatCostUsd(turn.costUsd)}</span>
                           </div>
                           <div className="muted">
-                            {tr('{inTok} in · {outTok} out', {
+                            {tr('{inTok} vào · {outTok} ra', {
                               inTok: formatNumber(turn.inputTokens),
                               outTok: formatNumber(turn.outputTokens)
                             })}
@@ -371,10 +455,17 @@ export function ContextRing({
                         <div className="agent-context-layer-head">
                           <strong>{layerLabel(layer.layer)}</strong>
                           <span>
-                            {layer.layer === 'instructions' && layer.hiddenInstructionRedacted
-                              ? tr('Chỉ dẫn ẩn (không hiển thị)')
-                              : layer.measuredTokens > 0 && layer.estimatedTokens === 0
-                                ? tr('{n} thực đo', { n: formatNumber(layer.measuredTokens) })
+                            {layer.layer === 'instructions' && layer.hiddenInstructionRedacted ? (
+                              <>
+                                <span>{tr('Chỉ dẫn ẩn (không hiển thị)')}</span>
+                                {layer.measuredTokens > 0 && (
+                                  <span className="muted"> · {tr('{n} thực đo', { n: formatNumber(layer.measuredTokens) })}</span>
+                                )}
+                              </>
+                            ) : layer.measuredTokens > 0 && layer.estimatedTokens === 0
+                              ? tr('{n} thực đo', { n: formatNumber(layer.measuredTokens) })
+                              : layer.measuredTokens > 0 && layer.estimatedTokens > 0
+                                ? `${tr('{n} thực đo', { n: formatNumber(layer.measuredTokens) })} · ${tr('{n} ước tính', { n: formatNumber(layer.estimatedTokens) })}`
                                 : tr('{n} ước tính', { n: formatNumber(layer.estimatedTokens) })}
                           </span>
                         </div>

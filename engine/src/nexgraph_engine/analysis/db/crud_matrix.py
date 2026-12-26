@@ -556,14 +556,15 @@ def _scan_unresolved_dynamic_sql(
     resolved_lines: set[tuple[str, int]],
     *,
     keep_file: Callable[[str], bool] | None = None,
-) -> int:
-    """Đếm số điểm SQL động chưa phân giải được bảng đích (không bịa thao tác đọc/ghi)."""
+) -> tuple[int, list[dict[str, Any]]]:
+    """Đếm và gom vị trí các điểm SQL động chưa phân giải được bảng đích (không bịa thao tác đọc/ghi)."""
     rows = store.conn.execute(
         "SELECT duong_dan_tuong_doi, la_kiem_thu FROM tep"
         " WHERE ngon_ngu NOT IN ('sql', 'prisma', 'markdown', 'text', 'pdf', 'docx', 'xlsx', 'media', 'image', 'config')"
         " ORDER BY duong_dan_tuong_doi"
     ).fetchall()
     count = 0
+    items: list[dict[str, Any]] = []
     for r in rows:
         rel = str(r["duong_dan_tuong_doi"])
         if bool(r["la_kiem_thu"]) or "://" in rel or rel == "<external>":
@@ -582,7 +583,12 @@ def _scan_unresolved_dynamic_sql(
                 continue
             if is_dynamic_sql_line(line_text):
                 count += 1
-    return count
+                if len(items) < 100:
+                    snippet = line_text.strip()
+                    if len(snippet) > 160:
+                        snippet = snippet[:157] + "..."
+                    items.append({"file": rel, "line": lineno, "snippet": snippet})
+    return count, items
 
 
 def _empty(
@@ -592,6 +598,7 @@ def _empty(
     *,
     ddl_warnings: list[dict[str, Any]] | None = None,
     unresolved_dynamic_count: int = 0,
+    unresolved_dynamic_queries: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "empty",
@@ -605,6 +612,8 @@ def _empty(
         out["ddl_warnings"] = ddl_warnings
     if unresolved_dynamic_count:
         out["unresolved_dynamic_count"] = unresolved_dynamic_count
+    if unresolved_dynamic_queries:
+        out["unresolved_dynamic_queries"] = unresolved_dynamic_queries
     return out
 
 
@@ -817,8 +826,15 @@ def get_crud_matrix(
     reader = _LineReader(root)
     ddl_warnings = collect_ddl_warnings(store, root, keep_file=keep_file)
     if not by_node:
-        unresolved_dyn = _scan_unresolved_dynamic_sql(store, reader, set(), keep_file=keep_file)
-        return _empty(tables, stats, group, ddl_warnings=ddl_warnings, unresolved_dynamic_count=unresolved_dyn)
+        unresolved_dyn, unresolved_dyn_queries = _scan_unresolved_dynamic_sql(store, reader, set(), keep_file=keep_file)
+        return _empty(
+            tables,
+            stats,
+            group,
+            ddl_warnings=ddl_warnings,
+            unresolved_dynamic_count=unresolved_dyn,
+            unresolved_dynamic_queries=unresolved_dyn_queries,
+        )
 
     edges = store.conn.execute(
         "SELECT ns.id_nut AS src, ns.loai_nut AS src_kind, ns.nhan AS label, ns.dong_bat_dau AS src_line,"
@@ -836,9 +852,16 @@ def get_crud_matrix(
 
     tx_index = TransactionIndex(reader)
     rows, resolved_lines = _collect_crud_rows(edges, by_node, tables_by_name, reader, tx_index, stats, keep_file)
-    unresolved_dyn = _scan_unresolved_dynamic_sql(store, reader, resolved_lines, keep_file=keep_file)
+    unresolved_dyn, unresolved_dyn_queries = _scan_unresolved_dynamic_sql(store, reader, resolved_lines, keep_file=keep_file)
     if not rows:
-        return _empty(tables, stats, group, ddl_warnings=ddl_warnings, unresolved_dynamic_count=unresolved_dyn)
+        return _empty(
+            tables,
+            stats,
+            group,
+            ddl_warnings=ddl_warnings,
+            unresolved_dynamic_count=unresolved_dyn,
+            unresolved_dynamic_queries=unresolved_dyn_queries,
+        )
 
     for row in rows.values():
         for cell in row["cells"].values():
@@ -868,4 +891,6 @@ def get_crud_matrix(
         out["ddl_warnings"] = ddl_warnings
     if unresolved_dyn:
         out["unresolved_dynamic_count"] = unresolved_dyn
+    if unresolved_dyn_queries:
+        out["unresolved_dynamic_queries"] = unresolved_dyn_queries
     return out

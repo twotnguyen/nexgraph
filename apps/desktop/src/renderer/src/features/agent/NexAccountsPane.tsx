@@ -22,6 +22,17 @@ const NAMES: Record<string, string> = {
 
 const displayName = (provider: NexAccountProvider): string => NAMES[provider.id] ? tr(NAMES[provider.id]) : provider.name
 
+/** Dịch một số nhãn trường form tiếng Anh trả về từ sidecar OpenCode sang tiếng Việt rồi qua tr(). */
+const SIDECAR_FIELD_VI: Record<string, string> = {
+  'Select GitHub deployment type': 'Chọn loại triển khai GitHub',
+  'GitHub deployment type': 'Loại triển khai GitHub',
+  'Enterprise domain': 'Tên miền doanh nghiệp',
+  'Enterprise URL': 'URL doanh nghiệp',
+  'GitHub Enterprise': 'GitHub Enterprise',
+  'GitHub.com': 'GitHub.com'
+}
+const sidecarLabel = (raw: string): string => tr(SIDECAR_FIELD_VI[raw] ?? raw)
+
 /** Chọn một phương thức OAuth chính (bỏ các luồng legacy của ChatGPT). */
 const primaryOAuth = (provider: NexAccountProvider) => {
   const oauth = provider.methods.filter((method) => method.type === 'oauth')
@@ -231,13 +242,14 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
               {fieldsFor(provider, oauth).map((field) => {
                 const formKey = `${provider.id}:${oauth.id}:${field.key}`
                 const value = formValues[formKey] ?? field.options?.[0]?.value ?? ''
-                return <label key={field.key}>{field.title}
+                const label = sidecarLabel(field.title)
+                return <label key={field.key}>{label}
                   {field.options?.length
-                    ? <select aria-label={`${field.title} ${displayName(provider)}`} value={value}
+                    ? <select aria-label={`${label} ${displayName(provider)}`} value={value}
                         onChange={(event) => setFormValues((current) => ({ ...current, [formKey]: event.target.value }))}>
-                        {field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                        {field.options.map((option) => <option key={option.value} value={option.value}>{sidecarLabel(option.label)}</option>)}
                       </select>
-                    : <input aria-label={`${field.title} ${displayName(provider)}`} value={value}
+                    : <input aria-label={`${label} ${displayName(provider)}`} value={value}
                         onChange={(event) => setFormValues((current) => ({ ...current, [formKey]: event.target.value }))} />}
                 </label>
               })}

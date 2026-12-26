@@ -563,8 +563,16 @@ describe('G051 VoiceDraftButton + voiceCapture (Renderer)', () => {
     )
 
     const micBtn = screen.getByRole('button', { name: 'Nhập bằng giọng nói' })
-    expect(micBtn).toBeDisabled()
+    expect(micBtn).toHaveAttribute('aria-disabled', 'true')
+    expect(micBtn.title).toContain('Hoãn có điều kiện')
+    // Không chèn banner inline vào hàng nút khi người dùng chưa bấm mic
+    expect(screen.queryByRole('status')).toBeNull()
+
+    // Bấm nút mic khi thiếu model -> bật popover nổi giải thích Hoãn có điều kiện và đóng được
+    await userEvent.click(micBtn)
     expect(screen.getByRole('status')).toHaveTextContent('Hoãn có điều kiện')
+    await userEvent.click(screen.getByRole('button', { name: 'Đóng thông báo giọng nói' }))
+    expect(screen.queryByRole('status')).toBeNull()
 
     // Khi có model nhưng từ chối quyền micro -> hiện role="alert" rõ ràng, không crash
     const deniedMic = vi.fn(async () => {

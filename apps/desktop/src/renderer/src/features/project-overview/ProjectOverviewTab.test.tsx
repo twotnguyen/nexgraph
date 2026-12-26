@@ -801,4 +801,59 @@ describe('ProjectOverviewTab', () => {
       Object.assign(window, { nexgraph: prev })
     }
   })
+
+  it('B01-02 & B01-04: kho trống hiện emptyGuide (không chấm điểm sức khoẻ), dịch trạng thái "empty" và không trùng React key khi route lặp node_id', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const emptyData = {
+        project_id: 'p-empty',
+        project_name: 'empty-project',
+        metrics: { files: 0, loc: 0, functions: 0, routes: 0, tables: 0, screens: 0, tests: 0, health_score: 94, health_grade: 'A' },
+        languages: [],
+        entry_points: [],
+        central_files: [],
+        preview_cards: [{ id: 'api', title: 'API', status: 'empty' }]
+      } as unknown as ProjectOverviewData
+      const emptyStats = {
+        files: 0,
+        nodes_by_kind: {},
+        edges_by_type: {},
+        coverage: { candidates: 0, included: 0, partial: 0, excluded: 0, unindexed: 0, skipped: 0, failed: 0, coverage_pct: null, unresolved_refs: 0 }
+      } as unknown as Parameters<typeof ProjectOverviewTab>[0]['stats']
+
+      const { rerender } = render(
+        <ProjectOverviewTab projectId="p-empty" data={emptyData} stats={emptyStats} onOpenCode={vi.fn()} onOpenTab={vi.fn()} />
+      )
+      expect(screen.getByText('Chưa có hồ sơ tổng quan dự án')).toBeInTheDocument()
+      expect(screen.queryByText(/94\/100/)).toBeNull()
+
+      const dupRoutesData = {
+        project_id: 'p-dup',
+        project_name: 'TravelConnectVN',
+        metrics: { files: 10, loc: 500, functions: 20, routes: 2, tables: 0, screens: 0, tests: 0 },
+        languages: [{ language: 'typescript', files: 10, loc: 500 }],
+        entry_points: [],
+        central_files: [],
+        preview_cards: [{ id: 'database', title: 'Cơ sở dữ liệu', status: 'empty' }],
+        feature_groups: [
+          {
+            id: 'fg-acc',
+            name: 'Accommodations',
+            routes: [
+              { node_id: 'acc#route', method: 'GET', path: '/accommodations', file: 'acc.ts', line: 10 },
+              { node_id: 'acc#route', method: 'GET', path: '/accommodations', file: 'acc.ts', line: 20 }
+            ]
+          }
+        ]
+      } as unknown as ProjectOverviewData
+
+      rerender(<ProjectOverviewTab projectId="p-dup" data={dupRoutesData} onOpenCode={vi.fn()} onOpenTab={vi.fn()} />)
+      expect(screen.getByText('Trống')).toBeInTheDocument()
+      expect(screen.queryByText('empty')).toBeNull()
+      const dupWarnings = errSpy.mock.calls.filter((args) => args.some((a) => typeof a === 'string' && a.includes('same key')))
+      expect(dupWarnings).toEqual([])
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
 })

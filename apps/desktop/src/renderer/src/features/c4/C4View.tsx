@@ -11,8 +11,11 @@ import type {
 } from '@nexgraph/contracts/view-shell'
 import {
   Background,
+  BaseEdge,
   Controls,
   type Edge,
+  EdgeLabelRenderer,
+  type EdgeProps,
   Handle,
   type Node,
   type NodeProps,
@@ -27,7 +30,7 @@ import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
-import { dotEdge, dotEdgeTypes, type Pt } from '../../shared/ui/dotGraph'
+import { DotEdge, dotEdge, type Pt, roundedPath } from '../../shared/ui/dotGraph'
 import { Icon } from '../../shared/ui/icons'
 import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
 import { layoutDiagram } from '../architecture/layout/elkLayoutService'
@@ -160,7 +163,118 @@ function C4BoxNode({ data, selected }: NodeProps<Node<C4FlowNodeData>>) {
   )
 }
 
+interface C4NodeRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+function c4LabelOverlapArea(cx: number, cy: number, hw: number, hh: number, rects: readonly C4NodeRect[]): number {
+  const pad = 6
+  let overlap = 0
+  for (const r of rects) {
+    const ox = Math.min(cx + hw, r.x + r.w + pad) - Math.max(cx - hw, r.x - pad)
+    const oy = Math.min(cy + hh, r.y + r.h + pad) - Math.max(cy - hh, r.y - pad)
+    if (ox > 0 && oy > 0) overlap += ox * oy
+  }
+  return overlap
+}
+
+/** Chọn điểm đặt nhãn cạnh C4 không đè lên bất kỳ khung nút nào (ưu tiên giữa đoạn dài nhất). */
+export function pickSafeC4EdgeLabelPoint(
+  points: readonly Pt[],
+  label: string,
+  nodeRects: readonly C4NodeRect[]
+): Pt {
+  const segs: Array<{ a: Pt; b: Pt; len: number }> = []
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i]
+    const b = points[i + 1]
+    segs.push({ a, b, len: Math.hypot(b.x - a.x, b.y - a.y) })
+  }
+  segs.sort((s1, s2) => s2.len - s1.len)
+  const fallback: Pt = segs[0]
+    ? { x: (segs[0].a.x + segs[0].b.x) / 2, y: (segs[0].a.y + segs[0].b.y) / 2 }
+    : (points[0] ?? { x: 0, y: 0 })
+  if (!label || nodeRects.length === 0 || segs.length === 0) return fallback
+
+  const hw = Math.max(24, label.length * 3.1 + 8)
+  const hh = 11
+  const candidates: Pt[] = []
+  for (const seg of segs) {
+    if (seg.len < 16) continue
+    for (const t of [0.5, 0.35, 0.65, 0.25, 0.75]) {
+      candidates.push({
+        x: seg.a.x + (seg.b.x - seg.a.x) * t,
+        y: seg.a.y + (seg.b.y - seg.a.y) * t
+      })
+    }
+  }
+  const bestSeg = segs[0]
+  if (bestSeg) {
+    const mx = (bestSeg.a.x + bestSeg.b.x) / 2
+    const my = (bestSeg.a.y + bestSeg.b.y) / 2
+    candidates.push(
+      { x: mx + hw + 10, y: my },
+      { x: mx - hw - 10, y: my },
+      { x: mx, y: my - hh - 10 },
+      { x: mx, y: my + hh + 10 }
+    )
+  }
+
+  let best = fallback
+  let bestScore = Number.POSITIVE_INFINITY
+  for (const pt of candidates) {
+    const score = c4LabelOverlapArea(pt.x, pt.y, hw, hh, nodeRects)
+    if (score === 0) return pt
+    if (score < bestScore) {
+      bestScore = score
+      best = pt
+    }
+  }
+  return best
+}
+
+function C4RoutedEdge(props: EdgeProps) {
+  const data = props.data as { points?: Pt[]; labelPoint?: Pt } | undefined
+  const points = data?.points
+  if (!points || points.length < 2) return <DotEdge {...props} />
+  let labelPt = data?.labelPoint
+  if (!labelPt) {
+    let at = 0
+    let longest = -1
+    for (let i = 0; i < points.length - 1; i++) {
+      const len = Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y)
+      if (len > longest) {
+        longest = len
+        at = i
+      }
+    }
+    labelPt = { x: (points[at].x + points[at + 1].x) / 2, y: (points[at].y + points[at + 1].y) / 2 }
+  }
+  const labelText = typeof props.label === 'string' ? props.label : ''
+  return (
+    <>
+      <BaseEdge id={props.id} path={roundedPath(points)} markerEnd={props.markerEnd} style={props.style} />
+      {labelText && (
+        <EdgeLabelRenderer>
+          <div
+            className="c4-edge-label nodrag nopan"
+            style={{
+              transform: `translate(-50%, -50%) translate(${labelPt.x}px, ${labelPt.y}px)`
+            }}
+          >
+            {labelText}
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  )
+}
+
 const c4NodeTypes = { c4Box: C4BoxNode }
+const c4EdgeTypes = { dot: DotEdge, routed: C4RoutedEdge }
 
 function safeC4Id(id: string): string {
   const cleaned = id.replace(/[^a-zA-Z0-9_]/g, '_')
@@ -503,10 +617,21 @@ export function C4View({
   const [layout, setLayout] = useState<{ pos: Record<string, Pt>; routes: Record<string, Pt[]> } | null>(null)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [showExternalsOnly, setShowExternalsOnly] = useState(false)
+  const [expandedProjRows, setExpandedProjRows] = useState<ReadonlySet<string>>(() => new Set())
+  const [projFitTick, setProjFitTick] = useState(0)
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
+
+  // Khi mở/đóng bảng Chiếu (Sequence/Deployment), đợi layout hoàn tất rồi gọi AutoFit để không cắt nút đáy hay đè Controls.
+  useEffect(() => {
+    void projection
+    const raf1 = requestAnimationFrame(() => {
+      requestAnimationFrame(() => setProjFitTick((n) => n + 1))
+    })
+    return () => cancelAnimationFrame(raf1)
+  }, [projection])
 
   useEffect(() => {
     if (injectedData !== undefined && !loadC4) {
@@ -605,7 +730,7 @@ export function C4View({
     void layoutDiagram(
       visibleNodes.map((n) => ({ id: n.id, width: C4_BOX_W, height: C4_BOX_H })),
       visibleEdges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
-      'layered-down'
+      'c4-down'
     )
       .then((res) => {
         if (alive) setLayout(res)
@@ -654,16 +779,34 @@ export function C4View({
         }
       }
     })
-    const edges: Edge[] = visibleEdges.map((e) =>
-      dotEdge({
+    const nodeRects: C4NodeRect[] = nodes.map((n) => ({
+      x: n.position.x,
+      y: n.position.y,
+      w: C4_BOX_W,
+      h: C4_BOX_H
+    }))
+    const edges: Edge[] = visibleEdges.map((e) => {
+      const label = edgeDisplayLabel(e)
+      const pts = layout.routes[e.id]
+      const base = dotEdge({
         id: e.id,
         source: e.source,
         target: e.target,
-        label: edgeDisplayLabel(e),
-        points: layout.routes[e.id],
+        label,
+        points: pts,
         dashed: Boolean(e.is_external)
       })
-    )
+      if (pts && pts.length >= 2 && label) {
+        return {
+          ...base,
+          data: {
+            ...(base.data ?? {}),
+            labelPoint: pickSafeC4EdgeLabelPoint(pts, label, nodeRects)
+          }
+        }
+      }
+      return base
+    })
     return { nodes, edges }
   }, [layout, locale, visibleNodes, visibleEdges, selectedNodeId, projectionLinkByNodeId, duplicateLabels, projection])
 
@@ -951,7 +1094,7 @@ export function C4View({
                   nodes={flowGraph.nodes}
                   edges={flowGraph.edges}
                   nodeTypes={c4NodeTypes}
-                  edgeTypes={dotEdgeTypes}
+                  edgeTypes={c4EdgeTypes}
                   minZoom={0.2}
                   nodesDraggable={false}
                   onNodeClick={(_, node) => setSelectedNodeId(node.id)}
@@ -959,7 +1102,10 @@ export function C4View({
                 >
                   <Background />
                   <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ C4')} />
-                  <AutoFit padding={0.12} resetKey={`${model.level}:${projection}:${visibleNodes.length}:${showExternalsOnly}`} />
+                  <AutoFit
+                    padding={projection !== 'structure' ? 0.22 : 0.14}
+                    resetKey={`${model.level}:${projection}:${visibleNodes.length}:${showExternalsOnly}:${projFitTick}`}
+                  />
                 </ReactFlow>
               ) : (
                 <CanvasState kind="loading" message={tr('Đang sắp xếp bố cục C4…')} />
@@ -1137,31 +1283,82 @@ export function C4View({
                       const deploys = link?.deployment_ids ?? node.deployment_ids ?? []
                       const hasTargets = projection === 'sequence' ? (flows.length > 0 || routes.length > 0) : deploys.length > 0
                       if (activeProjectionData && !link && !hasTargets) return null
+                      const seqTargets = projection === 'sequence'
+                        ? [...flows.map((f) => `flow#${f}`), ...routes]
+                        : deploys
+                      const isExpanded = expandedProjRows.has(node.id)
+                      const MAX_VISIBLE_TARGETS = 8
+                      const shownTargets = isExpanded ? seqTargets : seqTargets.slice(0, MAX_VISIBLE_TARGETS)
+                      const hiddenCount = Math.max(0, seqTargets.length - shownTargets.length)
                       return (
                         <tr
                           key={`proj-row:${node.id}`}
                           style={node.id === selectedNodeId ? { background: 'var(--accent-soft)' } : undefined}
                         >
-                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)' }}>
+                          <td
+                            style={{
+                              padding: '6px 8px',
+                              borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)',
+                              minWidth: 130,
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
                             <button
                               type="button"
                               className="c4-link-btn"
+                              style={{ whiteSpace: 'nowrap', overflowWrap: 'normal' }}
                               onClick={() => setSelectedNodeId(node.id)}
                             >
                               {node.label}
                             </button>
                           </td>
-                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)', fontFamily: 'var(--font-mono)', fontSize: 11, whiteSpace: 'nowrap' }}>
                             {ns ? <span className="c4-node-tech">ns:{ns}</span> : null}{' '}
                             <code>{node.id}</code>
                           </td>
-                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)' }}>
+                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)', whiteSpace: 'nowrap' }}>
                             {provenance ? tr(PROVENANCE_META[provenance].label) : '—'}
                           </td>
-                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
-                            {projection === 'sequence'
-                              ? [...flows.map((f) => `flow#${f}`), ...routes].join(', ') || '—'
-                              : deploys.join(', ') || '—'}
+                          <td style={{ padding: '6px 8px', borderBottom: '1px solid color-mix(in srgb, var(--color-border) 55%, transparent)', fontFamily: 'var(--font-mono)', fontSize: 11, overflowWrap: 'anywhere' }}>
+                            {shownTargets.length > 0 ? shownTargets.join(', ') : '—'}
+                            {hiddenCount > 0 && (
+                              <>
+                                {' '}
+                                <button
+                                  type="button"
+                                  className="c4-link-btn"
+                                  style={{ display: 'inline', fontSize: 11 }}
+                                  onClick={() =>
+                                    setExpandedProjRows((prev) => {
+                                      const next = new Set(prev)
+                                      next.add(node.id)
+                                      return next
+                                    })
+                                  }
+                                >
+                                  {tr('+{n} mục khác', { n: hiddenCount })}
+                                </button>
+                              </>
+                            )}
+                            {isExpanded && seqTargets.length > MAX_VISIBLE_TARGETS && (
+                              <>
+                                {' '}
+                                <button
+                                  type="button"
+                                  className="c4-link-btn"
+                                  style={{ display: 'inline', fontSize: 11 }}
+                                  onClick={() =>
+                                    setExpandedProjRows((prev) => {
+                                      const next = new Set(prev)
+                                      next.delete(node.id)
+                                      return next
+                                    })
+                                  }
+                                >
+                                  {tr('Thu gọn')}
+                                </button>
+                              </>
+                            )}
                           </td>
                         </tr>
                       )

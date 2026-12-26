@@ -82,6 +82,70 @@ const keyedPathIds = (pathIds: string[]): { pid: string; key: string; isFirst: b
   })
 }
 
+const PARSE_PHASE_LABELS: Record<string, string> = {
+  ast: 'phân tích AST',
+  parse: 'phân tích cú pháp',
+  lexer: 'tách từ vựng',
+  syntax: 'cú pháp'
+}
+
+const PARSE_LANG_LABELS: Record<string, string> = {
+  typescript: 'TypeScript',
+  tsx: 'TSX',
+  javascript: 'JavaScript',
+  jsx: 'JSX',
+  python: 'Python',
+  csharp: 'C#',
+  dart: 'Dart',
+  rust: 'Rust',
+  java: 'Java',
+  go: 'Go'
+}
+
+function formatStructuralParseError(pe: { file: string; line?: number | null; message: string }): {
+  line: number | null
+  message: string
+  meta: string | null
+} {
+  const raw = typeof pe.message === 'string' ? pe.message.trim() : ''
+  let line = typeof pe.line === 'number' && Number.isFinite(pe.line) && pe.line > 0 ? pe.line : null
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const parsedLine = typeof parsed.error_line === 'number'
+          ? parsed.error_line
+          : typeof parsed.line === 'number'
+            ? parsed.line
+            : null
+        if (line === null && parsedLine !== null && Number.isFinite(parsedLine) && parsedLine > 0) {
+          line = parsedLine
+        }
+        const humanMsg =
+          (typeof parsed.message === 'string' && parsed.message.trim()) ||
+          (typeof parsed.error === 'string' && parsed.error.trim()) ||
+          (line ? tr('Lỗi cú pháp tại dòng {line}', { line }) : tr('Lỗi cú pháp khi phân tích tệp'))
+        const details: string[] = []
+        if (typeof parsed.language === 'string' && parsed.language.trim()) {
+          const key = parsed.language.trim().toLowerCase()
+          details.push(PARSE_LANG_LABELS[key] ?? parsed.language.trim())
+        }
+        if (typeof parsed.phase === 'string' && parsed.phase.trim()) {
+          const key = parsed.phase.trim().toLowerCase()
+          details.push(tr(PARSE_PHASE_LABELS[key] ?? parsed.phase.trim()))
+        }
+        if (typeof parsed.symbols_extracted === 'number' && Number.isFinite(parsed.symbols_extracted)) {
+          details.push(tr('đã trích xuất {n} ký hiệu', { n: parsed.symbols_extracted }))
+        }
+        return { line, message: humanMsg, meta: details.length > 0 ? details.join(' · ') : null }
+      }
+    } catch {
+      /* Giữ nguyên chuỗi gốc khi không phải JSON hợp lệ */
+    }
+  }
+  return { line, message: raw || tr('Lỗi cú pháp khi phân tích tệp'), meta: null }
+}
+
 const hasDeltaIssues = (d: StructuralDelta | null | undefined): d is StructuralDelta =>
   !!d && (
     d.dangling_callers.length > 0
@@ -198,11 +262,26 @@ export function ChangesPanel({
           )}
           {delta.parse_errors.length > 0 && (
             <ul className="small">
-              {delta.parse_errors.map((pe, i) => (
-                <li key={`${pe.file}:${pe.line ?? i}`}>
-                  <span className="mono">{pe.file}{pe.line ? `:${pe.line}` : ''}</span>: {pe.message}
-                </li>
-              ))}
+              {delta.parse_errors.map((pe, i) => {
+                const formatted = formatStructuralParseError(pe)
+                const location = `${pe.file}${formatted.line ? `:${formatted.line}` : ''}`
+                return (
+                  <li key={`${pe.file}:${formatted.line ?? i}`} style={{ marginBottom: 4 }}>
+                    <div>
+                      {onOpenCode ? (
+                        <button type="button" className="link mono" onClick={() => onOpenCode(pe.file, formatted.line ?? undefined)}>
+                          {location}
+                        </button>
+                      ) : (
+                        <span className="mono">{location}</span>
+                      )}
+                      {': '}
+                      <span>{formatted.message}</span>
+                    </div>
+                    {formatted.meta && <div className="muted small">{formatted.meta}</div>}
+                  </li>
+                )
+              })}
             </ul>
           )}
           {delta.dangling_callers.length > 0 && (

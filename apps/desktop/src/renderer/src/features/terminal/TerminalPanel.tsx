@@ -1,4 +1,5 @@
 import { tr } from '../../i18n/strings'
+import { bindingFor, formatKey } from '../../shared/lib/commands'
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from 'react'
 import { Terminal, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -519,18 +520,18 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
             </span>
           })}
         </div>
-        <button type="button" className="terminal-icon" aria-label={tr('Terminal mới')} title={tr('Terminal mới (⌃⇧`)')} onClick={newTerminal}><Icon name="plus" size={14} /></button>
-        <button type="button" className="terminal-icon" aria-label={tr('Chia terminal')} title={tr('Chia terminal (⌘D)')} disabled={state.visible.length >= 2}
+        <button type="button" className="terminal-icon" aria-label={tr('Terminal mới')} title={tr('Terminal mới ({key})', { key: formatKey(bindingFor('terminal.new') || 'ctrl+shift+`') })} onClick={newTerminal}><Icon name="plus" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={tr('Chia terminal')} title={tr('Chia terminal ({key})', { key: formatKey('mod+d') })} disabled={state.visible.length >= 2}
           onClick={(event) => { const box = event.currentTarget.getBoundingClientRect(); setTabMenu({ kind: 'split', x: box.left, y: box.bottom }) }}><Icon name="panelRight" size={14} /></button>
         <span className="terminal-count" aria-label={tr('Số terminal')} title={tr('Số terminal')}>{state.tabs.length}</span>
         <span className="terminal-spacer" />
         <button type="button" className="terminal-icon" aria-label={tr('Đổi tên terminal')} title={tr('Đổi tên terminal')} disabled={!activeTab} onClick={() => { if (activeTab) toggleRename(activeTab) }}><Icon name="pencil" size={14} /></button>
-        <button type="button" className="terminal-icon" aria-label={tr('Tìm trong terminal')} title={tr('Tìm trong terminal (⌘F)')} onClick={() => openSearch(true)}><Icon name="search" size={14} /></button>
-        <button type="button" className="terminal-icon" aria-label={maximized ? tr('Khôi phục terminal') : tr('Phóng to terminal')} title={`${maximized ? tr('Khôi phục') : tr('Phóng to')} terminal (⇧Esc)`} aria-pressed={maximized}
+        <button type="button" className="terminal-icon" aria-label={tr('Tìm trong terminal')} title={tr('Tìm trong terminal ({key})', { key: formatKey('mod+f') })} onClick={() => openSearch(true)}><Icon name="search" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={maximized ? tr('Khôi phục terminal') : tr('Phóng to terminal')} title={`${maximized ? tr('Khôi phục') : tr('Phóng to')} terminal (${formatKey('shift+escape')})`} aria-pressed={maximized}
           onClick={toggleMaximize}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {maximized ? <path d="M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5" /> : <path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5" />}
           </svg></button>
-        <button type="button" className="terminal-icon" aria-label={tr('Ẩn terminal')} title={tr('Ẩn terminal (⌃`)')} onClick={onHide}><Icon name="close" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={tr('Ẩn terminal')} title={tr('Ẩn terminal ({key})', { key: formatKey(bindingFor('terminal.toggle') || 'ctrl+`') })} onClick={onHide}><Icon name="close" size={14} /></button>
       </div>
       {tabMenu && <div role="menu" className="terminal-tab-menu" style={{ left: tabMenu.x, top: tabMenu.y }}
         onPointerDown={(event) => event.stopPropagation()}>
@@ -543,6 +544,17 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
           <button type="button" role="menuitem" onClick={() => { setTabMenu(null); if (menuTab) closeTab(menuTab) }}>{tr('Đóng')}</button>
         </>}
       </div>}
+      {showSearch && <div className="terminal-search" role="search" aria-label={tr('Tìm trong terminal')}>
+        <input ref={searchInput} aria-label={tr('Từ cần tìm trong terminal')} value={query} placeholder={tr('Tìm trong terminal')}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') { event.preventDefault(); activeControls()?.search(query, event.shiftKey) }
+            else if (event.key === 'Escape' && !event.shiftKey) { event.preventDefault(); closeSearch() }
+          }} />
+        <button type="button" className="terminal-icon terminal-search-previous" aria-label={tr('Kết quả trước')} title={tr('Kết quả trước ({key})', { key: formatKey('shift+enter') })} onClick={() => activeControls()?.search(query, true)}><Icon name="chevron" size={14} /></button>
+        <button type="button" className="terminal-icon terminal-search-next" aria-label={tr('Kết quả tiếp theo')} title={tr('Kết quả tiếp theo (Enter)')} onClick={() => activeControls()?.search(query)}><Icon name="chevron" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={tr('Đóng tìm kiếm')} onClick={closeSearch}><Icon name="close" size={14} /></button>
+      </div>}
       <div className="terminal-body" data-axis={state.axis}>
         {state.tabs.map((tab) => <TerminalView key={tab.key} projectId={projectId} tab={tab} title={titleOf(tab)}
           visible={state.visible.includes(tab.key)} focused={tab.key === state.active} hidden={hidden}
@@ -551,17 +563,6 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
           onReady={(shell) => dispatch({ type: 'ready', key: tab.key, shell })}
           onExit={(code) => dispatch({ type: 'exit', key: tab.key, code })}
           onError={() => dispatch({ type: 'error', key: tab.key })} onOpenFile={onOpenFile} />)}
-        {showSearch && <div className="terminal-search" role="search" aria-label={tr('Tìm trong terminal')}>
-          <input ref={searchInput} aria-label={tr('Từ cần tìm trong terminal')} value={query} placeholder={tr('Tìm trong terminal')}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') { event.preventDefault(); activeControls()?.search(query, event.shiftKey) }
-              else if (event.key === 'Escape' && !event.shiftKey) { event.preventDefault(); closeSearch() }
-            }} />
-          <button type="button" className="terminal-icon terminal-search-previous" aria-label={tr('Kết quả trước')} title={tr('Kết quả trước (⇧Enter)')} onClick={() => activeControls()?.search(query, true)}><Icon name="chevron" size={14} /></button>
-          <button type="button" className="terminal-icon terminal-search-next" aria-label={tr('Kết quả tiếp theo')} title={tr('Kết quả tiếp theo (Enter)')} onClick={() => activeControls()?.search(query)}><Icon name="chevron" size={14} /></button>
-          <button type="button" className="terminal-icon" aria-label={tr('Đóng tìm kiếm')} onClick={closeSearch}><Icon name="close" size={14} /></button>
-        </div>}
       </div>
     </section>
   )

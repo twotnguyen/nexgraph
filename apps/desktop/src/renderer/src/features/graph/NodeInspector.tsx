@@ -871,7 +871,7 @@ export function NodeInspector({
           onInspectEdge={(edge, sourceNode, targetNode) => setInlineEdge({ edge, sourceNode, targetNode })}
         />
       )}
-      {projectId && <NodeMemory projectId={projectId} nodeId={node.id} />}
+      {projectId && <NodeMemory projectId={projectId} nodeId={node.id} relPath={node.file} line={node.line_start ?? 1} />}
     </aside>
   )
 }

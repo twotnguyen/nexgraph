@@ -525,22 +525,33 @@
   color: var(--color-muted);
 }
 
-/* Cột "Thao tác" luôn thấy khi bảng phải cuộn ngang (panel hẹp). */
+/* Cột "Thao tác" luôn thấy khi bảng phải cuộn ngang ở khung hẹp, tách rõ bằng đường viền trái đặc. */
 .api-table th:last-child,
 .api-table td:last-child {
   position: sticky;
   right: 0;
-  z-index: 1;
+  z-index: 2;
   background: var(--color-surface);
-  box-shadow: -6px 0 6px -6px color-mix(in srgb, #000 45%, transparent);
+  border-left: 1px solid var(--color-border);
+  box-shadow: -8px 0 12px -8px color-mix(in srgb, #000 45%, transparent);
+  white-space: nowrap;
 }
 
 .api-table th:last-child {
-  background: color-mix(in srgb, var(--panel) 55%, var(--color-surface));
+  background: var(--panel);
 }
 
 .api-table tr.is-selected td:last-child {
   background: color-mix(in srgb, var(--blue) 7%, var(--color-surface));
+}
+
+@container (min-width: 1180px) {
+  .api-table th:last-child,
+  .api-table td:last-child {
+    position: static;
+    border-left: 0;
+    box-shadow: none;
+  }
 }
 
 .api-channel-status-group .api-group-head {

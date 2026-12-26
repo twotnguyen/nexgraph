@@ -383,9 +383,6 @@ export function ScreensView({
       setTokensError(null)
       return
     }
-    if (subView !== 'design_tokens') {
-      return
-    }
     const loadKey = `${projectId}:${revision}:${tokensReloadSeq}`
     if (tokensLoadedKeyRef.current === loadKey) {
       return
@@ -415,7 +412,7 @@ export function ScreensView({
     return () => {
       alive = false
     }
-  }, [projectId, revision, tokensReloadSeq, subView, injectedTokens, bundleTokens, loadDesignTokens])
+  }, [projectId, revision, tokensReloadSeq, injectedTokens, bundleTokens, loadDesignTokens])
 
   const effectiveTokens = injectedTokens !== undefined ? injectedTokens : (bundleTokens ?? fetchedTokens)
   const designTokensList = effectiveTokens?.tokens ?? []
@@ -458,7 +455,7 @@ export function ScreensView({
     designTokensList.length > 0 ||
     (subView === 'design_tokens' && (tokensLoading || tokensError !== null || effectiveTokens !== null))
 
-  const isEmpty = !hasScreensCoreData && !hasDesignTokensData
+  const isEmpty = !hasScreensCoreData && !hasDesignTokensData && subView !== 'design_tokens'
 
   // Nếu dự án chưa phát hiện screen nhưng có component/state, chuyển tự động tới tab có dữ liệu khi không ép initialSubView.
   useEffect(() => {
@@ -853,7 +850,7 @@ export function ScreensView({
     )
   }
 
-  const toolbar = !isEmpty && (
+  const toolbar = (
     <div className="screens-toolbar">
       <div className="screens-subtabs" role="tablist" aria-label={tr('Chế độ Màn hình & Giao diện')}>
         <button
@@ -908,7 +905,7 @@ export function ScreensView({
         </button>
       </div>
 
-      {frameworks.length > 0 && (
+      {!isEmpty && frameworks.length > 0 && (
         <select
           className="screens-select"
           aria-label={tr('Lọc theo framework UI')}
@@ -924,14 +921,16 @@ export function ScreensView({
         </select>
       )}
 
-      <input
-        type="search"
-        className="screens-search"
-        aria-label={tr('Tìm màn hình, route, component hoặc state')}
-        placeholder={tr('Tìm tên màn hình, route, component, state…')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+      {!isEmpty && (
+        <input
+          type="search"
+          className="screens-search"
+          aria-label={tr('Tìm màn hình, route, component hoặc state')}
+          placeholder={tr('Tìm tên màn hình, route, component, state…')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
     </div>
   )
 
@@ -1190,24 +1189,31 @@ export function ScreensView({
                             <div className="screens-card-meta-row">
                               <span className="screens-card-label">{tr('Điều hướng tới')}</span>
                               <div className="screens-chips">
-                                {outgoing.map((edge) => {
-                                  const targetScreen = screens.find((s) => s.id === edge.target)
-                                  return (
-                                    <button
-                                      key={`${scr.id}:nav:${edge.target}:${edge.label ?? ''}`}
-                                      type="button"
-                                      className="screens-pill"
-                                      onClick={() => setSelectedScreenId(edge.target)}
-                                    >
-                                      <span>→ {targetScreen?.name ?? edge.target}</span>
-                                      {edge.dynamic && (
-                                        <span className="screens-chip is-param" style={{ fontSize: '9.5px', padding: '0 4px' }}>
-                                          {tr('Điều hướng động')}
-                                        </span>
-                                      )}
-                                    </button>
-                                  )
-                                })}
+                                {(() => {
+                                  const seen = new Map<string, number>()
+                                  return outgoing.map((edge) => {
+                                    const targetScreen = screens.find((s) => s.id === edge.target)
+                                    const baseKey = `${scr.id}:nav:${edge.id ?? ''}:${edge.target}:${edge.label ?? ''}`
+                                    const dup = seen.get(baseKey) ?? 0
+                                    seen.set(baseKey, dup + 1)
+                                    const uniqueKey = dup === 0 ? baseKey : `${baseKey}#${dup}`
+                                    return (
+                                      <button
+                                        key={uniqueKey}
+                                        type="button"
+                                        className="screens-pill"
+                                        onClick={() => setSelectedScreenId(edge.target)}
+                                      >
+                                        <span>→ {targetScreen?.name ?? edge.target}</span>
+                                        {edge.dynamic && (
+                                          <span className="screens-chip is-param" style={{ fontSize: '9.5px', padding: '0 4px' }}>
+                                            {tr('Điều hướng động')}
+                                          </span>
+                                        )}
+                                      </button>
+                                    )
+                                  })
+                                })()}
                               </div>
                             </div>
                           )}

@@ -886,13 +886,17 @@ export function ApiView({
 
   const observedCount = observedDiff?.items.length ?? 0
   const hasObservedData = observedDiff != null
+  const hasStaticCatalogData = Boolean(
+    catalog && (catalog.routes.length > 0 || catalog.unmatched_client_calls.length > 0)
+  )
   const isEmpty =
-    (!catalog || (catalog.routes.length === 0 && catalog.unmatched_client_calls.length === 0)) &&
+    !hasStaticCatalogData &&
     totalCrossChannels === 0 &&
     !hasObservedData &&
-    initialSubView !== 'observed'
+    subView !== 'channels' &&
+    subView !== 'observed'
 
-  const toolbar = !isEmpty && (
+  const toolbar = (
     <div className="api-toolbar">
       <div className="api-subtabs" role="tablist" aria-label={tr('Góc nhìn API')}>
         <button
@@ -961,7 +965,7 @@ export function ApiView({
         </button>
       </div>
 
-      {subView === 'catalog' && (
+      {subView === 'catalog' && hasStaticCatalogData && (
         <>
           <div className="api-method-pills" role="group" aria-label={tr('Lọc theo HTTP method')}>
             {availableMethods.map((m) => (
@@ -1077,7 +1081,7 @@ export function ApiView({
             </p>
           )}
 
-          {subView === 'catalog' && (
+          {subView === 'catalog' && hasStaticCatalogData && (
             groupedRoutes.length === 0 || filteredRoutes.length === 0 ? (
               <p className="api-note">
                 {tr('Không có endpoint nào khớp bộ lọc hiện tại.')}

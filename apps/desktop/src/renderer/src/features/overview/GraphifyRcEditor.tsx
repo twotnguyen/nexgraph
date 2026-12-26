@@ -123,7 +123,7 @@ export function GraphifyRcEditor({ projectId }: { projectId: string }) {
       {!loading && (
         <>
           <div className="graphifyrc-langs">
-            <div className="row">
+            <div className="graphifyrc-langs-head">
               <span className="small"><b>{tr('Ánh xạ đuôi tệp → ngôn ngữ')}</b></span>
               <button type="button" onClick={addRow} disabled={saving}>{tr('+ Thêm đuôi tệp')}</button>
             </div>

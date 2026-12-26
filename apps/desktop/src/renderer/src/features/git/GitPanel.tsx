@@ -11,6 +11,7 @@ import { BranchPicker } from './BranchPicker'
 import { GitHistory } from './GitHistory'
 import { StashSection } from './StashSection'
 import { tr } from '../../i18n/strings'
+import { formatKey } from '../../shared/lib/commands'
 import './git-panel.css'
 
 const statusLabels = (): Record<string, string> => ({ M: tr('Đã sửa'), A: tr('Thêm mới'), D: tr('Đã xoá'), R: tr('Đổi tên'), C: tr('Sao chép'), U: tr('Xung đột'), '?': tr('Chưa theo dõi') })
@@ -307,7 +308,7 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
           </div>
         </div>
         <div className="git-commit">
-          <textarea aria-label={tr('Thông điệp commit')} placeholder={tr('Thông điệp commit (⌘↩ để commit)')} rows={expanded ? 10 : 3} data-expanded={expanded} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKey} />
+          <textarea aria-label={tr('Thông điệp commit')} placeholder={tr('Thông điệp commit ({key} để commit)', { key: formatKey('mod+enter') })} rows={expanded ? 10 : 3} data-expanded={expanded} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKey} />
           <label className="git-coauthor">
             <input type="checkbox" checked={coAuthor.enabled} aria-label={tr('Thêm đồng tác giả')} onChange={(event) => setCoAuthor((v) => ({ ...v, enabled: event.target.checked }))} />
             <span>{tr('Đồng tác giả')}</span>

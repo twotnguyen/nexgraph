@@ -667,6 +667,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
   padding: 11px 13px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
@@ -678,6 +680,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .study-glossary-term {
@@ -686,6 +689,7 @@
   font-weight: 650;
   color: var(--color-text);
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .study-glossary-summary {
@@ -693,6 +697,15 @@
   font-size: 12px;
   line-height: 1.45;
   color: var(--color-muted);
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.study-glossary-card .study-file-link {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  text-align: left;
 }
 
 @media (prefers-reduced-motion: reduce) {

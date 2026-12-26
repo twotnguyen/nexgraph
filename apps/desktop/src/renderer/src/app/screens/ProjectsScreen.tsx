@@ -332,7 +332,7 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
                     <button className="welcome-row recent-open" type="button" disabled={!engineReady || pending !== null} onClick={() => open(project.path)} title={project.path}>
                       <span className={`recent-dot${date ? ' is-indexed' : ''}`} aria-hidden="true" />
                       <Icon name="folder" size={18} />
-                      <span className="recent-identity"><b>{project.name}</b><span className="muted mono">{shortPath(project.path, 80)}</span></span>
+                      <span className="recent-identity"><b>{project.name}</b><span className="muted mono">{shortPath(project.path, 54)}</span></span>
                       <span className="projects-recent-date">
                         {date ? <time dateTime={date.toISOString()}>{formatDate(date, { dateStyle: 'medium' })}</time> : tr('Chưa lập chỉ mục')}
                       </span>
@@ -381,7 +381,7 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
                         onChange={(e) => setPicked((ids) => e.target.checked ? [...ids, m.project_id] : ids.filter((id) => id !== m.project_id))} />
                       <span className="recent-identity"><b>{name}</b>
                         {!m.available ? <span className="muted">{vi.globalGraph.unavailable}</span>
-                          : m.path && <span className="muted mono" title={m.path}>{shortPath(m.path, 80)}</span>}
+                          : m.path && <span className="muted mono" title={m.path}>{shortPath(m.path, 54)}</span>}
                       </span>
                     </label>
                     <button type="button" className="icon-button recent-remove" title={vi.globalGraph.removeFrom(name)}

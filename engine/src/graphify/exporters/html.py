@@ -1,4 +1,5 @@
 """html — moved verbatim from graphify/export.py."""
+# Modified by NexGraph contributors, 2026: fast community-seeded layout for large vis-network graphs (>500 nodes).
 from __future__ import annotations
 
 from graphify.exporters.base import COMMUNITY_COLORS  # noqa: E402,F401
@@ -43,7 +44,7 @@ def _html_styles() -> str:
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: flex; height: 100vh; overflow: hidden; }
-  #graph { flex: 1; }
+  #graph { flex: 1; min-width: 0; min-height: 0; height: 100%; }
   #sidebar { width: 280px; background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
   #search-wrap { padding: 12px; border-bottom: 1px solid var(--border); }
   #search { width: 100%; background: var(--bg); border: 1px solid var(--input-border); color: var(--text); padding: 7px 10px; border-radius: 6px; font-size: 13px; outline: none; }
@@ -165,6 +166,36 @@ function esc(s) {{
 }}
 
 // Build vis datasets
+const __nxLarge = RAW_NODES.length > 500;
+const __nxMed = RAW_NODES.length > 250 && !__nxLarge;
+const __nxPos = (function () {{
+  if (!__nxLarge) return null;
+  const groups = new Map();
+  for (let i = 0; i < RAW_NODES.length; i++) {{
+    const cid = RAW_NODES[i].community == null ? 0 : RAW_NODES[i].community;
+    let bucket = groups.get(cid);
+    if (!bucket) {{ bucket = []; groups.set(cid, bucket); }}
+    bucket.push(i);
+  }}
+  const entries = [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
+  const pos = new Array(RAW_NODES.length);
+  const count = entries.length;
+  const ringR = count <= 1 ? 0 : Math.max(460, 240 * Math.sqrt(count) + 320);
+  entries.forEach((entry, gi) => {{
+    const members = entry[1];
+    members.sort((a, b) => (RAW_NODES[b].degree || 0) - (RAW_NODES[a].degree || 0));
+    const angle = count <= 1 ? 0 : (2 * Math.PI * gi) / count - Math.PI / 2;
+    const cx = ringR * Math.cos(angle);
+    const cy = ringR * Math.sin(angle);
+    for (let k = 0; k < members.length; k++) {{
+      const r = k === 0 ? 0 : 28 * Math.sqrt(k);
+      const a = k * 2.399963229728653;
+      pos[members[k]] = {{ x: Math.round(cx + r * Math.cos(a)), y: Math.round(cy + r * Math.sin(a)) }};
+    }}
+  }});
+  return pos;
+}})();
+
 const nodesDS = new vis.DataSet(RAW_NODES.map((n, i) => ({{
   id: n.id, label: n.label, color: n.color, size: n.size,
   font: n.font, title: n.title,
@@ -172,8 +203,8 @@ const nodesDS = new vis.DataSet(RAW_NODES.map((n, i) => ({{
   // before physics runs keeps avoidOverlap from computing near-zero-distance
   // repulsion that blows the BarnesHut recursion into a stack overflow on large
   // graphs. `i` is the map index — physics still settles small graphs identically.
-  x: 30 * Math.sqrt(i) * Math.cos(i * 2.4),
-  y: 30 * Math.sqrt(i) * Math.sin(i * 2.4),
+  x: __nxPos ? __nxPos[i].x : 30 * Math.sqrt(i) * Math.cos(i * 2.4),
+  y: __nxPos ? __nxPos[i].y : 30 * Math.sqrt(i) * Math.sin(i * 2.4),
   community: n.community, community_name: n.community_name,
   source_file: n.source_file, file_type: n.file_type, degree: n.degree,
   member_count: n.member_count,
@@ -192,7 +223,7 @@ const edgesDS = new vis.DataSet(RAW_EDGES.map((e, i) => ({{
 const container = document.getElementById('graph');
 const network = new vis.Network(container, {{ nodes: nodesDS, edges: edgesDS }}, {{
   physics: {{
-    enabled: true,
+    enabled: !__nxLarge,
     solver: 'forceAtlas2Based',
     forceAtlas2Based: {{
       gravitationalConstant: -60,
@@ -202,7 +233,7 @@ const network = new vis.Network(container, {{ nodes: nodesDS, edges: edgesDS }},
       damping: 0.4,
       avoidOverlap: 0.8,
     }},
-    stabilization: {{ iterations: 200, fit: true }},
+    stabilization: __nxLarge ? false : {{ iterations: __nxMed ? 50 : 160, updateInterval: 25, fit: true }},
   }},
   interaction: {{
     hover: true,
@@ -212,8 +243,13 @@ const network = new vis.Network(container, {{ nodes: nodesDS, edges: edgesDS }},
     keyboard: false,
   }},
   nodes: {{ shape: 'dot', borderWidth: 1.5 }},
-  edges: {{ smooth: {{ type: 'continuous', roundness: 0.2 }}, selectionWidth: 3 }},
+  edges: {{ smooth: __nxLarge ? false : {{ type: 'continuous', roundness: 0.2 }}, selectionWidth: 3 }},
 }});
+if (__nxLarge) {{
+  requestAnimationFrame(() => {{
+    try {{ network.fit({{ animation: false }}); }} catch (e) {{}}
+  }});
+}}
 
 // Theme toggle (#3894): Light / Dark / System, persisted in localStorage.
 const THEME_KEY = 'graphify-theme';

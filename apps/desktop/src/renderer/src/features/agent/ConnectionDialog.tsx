@@ -44,13 +44,13 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
     <header className="connection-heading"><div><h2 id="connection-title">{tr('Kết nối trợ lý AI')}</h2><p className="muted">{tr('Chọn nhà cung cấp phù hợp với tài khoản của bạn.')}</p></div>
       <button type="button" className="icon-button" aria-label={tr('Đóng kết nối AI')} onClick={onClose}><Icon name="close" size={18} /></button></header>
     <ConnectionProviderPicker value={provider} disabled={busy} onChange={setProvider} />
-    <ModelRoutingSection />
     <div className="connection-provider-detail">
       {provider === 'nex'
         ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
         : <ProviderConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider}
             initialMethod={provider === 'local' ? 'local' : provider === 'gemini' || provider === 'other' ? 'api_key' : initialMethod === 'api_key' ? 'api_key' : 'oauth'} onBusyChange={setBusy} />}
     </div>
+    <ModelRoutingSection />
   </section></div>
 }
 

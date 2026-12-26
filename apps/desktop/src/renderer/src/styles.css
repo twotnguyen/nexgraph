@@ -1,4 +1,5 @@
-:root {
+:root,
+:root[data-theme='light'] {
   color-scheme: light;
   --font-sans: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
@@ -344,10 +345,11 @@
 }
 
 :root[data-theme='catppuccin-mocha'] {
+  color-scheme: dark;
   --color-bg: #1e1e2e;
   --color-surface: #1e1e2e;
   --panel: #181825;
-  --panel-raised: #181825;
+  --panel-raised: #242438;
   --chrome: #11111b;
   --track: #313244;
   --color-text: #cdd6f4;
@@ -1857,6 +1859,8 @@ button.card:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .detail-node-name {
@@ -1886,7 +1890,8 @@ button.card:hover:not(:disabled) {
 
 .detail-actions {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .btn-action {
@@ -1907,6 +1912,11 @@ button.card:hover:not(:disabled) {
 
 .btn-action:hover {
   background: var(--track);
+}
+
+.detail-actions .btn-action {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* Map View */
@@ -2067,10 +2077,10 @@ button.card:hover:not(:disabled) {
 .cycles-popover {
   position: absolute;
   z-index: 6;
-  top: 48px;
+  top: 92px;
   right: 10px;
-  width: 340px;
-  max-height: 50%;
+  width: min(460px, calc(100% - 20px));
+  max-height: min(55%, calc(100% - 148px));
   overflow: auto;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
@@ -2084,7 +2094,7 @@ button.card:hover:not(:disabled) {
   padding: 0;
 }
 
-.cycles-popover button {
+.cycles-popover > ul > li > button {
   display: grid;
   width: 100%;
   text-align: left;
@@ -2622,9 +2632,9 @@ button.card:hover:not(:disabled) .card-icon {
 
 /* --- Thanh trạng thái --- */
 .status-bar {
-  background: var(--night);
-  color: var(--on-night);
-  border-top: 0;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  border-top: 1px solid var(--color-border);
 }
 
 .status-bar::before {
@@ -2645,8 +2655,8 @@ button.card:hover:not(:disabled) .card-icon {
 }
 
 .status-bar button {
-  color: var(--on-primary);
-  border-color: var(--on-night);
+  color: var(--color-text);
+  border-color: var(--color-border);
 }
 
 .recent {
@@ -2897,8 +2907,8 @@ button.card:hover:not(:disabled) .card-icon {
 .graph-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .graph-metrics > div { display: grid; gap: 6px; padding: 13px 15px; }
 .graph-metrics > div + div { border-inline-start: 1px solid var(--color-border); }
-.graph-metrics strong { font-size: clamp(18px, 2vw, 25px); font-variant-numeric: tabular-nums; }
-.graph-metrics span { color: var(--color-muted); }
+.graph-metrics strong { font-size: clamp(18px, 2vw, 25px); font-variant-numeric: tabular-nums; color: var(--color-text); }
+.graph-metrics > div > span { color: var(--color-muted); }
 .inline-message { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 12px; margin: 10px; border-radius: 5px; background: var(--panel); }
 .inline-message.warning { color: var(--amber); background: var(--amber-soft); }
 .inline-message.error { color: var(--color-error-red); background: var(--error-soft); }
@@ -2954,6 +2964,10 @@ dialog.modal::backdrop { background: var(--overlay); }
   animation: screen-enter 160ms ease-out both;
 }
 .toast > svg { color: var(--green); flex: none; }
+.toast.is-error { border-inline-start-color: var(--color-error-red); }
+.toast.is-error > svg { color: var(--color-error-red); }
+.toast.is-info { border-inline-start-color: var(--blue); }
+.toast.is-info > svg { color: var(--blue); }
 .toast .icon-button { margin-inline-start: auto; }
 /* Nhiều thông báo cùng lúc: xếp chồng, không chồng lên nhau ở góc dưới phải. */
 .toast-stack {
@@ -3552,6 +3566,21 @@ dialog.modal > footer { margin: 12px -12px -12px; }
   display: grid;
   gap: 6px;
 }
+.graphifyrc-langs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.graphifyrc-langs-head > span {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.graphifyrc-langs-head > button {
+  flex: none;
+  white-space: nowrap;
+}
 .graphifyrc-lang-row input {
   flex: 1;
   min-width: 0;
@@ -3914,6 +3943,18 @@ dialog.modal > footer { margin: 12px -12px -12px; }
   background: color-mix(in srgb, var(--panel-raised, var(--color-surface)) 94%, transparent);
   font-size: 11.5px;
 }
+.arch-delta-bar.arch-topo-bar {
+  max-height: 152px;
+  overflow-y: auto;
+  align-content: flex-start;
+}
+.arch-topo-sequence {
+  flex: 1 0 100%;
+  max-height: 52px;
+  overflow-y: auto;
+  line-height: 1.45;
+  overflow-wrap: break-word;
+}
 .arch-delta-pill {
   display: inline-flex;
   align-items: center;
@@ -3968,10 +4009,10 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .map-view .topo-panel {
   position: absolute;
   z-index: 6;
-  top: 52px;
+  top: 92px;
   left: 10px;
   width: min(340px, calc(100% - 20px));
-  max-height: calc(100% - 92px);
+  max-height: calc(100% - 150px);
   margin: 0;
   display: flex;
   flex-direction: column;
@@ -4086,3 +4127,11 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .map-blindspot-head p { margin: 3px 0 0; }
 .map-blindspot-list { margin: 0; padding: 0; list-style: none; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
 .map-blindspot-file { text-align: left; font-size: 12px; word-break: break-all; }
+
+html.nx-theme-switching,
+html.nx-theme-switching *,
+html.nx-theme-switching *::before,
+html.nx-theme-switching *::after {
+  /* biome-ignore lint/complexity/noImportantStyles: tạm khoá transition 1 khung hình khi đổi chủ đề để mọi vùng vẽ lại đồng nhất tức thì. */
+  transition: none !important;
+}

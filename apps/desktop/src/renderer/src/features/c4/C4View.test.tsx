@@ -19,7 +19,15 @@ vi.mock('../architecture/layout/elkLayoutService', async () => ({
   }
 }))
 
-import { buildC4Markdown, buildC4Mermaid, buildC4PlantUml, buildC4Svg, type C4ModelDataWithM3, C4View } from './C4View'
+import {
+  buildC4Markdown,
+  buildC4Mermaid,
+  buildC4PlantUml,
+  buildC4Svg,
+  type C4ModelDataWithM3,
+  C4View,
+  pickSafeC4EdgeLabelPoint
+} from './C4View'
 
 beforeAll(() => {
   class RO {
@@ -386,5 +394,23 @@ describe('C4View', () => {
     } finally {
       ;(window as unknown as { nexgraph?: unknown }).nexgraph = prevBridge
     }
+  })
+
+  it('VQA-P2-03: pickSafeC4EdgeLabelPoint tránh đặt nhãn cạnh đè lên hộp nút lân cận', () => {
+    // Tuyến dọc x=240 chạy sát mép phải hộp Worker / Queue (x=0..224, y=120..212).
+    const pts = [
+      { x: 240, y: 80 },
+      { x: 240, y: 260 },
+      { x: 340, y: 260 }
+    ]
+    const workerBox = { x: 0, y: 120, w: 224, h: 92 }
+    const pt = pickSafeC4EdgeLabelPoint(pts, 'Reads/Writes · SQL/ORM', [workerBox])
+    const hw = Math.max(24, 'Reads/Writes · SQL/ORM'.length * 3.1 + 8)
+    const overlapsWorker =
+      pt.x - hw < workerBox.x + workerBox.w + 6 &&
+      pt.x + hw > workerBox.x - 6 &&
+      pt.y - 11 < workerBox.y + workerBox.h + 6 &&
+      pt.y + 11 > workerBox.y - 6
+    expect(overlapsWorker).toBe(false)
   })
 })

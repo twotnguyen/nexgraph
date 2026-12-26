@@ -31,11 +31,50 @@ export function currentThemeId(): string {
   return document.documentElement.dataset.theme ?? currentTheme()
 }
 
+let themeSyncSeq = 0
+let themeSwitchRaf = 0
+
+/**
+ * Ép Chromium/Electron làm mới MatchedPropertiesCache + GPU raster layers ngay khi đổi chủ đề
+ * để tránh lỗi giữ màu nền/chữ của chủ đề cũ trên các vùng dùng display:contents, container hoặc mask-image.
+ */
+function flushThemeStyles(appearance: Theme, themeId: string): void {
+  const root = document.documentElement
+  root.classList.add('nx-theme-switching')
+  root.style.colorScheme = appearance
+  if (document.head) {
+    let syncStyle = document.getElementById('nx-theme-sync')
+    if (!syncStyle) {
+      syncStyle = document.createElement('style')
+      syncStyle.id = 'nx-theme-sync'
+      document.head.appendChild(syncStyle)
+    }
+    themeSyncSeq += 1
+    const safeId = themeId.replace(/[^a-zA-Z0-9_-]/g, '')
+    syncStyle.textContent =
+      `:root[data-theme='${safeId}']{--nx-theme-rev:${themeSyncSeq}}` +
+      `body,.workspace-shell,.workbench-bar,.status-bar{--nx-theme-rev:${themeSyncSeq}}`
+  }
+  void root.offsetWidth
+  if (typeof requestAnimationFrame === 'function') {
+    if (themeSwitchRaf) cancelAnimationFrame(themeSwitchRaf)
+    themeSwitchRaf = requestAnimationFrame(() => {
+      themeSwitchRaf = 0
+      root.classList.remove('nx-theme-switching')
+    })
+  } else {
+    root.classList.remove('nx-theme-switching')
+  }
+}
+
 /** Đổi theme trong phiên mà không lưu: dùng để xem trước khi rê qua danh sách. */
 export function previewTheme(id: string): void {
   const theme = THEMES.find((t) => t.id === id) ?? THEMES[0]
-  document.documentElement.dataset.appearance = theme.appearance
-  document.documentElement.dataset.theme = theme.id
+  const root = document.documentElement
+  const changed = root.dataset.appearance !== theme.appearance || root.dataset.theme !== theme.id
+  root.dataset.appearance = theme.appearance
+  root.dataset.theme = theme.id
+  if (changed) flushThemeStyles(theme.appearance, theme.id)
 }
 
 export function initializeTheme(): void {

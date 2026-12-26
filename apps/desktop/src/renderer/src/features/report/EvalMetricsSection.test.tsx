@@ -240,12 +240,14 @@ describe('EvalMetricsSection', () => {
     expect(deltaRegion).not.toHaveTextContent('#0')
   })
 
-  it('hiển thị trạng thái trống rõ ràng khi summary=null (standalone) và ẩn gọn khi embedded', () => {
+  it('hiển thị trạng thái trống rõ ràng khi summary=null ở cả standalone và embedded', () => {
     const { rerender } = render(<EvalMetricsSection projectId="p1" summary={null} />)
     expect(screen.getByText(/Chưa có báo cáo đánh giá truy hồi offline/)).toBeInTheDocument()
 
     rerender(<EvalMetricsSection projectId="p1" summary={null} embedded />)
-    expect(screen.queryByRole('region', { name: 'Phòng đo đánh giá truy hồi' })).toBeNull()
+    const embeddedRegion = screen.getByRole('region', { name: 'Phòng đo đánh giá truy hồi' })
+    expect(embeddedRegion).toHaveTextContent(/Chưa có báo cáo đánh giá truy hồi offline/)
+    expect(within(embeddedRegion).getByRole('button', { name: 'Kiểm tra lại' })).toBeInTheDocument()
   })
 
   it('lọc bảng query delta theo trạng thái/tìm kiếm, mở node và hỏi Nex', async () => {

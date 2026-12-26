@@ -5,6 +5,7 @@ import { GlobalContractsPanel } from '../../features/graph/GlobalContractsPanel'
 import { kindLabel } from '../../features/graph/kindStyle'
 import { SigmaView } from '../../features/map/SigmaView'
 import { Icon } from '../../shared/ui/icons'
+import { breakablePath } from '../../shared/ui/ViewShell'
 import { tr, vi } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
@@ -176,7 +177,6 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
             role="tab"
             className="global-export"
             aria-selected={globalTab === 'graph'}
-            aria-pressed={globalTab === 'graph'}
             style={{
               whiteSpace: 'nowrap',
               ...(globalTab === 'graph'
@@ -192,7 +192,6 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
             role="tab"
             className="global-export"
             aria-selected={globalTab === 'contracts'}
-            aria-pressed={globalTab === 'contracts'}
             style={{
               whiteSpace: 'nowrap',
               ...(globalTab === 'contracts'
@@ -212,7 +211,9 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
         </button>
       </header>
       {globalTab === 'contracts' ? (
-        <div className="global-body" style={{ overflow: 'auto', padding: 12, minWidth: 0 }}>
+        <div className="global-body global-contracts-body" style={{ flexDirection: 'column', overflow: 'auto', padding: 12, gap: 8, minWidth: 0 }}>
+          {error && <p role="alert" className="inline-message error">{msgText(error)}</p>}
+          {notice && <p role="status" className="inline-message">{msgText(notice)}</p>}
           <GlobalContractsPanel
             projectIds={projectIds}
             projectNames={projectNames}
@@ -266,8 +267,8 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
                 {projectNames.get(focusedNode.project_id) ?? focusedNode.project_id} · {kindLabel(focusedNode.kind)}
               </span>
               {focusedNode.file && (
-                <span className="mono muted small">
-                  {focusedNode.file}{focusedNode.line_start ? `:${focusedNode.line_start}` : ''}
+                <span className="mono muted small global-detail-path" title={`${focusedNode.file}${focusedNode.line_start ? `:${focusedNode.line_start}` : ''}`}>
+                  {breakablePath(focusedNode.file)}{focusedNode.line_start ? `:${focusedNode.line_start}` : ''}
                 </span>
               )}
             </section>

@@ -10,6 +10,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { waitJob } from '../../shared/lib/waitJob'
+import { Icon } from '../../shared/ui/icons'
 
 interface SemanticChunksPayload {
   chunks?: SemanticChunkProvenance[]
@@ -296,10 +297,25 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const selectedChunk = filteredChunks.find((c) => chunkKeyOf(c) === selectedChunkKey)
     ?? chunksList.find((c) => chunkKeyOf(c) === selectedChunkKey)
     ?? null
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || busy) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [busy, onClose])
   return (
-    <div className="modal-backdrop">
+    <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
       <div role="dialog" aria-modal="true" aria-label={(fixed && TITLE_OF(fixed)) || vi.semantic.title} className="modal">
-        <h2>{(fixed && TITLE_OF(fixed)) || vi.semantic.title}</h2>
+        <header>
+          <h2>{(fixed && TITLE_OF(fixed)) || vi.semantic.title}</h2>
+          <button type="button" className="icon-button" aria-label={tr('Đóng')} disabled={busy} onClick={onClose}>
+            <Icon name="close" size={14} />
+          </button>
+        </header>
         {settings && !fixed && (
           <fieldset>
             <legend>{vi.semantic.targetLabel}</legend>

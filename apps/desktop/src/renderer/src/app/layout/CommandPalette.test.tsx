@@ -44,7 +44,7 @@ describe('CommandPalette recorder', () => {
     fireEvent.keyDown(recorder, { key: 'Enter', code: 'Enter' })
     expect(bindingFor('graph.export')).toBe('mod+k mod+e')
     expect(JSON.parse(localStorage.getItem('nexgraph.keybindings') ?? 'null')['graph.export']).toBe('mod+k mod+e')
-    expect(screen.getByRole('button', { name: /Đổi phím tắt.*⌘↵/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Đổi phím tắt.*(⌘↩|Ctrl\+Enter)/ })).toBeInTheDocument()
     expect(input).toHaveFocus()
     expect(exported).not.toHaveBeenCalled()
   })

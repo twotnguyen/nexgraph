@@ -84,12 +84,10 @@ describe('ArchitectureCanvas', () => {
     expect(nodeByText('a.dart')).toBeInTheDocument()
   })
 
-  it('hiện attribution của React Flow đúng giấy phép', async () => {
+  it('ẩn attribution của React Flow bằng proOptions.hideAttribution', async () => {
     setup()
     await screen.findByText('lib', { selector: '.react-flow__node b' })
-    const attribution = document.querySelector('.react-flow__attribution')
-    expect(attribution).not.toBeNull()
-    expect(attribution).toHaveTextContent('React Flow')
+    expect(document.querySelector('.react-flow__attribution')).toBeNull()
   })
 
   it('mở tệp từ bản đồ tại thư mục chứa và chọn đúng khối tệp', async () => {
@@ -798,7 +796,12 @@ describe('ArchitectureCanvas', () => {
     expect(heRegion).toHaveTextContent('Chưa gán vai trò · inferred')
     expect(heRegion).toHaveTextContent('Bảng nhóm nhỏ (<3 nút)')
 
-    // Bật lớp siêu cạnh KHÔNG được biến siêu cạnh 3 nút thành cạnh gọi đôi trong danh sách quan hệ
+    // Mở lớp siêu cạnh tự đóng ngăn Quan hệ để không mở đồng thời 2 aside bóp canvas
+    expect(screen.queryByRole('list', { name: 'Quan hệ giữa các khối' })).toBeNull()
+
+    // Bật lại Quan hệ sẽ đóng lớp siêu cạnh và không biến siêu cạnh 3 nút thành cạnh gọi đôi
+    await user.click(screen.getByRole('button', { name: 'Quan hệ · 1' }))
+    expect(screen.queryByRole('region', { name: 'Lớp siêu cạnh' })).toBeNull()
     expect(within(screen.getByRole('list', { name: 'Quan hệ giữa các khối' })).getAllByRole('button')).toHaveLength(1)
     expect(computeArchEdgeSetHash(baseView.links)).toBe(hashBefore)
   })

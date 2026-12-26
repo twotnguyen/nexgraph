@@ -136,7 +136,7 @@ interface WorkspaceMainViewsProps {
   reportSubViewRequest?: number
   onImpactById: (nodeId: string) => void
   onImpactNode: (node: GraphNode) => void
-  onAskNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
+  onAskNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem; contexts?: AgentContextItem[] }) => void
   onAskNexView?: (context: ViewAskContext) => void
   onAskDrawView?: (context: ViewAskContext) => void
   onPinReport?: (item: CreatePinnedReportInput) => Promise<unknown>
@@ -802,7 +802,15 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       {p.multiBuffers.map((request) => (
         <MultiBufferView key={request.id} projectId={p.projectId} request={request}
           active={!p.hidden && p.tab === `multi:${request.id}`} onClose={() => p.onCloseMulti(request)} onDirtyChange={p.onDirtyChange}
-          lockedFiles={p.lockedFiles} onOpenFile={(file, line) => p.onOpenCode(file, line)} />
+          lockedFiles={p.lockedFiles} onOpenFile={(file, line) => p.onOpenCode(file, line)}
+          fetchExcerptPage={request.fetchExcerptPage}
+          onShareToNex={(items) => {
+            if (items.length === 0) return
+            p.onAskNex(
+              tr('Giải thích và đối chiếu {count} đoạn mã đã chọn từ MultiBuffer.', { count: items.length }),
+              { mode: 'ask', contexts: items }
+            )
+          }} />
       ))}
       {p.previewFile && isMarkdownFile(p.previewFile) && (() => {
         const previewPath = p.previewFile

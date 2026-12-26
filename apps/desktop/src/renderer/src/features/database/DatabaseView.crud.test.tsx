@@ -534,14 +534,73 @@ describe('DatabaseView: Ma trận CRUD', () => {
     expect(within(e04Region).getByText('Schema mơ hồ: public, archive')).toBeInTheDocument()
     expect(within(e04Region).getAllByText('status').length).toBeGreaterThanOrEqual(2)
 
-    // Lọc chỉ SQL động -> chỉ giữ dòng dynamic.
-    await user.click(within(e04Region).getByRole('button', { name: /SQL động \(1\)/ }))
+    // Lọc chỉ SQL động -> gồm cả truy vấn SQL động đã gắn ref và số chưa phân giải.
+    await user.click(within(e04Region).getByRole('button', { name: /SQL động \(2\)/ }))
     expect(within(e04Region).getByText('runDynamicReport')).toBeInTheDocument()
     expect(within(e04Region).queryByText('updateOrderStatus')).toBeNull()
 
     // Bấm lại Tất cả rồi bấm transaction -> mở đúng dòng code transaction.
-    await user.click(within(e04Region).getByRole('button', { name: /Tất cả \(4\)/ }))
+    await user.click(within(e04Region).getByRole('button', { name: /Tất cả \(5\)/ }))
     await user.click(within(e04Region).getByRole('button', { name: 'transaction L10' }))
     expect(onOpenCode).toHaveBeenCalledWith('src/orders/orders.service.ts', 10, 30)
+  })
+
+  it('E04: lọc SQL động hiển thị danh sách unresolved_dynamic_queries khớp với bộ đếm cảnh báo', async () => {
+    const e04Schema: DbSchemaGraph = {
+      status: 'ready',
+      schemas: ['public'],
+      tables: [tbl('public.orders')],
+      relations: [],
+      stats: { tables: 1, views: 0, columns: 1, foreign_keys: 0, cascade_edges: 0, sources_detected: ['sql'] }
+    }
+    const fnMatrix: DbCrudMatrix = {
+      status: 'ready',
+      group: 'function',
+      tables: [{ id: 'db:public.orders', label: 'orders', full_name: 'public.orders', schema: 'public', kind: 'table', covered: true }],
+      unresolved_dynamic_count: 2,
+      unresolved_dynamic_queries: [
+        { file: 'backend/src/report.ts', line: 18, snippet: 'prisma.$queryRawUnsafe("SELECT * FROM " + tbl)' },
+        { file: 'backend/src/admin.ts', line: 42, snippet: 'db.query(sql)' }
+      ],
+      rows: [
+        row('fn:listOrders', 'function', 'listOrders', 'backend/src/orders.ts', {
+          'db:public.orders': {
+            ops: ['R'],
+            confidence: 'EXTRACTED',
+            score: 0.9,
+            ref_count: 1,
+            refs: [{ file: 'backend/src/orders.ts', line: 10, op: 'R', source: 'prisma', column: 'id' }]
+          }
+        })
+      ],
+      truncated: false,
+      stats: { ...STATS, tables: 1, tables_covered: 1, rows: 1, cells: 1 }
+    }
+
+    localStorage.setItem('nexgraph.db.mode:p1', 'crud')
+    const onOpenCode = vi.fn()
+    installNexgraph({
+      database: {
+        schema: vi.fn(async () => e04Schema),
+        diagnostics: vi.fn(async () => []),
+        crudMatrix: vi.fn(async () => fnMatrix)
+      }
+    })
+
+    render(
+      <div style={{ width: 1100, height: 700 }}>
+        <DatabaseView projectId="p1" revision={17} onOpenCode={onOpenCode} onOpenNode={() => {}} />
+      </div>
+    )
+    await table()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Hàm/Cột & SQL động' }))
+    const e04Region = await screen.findByRole('region', { name: 'Chi tiết CRUD theo hàm, cột và SQL động' })
+    expect(within(e04Region).getByText(/2 truy vấn SQL động chưa phân giải/)).toBeInTheDocument()
+    await user.click(within(e04Region).getByRole('button', { name: /SQL động \(2\)/ }))
+    expect(within(e04Region).queryByText('listOrders')).toBeNull()
+    await user.click(within(e04Region).getByRole('button', { name: 'backend/src/report.ts:18' }))
+    expect(onOpenCode).toHaveBeenCalledWith('backend/src/report.ts', 18)
   })
 })

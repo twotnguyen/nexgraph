@@ -358,7 +358,8 @@ export function layoutScreenNodes(
     }
   }
 
-  // Tầng đông (nhiều màn hình gốc) được bẻ thành nhiều cột con để storyboard không thành một cột dài.
+  // Tầng đông (nhiều màn hình gốc) được bẻ thành nhiều cột con cân đối theo tỷ lệ khung nhìn.
+  const rowsPerCol = screens.length > 20 ? Math.max(FLOW_MAX_ROWS, Math.ceil(Math.sqrt(screens.length * 0.85))) : FLOW_MAX_ROWS
   const layerSizes = new Map<number, number>()
   for (const s of screens) {
     const layer = layerOf.get(s.id) ?? 0
@@ -368,7 +369,7 @@ export function layoutScreenNodes(
   let nextX = 0
   for (const layer of [...layerSizes.keys()].sort((a, b) => a - b)) {
     layerX.set(layer, nextX)
-    const subCols = Math.ceil((layerSizes.get(layer) ?? 0) / FLOW_MAX_ROWS)
+    const subCols = Math.ceil((layerSizes.get(layer) ?? 0) / rowsPerCol)
     nextX += subCols * (FLOW_NODE_W + 40) + 48
   }
 
@@ -377,8 +378,8 @@ export function layoutScreenNodes(
     const layer = layerOf.get(s.id) ?? 0
     const idx = rowCounts.get(layer) ?? 0
     rowCounts.set(layer, idx + 1)
-    const subCol = Math.floor(idx / FLOW_MAX_ROWS)
-    const row = idx % FLOW_MAX_ROWS
+    const subCol = Math.floor(idx / rowsPerCol)
+    const row = idx % rowsPerCol
     return {
       id: s.id,
       type: 'screenFlow',

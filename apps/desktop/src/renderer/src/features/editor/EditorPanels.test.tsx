@@ -363,4 +363,57 @@ describe('DiagnosticsPanel', () => {
     })
     expect(await screen.findByRole('alert')).toHaveTextContent('unifiedDiagnostics boom')
   })
+
+  it('B05A-02: khử trùng lặp 2× lỗi LSP và tính lại bộ đếm nguồn chính xác', async () => {
+    const unifiedDiagnostics = vi.fn(async () => ({
+      scope: 'project',
+      revision: 'rev-1',
+      items: [
+        {
+          id: 'diag-lsp-1',
+          file: 'backend/src/demo-ide-fixtures.ts',
+          range: { start_line: 24, start_col: 14, end_line: 24, end_col: 30 },
+          severity: 'error' as const,
+          rule_id: '2322',
+          message: "Type 'string' is not assignable to type 'number'.",
+          origins: ['lsp' as const],
+          source_evidences: [
+            { origin: 'lsp' as const, rule_id: '2322', message: "Type 'string' is not assignable to type 'number'.", severity: 'error' as const }
+          ],
+          stale: false,
+          working_tree_status: 'current' as const
+        },
+        {
+          id: 'diag-lsp-1-dup',
+          file: 'backend\\src\\demo-ide-fixtures.ts',
+          range: { start_line: 24, start_col: 14, end_line: 24, end_col: 14 },
+          severity: 'error' as const,
+          rule_id: 'TS2322',
+          message: "Type 'string' is not assignable to type 'number'.",
+          origins: ['lsp' as const],
+          source_evidences: [
+            { origin: 'lsp' as const, rule_id: 'TS2322', message: "Type 'string' is not assignable to type 'number'.", severity: 'error' as const }
+          ],
+          stale: false,
+          working_tree_status: 'current' as const
+        }
+      ],
+      counts_by_origin: { lsp: 2 },
+      counts_by_severity: { error: 2, warning: 0, info: 0, hint: 0 },
+      adapter_limitations: [],
+      truncated: false
+    }))
+
+    Object.assign(window, {
+      nexgraph: {
+        fs: { read: vi.fn(async () => ({ text: '' })) },
+        lsp: { onDiagnostics: () => () => {}, open: vi.fn(async () => {}), close: vi.fn(async () => {}), unifiedDiagnostics }
+      }
+    })
+
+    render(<DiagnosticsPanel projectId="p-dedupe" onOpen={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: 'LSP (1)' })).toBeInTheDocument()
+    const rows = screen.getAllByText(/Type 'string' is not assignable to type 'number'\./)
+    expect(rows).toHaveLength(1)
+  })
 })

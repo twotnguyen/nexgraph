@@ -83,3 +83,29 @@ it('ignores stale project and file requests, opens the selected historical diff,
   expect(history).toHaveBeenLastCalledWith('new', true)
   expect(view.container.querySelector('.git-history-graph')).not.toBeNull()
 })
+
+it('VQA5A-P1-01: giới hạn bề rộng đồ thị SVG để giữ đủ chỗ cho tiêu đề commit, SHA và nhánh ở sidebar hẹp', async () => {
+  // Tạo 16 nhánh song song có parent ngoài cửa sổ để mô phỏng lịch sử nhiều lane (M142).
+  const manyBranchCommits: GitCommit[] = Array.from({ length: 16 }, (_, i) => ({
+    sha: `abcde${i.toString().padStart(2, '0')}999999`,
+    parents: [`unseen-parent-${i}`],
+    subject: `Commit nhánh ${i}`,
+    author: 'Dev',
+    time: 1000 + i,
+    refs: i === 0 ? 'HEAD -> main, demo-feature' : ''
+  }))
+  vi.stubGlobal('nexgraph', {
+    git: {
+      history: vi.fn(async () => manyBranchCommits),
+      commitFiles: vi.fn(async () => [])
+    }
+  })
+
+  const { container } = render(createElement(GitHistory, { projectId: 'p-narrow', onOpenDiff: vi.fn() }))
+  await userEvent.click(screen.getByRole('button', { name: 'Đồ thị' }))
+  expect(await screen.findByText('Commit nhánh 0')).toBeInTheDocument()
+  expect(screen.getByText('HEAD -> main, demo-feature')).toBeInTheDocument()
+  const svg = container.querySelector('.git-history-graph')
+  expect(svg).not.toBeNull()
+  expect(Number(svg?.getAttribute('width'))).toBeLessThanOrEqual(72)
+})

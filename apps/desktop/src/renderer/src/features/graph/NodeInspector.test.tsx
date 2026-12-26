@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { EdgeEvidenceDetail, GraphNode, NodeExplain } from '@nexgraph/contracts/graph-types'
@@ -418,5 +418,43 @@ describe('NodeInspector — C05 Hồ sơ phân giải theo ngữ cảnh & khoá 
     render(<NodeInspector node={target} projectId="p1" />)
     await screen.findByText('← CALLS (25)').catch(() => {})
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('NEW-BUG-02: truyền đúng relPath và line của node xuống NodeMemory cho tab Ghi chú dòng', async () => {
+    const deepNode = gnode('src/billing.py::charge#function', 'charge', { file: 'src/billing.py', line_start: 42, line_end: 60 })
+    const annotationsCreate = vi.fn(async () => ({
+      id: 'ann-1',
+      project_id: 'p1',
+      node_id: deepNode.id,
+      rel_path: 'src/billing.py',
+      line: 42,
+      body: 'Kiểm tra guard',
+      shared: false,
+      author: 'user' as const,
+      rebind_status: 'bound' as const,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000
+    }))
+    installNexgraph({
+      graph: { explain: vi.fn(async () => explain({ node: deepNode, groups: [] })) },
+      memory: {
+        recall: vi.fn(async () => ({ memories: [] })),
+        annotationsList: vi.fn(async () => []),
+        annotationsCreate
+      } as never
+    })
+    const user = userEvent.setup()
+    render(<NodeInspector node={deepNode} projectId="p1" />)
+    await user.click(await screen.findByRole('tab', { name: /Ghi chú dòng/ }))
+    const lineInput = await screen.findByLabelText(/Ghi chú dòng|Nội dung ghi chú|Thêm ghi chú/)
+    await user.type(lineInput, 'Kiểm tra guard')
+    await user.click(screen.getByRole('button', { name: /Lưu ghi chú|Thêm ghi chú/ }))
+    await waitFor(() => expect(annotationsCreate).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        rel_path: 'src/billing.py',
+        line: 42
+      })
+    ))
   })
 })

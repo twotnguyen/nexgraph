@@ -747,6 +747,7 @@ export function CodeCardBoard({ projectId, seedNode, graphNodes, graphEdges, onO
         }}
         nodesDraggable
         minZoom={0.25}
+        proOptions={{ hideAttribution: true }}
       >
         <Background />
         <Controls showInteractive={false} aria-label={tr('Điều khiển thẻ mã')} />

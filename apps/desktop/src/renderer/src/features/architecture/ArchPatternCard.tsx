@@ -1,5 +1,4 @@
 import type { CSSProperties } from 'react'
-import { Icon } from '../../shared/ui/icons'
 import { tr, vi } from '../../i18n/strings'
 import { confidenceLabel, hasVisiblePattern, layerColor, useArchPattern } from './archPatternModel'
 import './archPattern.css'
@@ -68,15 +67,6 @@ export function ArchPatternCard({ projectId, refreshKey = 0, disabled = false, o
               <span className="arch-layer-pill-count">{layer.files}</span>
             </button>
           ))}
-        </div>
-      )}
-
-      {pattern.layers.length === 0 && (
-        <div>
-          <button type="button" className="arch-layer-pill" onClick={() => onSelectLayer(undefined)}>
-            <Icon name="arch" size={13} />
-            <span>{tr('Mở bản đồ Kiến trúc')}</span>
-          </button>
         </div>
       )}
     </section>

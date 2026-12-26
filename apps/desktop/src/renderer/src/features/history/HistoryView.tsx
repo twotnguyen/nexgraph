@@ -1285,17 +1285,14 @@ export function HistoryView({
     )
   }
 
-  const hasInjectedKnowledge =
-    injectedMemoryData !== undefined ||
-    injectedLessonsData !== undefined ||
-    initialSubView === 'memory' ||
-    initialSubView === 'lessons'
-  const isNonGit = (!historyData || !historyData.has_git) && !hasInjectedKnowledge
+  const isNonGitRepo = !historyData || !historyData.has_git
+  const isKnowledgeSubView = subView === 'memory' || subView === 'lessons'
+  const isNonGit = isNonGitRepo && !isKnowledgeSubView
   const effectiveCommitsCount = historyData?.commits.length ?? 0
   const effectiveHotspotsCount = historyData?.hotspots.length ?? 0
   const effectiveCouplingCount = historyData?.change_coupling.length ?? 0
 
-  const toolbar = !isNonGit && (
+  const toolbar = (
     <div className="history-toolbar">
       <div className="history-subtabs" role="tablist" aria-label={tr('Góc nhìn Lịch sử Git')}>
         <button
@@ -1379,7 +1376,7 @@ export function HistoryView({
         </button>
       </div>
 
-      {subView !== 'rewind' && subView !== 'compare' && subView !== 'lessons' && (
+      {!isNonGit && subView !== 'rewind' && subView !== 'compare' && subView !== 'lessons' && (
         <div className="history-filters">
           {subView !== 'coupling' && subView !== 'memory' && authors.length > 0 && (
             <select
@@ -1835,6 +1832,10 @@ export function HistoryView({
                           const couplingMax =
                             pair.coupling_max ??
                             (maxDenom && maxDenom > 0 ? Number((pair.co_changes / maxDenom).toFixed(4)) : undefined)
+                          const barPct =
+                            couplingMax !== undefined
+                              ? Math.min(100, Math.max(0, Math.round(couplingMax * 100)))
+                              : pct
                           const sharedCommits = pair.shared_commits ?? []
                           const isCommitsOpen = expandedCouplingKey === pairKey
                           return (
@@ -1888,11 +1889,18 @@ export function HistoryView({
                                 )}
                               </td>
                               <td>
-                                <div className="history-heat-cell">
+                                <div
+                                  className="history-heat-cell"
+                                  title={
+                                    couplingMax !== undefined && pct !== barPct
+                                      ? tr('Theo mẫu số max: {max}% (theo mẫu số min: {min}%)', { max: barPct, min: pct })
+                                      : undefined
+                                  }
+                                >
                                   <div className="history-heat-track" aria-hidden="true">
-                                    <div className="history-heat-fill is-coupling" style={{ width: `${Math.max(6, pct)}%` }} />
+                                    <div className="history-heat-fill is-coupling" style={{ width: `${Math.max(6, barPct)}%` }} />
                                   </div>
-                                  <span className="history-num">{pct}%</span>
+                                  <span className="history-num">{barPct}%</span>
                                 </div>
                                 {sharedCommits.length > 0 && (
                                   <div style={{ marginTop: 4 }}>

@@ -201,7 +201,9 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onOpenCode, on
   const indexedAt = stats?.indexed_at ?? project.last_indexed_at
   const when = indexedAt == null ? null : formatDate(indexedAt * 1000)
   const nodeCount = stats ? sum(stats.nodes_by_kind) : 0
-  const noGraph = stats?.files === 0 && nodeCount === 0
+  const edgeCount = stats ? sum(stats.edges_by_type) : 0
+  const hasNonCodeNodes = Boolean(stats && ((stats.nodes_by_kind.document ?? 0) > 0 || (stats.nodes_by_kind.concept ?? 0) > 0))
+  const noGraph = Boolean(stats && stats.files === 0 && (nodeCount === 0 || (nodeCount <= 1 && edgeCount === 0 && !hasNonCodeNodes)))
   const freshness: GraphFreshness | null = useMemo(() => {
     if (!stats || noGraph) return null
     return {
@@ -226,6 +228,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onOpenCode, on
   useCommand('view.overview', () => onOpenWorkspace('overview'))
   useCommand('view.arch', () => onOpenWorkspace('arch'))
   useCommand('view.c4', () => onOpenWorkspace('c4'))
+  useCommand('view.pages', () => onOpenWorkspace('pages'), hasPages)
   useCommand('view.api', () => onOpenWorkspace('api'))
   useCommand('view.stack', () => onOpenWorkspace('stack'))
   useCommand('view.infra', () => onOpenWorkspace('infra'))
@@ -263,20 +266,20 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onOpenCode, on
           {when && <span className="muted">{vi.overview.lastIndexed(when)}</span>}
         </header>
         {stats ? (
-          <div className="graph-metrics" aria-label={vi.overview.stats(stats.files, nodeCount, sum(stats.edges_by_type))}>
+          <div className="graph-metrics" aria-label={vi.overview.stats(stats.files, noGraph ? 0 : nodeCount, edgeCount)}>
             <div className="metric-tile" style={{ '--metric-tone': 'var(--blue)' } as CSSProperties}>
               <strong><AnimatedNumber value={stats.files} /></strong>
               <span>{tr('Tệp đã lập chỉ mục')}</span>
             </div>
             <div className="metric-tile" style={{ '--metric-tone': 'var(--teal)' } as CSSProperties}>
-              <strong><AnimatedNumber value={nodeCount} /></strong>
+              <strong><AnimatedNumber value={noGraph ? 0 : nodeCount} /></strong>
               <span>{tr('Nút')}</span>
             </div>
             <div className="metric-tile" style={{ '--metric-tone': 'var(--violet)' } as CSSProperties}>
-              <strong><AnimatedNumber value={sum(stats.edges_by_type)} /></strong>
+              <strong><AnimatedNumber value={edgeCount} /></strong>
               <span>{tr('Quan hệ')}</span>
             </div>
-            {stats.call_resolution_rate != null && (
+            {!noGraph && stats.call_resolution_rate != null && (
               <div className="metric-tile" style={{ '--metric-tone': 'var(--green)' } as CSSProperties}>
                 <strong>{Math.round(stats.call_resolution_rate * 100)}%</strong>
                 <span>

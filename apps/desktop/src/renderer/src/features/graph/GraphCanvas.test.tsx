@@ -116,12 +116,10 @@ describe('GraphCanvas', () => {
     expect(await screen.findByRole('button', { name: 'Back to root' })).toBeInTheDocument()
   })
 
-  it('hiện attribution của React Flow đúng giấy phép', async () => {
+  it('ẩn attribution của React Flow bằng proOptions.hideAttribution', async () => {
     renderCanvas(vi.fn(async () => hood(['.#repository', 'a'])))
     await screen.findByText('a')
-    const attribution = document.querySelector('.react-flow__attribution')
-    expect(attribution).not.toBeNull()
-    expect(attribution).toHaveTextContent('React Flow')
+    expect(document.querySelector('.react-flow__attribution')).toBeNull()
   })
 
   it('truyền biến --graph-inset-right khi có ngăn chi tiết và hiện thẻ xem trước khi rê chuột', async () => {

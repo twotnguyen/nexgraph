@@ -447,6 +447,8 @@ def _database_neighbors_payload(
         payload["ddl_warnings"] = matrix["ddl_warnings"]
     if matrix.get("unresolved_dynamic_count"):
         payload["unresolved_dynamic_count"] = matrix["unresolved_dynamic_count"]
+    if matrix.get("unresolved_dynamic_queries"):
+        payload["unresolved_dynamic_queries"] = matrix["unresolved_dynamic_queries"]
     if source is not None:
         payload = ModelGraph(store, root, source=source).filter(payload)
     if cursor is not None:

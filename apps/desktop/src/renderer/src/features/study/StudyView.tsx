@@ -348,10 +348,122 @@ function glossaryKindLabel(kind: string): string {
   if (kind === 'class') return tr('Lớp')
   if (kind === 'table') return tr('Bảng DB')
   if (kind === 'route') return 'Route'
+  if (kind === 'screen') return tr('Màn hình')
   if (kind === 'function') return tr('Hàm')
   if (kind === 'module') return 'Module'
   if (kind === 'concept') return tr('Khái niệm')
   return kind
+}
+
+const FRAMEWORK_LABELS: Record<string, string> = {
+  react_router: 'React Router',
+  next_app: 'Next.js App Router',
+  next_pages: 'Next.js Pages',
+  flutter: 'Flutter',
+  vue_router: 'Vue Router',
+  angular: 'Angular Router',
+  sveltekit: 'SvelteKit'
+}
+
+function extractJsonQuotedItems(rawList: string): string[] {
+  const out: string[] = []
+  const itemRe = /"((?:\\.|[^"\\])*)"/g
+  let match = itemRe.exec(rawList)
+  while (match !== null) {
+    const val = match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim()
+    if (val) out.push(val)
+    match = itemRe.exec(rawList)
+  }
+  return out
+}
+
+function formatParsedGlossaryObject(parsed: Record<string, unknown>): string | null {
+  const parts: string[] = []
+  if (typeof parsed.framework === 'string' && parsed.framework) {
+    parts.push(FRAMEWORK_LABELS[parsed.framework] ?? parsed.framework)
+  }
+  const routePath =
+    (typeof parsed.route_path === 'string' && parsed.route_path) ||
+    (typeof parsed.route === 'string' && parsed.route) ||
+    (typeof parsed.path === 'string' && parsed.path) ||
+    ''
+  if (routePath) {
+    parts.push(`${tr('Đường dẫn')}: ${routePath}`)
+  }
+  if (Array.isArray(parsed.params) && parsed.params.length > 0) {
+    parts.push(`${tr('Tham số')}: ${parsed.params.map(String).join(', ')}`)
+  }
+  if (Array.isArray(parsed.apis_called) && parsed.apis_called.length > 0) {
+    parts.push(tr('{n} API', { n: parsed.apis_called.length }))
+  }
+  if (Array.isArray(parsed.states_used) && parsed.states_used.length > 0) {
+    parts.push(`State: ${parsed.states_used.slice(0, 3).map(String).join(', ')}`)
+  }
+  if (typeof parsed.title === 'string' && parsed.title) {
+    parts.push(parsed.title)
+  }
+  if (typeof parsed.description === 'string' && parsed.description) {
+    parts.push(parsed.description)
+  }
+  if (parts.length === 0) {
+    const fallbackName =
+      (typeof parsed.screen === 'string' && parsed.screen) ||
+      (typeof parsed.component === 'string' && parsed.component) ||
+      (typeof parsed.label === 'string' && parsed.label) ||
+      ''
+    if (fallbackName) parts.push(`${tr('Màn hình')}: ${fallbackName}`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
+/**
+ * Chuyển chuỗi mô tả JSON thô trên nút `screen` (vd `{"framework":"react_router","route_path":"/admin",...}`)
+ * — kể cả khi chuỗi JSON từ engine bị cắt cụt thiếu dấu `}` cuối — thành mô tả ngắn gọn, dễ đọc.
+ */
+export function formatGlossarySummary(summary: string): string {
+  const trimmed = summary.trim()
+  if (!trimmed.startsWith('{')) return summary
+  if (trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const formatted = formatParsedGlossaryObject(parsed)
+        if (formatted) return formatted
+      }
+    } catch {
+      // Rơi xuống nhánh trích xuất regex cho JSON cắt cụt / lỗi cú pháp nhẹ.
+    }
+  }
+  if (!/^\{\s*"[A-Za-z0-9_]+"/.test(trimmed)) return summary
+
+  const readStr = (keys: string): string | null => {
+    const m = new RegExp(`"(?:${keys})"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`).exec(trimmed)
+    return m ? m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim() : null
+  }
+  const readArr = (key: string): string[] => {
+    const m = new RegExp(`"${key}"\\s*:\\s*\\[([^\\]]*)\\]`).exec(trimmed)
+    return m ? extractJsonQuotedItems(m[1]) : []
+  }
+
+  const partial: Record<string, unknown> = {}
+  const framework = readStr('framework')
+  if (framework) partial.framework = framework
+  const routePath = readStr('route_path|route|path')
+  if (routePath) partial.route_path = routePath
+  const params = readArr('params')
+  if (params.length > 0) partial.params = params
+  const apis = readArr('apis_called')
+  if (apis.length > 0) partial.apis_called = apis
+  const states = readArr('states_used')
+  if (states.length > 0) partial.states_used = states
+  const title = readStr('title')
+  if (title) partial.title = title
+  const description = readStr('description')
+  if (description) partial.description = description
+  const screen = readStr('screen|component|label')
+  if (screen) partial.screen = screen
+
+  return formatParsedGlossaryObject(partial) ?? summary
 }
 
 function computeUnderstoodPct(stages: readonly StudyStage[], serverPct?: number): number {
@@ -2594,7 +2706,7 @@ export function StudyView({
                           <strong className="study-glossary-term">{entry.term}</strong>
                           <span className="study-kind-chip">{glossaryKindLabel(entry.kind)}</span>
                         </header>
-                        <p className="study-glossary-summary">{entry.summary}</p>
+                        <p className="study-glossary-summary">{formatGlossarySummary(entry.summary)}</p>
                         {entryFile && (
                           <button
                             type="button"

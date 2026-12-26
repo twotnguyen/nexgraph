@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import {
   GRAPH_JSON_WORKER_THRESHOLD_BYTES, LIB_URLS, LOCAL_LIBS_PREFIX, PAGE_CSP, VIS_INTEGRITY, discoverGraphPages,
   handlePageRequest, handleWebRequest, injectCsp, isAllowedRequest, lineFromSourceLocation, localLibFor, localLibUrl,
-  readGraphJsonCommunity, readGraphJsonIndex, rebrandHtml, resolveGraphPage, rewriteLocalLibUrls
+  optimizeLargeGraphHtml, readGraphJsonCommunity, readGraphJsonIndex, rebrandHtml, resolveGraphPage, rewriteLocalLibUrls
 } from '../src/main/features/graph-pages/pages'
 import { canOpenPageSource } from '@nexgraph/contracts/graph-pages'
 
@@ -436,5 +436,41 @@ describe('thư viện đồ thị đóng gói cục bộ và PAGE_CSP không cò
     expect(isAllowedRequest('https://example.com/track.js')).toBe(false)
     expect(isAllowedRequest('http://127.0.0.1:9999/x')).toBe(false)
     expect(isAllowedRequest('file:///etc/passwd')).toBe(false)
+  })
+
+  it('VQA-P1-02: optimizeLargeGraphHtml tối ưu đồ thị >500 nút sang bố cục cụm tức thì với cú pháp JS hợp lệ', () => {
+    const sample = `<!DOCTYPE html><html><head><style>#graph { flex: 1; }</style></head><body><div id="graph"></div><script>
+const RAW_NODES = [];
+const RAW_EDGES = [];
+const nodesDS = new vis.DataSet(RAW_NODES.map((n, i) => ({
+  id: n.id, label: n.label,
+  x: 30 * Math.sqrt(i) * Math.cos(i * 2.4),
+  y: 30 * Math.sqrt(i) * Math.sin(i * 2.4),
+  community: n.community, degree: n.degree
+})));
+const edgesDS = new vis.DataSet([]);
+const container = document.getElementById('graph');
+const network = new vis.Network(container, { nodes: nodesDS, edges: edgesDS }, {
+  physics: {
+    enabled: true,
+    solver: 'forceAtlas2Based',
+    forceAtlas2Based: { gravitationalConstant: -60 },
+    stabilization: { iterations: 200, fit: true },
+  },
+  edges: { smooth: { type: 'continuous', roundness: 0.2 }, selectionWidth: 3 },
+});
+network.once('stabilizationIterationsDone', () => {
+  network.setOptions({ physics: { enabled: false } });
+});
+</script></body></html>`
+    const out = optimizeLargeGraphHtml(sample)
+    expect(out).toContain('const __nxLarge = RAW_NODES.length > 500;')
+    expect(out).toContain('enabled: !__nxLarge,')
+    expect(out).toContain('smooth: __nxLarge ? false')
+    expect(out).toContain('network.fit({ animation: false })')
+    expect(out).toContain('#graph { flex: 1; min-width: 0; min-height: 0; height: 100%; }')
+    const scriptMatch = out.match(/<script>([\s\S]*?)<\/script>/)
+    expect(scriptMatch).not.toBeNull()
+    expect(() => new Function(scriptMatch?.[1] ?? '')).not.toThrow()
   })
 })

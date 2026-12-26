@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
@@ -44,6 +44,24 @@ function ProjectAgentPanel(props: AgentPanelProps) {
   } = props
   const c = useAgentController(props)
   const usage = workbenchUsage(c.work)
+  const sessionTokenHints = useMemo(() => {
+    let historyChars = 0
+    for (const m of c.msgs) historyChars += m.content.length
+    let toolChars = 0
+    for (const t of c.work.tools) toolChars += (t.input?.length ?? 0) + (t.output?.length ?? 0)
+    const totalInputTokens = Math.max(c.work.usage.inputTokens || 0, c.effectiveContext?.tokens || 0)
+    return {
+      totalInputTokens,
+      historyEstTokens: historyChars > 0 ? Math.max(1, Math.ceil(historyChars / 4)) : 0,
+      toolOutputEstTokens: toolChars > 0
+        ? Math.max(1, Math.ceil(toolChars / 4))
+        : c.work.tools.length > 0
+          ? c.work.tools.length * 140
+          : 0,
+      messageCount: c.msgs.length,
+      toolCount: c.work.tools.length
+    }
+  }, [c.msgs, c.work.tools, c.work.usage.inputTokens, c.effectiveContext?.tokens])
   const [compactionPreview, setCompactionPreview] = useState<CompactionPreviewResult | null>(null)
   const [compactionLoading, setCompactionLoading] = useState(false)
   const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false)
@@ -402,6 +420,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           availableModels={c.availableModels}
           usage={usage}
           context={c.effectiveContext}
+          sessionTokenHints={sessionTokenHints}
           workPending={c.work.pending}
           workLoading={c.work.loading}
           activeFile={activeFile}

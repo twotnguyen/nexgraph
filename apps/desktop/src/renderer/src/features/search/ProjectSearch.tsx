@@ -158,14 +158,16 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
           ) : (
             <input ref={input} type="text" aria-label={tr('Tìm trong tệp')} placeholder={tr('Tìm trong tệp…')} value={query.query} onChange={(e) => set({ query: e.target.value })} />
           )}
-          {!astMode && toggle('caseSensitive', tr('Phân biệt hoa thường'), 'Aa')}
-          {!astMode && toggle('wholeWord', tr('Khớp nguyên từ'), 'ab')}
-          {!astMode && toggle('regex', tr('Biểu thức chính quy'), '.*')}
-          <button type="button" className="ps-toggle" aria-label={tr('Mẫu AST')} title={tr('Mẫu AST')} aria-pressed={astMode} onClick={() => setAstMode((v) => !v)}>{tr('Mẫu AST')}</button>
-          {astMode && (
-            <button type="button" className="ps-toggle" aria-label={tr('Tìm')} title={tr('Tìm')} disabled={!astPattern.trim() || astBusy} onClick={() => void runAstSearch()}>{tr('Tìm')}</button>
-          )}
         </div>
+      </div>
+      <div className={`ps-mode-bar${!astMode ? ' ps-indent' : ''}`}>
+        {!astMode && toggle('caseSensitive', tr('Phân biệt hoa thường'), 'Aa')}
+        {!astMode && toggle('wholeWord', tr('Khớp nguyên từ'), 'ab')}
+        {!astMode && toggle('regex', tr('Biểu thức chính quy'), '.*')}
+        <button type="button" className="ps-toggle" aria-label={tr('Mẫu AST')} title={tr('Mẫu AST')} aria-pressed={astMode} onClick={() => setAstMode((v) => !v)}>{tr('Mẫu AST')}</button>
+        {astMode && (
+          <button type="button" className="ps-toggle ps-ast-run" aria-label={tr('Tìm')} title={tr('Tìm')} disabled={!astPattern.trim() || astBusy} onClick={() => void runAstSearch()}>{tr('Tìm')}</button>
+        )}
       </div>
       {!astMode && showReplace && (
         <div className="ps-row ps-indent">
@@ -251,14 +253,23 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
       )}
       {astMode && astResult && !!astResult.matches.length && (
         <ul className="ps-results" aria-label={tr('Kết quả tìm')}>
-          {astResult.matches.map((m, i) => (
-            <li key={`${m.file}:${m.line}:${m.column}:${i}`}>
-              <button type="button" className="ps-match ps-ast-match" title={`${m.file}:${m.line}:${m.column}`} onClick={() => openAstMatch(m.file, m.line)}>
-                <span className="ps-ast-loc muted">{m.file}:{m.line}:{m.column}</span>
-                <span className="ps-preview">{m.text.trim()}</span>
-              </button>
-            </li>
-          ))}
+          {astResult.matches.map((m, i) => {
+            const cut = m.file.lastIndexOf('/') + 1
+            const dir = cut > 0 ? m.file.slice(0, cut) : ''
+            const base = cut > 0 ? m.file.slice(cut) : m.file
+            return (
+              <li key={`${m.file}:${m.line}:${m.column}:${i}`}>
+                <button type="button" className="ps-match ps-ast-match" title={`${m.file}:${m.line}:${m.column}`} onClick={() => openAstMatch(m.file, m.line)}>
+                  <span className="ps-ast-loc muted">
+                    {dir && <span className="ps-ast-dir">{dir}</span>}
+                    <span className="ps-ast-base">{base}</span>
+                    <span className="ps-ast-pos">:{m.line}:{m.column}</span>
+                  </span>
+                  <span className="ps-preview">{m.text.trim()}</span>
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>

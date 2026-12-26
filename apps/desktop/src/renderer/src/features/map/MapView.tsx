@@ -397,6 +397,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           </div>
         )
         : <SigmaView
+            projectId={projectId}
             nodes={data.nodes}
             edges={data.edges}
             visibleEdges={edges}

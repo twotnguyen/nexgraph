@@ -1263,8 +1263,16 @@ export function ArchitectureCanvas({
                 />
               )}
               {totalLinksCount > 0 && (
-                <button type="button" className="arch-tool-btn" aria-expanded={!!evidence || showRelations}
-                  onClick={() => { setPanel(!evidence && !showRelations); setEvidence(null) }}>
+                <button type="button" className="arch-tool-btn" aria-expanded={!!evidence || (showRelations && !hyperedgesOn)}
+                  onClick={() => {
+                    const next = !evidence && !(showRelations && !hyperedgesOn)
+                    setPanel(next)
+                    setEvidence(null)
+                    if (next) {
+                      setHyperedgesOn(false)
+                      setTopoMode(false)
+                    }
+                  }}>
                   {tr('Quan hệ')} · {totalLinksCount}
                 </button>
               )}
@@ -1272,7 +1280,17 @@ export function ArchitectureCanvas({
                 type="button"
                 className="arch-tool-btn"
                 aria-pressed={topoMode}
-                onClick={() => setTopoMode((v) => !v)}
+                onClick={() => {
+                  setTopoMode((v) => {
+                    const next = !v
+                    if (next) {
+                      setPanel(false)
+                      setEvidence(null)
+                      setHyperedgesOn(false)
+                    }
+                    return next
+                  })
+                }}
               >
                 {tr('Thứ tự đọc')}
               </button>
@@ -1280,7 +1298,17 @@ export function ArchitectureCanvas({
                 type="button"
                 className="arch-tool-btn"
                 aria-pressed={hyperedgesOn}
-                onClick={() => setHyperedgesOn((v) => !v)}
+                onClick={() => {
+                  setHyperedgesOn((v) => {
+                    const next = !v
+                    if (next) {
+                      setPanel(false)
+                      setEvidence(null)
+                      setTopoMode(false)
+                    }
+                    return next
+                  })
+                }}
               >
                 {resolvedHyperedges.length > 0 ? tr('Siêu cạnh ({n})', { n: resolvedHyperedges.length }) : tr('Siêu cạnh')}
               </button>
@@ -1562,6 +1590,7 @@ export function ArchitectureCanvas({
               onEdgeClick={onEdgeClick}
               onSelectionChange={handleSelectionChange}
               nodesDraggable={false}
+              proOptions={{ hideAttribution: true }}
             >
               <Background />
               <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
@@ -1576,7 +1605,7 @@ export function ArchitectureCanvas({
             </ReactFlow>
           )}
         </div>
-        {!evidence && showRelations && totalLinksCount > 0 && (
+        {!evidence && showRelations && !hyperedgesOn && totalLinksCount > 0 && (
           <aside className="arch-relations">
             <div className="arch-search">
               <input type="search" aria-label={tr('Tìm quan hệ')} placeholder={tr('Tìm quan hệ')} value={query} onChange={e => setQuery(e.target.value)} />

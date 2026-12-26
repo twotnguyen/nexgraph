@@ -881,4 +881,18 @@ describe('ApiView', () => {
     expect(await screen.findByText(/Không tải được chi tiết contract\/DTO: contract endpoint lỗi/)).toBeInTheDocument()
     expect(screen.queryByText(/Không phát hiện lệch kiểu DTO tĩnh trên endpoint này/)).not.toBeInTheDocument()
   })
+
+  it('NEW-BUG-03: giữ thanh sub-tab khi 0 endpoint tĩnh để người dùng vẫn mở được Kênh và Quan sát HTTP', async () => {
+    const user = userEvent.setup()
+    const emptyCatalog: ApiRoutesCatalog = {
+      routes: [],
+      unmatched_client_calls: [],
+      stats: { total_routes: 0, matched_routes: 0, orphan_routes: 0, unmatched_calls: 0, methods_breakdown: {} }
+    }
+    render(<ApiView projectId="p1" catalog={emptyCatalog} onOpenCode={vi.fn()} />)
+    expect(screen.getByRole('tab', { name: /Kênh/ })).toBeInTheDocument()
+    const observedTab = screen.getByRole('tab', { name: /Quan sát HTTP/ })
+    await user.click(observedTab)
+    expect(observedTab).toHaveAttribute('aria-selected', 'true')
+  })
 })

@@ -471,4 +471,10 @@ describe('G041 ToolCatalogPopover (renderer)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Không ghi được prefs.json.')
     expect(screen.getByTestId('saved-template-tpl-err-1')).toBeInTheDocument()
   })
+
+  it('SH-BUG-1: chế độ embedded dùng role="region" thay vì role="dialog" tĩnh', () => {
+    render(<ToolCatalogPopover open embedded mode="ask" onInsert={vi.fn()} />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('region', { name: /Danh mục công cụ @tools\.catalog/ })).toBeInTheDocument()
+  })
 })

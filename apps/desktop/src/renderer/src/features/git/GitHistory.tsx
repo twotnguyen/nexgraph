@@ -16,7 +16,22 @@ interface Props {
 type HistoryState = { projectId: string; graph: boolean; commits: GitCommit[] | null; error: Message | null }
 type FilesState = { projectId: string; sha: string; files: GitFileChange[] | null; error: Message | null }
 
-const laneX = (lane: number) => lane * 14 + 9
+const MAX_GRAPH_WIDTH = 72
+type GraphLayout = { width: number; laneX: (lane: number) => number; nodeRadius: number }
+function computeGraphLayout(maxLanes: number): GraphLayout {
+  if (maxLanes <= 1) return { width: 18, laneX: () => 9, nodeRadius: 3.5 }
+  const pad = 7
+  const naturalWidth = (maxLanes - 1) * 14 + pad * 2
+  if (naturalWidth <= MAX_GRAPH_WIDTH) {
+    return { width: naturalWidth, laneX: (lane) => pad + lane * 14, nodeRadius: 3.5 }
+  }
+  const step = (MAX_GRAPH_WIDTH - pad * 2) / (maxLanes - 1)
+  return {
+    width: MAX_GRAPH_WIDTH,
+    laneX: (lane) => pad + lane * step,
+    nodeRadius: step < 8 ? 2.6 : 3.2
+  }
+}
 const relativeFormats = new Map<string, Intl.RelativeTimeFormat>()
 const relativeTime = (): Intl.RelativeTimeFormat => {
   const tag = localeTag()
@@ -35,7 +50,8 @@ function timeAgo(time: number): string {
   return relativeTime().format(Math.round(seconds / size), unit)
 }
 
-function HistoryGraph({ row, width }: { row: GraphRow; width: number }) {
+function HistoryGraph({ row, layout }: { row: GraphRow; layout: GraphLayout }) {
+  const { width, laneX, nodeRadius } = layout
   const x = laneX(row.lane)
   const ref = useRef<SVGSVGElement>(null)
   // Hàng commit cao khác nhau (có/thiếu dòng refs) nên SVG phải theo chiều cao thật của hàng,
@@ -69,7 +85,7 @@ function HistoryGraph({ row, width }: { row: GraphRow; width: number }) {
             d={`M ${x} ${mid} C ${x} ${bend} ${laneX(to)} ${bend} ${laneX(to)} ${height}`} />
         })
       })()}
-      <circle className={`git-history-node git-history-lane-${row.lane % 6}`} cx={x} cy={mid} r={3.5} fill="currentColor" />
+      <circle className={`git-history-node git-history-lane-${row.lane % 6}`} cx={x} cy={mid} r={nodeRadius} fill="currentColor" />
     </svg>
   )
 }
@@ -86,7 +102,10 @@ export function GitHistory({ projectId, onOpenDiff }: Props) {
   const current = history?.projectId === projectId && history.graph === graph ? history : null
   const commits = current?.commits
   const rows = useMemo(() => graph && commits ? assignLanes(commits) : [], [graph, commits])
-  const graphWidth = Math.max(1, ...rows.map((row) => row.width)) * 14 + 4
+  const graphLayout = useMemo(
+    () => computeGraphLayout(Math.max(1, ...rows.map((row) => row.width))),
+    [rows]
+  )
 
   useEffect(() => {
     void refresh
@@ -142,18 +161,18 @@ export function GitHistory({ projectId, onOpenDiff }: Props) {
           return (
             <li className="git-history-entry" key={commit.sha}>
               <div className="git-history-row">
-                {graph && row && <HistoryGraph row={row} width={graphWidth} />}
+                {graph && row && <HistoryGraph row={row} layout={graphLayout} />}
                 <button type="button" className="git-history-commit" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : { projectId, sha: commit.sha })}>
                   <span className="git-history-subject" title={commit.subject}>{commit.subject || tr('(Không có tiêu đề)')}</span>
                   {commit.refs && <span className="git-history-refs" title={commit.refs}>{commit.refs}</span>}
-                  <span className="git-history-meta">{commit.sha.slice(0, 7)} · {commit.author} · <time dateTime={Number.isFinite(date.getTime()) ? date.toISOString() : undefined}>{timeAgo(commit.time)}</time></span>
+                  <span className="git-history-meta" title={`${commit.sha.slice(0, 7)} · ${commit.author}`}>{commit.sha.slice(0, 7)} · {commit.author} · <time dateTime={Number.isFinite(date.getTime()) ? date.toISOString() : undefined}>{timeAgo(commit.time)}</time></span>
                 </button>
               </div>
-              {isOpen && <div className="git-history-expanded" style={{ position: 'relative', paddingLeft: graph ? graphWidth : undefined }}>
-                {graph && row && <svg className="git-history-continuation" width={graphWidth} height="100%" aria-hidden="true"
+              {isOpen && <div className="git-history-expanded" style={{ position: 'relative', paddingLeft: graph ? graphLayout.width : undefined }}>
+                {graph && row && <svg className="git-history-continuation" width={graphLayout.width} height="100%" aria-hidden="true"
                   style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }}>
                   {Array.from({ length: row.outgoing }, (_, lane) => lane).map((lane) => <line key={`lane-${lane}`} className={`git-history-lane git-history-lane-${lane % 6}`}
-                    x1={laneX(lane)} x2={laneX(lane)} y1="0" y2="100%" stroke="currentColor" strokeWidth="1.5" />)}
+                    x1={graphLayout.laneX(lane)} x2={graphLayout.laneX(lane)} y1="0" y2="100%" stroke="currentColor" strokeWidth="1.5" />)}
                 </svg>}
                 {files?.error && <p className="git-history-error" role="alert">{msgText(files.error)}</p>}
                 {!files?.error && !files?.files && <p className="git-history-empty muted" role="status">{tr('Đang tải tệp…')}</p>}

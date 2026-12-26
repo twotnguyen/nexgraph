@@ -9,7 +9,8 @@ import {
   StudyView,
   buildStudyCsv,
   buildStudyMarkdown,
-  buildStudySvg
+  buildStudySvg,
+  formatGlossarySummary
 } from './StudyView'
 
 function sampleStudy(): StudyPlanData {
@@ -1073,5 +1074,27 @@ describe('StudyView', () => {
     const region = await screen.findByRole('region', { name: 'Sổ điều tra' })
     expect(within(region).getByRole('textbox', { name: 'Tiêu đề điều tra' })).toHaveValue('Hàm enroll() đã ghi DB?')
     expect(screen.getByRole('tab', { name: /Điều tra/ })).toHaveTextContent('1')
+  })
+
+  it('VQA2-P2-01: formatGlossarySummary chuyển chuỗi JSON màn hình (kể cả JSON cắt cụt) thành mô tả dễ đọc', () => {
+    const raw = JSON.stringify({
+      framework: 'react_router',
+      route_path: '/admin/dashboard',
+      params: ['id'],
+      apis_called: ['GET /admin/stats', 'GET /admin/users'],
+      states_used: ['AuthContext', 'ToastContext']
+    })
+    const formatted = formatGlossarySummary(raw)
+    expect(formatted).toContain('React Router')
+    expect(formatted).toContain('/admin/dashboard')
+    expect(formatted).not.toContain('{"framework"')
+    expect(formatGlossarySummary('Mô tả thuần văn bản')).toBe('Mô tả thuần văn bản')
+
+    // Chuỗi JSON từ engine bị cắt cụt thiếu dấu `}` đóng cuối (vd. ActiveTourPage)
+    const truncated =
+      '{"framework": "react_router", "route_path": "/guide/active-tour", "screen": "ActiveTourPage", "unresolved_navigation": [{"expression": "/guide/tours/id", "file": "frontend/src/pages/guide/ActiveTourPage.ts'
+    const formattedTruncated = formatGlossarySummary(truncated)
+    expect(formattedTruncated).toBe('React Router · Đường dẫn: /guide/active-tour')
+    expect(formattedTruncated).not.toContain('{')
   })
 })

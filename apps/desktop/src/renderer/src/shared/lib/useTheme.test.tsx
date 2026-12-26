@@ -57,3 +57,26 @@ it('GUI-08: không lặp nhãn NexGraph Tối Tối / NexGraph Sáng Sáng trong
   const texts = screen.getAllByRole('option').map((o) => o.textContent)
   expect(texts).toEqual(['NexGraph Tối', 'NexGraph Sáng'])
 })
+
+it('flushes Blink style sync sheet and colorScheme when switching dark -> light -> catppuccin-mocha', async () => {
+  localStorage.setItem('nexgraph.theme', 'dark')
+  initializeTheme()
+  expect(document.documentElement.style.colorScheme).toBe('dark')
+  const firstSync = document.getElementById('nx-theme-sync')?.textContent ?? ''
+  expect(firstSync).toContain("data-theme='dark'")
+
+  render(<WorkbenchBar />)
+  await userEvent.click(screen.getByRole('button', { name: 'Giao diện: NexGraph Tối' }))
+  await userEvent.click(screen.getByRole('option', { name: /NexGraph Sáng/ }))
+  expect(document.documentElement.dataset.theme).toBe('light')
+  expect(document.documentElement.style.colorScheme).toBe('light')
+  const lightSync = document.getElementById('nx-theme-sync')?.textContent ?? ''
+  expect(lightSync).toContain("data-theme='light'")
+  expect(lightSync).not.toBe(firstSync)
+
+  await userEvent.click(screen.getByRole('button', { name: 'Giao diện: NexGraph Sáng' }))
+  await userEvent.click(screen.getByRole('option', { name: /Catppuccin Mocha/ }))
+  expect(document.documentElement.dataset.theme).toBe('catppuccin-mocha')
+  expect(document.documentElement.style.colorScheme).toBe('dark')
+  expect(document.getElementById('nx-theme-sync')?.textContent).toContain("data-theme='catppuccin-mocha'")
+})

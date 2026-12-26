@@ -10,6 +10,7 @@ import { LineAnnotationGutter } from '../graph/LineAnnotationGutter'
 import type { ActiveEditor } from './activeEditor'
 import {
   ALL_DIAGNOSTIC_ORIGINS,
+  deduplicateUnifiedDiagnostics,
   filterUnifiedDiagnosticsByOrigins,
   refreshDiagnostics,
   useDiagnostics
@@ -792,11 +793,15 @@ export function DiagnosticsPanel({ projectId, onOpen }: { projectId: string; onO
   }, [diagnostics, loadUnified])
 
   const hasUnifiedApi = typeof window.nexgraph?.lsp?.unifiedDiagnostics === 'function'
+  const dedupedUnified = useMemo(
+    () => (unifiedResult ? deduplicateUnifiedDiagnostics(unifiedResult) : null),
+    [unifiedResult]
+  )
   const filteredUnified = useMemo(() => {
-    if (!unifiedResult) return null
+    if (!dedupedUnified) return null
     const byOrigin = selectedOrigins.length > 0
-      ? filterUnifiedDiagnosticsByOrigins(unifiedResult, selectedOrigins)
-      : unifiedResult
+      ? filterUnifiedDiagnosticsByOrigins(dedupedUnified, selectedOrigins)
+      : dedupedUnified
     const items = includeWarnings
       ? byOrigin.items
       : byOrigin.items.filter((item) => item.severity !== 'warning')
@@ -807,7 +812,7 @@ export function DiagnosticsPanel({ projectId, onOpen }: { projectId: string; onO
       byFile.set(item.file, list)
     }
     return [...byFile.entries()].sort(([a], [b]) => a.localeCompare(b))
-  }, [unifiedResult, selectedOrigins, includeWarnings])
+  }, [dedupedUnified, selectedOrigins, includeWarnings])
 
   const files = Object.entries(diagnostics)
     .map(([file, items]) => [file, includeWarnings ? items : items.filter((item) => item.severity !== 2)] as [string, LspDiagnostic[]])
@@ -902,7 +907,7 @@ export function DiagnosticsPanel({ projectId, onOpen }: { projectId: string; onO
           {tr('Tất cả nguồn')}
         </button>
         {ALL_DIAGNOSTIC_ORIGINS.map((origin) => {
-          const count = unifiedResult?.counts_by_origin[origin] ?? 0
+          const count = dedupedUnified?.counts_by_origin[origin] ?? 0
           const active = selectedOrigins.includes(origin)
           return (
             <button
@@ -927,7 +932,10 @@ export function DiagnosticsPanel({ projectId, onOpen }: { projectId: string; onO
         const unseen = items.filter((item) => !acked.has(`${file}:${Math.max(0, item.range.start_line - 1)}`))
         const seen = items.filter((item) => acked.has(`${file}:${Math.max(0, item.range.start_line - 1)}`))
         return <section key={file}>
-          <h3 title={file}>{file} <small>({unseen.length})</small></h3>
+          <h3 title={file}>
+            <span className="diag-file-name">{file}</span>
+            <small>({unseen.length})</small>
+          </h3>
           <ul aria-label={tr('Chưa xem')}>{unseen.map((item) => unifiedRow(item, false))}</ul>
           {seen.length > 0 && <>
             <h4>{tr('Đã xem')} ({seen.length})</h4>
@@ -940,7 +948,10 @@ export function DiagnosticsPanel({ projectId, onOpen }: { projectId: string; onO
         const unseen = items.filter((item) => !acked.has(`${file}:${item.range.start.line}`))
         const seen = items.filter((item) => acked.has(`${file}:${item.range.start.line}`))
         return <section key={file}>
-          <h3 title={file}>{file} <small>({unseen.length})</small></h3>
+          <h3 title={file}>
+            <span className="diag-file-name">{file}</span>
+            <small>({unseen.length})</small>
+          </h3>
           <ul aria-label={tr('Chưa xem')}>{unseen.map((item, index) => row(file, item, false, index))}</ul>
           {seen.length > 0 && <>
             <h4>{tr('Đã xem')} ({seen.length})</h4>

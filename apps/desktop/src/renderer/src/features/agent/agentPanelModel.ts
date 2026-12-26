@@ -22,6 +22,7 @@ export type AgentAskRequest = {
   nonce: number
   mode?: AgentMode
   context?: AgentContextItem
+  contexts?: AgentContextItem[]
 }
 
 export type AgentPreviewRequest = {

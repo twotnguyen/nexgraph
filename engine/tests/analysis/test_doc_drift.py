@@ -271,3 +271,33 @@ def test_doc_drift_surfaces_config_syntax_read_diagram_and_sqlite_errors_fail_cl
     finally:
         conn.close()
 
+
+def test_git_show_texts_batch_and_walk_prunes_skip_dirs(tmp_path):
+    """Tối ưu B03-05: `_git_show_texts_batch` đọc đúng nhiều tệp trong 1 tiến trình và bỏ qua thư mục `node_modules`."""
+    from nexgraph_engine.analysis.verify.doc_drift import (
+        _DOC_EXTS,
+        _CODE_EXTS,
+        _git_show_texts_batch,
+        _walk_project_files,
+    )
+
+    repo = tmp_path / "batch_repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("# Xin chào\nNội dung tiếng Việt\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.ts").write_text("export function run() { return 1 }\n", encoding="utf-8")
+    sha = _git_commit_all(repo, "init batch")
+
+    # Thêm tệp nằm trong node_modules sau commit -> `_walk_project_files` phải bỏ qua ngay từ cấp thư mục
+    nm_dir = repo / "node_modules" / "pkg"
+    nm_dir.mkdir(parents=True)
+    (nm_dir / "index.ts").write_text("export const ignored = true\n", encoding="utf-8")
+
+    batched = _git_show_texts_batch(repo, sha, ["README.md", "does_not_exist.md", "src/app.ts"])
+    assert set(batched.keys()) == {"README.md", "src/app.ts"}
+    assert "Nội dung tiếng Việt" in batched["README.md"]
+    assert "export function run()" in batched["src/app.ts"]
+
+    walked = _walk_project_files(repo, _DOC_EXTS | _CODE_EXTS, None)
+    assert walked == ["README.md", "src/app.ts"]
+

@@ -2,6 +2,7 @@ import type { DebugConfigInfo, DebugVariable } from '@nexgraph/contracts/api'
 import type { DebugFrameGeneration, DebugSnapshotPayload } from '@nexgraph/contracts/m5-extensions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { formatKey } from '../../shared/lib/commands'
 import { Icon } from '../../shared/ui/icons'
 import {
   addWatch,
@@ -182,8 +183,8 @@ export function DebugPanel({
   const [attachKind, setAttachKind] = useState<DebugKind>('node')
   const [attachHost, setAttachHost] = useState('')
   const [attachPort, setAttachPort] = useState('')
-  const [tracebackOpen, setTracebackOpen] = useState(true)
-  const [diffOpen, setDiffOpen] = useState(true)
+  const [tracebackOpen, setTracebackOpen] = useState(false)
+  const [diffOpen, setDiffOpen] = useState(false)
   const [runtimeDiff, setRuntimeDiff] = useState<RuntimeStaticDiffResult | null>(initialRuntimeDiff)
   const [diffLoading, setDiffLoading] = useState(false)
   const [diffError, setDiffError] = useState<Message | null>(null)
@@ -451,9 +452,9 @@ export function DebugPanel({
             : <button type="button" className="dbg-btn" title={tr('Chạy tiếp (F5)')} aria-label={tr('Chạy tiếp')} onClick={() => debugStep('continue')}>▶</button>}
         <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tr('Bước qua (F10)')} aria-label={tr('Bước qua')} onClick={() => debugStep('next')}>↷</button>
         <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tr('Bước vào (F11)')} aria-label={tr('Bước vào')} onClick={() => debugStep('stepIn')}>↓</button>
-        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tr('Bước ra (⇧F11)')} aria-label={tr('Bước ra')} onClick={() => debugStep('stepOut')}>↑</button>
-        <button type="button" className="dbg-btn" disabled={status !== 'running' && status !== 'stopped'} title={tr('Chạy lại (⇧⌘F5)')} aria-label={tr('Chạy lại phiên')} onClick={restartDebugging}>↻</button>
-        <button type="button" className="dbg-btn dbg-stop" disabled={status === 'idle'} title={tr('Dừng (⇧F5)')} aria-label={tr('Dừng gỡ lỗi')} onClick={stopDebugging}>■</button>
+        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tr('Bước ra ({key})', { key: formatKey('shift+f11') })} aria-label={tr('Bước ra')} onClick={() => debugStep('stepOut')}>↑</button>
+        <button type="button" className="dbg-btn" disabled={status !== 'running' && status !== 'stopped'} title={tr('Chạy lại ({key})', { key: formatKey('mod+shift+f5') })} aria-label={tr('Chạy lại phiên')} onClick={restartDebugging}>↻</button>
+        <button type="button" className="dbg-btn dbg-stop" disabled={status === 'idle'} title={tr('Dừng ({key})', { key: formatKey('shift+f5') })} aria-label={tr('Dừng gỡ lỗi')} onClick={stopDebugging}>■</button>
         <span className="dbg-status muted" role="status">{status === 'idle' ? '' : status === 'starting' ? tr('Đang khởi động…') : status === 'running' ? tr('Đang chạy') : tr('Đang dừng')}</span>
       </div>
       <p className="dbg-target" style={{ flexShrink: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{selected
@@ -563,7 +564,7 @@ export function DebugPanel({
           </button>
         </div>
         {tracebackOpen && (
-          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto' }}>
+          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto', overflowX: 'auto' }}>
             <TracebackInvestigationPanel
               projectId={projectId}
               liveFrames={debug.frames}
@@ -588,7 +589,7 @@ export function DebugPanel({
           </button>
         </div>
         {diffOpen && (
-          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto' }}>
+          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto', overflowX: 'auto' }}>
             <RuntimeStaticDiffSection
               diff={runtimeDiff}
               loading={diffLoading}

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 import sqlite3
@@ -256,6 +257,65 @@ def _git_show_text(root: Path, ref: str, rel_path: str) -> str | None:
     return out.stdout.decode("utf-8", "replace")
 
 
+def _git_show_texts_batch(root: Path, ref: str, rel_paths: list[str]) -> dict[str, str]:
+    """Đọc hàng loạt blob tại `ref` bằng duy nhất 1 tiến trình `git cat-file --batch` (tránh spawn N lần trên Windows)."""
+    if not rel_paths or not is_safe_git_ref(ref):
+        return {}
+    out_map: dict[str, str] = {}
+    batch_paths: list[str] = []
+    for p in rel_paths:
+        if "\0" in p:
+            continue
+        if "\n" in p or "\r" in p:
+            txt = _git_show_text(root, ref, p)
+            if txt is not None:
+                out_map[p] = txt
+        else:
+            batch_paths.append(p)
+    if not batch_paths:
+        return out_map
+    payload = "".join(f"{ref}:{p}\n" for p in batch_paths).encode("utf-8")
+    try:
+        res = run_captured(
+            safe_git_cmd("cat-file", "--batch"),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=30,
+            input_bytes=payload,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return out_map
+    if res.returncode != 0:
+        return out_map
+    raw = res.stdout
+    pos = 0
+    total = len(raw)
+    for p in batch_paths:
+        nl = raw.find(b"\n", pos)
+        if nl == -1:
+            break
+        header = raw[pos:nl].decode("utf-8", "replace")
+        pos = nl + 1
+        if header.endswith(" missing") or header.endswith(" ambiguous"):
+            continue
+        parts = header.rsplit(" ", 2)
+        if len(parts) != 3:
+            break
+        _oid, obj_type, size_str = parts
+        try:
+            size = int(size_str)
+        except ValueError:
+            break
+        if size < 0 or pos + size > total:
+            break
+        if obj_type == "blob" and size <= MAX_MODEL_SOURCE_BYTES:
+            out_map[p] = raw[pos : pos + size].decode("utf-8", "replace")
+        pos += size
+        if pos < total and raw[pos : pos + 1] == b"\n":
+            pos += 1
+    return out_map
+
+
 def _git_renames(root: Path, base_sha: str, head_sha: str | None) -> dict[str, str]:
     cmd = ["diff", "--name-status", "-z", "-M", "--relative", base_sha]
     if head_sha is not None:
@@ -346,23 +406,27 @@ def _walk_project_files(root: Path, exts: frozenset[str], source: SourcePolicy |
     if not root.is_dir():
         return []
     found: set[str] = set()
-    for p in root.rglob("*"):
-        if p.is_symlink() or not p.is_file():
-            continue
-        if p.suffix.lower() not in exts:
-            continue
-        try:
-            rel = p.relative_to(root).as_posix()
-        except ValueError:
-            continue
-        parts = rel.split("/")
-        if set(parts[:-1]) & SKIP_DIRS:
-            continue
-        if source is not None and not source.allows(rel):
-            continue
-        found.add(rel)
-        if len(found) >= _MAX_SCAN_FILES:
-            break
+    for dirpath, dirnames, filenames in os.walk(str(root), followlinks=False):
+        cur_dir = Path(dirpath)
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in SKIP_DIRS and not (cur_dir / d).is_symlink()
+        )
+        for fname in sorted(filenames):
+            if Path(fname).suffix.lower() not in exts:
+                continue
+            fpath = cur_dir / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                rel = fpath.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if source is not None and not source.allows(rel):
+                continue
+            found.add(rel)
+            if len(found) >= _MAX_SCAN_FILES:
+                return sorted(found)
     return sorted(found)
 
 
@@ -442,11 +506,13 @@ def _collect_symbol_index(
         except sqlite3.Error as exc:
             return {}, {}, {}, set(), f"graph_db_unavailable: {type(exc).__name__}"
 
+    head_spans_by_file: dict[str, list[Any]] = {}
     for rel, text in head_code_texts.items():
         is_idx = not indexed_files or rel in indexed_files
         if indexed_files and rel not in indexed_files:
             unindexed_files.add(rel)
         spans = bytes_spans(text.encode("utf-8", "replace"), rel) or []
+        head_spans_by_file[rel] = spans
         for sp in spans:
             rec = {
                 "name": sp.name,
@@ -468,7 +534,10 @@ def _collect_symbol_index(
                 head_routes.setdefault(rpath, []).append((nm.group(1).upper(), rel, line_no))
 
     for rel, text in base_code_texts.items():
-        spans = bytes_spans(text.encode("utf-8", "replace"), rel) or []
+        if rel in head_spans_by_file and head_code_texts.get(rel) == text:
+            spans = head_spans_by_file[rel]
+        else:
+            spans = bytes_spans(text.encode("utf-8", "replace"), rel) or []
         for sp in spans:
             base_syms.setdefault(sp.name, []).append({
                 "name": sp.name,
@@ -1110,11 +1179,11 @@ def _load_side_texts(
             warnings.append(msg)
             parse_errors.append({"file": sha, "line": None, "kind": "git_read_error", "message": msg})
             return out, warnings, parse_errors
-        for p in tree:
-            if Path(p).suffix.lower() in all_exts and (source is None or source.allows(p)):
-                txt = _git_show_text(root_path, sha, p)
-                if txt is not None:
-                    out[p] = txt
+        wanted = [
+            p for p in tree
+            if Path(p).suffix.lower() in all_exts and (source is None or source.allows(p))
+        ]
+        out.update(_git_show_texts_batch(root_path, sha, wanted))
         return out, warnings, parse_errors
     if allow_disk:
         for p in _walk_project_files(root_path, all_exts, source):

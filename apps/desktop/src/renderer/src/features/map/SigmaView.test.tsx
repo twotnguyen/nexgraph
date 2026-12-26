@@ -455,11 +455,15 @@ describe('SigmaView (GUI-02)', () => {
     expect(within(controls).getByRole('button', { name: 'Vùng cộng đồng' }).style.whiteSpace).toBe('nowrap')
 
     await user.click(within(controls).getByRole('button', { name: 'Vai trò' }))
-    await user.click(within(controls).getByRole('button', { name: 'Siêu cạnh' }))
-
-    const dock = document.querySelector('.map-panels-dock') as HTMLElement
+    let dock = document.querySelector('.map-panels-dock') as HTMLElement
     expect(dock).not.toBeNull()
     expect(dock).toContainElement(screen.getByRole('region', { name: 'Phân tích vai trò & điểm nối (B07)' }))
+
+    // Mở Siêu cạnh sẽ tự đóng Vai trò để không che kín bản đồ giữa màn hình.
+    await user.click(within(controls).getByRole('button', { name: 'Siêu cạnh' }))
+    dock = document.querySelector('.map-panels-dock') as HTMLElement
+    expect(dock).not.toBeNull()
+    expect(screen.queryByRole('region', { name: 'Phân tích vai trò & điểm nối (B07)' })).toBeNull()
     const heRegion = screen.getByRole('region', { name: 'Lớp siêu cạnh' })
     expect(dock).toContainElement(heRegion)
     expect(await within(heRegion).findByRole('alert')).toHaveTextContent('hyperedges rpc failed')

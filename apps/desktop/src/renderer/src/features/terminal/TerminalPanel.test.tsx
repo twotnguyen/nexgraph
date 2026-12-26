@@ -19,11 +19,13 @@ vi.mock('@xterm/xterm', () => ({
     onResize() { return { dispose() {} } }
     registerLinkProvider() { return { dispose() {} } }
     focus() {}
+    clear() {}
+    getSelection() { return '' }
     dispose() {}
   }
 }))
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
-vi.mock('@xterm/addon-search', () => ({ SearchAddon: class {} }))
+vi.mock('@xterm/addon-search', () => ({ SearchAddon: class { findNext() {} findPrevious() {} clearDecorations() {} } }))
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }))
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -208,4 +210,15 @@ it('phím Shift+Escape phóng to rồi thu nhỏ lại sạch (không kẹt stal
   fireEvent.keyDown(tab, { key: 'Escape', shiftKey: true })
   expect(panel).not.toHaveAttribute('data-maximized')
   expect(onZoomChange).toHaveBeenLastCalledWith(false)
+})
+
+it('VQA5A-P2-06: thanh Tìm trong terminal nằm phía trên terminal-body chứ không nằm đè bên trong xterm', () => {
+  setupTerminalApi()
+  render(<TerminalPanel {...baseProps} projectId="p-search-bar" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Tìm trong terminal' }))
+  const searchBar = screen.getByRole('search', { name: 'Tìm trong terminal' })
+  const body = document.querySelector('.terminal-body')
+  expect(body).not.toBeNull()
+  expect(body?.contains(searchBar)).toBe(false)
+  expect(searchBar.nextElementSibling).toBe(body)
 })

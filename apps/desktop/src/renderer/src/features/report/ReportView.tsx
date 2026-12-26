@@ -12,7 +12,7 @@ import { EvalMetricsSection } from './EvalMetricsSection'
 import { LessonsSection } from './LessonsSection'
 import { PinnedReportBundle } from './PinnedReportBundle'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgText, type Message } from '../../shared/lib/messages'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
 
 interface Props {
   projectId: string
@@ -321,22 +321,36 @@ export function ReportView({
       return
     }
     let alive = true
+    let settled = false
     setDocDriftLoading(true)
     setDocDriftError(null)
-    loader(projectId)
+    const timeoutId = window.setTimeout(() => {
+      if (!alive || settled) return
+      settled = true
+      setDocDrift(null)
+      setDocDriftError(msg('Kiểm tra sai lệch tài liệu quá thời gian phản hồi. Bấm Thử lại để quét lại.'))
+      setDocDriftLoading(false)
+    }, 25_000)
+    Promise.resolve()
+      .then(() => loader(projectId))
       .then((d) => {
-        if (!alive) return
+        if (!alive || settled) return
+        settled = true
+        window.clearTimeout(timeoutId)
         setDocDrift(d)
         setDocDriftLoading(false)
       })
       .catch((e: unknown) => {
-        if (!alive) return
+        if (!alive || settled) return
+        settled = true
+        window.clearTimeout(timeoutId)
         setDocDrift(null)
         setDocDriftError(errorMsg(e))
         setDocDriftLoading(false)
       })
     return () => {
       alive = false
+      window.clearTimeout(timeoutId)
     }
   }, [projectId, revision, retry, docDriftRetry])
 

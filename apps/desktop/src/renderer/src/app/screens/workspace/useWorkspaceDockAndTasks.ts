@@ -78,12 +78,13 @@ export function useWorkspaceDockAndTasks({
   // NG-ACT-1 / PR-4: "Hỏi Nex" / Advisor điền câu hỏi (+ chế độ và ngữ cảnh tùy chọn) vào ô chat của agent (không tự gửi).
   const askSeq = useRef(0)
   const [ask, setAsk] = useState<AgentAskRequest | null>(null)
-  const askNex = (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => {
+  const askNex = (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem; contexts?: AgentContextItem[] }) => {
     setAsk({
       text,
       nonce: ++askSeq.current,
       ...(opts?.mode ? { mode: opts.mode } : {}),
-      ...(opts?.context ? { context: opts.context } : {})
+      ...(opts?.context ? { context: opts.context } : {}),
+      ...(opts?.contexts?.length ? { contexts: opts.contexts } : {})
     })
     setChatOpen(true)
   }

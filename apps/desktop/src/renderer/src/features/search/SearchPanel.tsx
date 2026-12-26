@@ -1422,14 +1422,26 @@ function AstPatternSearch({ projectId, revision = 0, onOpenCode }: Props) {
             <p className="muted">{vi.search.empty}</p>
           ) : (
             <ul className="search-results">
-              {(lastValidResult.matches as ExtendedAstMatch[]).map((m, idx) => (
+              {(lastValidResult.matches as ExtendedAstMatch[]).map((m, idx) => {
+                const cut = m.file.lastIndexOf('/') + 1
+                const dir = cut > 0 ? m.file.slice(0, cut) : ''
+                const base = cut > 0 ? m.file.slice(cut) : m.file
+                return (
                 <li key={`${m.file}:${m.line}:${m.column}:${idx}`}>
                   <button
                     type="button"
+                    title={`${m.file}:${m.line}:${m.column}`}
                     onClick={() => onOpenCode?.(m.file, m.line, m.column)}
                   >
-                    <span className="mono muted">{m.file}:{m.line}:{m.column}</span>
-                    <span className="mono">{m.text}</span>
+                    <span
+                      className="ast-loc muted"
+                      style={{ display: 'flex', alignItems: 'baseline', width: '100%', minWidth: 0, maxWidth: '100%', overflow: 'hidden' }}
+                    >
+                      {dir && <span className="ast-loc-dir">{dir}</span>}
+                      <span className="ast-loc-base">{base}</span>
+                      <span className="ast-loc-pos" style={{ flex: '0 0 auto', flexShrink: 0, whiteSpace: 'nowrap' }}>:{m.line}:{m.column}</span>
+                    </span>
+                    <span className="ast-match-text">{m.text}</span>
                     {m.captures && Object.keys(m.captures).length > 0 && (
                       <span className="ast-captures-row">
                         {Object.entries(m.captures).map(([k, v]) => (
@@ -1450,7 +1462,8 @@ function AstPatternSearch({ projectId, revision = 0, onOpenCode }: Props) {
                     )}
                   </button>
                 </li>
-              ))}
+                )
+              })}
             </ul>
           )}
         </div>

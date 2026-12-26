@@ -34,7 +34,12 @@ export type ExcerptRangeInput = {
   label?: string
 }
 
-export type MultiBufferRequest = { id: string; title: Message; excerpts: BufferExcerpt[] }
+export type MultiBufferRequest = {
+  id: string
+  title: Message
+  excerpts: BufferExcerpt[]
+  fetchExcerptPage?: (offset: number, signal: AbortSignal) => Promise<BufferExcerpt[] | null>
+}
 
 let pending: MultiBufferRequest | null = null
 const listeners = new Set<() => void>()

@@ -51,6 +51,7 @@ export interface QueryStudioTemplateDraft {
 
 export interface ToolCatalogPopoverProps {
   open?: boolean
+  embedded?: boolean
   mode: AgentMode
   allowCommands?: boolean
   disabledTools?: readonly string[]
@@ -897,6 +898,7 @@ function groupOptionLabel(group: ToolCatalogUiGroup): string {
  */
 export function ToolCatalogPopover({
   open = true,
+  embedded = false,
   mode,
   allowCommands = false,
   disabledTools = [],
@@ -1174,7 +1176,7 @@ export function ToolCatalogPopover({
   return (
     <section
       className={className ? `ng-tool-catalog-popover ${className}` : 'ng-tool-catalog-popover'}
-      role="dialog"
+      role={embedded ? 'region' : 'dialog'}
       aria-label={tr('Danh mục công cụ @tools.catalog và Query Studio')}
       data-testid="tool-catalog-popover"
       data-mode={mode}

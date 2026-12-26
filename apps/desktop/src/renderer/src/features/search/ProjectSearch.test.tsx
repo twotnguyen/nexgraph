@@ -285,6 +285,7 @@ it('chế độ Mẫu AST gọi astSearch đúng tham số, hiện kết quả v
   expect(searchText).not.toHaveBeenCalled()
   const row = await screen.findByTitle('src/a.ts:3:5')
   expect(row).toHaveTextContent('src/a.ts:3:5')
+  expect(row.querySelector('.ps-ast-pos')?.textContent).toBe(':3:5')
   expect(row).toHaveTextContent('foo($BAR)')
   expect(screen.getByTitle('src/b.ts:7:1')).toBeTruthy()
   expect(screen.getByRole('status')).toHaveTextContent('2 kết quả — còn nữa')

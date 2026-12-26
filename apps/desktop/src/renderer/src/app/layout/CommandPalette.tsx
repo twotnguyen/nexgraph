@@ -103,7 +103,7 @@ export function CommandPaletteHost() {
         }} />
         : <>
           <button type="button" disabled={!!bindingFor(command.id)} onClick={() => setRecording(command.id)}>{tr('Thêm phím tắt…')}</button>
-          <button type="button" disabled={!bindingFor(command.id)} onClick={() => setRecording(command.id)}>{tr('Đổi phím tắt…')} <kbd>⌘↵</kbd></button>
+          <button type="button" disabled={!bindingFor(command.id)} onClick={() => setRecording(command.id)}>{tr('Đổi phím tắt…')} <kbd>{formatKey('mod+enter')}</kbd></button>
           <button type="button" onClick={pick}>{tr('Chạy')} <kbd>↵</kbd></button>
         </>}
       onPick={(command) => {

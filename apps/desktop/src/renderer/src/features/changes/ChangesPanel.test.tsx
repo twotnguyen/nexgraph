@@ -753,4 +753,41 @@ describe('ChangesPanel', () => {
     await userEvent.click(within(verifyRegion2).getByRole('button', { name: 'Chạy kiểm chứng' }))
     expect(await within(verifyRegion2).findByRole('alert')).toHaveTextContent('thiếu bridge verify.run')
   })
+
+  it('B05A-01: phân tích chuỗi JSON thô trong parse_errors thành cảnh báo tiếng Việt dễ đọc có thể mở mã', async () => {
+    const onOpenCode = vi.fn()
+    const withJsonParseErr = {
+      ...full,
+      structural_delta: {
+        touched_files: ['demo-qa/conflict_demo.ts'],
+        removed_symbols: [],
+        renamed_symbols: [],
+        dangling_callers: [],
+        dangling_importers: [],
+        signature_changes: [],
+        new_import_cycles: [],
+        suppressed_files: ['demo-qa/conflict_demo.ts'],
+        parse_errors: [
+          {
+            file: 'demo-qa/conflict_demo.ts',
+            kind: 'syntax_error',
+            line: null,
+            message: '{"error_line": 8, "symbols_extracted": 2, "language": "typescript", "phase": "ast", "message": "Cú pháp lỗi tại dòng 8"}'
+          }
+        ],
+        elapsed_ms: 5
+      }
+    }
+
+    render(<ChangesPanel {...base} projectId="p-json-err" changes={withJsonParseErr} onOpenCode={onOpenCode} />)
+    const deltaAlert = screen.getByRole('alert', { name: 'Cảnh báo vỡ cấu trúc' })
+    expect(deltaAlert).toHaveTextContent('Cú pháp lỗi tại dòng 8')
+    expect(deltaAlert).toHaveTextContent('TypeScript')
+    expect(deltaAlert).toHaveTextContent('phân tích AST')
+    expect(deltaAlert).toHaveTextContent('đã trích xuất 2 ký hiệu')
+    expect(deltaAlert.textContent).not.toContain('{"error_line"')
+
+    await userEvent.click(within(deltaAlert).getByRole('button', { name: 'demo-qa/conflict_demo.ts:8' }))
+    expect(onOpenCode).toHaveBeenCalledWith('demo-qa/conflict_demo.ts', 8)
+  })
 })

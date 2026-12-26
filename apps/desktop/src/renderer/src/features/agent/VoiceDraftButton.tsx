@@ -79,11 +79,14 @@ function formatDuration(ms: number): string {
 
 const pillBaseStyle: CSSProperties = {
   display: 'inline-flex',
-  flexWrap: 'wrap',
   alignItems: 'center',
   gap: '6px',
-  minWidth: 0,
-  maxWidth: '100%'
+  flex: 'none'
+}
+
+const floatingNoticeStyle: CSSProperties = {
+  boxSizing: 'border-box',
+  zIndex: 14
 }
 
 const activeBarStyle: CSSProperties = {
@@ -221,6 +224,7 @@ export function VoiceDraftButton({
     deferredReason: modelStatus === 'model_missing' ? 'model_missing' : null
   }))
   const [elapsedMs, setElapsedMs] = useState(0)
+  const [missingNoticeOpen, setMissingNoticeOpen] = useState(false)
 
   useEffect(() => {
     const initial = callbacksRef.current
@@ -257,6 +261,7 @@ export function VoiceDraftButton({
     controllerRef.current = ctrl
     setSnap(ctrl.snapshot())
     setElapsedMs(0)
+    setMissingNoticeOpen(false)
     const unsubscribe = ctrl.subscribe((next) => {
       setSnap(next)
       if (next.status !== 'recording') setElapsedMs(next.durationMs)
@@ -342,11 +347,31 @@ export function VoiceDraftButton({
   const isModelMissing = snap.status === 'model_missing' || modelStatus === 'model_missing'
   const isCheckingModel = modelStatus === 'checking'
 
+  useEffect(() => {
+    if (!isModelMissing) setMissingNoticeOpen(false)
+  }, [isModelMissing])
+
+  useEffect(() => {
+    if (!missingNoticeOpen) return
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMissingNoticeOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [missingNoticeOpen])
+
   const handleContainerKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'Escape' && isActive) {
       event.preventDefault()
       event.stopPropagation()
       controllerRef.current?.cancel()
+    } else if (event.key === 'Escape' && missingNoticeOpen) {
+      event.preventDefault()
+      event.stopPropagation()
+      setMissingNoticeOpen(false)
     }
   }
 
@@ -411,42 +436,59 @@ export function VoiceDraftButton({
           type="button"
           className="agent-round"
           aria-label={tr('Nhập bằng giọng nói')}
-          aria-pressed={false}
+          aria-pressed={isModelMissing ? missingNoticeOpen : false}
+          aria-disabled={isModelMissing || undefined}
+          style={isModelMissing ? { opacity: 0.55 } : undefined}
           title={
             isModelMissing
-              ? tr('Thiếu model faster-whisper cục bộ — Hoãn có điều kiện')
+              ? tr('Hoãn có điều kiện: thiếu model faster-whisper cục bộ. Hãy gõ văn bản bình thường.')
               : isCheckingModel
                 ? tr('Đang kiểm tra model giọng nói cục bộ…')
                 : tr('Nhập bằng giọng nói (cục bộ, không tự gửi)')
           }
-          disabled={disabled || isModelMissing || isCheckingModel}
-          onClick={() => { void controllerRef.current?.start() }}
+          disabled={disabled || isCheckingModel}
+          onClick={() => {
+            if (isModelMissing) {
+              setMissingNoticeOpen((v) => !v)
+              return
+            }
+            void controllerRef.current?.start()
+          }}
         >
           <MicIcon size={15} />
         </button>
       )}
 
-      {isModelMissing && (
-        <span style={deferredBannerStyle} role="status">
-          {tr('Hoãn có điều kiện: thiếu model faster-whisper cục bộ. Hãy gõ văn bản bình thường.')}
-        </span>
+      {isModelMissing && missingNoticeOpen && (
+        <div className="agent-voice-notice" style={{ ...deferredBannerStyle, ...floatingNoticeStyle }} role="status">
+          <span>{tr('Hoãn có điều kiện: thiếu model faster-whisper cục bộ. Hãy gõ văn bản bình thường.')}</span>
+          <button
+            type="button"
+            className="agent-icon-button"
+            aria-label={tr('Đóng thông báo giọng nói')}
+            onClick={() => setMissingNoticeOpen(false)}
+            style={{ width: '18px', height: '18px', color: 'currentColor', flex: 'none' }}
+          >
+            <CloseIcon size={10} />
+          </button>
+        </div>
       )}
 
       {snap.status === 'draft_ready' && (
-        <span style={draftReadyBannerStyle} role="status">
+        <span className="agent-voice-notice" style={{ ...draftReadyBannerStyle, ...floatingNoticeStyle }} role="status">
           {tr('Đã điền @composer.draft — kiểm tra rồi bấm Gửi')}
         </span>
       )}
 
       {snap.status === 'error' && snap.error && (
-        <div style={alertBannerStyle} role="alert">
+        <div className="agent-voice-notice" style={{ ...alertBannerStyle, ...floatingNoticeStyle }} role="alert">
           <span>{snap.error}</span>
           <button
             type="button"
             className="agent-icon-button"
             aria-label={tr('Đóng thông báo lỗi micro')}
             onClick={() => controllerRef.current?.dismissError()}
-            style={{ width: '18px', height: '18px', color: 'currentColor' }}
+            style={{ width: '18px', height: '18px', color: 'currentColor', flex: 'none' }}
           >
             <CloseIcon size={10} />
           </button>

@@ -528,6 +528,7 @@ export function ChannelInspector({
             <tbody>
               {protocolRows.map((row) => {
                 const meta = CHANNEL_TYPE_META[row.channel_type]
+                const linkedCount = Math.max(0, row.detected_count - row.unlinked_count)
                 return (
                   <tr key={row.channel_type}>
                     <td>
@@ -535,7 +536,7 @@ export function ChannelInspector({
                       <span className="api-muted" style={{ marginLeft: 6 }}>{meta.label}</span>
                     </td>
                     <td>{meta.mechanismHint}</td>
-                    <td>{formatNumber(row.detected_count)}</td>
+                    <td>{formatNumber(linkedCount)}</td>
                     <td>{formatNumber(row.unlinked_count)}</td>
                     <td>
                       {row.supported ? (

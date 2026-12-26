@@ -1572,10 +1572,10 @@ export function AtlasCanvas({
 const rootStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
-  gap: 8,
+  gap: 6,
   height: '100%',
   minHeight: 0,
-  padding: 10,
+  padding: '6px 10px 10px',
   boxSizing: 'border-box',
   background: 'var(--color-bg)',
   color: 'var(--color-text)',
@@ -1587,11 +1587,11 @@ const headerBarStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: 8,
+  gap: 6,
   flexWrap: 'wrap',
-  padding: '8px 10px',
+  padding: '5px 8px',
   border: '1px solid var(--color-border)',
-  borderRadius: 10,
+  borderRadius: 8,
   background: 'var(--color-surface)'
 }
 
@@ -1630,11 +1630,11 @@ const fallbackPillStyle: CSSProperties = {
 const filterBarStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
-  gap: 10,
+  gap: 8,
   flexWrap: 'wrap',
-  padding: '6px 10px',
+  padding: '5px 8px',
   border: '1px solid var(--color-border)',
-  borderRadius: 10,
+  borderRadius: 8,
   background: 'var(--color-surface)'
 }
 
@@ -1694,11 +1694,11 @@ const sceneBarStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: 8,
+  gap: 6,
   flexWrap: 'wrap',
-  padding: '7px 10px',
+  padding: '5px 8px',
   border: '1px solid var(--color-border)',
-  borderRadius: 10,
+  borderRadius: 8,
   background: 'var(--panel-raised)'
 }
 
@@ -1719,15 +1719,15 @@ const mainSplitStyle: CSSProperties = {
   display: 'flex',
   flexWrap: 'wrap',
   gap: 10,
-  flex: '1 0 auto',
-  minHeight: 440,
+  flex: '1 1 520px',
+  minHeight: 520,
   overflow: 'visible'
 }
 
 const stagePaneStyle: CSSProperties = {
   flex: '1 1 560px',
   minWidth: 0,
-  minHeight: 440,
+  minHeight: 520,
   border: '1px solid var(--color-border)',
   borderRadius: 10,
   background: 'var(--color-surface)',

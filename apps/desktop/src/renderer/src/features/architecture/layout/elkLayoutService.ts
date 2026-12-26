@@ -5,8 +5,8 @@ export interface LayoutNode { id: string; width: number; height: number }
 export interface LayoutEdge { id: string; source: string; target: string }
 export type LayoutRunner = ElkLayoutRunner
 
-/** `layered`: xếp lớp trái → phải. `layered-down`: trên → dưới (sơ đồ khối, hoặc khung cao hơn rộng). */
-export type LayoutKind = 'layered' | 'layered-down'
+/** `layered`: xếp lớp trái → phải. `layered-down`: trên → dưới (sơ đồ khối). `c4-down`: C4 nhiều nhãn cạnh dài cần hành lang rộng. */
+export type LayoutKind = 'layered' | 'layered-down' | 'c4-down'
 export interface Point { x: number; y: number }
 export interface Layout {
   /** Góc trên trái của từng nút. */
@@ -23,7 +23,17 @@ const LAYERED = {
 }
 const OPTIONS: Record<LayoutKind, Record<string, string>> = {
   layered: { ...LAYERED, 'elk.direction': 'RIGHT', 'elk.layered.spacing.nodeNodeBetweenLayers': '80' },
-  'layered-down': { ...LAYERED, 'elk.direction': 'DOWN', 'elk.layered.spacing.nodeNodeBetweenLayers': '64' }
+  'layered-down': { ...LAYERED, 'elk.direction': 'DOWN', 'elk.layered.spacing.nodeNodeBetweenLayers': '64' },
+  'c4-down': {
+    ...LAYERED,
+    'elk.direction': 'DOWN',
+    'elk.spacing.nodeNode': '72',
+    'elk.spacing.edgeNode': '68',
+    'elk.spacing.edgeEdge': '24',
+    'elk.layered.spacing.nodeNodeBetweenLayers': '88',
+    'elk.layered.spacing.edgeNodeBetweenLayers': '36',
+    'elk.layered.spacing.edgeEdgeBetweenLayers': '20'
+  }
 }
 
 /** Dựng đồ thị đầu vào cho ELK; bỏ cạnh trỏ tới nút không có trong danh sách. */

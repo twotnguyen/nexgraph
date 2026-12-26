@@ -38,8 +38,8 @@
 .terminal-pane-head > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .terminal-surface { flex: 1; min-height: 0; padding: 0 4px 4px 10px; }
 .terminal-surface .xterm { height: 100%; }
-.terminal-search { position: absolute; z-index: 3; top: 4px; right: 8px; display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); box-shadow: 0 3px 12px #0003; }
-.terminal-search input { width: 180px; min-width: 70px; height: 24px; padding: 0 6px; border: 1px solid var(--color-border); border-radius: 4px; background: var(--color-bg); color: var(--color-text); font-size: 12px; }
+.terminal-search { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 8px; border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+.terminal-search input { flex: 0 1 220px; width: 180px; min-width: 70px; height: 24px; padding: 0 6px; border: 1px solid var(--color-border); border-radius: 4px; background: var(--color-bg); color: var(--color-text); font-size: 12px; }
 .terminal-search-previous svg { transform: rotate(-90deg); }
 .terminal-search-next svg { transform: rotate(90deg); }
 .terminal-resize { position: absolute; z-index: 2; top: -3px; right: 0; left: 0; height: 5px; cursor: row-resize; }

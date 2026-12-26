@@ -80,6 +80,8 @@ interface UseWorkspaceCommandsOptions {
   debugStatus: DebugStatus
   debugTarget?: string
   collab: CollabState
+  hasPages?: boolean
+  prsAvailable?: boolean
   selectView: (view: MainTab | 'tree') => void
   highlightFromChat: (nodes: GraphNode[], edges: GraphEdge[], note: string | null) => void
   exportCurrent: () => void
@@ -203,10 +205,10 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
     if (o.panel !== 'debug') o.togglePanel('debug')
     if (o.debugStatus === 'idle') void startDebugging(o.projectId, kind, o.debugTarget ?? null)
   })
-  useCommand('debug.step_over', () => debugStep('next'))
-  useCommand('debug.step_into', () => debugStep('stepIn'))
-  useCommand('debug.step_out', () => debugStep('stepOut'))
-  useCommand('debug.stop', stopDebugging)
+  useCommand('debug.step_over', () => debugStep('next'), o.debugStatus === 'stopped')
+  useCommand('debug.step_into', () => debugStep('stepIn'), o.debugStatus === 'stopped')
+  useCommand('debug.step_out', () => debugStep('stepOut'), o.debugStatus === 'stopped')
+  useCommand('debug.stop', stopDebugging, o.debugStatus !== 'idle')
   useCommand('debug.pause', pauseDebugging, o.debugStatus === 'running')
   useCommand('debug.restart', restartDebugging, o.debugStatus !== 'idle' && o.debugStatus !== 'starting')
   useCommand('debug.clear_breakpoints', clearAllBreakpoints)
@@ -238,6 +240,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.overview', () => o.selectView('overview'))
   useCommand('view.arch', () => o.selectView('arch'))
   useCommand('view.c4', () => o.selectView('c4'))
+  useCommand('view.pages', () => o.selectView('pages'), o.hasPages !== false)
   useCommand('view.api', () => o.selectView('api'))
   useCommand('view.stack', () => o.selectView('stack'))
   useCommand('view.infra', () => o.selectView('infra'))
@@ -251,6 +254,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.history', () => o.selectView('history'))
   useCommand('view.study', () => o.selectView('study'))
   useCommand('view.upgrades', () => o.selectView('upgrades'))
+  useCommand('view.prs', () => o.setTab('prs'), Boolean(o.prsAvailable))
   useCommand('graph.export', () => o.exportCurrent())
   useCommand('graph.reindex', () => o.onReindex?.(), !!o.onReindex)
   useCommand('graph.index_options', () => o.onOpenIndexOptions?.(), !!o.onOpenIndexOptions)

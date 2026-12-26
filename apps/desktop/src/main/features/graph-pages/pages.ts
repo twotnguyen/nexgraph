@@ -350,6 +350,85 @@ export async function resolveGraphPage(root: string, name: string, fallbackDir?:
   }
 }
 
+const GRAPH_HTML_DATASET_MARKER = /const nodesDS = new vis\.DataSet\(RAW_NODES\.map\(\(n, i\) => \(\{[\s\S]*?x:\s*30 \* Math\.sqrt\(i\) \* Math\.cos\(i \* 2\.4\),\s*y:\s*30 \* Math\.sqrt\(i\) \* Math\.sin\(i \* 2\.4\),/
+const GRAPH_HTML_NETWORK_MARKER = /physics:\s*\{\s*enabled:\s*true,\s*solver:\s*'forceAtlas2Based',\s*forceAtlas2Based:\s*\{[\s\S]*?\},\s*stabilization:\s*\{\s*iterations:\s*200,\s*fit:\s*true\s*\},?\s*\},/
+const GRAPH_HTML_EDGES_SMOOTH_MARKER = /edges:\s*\{\s*smooth:\s*\{\s*type:\s*'continuous',\s*roundness:\s*0\.2\s*\},\s*selectionWidth:\s*3\s*\},?/
+
+const LARGE_GRAPH_SEED_HELPER = `const __nxLarge = RAW_NODES.length > 500;
+const __nxMed = RAW_NODES.length > 250 && !__nxLarge;
+const __nxPos = (function () {
+  if (!__nxLarge) return null;
+  const groups = new Map();
+  for (let i = 0; i < RAW_NODES.length; i++) {
+    const cid = RAW_NODES[i].community == null ? 0 : RAW_NODES[i].community;
+    let bucket = groups.get(cid);
+    if (!bucket) { bucket = []; groups.set(cid, bucket); }
+    bucket.push(i);
+  }
+  const entries = [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
+  const pos = new Array(RAW_NODES.length);
+  const count = entries.length;
+  const ringR = count <= 1 ? 0 : Math.max(460, 240 * Math.sqrt(count) + 320);
+  entries.forEach((entry, gi) => {
+    const members = entry[1];
+    members.sort((a, b) => (RAW_NODES[b].degree || 0) - (RAW_NODES[a].degree || 0));
+    const angle = count <= 1 ? 0 : (2 * Math.PI * gi) / count - Math.PI / 2;
+    const cx = ringR * Math.cos(angle);
+    const cy = ringR * Math.sin(angle);
+    for (let k = 0; k < members.length; k++) {
+      const r = k === 0 ? 0 : 28 * Math.sqrt(k);
+      const a = k * 2.399963229728653;
+      pos[members[k]] = { x: Math.round(cx + r * Math.cos(a)), y: Math.round(cy + r * Math.sin(a)) };
+    }
+  });
+  return pos;
+})();
+`
+
+/**
+ * Tối ưu đồ thị vis-network cỡ lớn (>500 nút, vd 2.600+ nút của dự án lớn) ngay tại lớp phục vụ:
+ * tránh 200 vòng forceAtlas2Based chặn luồng 30-60s khiến canvas #graph đen trống hoàn toàn
+ * (cả với tệp graph.html đã xuất sẵn trên đĩa mà chưa cần lập chỉ mục lại).
+ */
+export function optimizeLargeGraphHtml(html: string): string {
+  if (!GRAPH_HTML_NETWORK_MARKER.test(html)) return html
+  let out = html.replace('#graph { flex: 1; }', '#graph { flex: 1; min-width: 0; min-height: 0; height: 100%; }')
+  if (GRAPH_HTML_DATASET_MARKER.test(out)) {
+    out = out.replace(
+      GRAPH_HTML_DATASET_MARKER,
+      (match) =>
+        `${LARGE_GRAPH_SEED_HELPER}${match
+          .replace('x: 30 * Math.sqrt(i) * Math.cos(i * 2.4),', 'x: __nxPos ? __nxPos[i].x : 30 * Math.sqrt(i) * Math.cos(i * 2.4),')
+          .replace('y: 30 * Math.sqrt(i) * Math.sin(i * 2.4),', 'y: __nxPos ? __nxPos[i].y : 30 * Math.sqrt(i) * Math.sin(i * 2.4),')}`
+    )
+    out = out.replace(
+      GRAPH_HTML_NETWORK_MARKER,
+      `physics: {
+    enabled: !__nxLarge,
+    solver: 'forceAtlas2Based',
+    forceAtlas2Based: {
+      gravitationalConstant: -60,
+      centralGravity: 0.005,
+      springLength: 120,
+      springConstant: 0.08,
+      damping: 0.4,
+      avoidOverlap: 0.8,
+    },
+    stabilization: __nxLarge ? false : { iterations: __nxMed ? 50 : 160, updateInterval: 25, fit: true },
+  },`
+    )
+    out = out.replace(
+      GRAPH_HTML_EDGES_SMOOTH_MARKER,
+      `edges: { smooth: __nxLarge ? false : { type: 'continuous', roundness: 0.2 }, selectionWidth: 3 },`
+    )
+    out = out.replace(
+      "network.once('stabilizationIterationsDone', () => {",
+      "if (__nxLarge) { requestAnimationFrame(() => { try { network.fit({ animation: false }); } catch (e) {} }); }\nnetwork.once('stabilizationIterationsDone', () => {"
+    )
+  }
+  return out
+}
+
 const SEGMENT = /(<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>)/gi
 /**
  * ADR 0025: đổi tên hiển thị ngay lúc phục vụ, không sửa tệp trong `.nexgraph/`.
@@ -560,7 +639,8 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
         }
       })
     }
-    const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(rawHtml)))
+    const prepared = name === GRAPH_FILE ? optimizeLargeGraphHtml(rawHtml) : rawHtml
+    const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(prepared)))
     return new Response(html, { status: 200, headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP } })
   }
   if (ext === '.md') {
@@ -943,7 +1023,7 @@ export function renderCommunityPage(graph: CommunityGraph): string {
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: flex; height: 100vh; overflow: hidden; }
-  #graph { flex: 1; }
+  #graph { flex: 1; min-width: 0; min-height: 0; height: 100%; }
   #sidebar { width: 280px; background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
   #community-head { padding: 12px 14px; border-bottom: 1px solid var(--border); }
   #community-name { font-size: 13px; color: var(--text); line-height: 1.4; }
@@ -1036,10 +1116,12 @@ const edgesDS = new vis.DataSet(RAW_EDGES.map(function (e, i) {
     width: e.width, color: e.color, arrows: { to: { enabled: true, scaleFactor: 0.5 } } };
 }));
 
+const __nxLarge = RAW_NODES.length > 500;
+const __nxMed = RAW_NODES.length > 250 && !__nxLarge;
 const container = document.getElementById('graph');
 const network = new vis.Network(container, { nodes: nodesDS, edges: edgesDS }, {
   physics: {
-    enabled: true,
+    enabled: !__nxLarge,
     solver: 'forceAtlas2Based',
     forceAtlas2Based: {
       gravitationalConstant: -60,
@@ -1049,12 +1131,18 @@ const network = new vis.Network(container, { nodes: nodesDS, edges: edgesDS }, {
       damping: 0.4,
       avoidOverlap: 0.8
     },
-    stabilization: { iterations: 200, fit: true }
+    stabilization: __nxLarge ? false : { iterations: __nxMed ? 50 : 160, updateInterval: 25, fit: true }
   },
   interaction: { hover: true, tooltipDelay: 100, hideEdgesOnDrag: true, navigationButtons: false, keyboard: false },
   nodes: { shape: 'dot', borderWidth: 1.5 },
-  edges: { smooth: { type: 'continuous', roundness: 0.2 }, selectionWidth: 3 }
+  edges: { smooth: __nxLarge ? false : { type: 'continuous', roundness: 0.2 }, selectionWidth: 3 }
 });
+if (__nxLarge) {
+  requestAnimationFrame(function () {
+    try { network.fit({ animation: false }); } catch (e) {}
+    window.__nxReady = true;
+  });
+}
 
 const THEME_KEY = 'graphify-theme';
 const themeMQ = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;

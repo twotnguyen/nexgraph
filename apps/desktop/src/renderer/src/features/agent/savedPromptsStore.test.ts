@@ -350,4 +350,78 @@ describe('AgentMessageList · J03 kiểm từng nhận định tách neo vs vai 
     expect(preview.symbolQuery).toBe('verifyFlow')
     expect(preview.blocked).toBe(false)
   })
+
+  it('B05B-02: gộp lại claim bị tách rời khỏi [[...]], làm sạch Markdown thô và luôn giữ nút Thu gọn khi có explicitClaims', async () => {
+    const user = userEvent.setup()
+    render(
+      createElement(AgentMessageList, {
+        projectId: 'p1',
+        projectName: 'demo',
+        cfg: null,
+        dormant: false,
+        configured: true,
+        modeLocked: false,
+        msgs: [
+          {
+            id: 2,
+            role: 'assistant',
+            content: '- **Entrypoint**: `backend/src/main.ts` khởi tạo Nest app. [[backend/src/main.ts:15-77]]',
+            citations: [{ raw: '[[backend/src/main.ts:15-77]]', file: 'backend/src/main.ts', start: 15, end: 77, valid: true, reason: null }],
+            tools: [],
+            claims: [
+              {
+                claimId: 'claim-1',
+                text: '**Entrypoint**: `backend/src/main.ts` khởi tạo Nest app.',
+                anchorValid: false,
+                claimRole: 'unknown',
+                claimSupported: false,
+                questionOpen: true,
+                reason: 'Nhận định chưa có trích dẫn nguồn kiểm chứng được.',
+                citations: []
+              },
+              {
+                claimId: 'claim-2',
+                text: '[[backend/src/main.ts:15-77]]',
+                anchorValid: true,
+                claimRole: 'unknown',
+                claimSupported: false,
+                questionOpen: true,
+                citations: [{ raw: '[[backend/src/main.ts:15-77]]', file: 'backend/src/main.ts', start: 15, end: 77, anchorValid: true, role: 'unknown' }]
+              }
+            ]
+          }
+        ],
+        busy: false,
+        draft: '',
+        tool: null,
+        openTools: null,
+        listRef: { current: null },
+        onScrollFollow: vi.fn(),
+        onPickStarter: vi.fn(),
+        onOpenConnect: vi.fn(),
+        onOpenCode: vi.fn(),
+        onHighlight: vi.fn(),
+        onToggleTools: vi.fn()
+      })
+    )
+
+    const drawer = screen.getByRole('region', { name: 'Ngăn kiểm chứng nhận định' })
+    expect(drawer.style.gridTemplateColumns).toBe('minmax(0, 1fr)')
+    expect(drawer.style.overflowX).toBe('hidden')
+    const collapseBtn = within(drawer).getByRole('button', { name: 'Thu gọn' })
+    expect(collapseBtn.style.flexShrink).toBe('0')
+    const rows = within(drawer).getAllByRole('listitem')
+    expect(rows).toHaveLength(1)
+    expect(within(rows[0]).getByText('Vị trí hợp lệ')).toBeInTheDocument()
+    expect(within(rows[0]).getByRole('button', { name: 'backend/src/main.ts:15–77' })).toBeInTheDocument()
+    expect(rows[0].textContent).not.toContain('**')
+    expect(rows[0].textContent).not.toContain('`')
+    expect(rows[0].textContent).not.toContain('[[')
+
+    // Nút Thu gọn luôn hiển thị và hoạt động kể cả khi có explicitClaims
+    await user.click(collapseBtn)
+    expect(screen.queryByRole('region', { name: 'Ngăn kiểm chứng nhận định' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Kiểm từng nhận định' }))
+    expect(screen.getByRole('region', { name: 'Ngăn kiểm chứng nhận định' })).toBeInTheDocument()
+  })
 })

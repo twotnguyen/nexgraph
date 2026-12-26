@@ -15,6 +15,7 @@ import { KeymapEditor } from '../../features/settings/KeymapEditor'
 import { ProfileEditor } from '../../features/settings/ProfileEditor'
 import { RuntimeDiagnosticsPanel } from '../../features/settings/RuntimeDiagnosticsPanel'
 import { tr, vi } from '../../i18n/strings'
+import { formatKey } from '../../shared/lib/commands'
 import { setBlame, setEditorPrefs, setVimMode, useBlame, useEditorPrefs, useVimMode } from '../../shared/lib/editorPrefs'
 import { errorMsg } from '../../shared/lib/errorText'
 import { CHAT_WIDTH, setChatDock, setChatWidth, setExplorerOpen, setStatusBar, setStatusItemHidden, setTerminalHeight, TERMINAL_HEIGHT, useChatDock, useChatWidth, useExplorerOpen, useHiddenStatusItems, useStatusBar, useTerminalHeight } from '../../shared/lib/layoutPrefs'
@@ -23,7 +24,7 @@ import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { STATUS_BAR_ITEMS } from '../../shared/lib/statusBarRegistry'
 import { setTheme, THEMES, useThemeId, useThemesVersion } from '../../shared/lib/useTheme'
 import { Icon, type IconName } from '../../shared/ui/icons'
-import { Toast } from '../../shared/ui/Toast'
+import { Toast, type ToastTone } from '../../shared/ui/Toast'
 import './settings.css'
 
 type TestResult = { message: Message; detail?: string; contextWarning?: number }
@@ -111,10 +112,14 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const [loginProvider, setLoginProvider] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<TestResult | null>(null)
   // Hàng đợi toast: nhiều auth:notice cùng lúc phải hiện đủ, không ghi đè nhau.
-  const [toasts, setToasts] = useState<{ id: number; message: string }[]>([])
+  const [toasts, setToasts] = useState<{ id: number; message: string; tone: ToastTone }[]>([])
   const toastSeq = useRef(0)
   const dismissToast = useCallback((id: number) => setToasts((list) => list.filter((t) => t.id !== id)), [])
-  const pushToast = useCallback((message: string) => setToasts((list) => [...list, { id: ++toastSeq.current, message }]), [])
+  const pushToast = useCallback(
+    (message: string, tone: ToastTone = 'success') =>
+      setToasts((list) => [...list, { id: ++toastSeq.current, message, tone }]),
+    []
+  )
   const [error, setError] = useState<Message | null>(null)
   const [working, setWorking] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -374,7 +379,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       <div className="settings-content" onScroll={onScroll}>
       {error && <p role="alert" className="inline-message error">{msgText(error)}</p>}
       {toasts.length > 0 && <div className="toast-stack">
-        {toasts.map((t) => <Toast key={t.id} message={t.message} onDismiss={() => dismissToast(t.id)} />)}
+        {toasts.map((t) => <Toast key={t.id} message={t.message} tone={t.tone} onDismiss={() => dismissToast(t.id)} />)}
       </div>}
       {pages.length === 0 && <div className="settings-empty"><strong>{tr('Không có kết quả')}</strong><span className="muted">{tr('Không có cài đặt nào khớp “{query}”', { query: query.trim() })}</span></div>}
 
@@ -392,7 +397,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {shows('theme') && <section className="settings-section" aria-labelledby="settings-theme-title">
         <h2 id="settings-theme-title">{tr('Chủ đề màu')}</h2>
         <div className="settings-row">
-          <div><label htmlFor="settings-theme">{tr('Chủ đề màu')}</label><p>{tr('Màu của toàn bộ app và editor. Cũng mở được bằng ⌘K rồi ⌘T hoặc từ bảng lệnh (⌘⇧P).')}</p></div>
+          <div><label htmlFor="settings-theme">{tr('Chủ đề màu')}</label><p>{tr('Màu của toàn bộ app và editor. Cũng mở được bằng {themeKey} hoặc từ bảng lệnh ({paletteKey}).', { themeKey: formatKey('mod+k mod+t'), paletteKey: formatKey('mod+shift+p') })}</p></div>
           <select id="settings-theme" value={themeId} onChange={(e) => setTheme(e.target.value)}>
             {THEMES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
@@ -407,7 +412,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {shows('editor') && <section className="settings-section" aria-labelledby="settings-editor-title">
         <h2 id="settings-editor-title">{tr('Trình soạn thảo')}</h2>
         <div className="settings-row">
-          <div><label htmlFor="settings-font-size">{tr('Cỡ chữ editor')}</label><p>{tr('Cỡ chữ cho nội dung tệp (8–32). ⌘= / ⌘- thu phóng tạm thời, ⌘0 đặt lại.')}</p></div>
+          <div><label htmlFor="settings-font-size">{tr('Cỡ chữ editor')}</label><p>{tr('Cỡ chữ cho nội dung tệp (8–32). {zoomIn} / {zoomOut} thu phóng tạm thời, {reset} đặt lại.', { zoomIn: formatKey('mod+='), zoomOut: formatKey('mod+-'), reset: formatKey('mod+0') })}</p></div>
           <NumberSetting id="settings-font-size" value={editorPrefs.fontSize} min={8} max={32} onChange={(fontSize) => setEditorPrefs({ fontSize })} />
         </div>
         <div className="settings-row">
@@ -486,7 +491,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
 
       {pages.some((p) => p.id === 'keymap') && <h1 id="settings-keymap" data-settings-page="keymap" className="settings-page-title">{tr('Phím tắt')}</h1>}
       {shows('keymap') && <section className="settings-section" aria-label={tr('Phím tắt')}>
-        <p className="muted">{tr('Bấm Đổi hoặc bấm đúp một dòng rồi nhấn tổ hợp mới; hợp âm hai bước như ⌘K ⌘T cũng được. Một phím chỉ thuộc một lệnh.')}</p>
+        <p className="muted">{tr('Bấm Đổi hoặc bấm đúp một dòng rồi nhấn tổ hợp mới; hợp âm hai bước như {chord} cũng được. Một phím chỉ thuộc một lệnh.', { chord: formatKey('mod+k mod+t') })}</p>
         <KeymapEditor />
       </section>}
 
@@ -494,7 +499,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {shows('chat') && <section className="settings-section" aria-labelledby="settings-chat-title">
         <h2 id="settings-chat-title">{tr('Khung chat AI')}</h2>
         <div className="settings-row">
-          <div><label htmlFor="settings-chat-dock">{tr('Vị trí')}</label><p>{tr('Bên trái dùng chung chỗ với cây tệp; bên phải đứng cạnh cây tệp. Ẩn/hiện bằng ⌘L.')}</p></div>
+          <div><label htmlFor="settings-chat-dock">{tr('Vị trí')}</label><p>{tr('Bên trái dùng chung chỗ với cây tệp; bên phải đứng cạnh cây tệp. Ẩn/hiện bằng {key}.', { key: formatKey('mod+l') })}</p></div>
           <select id="settings-chat-dock" value={chatDock} onChange={(e) => setChatDock(e.target.value === 'right' ? 'right' : 'left')}>
             <option value="left">{tr('Bên trái (gọn)')}</option>
             <option value="right">{tr('Bên phải')}</option>
@@ -595,18 +600,31 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
         {(() => {
           const saveStudioFn = evalProjectId ? window.nexgraph.agent?.queryStudioSave : undefined
           const delStudioFn = evalProjectId ? window.nexgraph.agent?.queryStudioDelete : undefined
+          const copyToolSnippet = (snippet: string) => {
+            const text = snippet.trim()
+            if (!text) return
+            if (!navigator.clipboard?.writeText) {
+              pushToast(tr('Không truy cập được clipboard để sao chép “{text}”.', { text }), 'error')
+              return
+            }
+            void navigator.clipboard.writeText(text).then(
+              () => pushToast(tr('Đã sao chép “{text}” — dán vào ô nhập của Nex.', { text }), 'success'),
+              () => pushToast(tr('Không sao chép được “{text}”.', { text }), 'error')
+            )
+          }
           return (
             <div style={{ maxWidth: '100%', overflowX: 'auto' }}>
               <ToolCatalogPopover
                 open
+                embedded
                 mode={toolsCatalogMode}
                 allowCommands={false}
                 subagentEnabled
                 projectId={evalProjectId || undefined}
                 entries={toolsCatalogEntries}
                 templates={toolsStudioTemplates}
-                onInsert={() => {}}
-                onInsertCatalog={() => {}}
+                onInsert={copyToolSnippet}
+                onInsertCatalog={copyToolSnippet}
                 onSaveTemplate={evalProjectId && typeof saveStudioFn === 'function'
                   ? async (draft) => {
                       const saved = await saveStudioFn(evalProjectId, draft)
@@ -629,7 +647,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {pages.some((p) => p.id === 'extensions') && <h1 id="settings-extensions" data-settings-page="extensions" className="settings-page-title">Extension</h1>}
       {shows('extensions') && <section className="settings-section" aria-labelledby="settings-extensions-title">
         <h2 id="settings-extensions-title">{tr('Extension đã cài')}</h2>
-        <p className="muted">{tr('Extension là một thư mục có')} <code>extension.json</code>{tr(', đóng góp theme (bảng màu) và lệnh (chèn văn bản hoặc chạy chuỗi lệnh có sẵn) cho bảng lệnh ⌘⇧P. Extension không chạy mã trong app. Mẫu ở')} <code>nexgraph/examples/extension-sample</code>.</p>
+        <p className="muted">{tr('Extension là một thư mục có')} <code>extension.json</code>{tr(', đóng góp theme (bảng màu) và lệnh (chèn văn bản hoặc chạy chuỗi lệnh có sẵn) cho bảng lệnh {key}. Extension không chạy mã trong app. Mẫu ở', { key: formatKey('mod+shift+p') })} <code>nexgraph/examples/extension-sample</code>.</p>
         <ExtensionList />
       </section>}
 

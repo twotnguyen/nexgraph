@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { AgentActivityTimeline, AgentMode, ClaimCitationEvidence, ClaimRole, VerifiedClaim } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
@@ -101,15 +101,160 @@ function claimRoleLabel(role: ClaimRole): string {
   return tr('Chưa rõ')
 }
 
+const CITATION_BRACKET_RE = /\[\[[^\]]+\]\]/g
+
+function isCitationOnlyClaimText(text: string): boolean {
+  if (!CITATION_BRACKET_RE.test(text)) return false
+  CITATION_BRACKET_RE.lastIndex = 0
+  const stripped = text
+    .replace(CITATION_BRACKET_RE, '')
+    .replace(/[\s.,;:()\-–—•*`[\]]+/g, '')
+    .trim()
+  return stripped.length === 0
+}
+
+function dedupeClaimCitations(citations: readonly MessageClaimCitation[]): MessageClaimCitation[] {
+  const seen = new Set<string>()
+  const out: MessageClaimCitation[] = []
+  for (const cit of citations) {
+    const key = `${cit.file}:${cit.start}:${cit.end}:${cit.raw}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(cit)
+  }
+  return out
+}
+
+/**
+ * Hợp nhất các nhận định bị tách rời giữa câu mô tả và cụm trích dẫn `[[...]]` đứng ngay sau,
+ * đảm bảo mỗi gạch đầu dòng kèm trích dẫn luôn giữ nguyên là 1 nhận định gắn đúng trích dẫn đó.
+ */
+export function normalizeClaimsForDisplay(
+  rawClaims: readonly MessageClaimVerification[],
+  messageCitations: readonly Citation[]
+): MessageClaimVerification[] {
+  const merged: MessageClaimVerification[] = []
+  for (const rawClaim of rawClaims) {
+    const claim: MessageClaimVerification = {
+      ...rawClaim,
+      citations: dedupeClaimCitations(rawClaim.citations ?? [])
+    }
+
+    // Nếu nhận định chưa có trích dẫn nhưng chính văn bản có chứa trích dẫn từ tin nhắn -> nối lại.
+    if (claim.citations.length === 0 && messageCitations.length > 0) {
+      const matched = messageCitations.filter((c) => claim.text.includes(c.raw))
+      if (matched.length > 0) {
+        claim.citations = matched.map((c) => ({
+          raw: c.raw,
+          file: c.file,
+          start: c.start,
+          end: c.end,
+          anchorValid: c.valid && c.symbolMatched !== false,
+          lineExists: c.valid,
+          symbolMatched: c.symbolMatched ?? null,
+          role: claim.claimRole,
+          reason: c.reason
+        }))
+        claim.anchorValid = claim.citations.some((c) => c.anchorValid)
+        claim.lineExists = claim.citations.some((c) => c.lineExists !== false)
+      }
+    }
+
+    if (isCitationOnlyClaimText(claim.text) && merged.length > 0) {
+      const prev = merged[merged.length - 1]
+      const combinedCitations = dedupeClaimCitations([...prev.citations, ...claim.citations])
+      const nextAnchorValid = combinedCitations.some((c) => c.anchorValid) || prev.anchorValid || claim.anchorValid
+      const nextLineExists = combinedCitations.some((c) => c.lineExists !== false) || prev.lineExists || claim.lineExists
+      const nextSupported = prev.claimSupported || claim.claimSupported
+      const nextRole: ClaimRole = prev.claimRole !== 'unknown' ? prev.claimRole : claim.claimRole
+      const staleNoCiteReason = prev.reason && /chưa có trích dẫn/i.test(prev.reason)
+      merged[merged.length - 1] = {
+        ...prev,
+        citations: combinedCitations,
+        anchorValid: nextAnchorValid,
+        lineExists: nextLineExists,
+        claimRole: nextRole,
+        claimSupported: nextSupported,
+        questionOpen: nextSupported ? false : (prev.questionOpen ?? claim.questionOpen),
+        reason: staleNoCiteReason ? (claim.reason ?? undefined) : (prev.reason ?? claim.reason)
+      }
+      continue
+    }
+
+    merged.push(claim)
+  }
+  return merged
+}
+
+function renderCleanClaimText(rawText: string): ReactNode {
+  const withoutCitations = rawText
+    .replace(CITATION_BRACKET_RE, '')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+
+  const text = withoutCitations || rawText.trim()
+  const nodes: ReactNode[] = []
+  const tokenRe = /(\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\*[^*\n]+\*)/g
+  let last = 0
+  let keyIdx = 0
+  for (let m = tokenRe.exec(text); m !== null; m = tokenRe.exec(text)) {
+    if (m.index > last) {
+      nodes.push(<Fragment key={keyIdx++}>{text.slice(last, m.index)}</Fragment>)
+    }
+    const token = m[0]
+    if ((token.startsWith('**') && token.endsWith('**')) || (token.startsWith('__') && token.endsWith('__'))) {
+      nodes.push(<strong key={keyIdx++}>{token.slice(2, -2)}</strong>)
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(
+        <code
+          key={keyIdx++}
+          className="mono"
+          style={{
+            padding: '0 4px',
+            borderRadius: 4,
+            background: 'color-mix(in srgb, var(--color-text) 8%, transparent)',
+            fontSize: '0.92em',
+            overflowWrap: 'anywhere',
+            wordBreak: 'break-word'
+          }}
+        >
+          {token.slice(1, -1)}
+        </code>
+      )
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      nodes.push(<em key={keyIdx++}>{token.slice(1, -1)}</em>)
+    } else {
+      nodes.push(<Fragment key={keyIdx++}>{token}</Fragment>)
+    }
+    last = m.index + token.length
+  }
+  if (last < text.length) {
+    nodes.push(<Fragment key={keyIdx++}>{text.slice(last)}</Fragment>)
+  }
+  return nodes.length > 0 ? nodes : text
+}
+
 function buildFallbackClaims(content: string, citations: readonly Citation[]): MessageClaimVerification[] {
   const withoutFences = content.replace(/```[\s\S]*?```/g, '\n')
+  const logicalLines: string[] = []
+  for (const rawLine of withoutFences.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed || /^#{1,6}\s+/.test(trimmed)) continue
+    if (isCitationOnlyClaimText(trimmed) && logicalLines.length > 0) {
+      logicalLines[logicalLines.length - 1] = `${logicalLines[logicalLines.length - 1]} ${trimmed}`
+      continue
+    }
+    logicalLines.push(trimmed)
+  }
   const claims: MessageClaimVerification[] = []
   let seq = 0
-  for (const rawLine of withoutFences.split(/\r?\n/)) {
-    const cleaned = rawLine.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '').trim()
-    if (!cleaned || /^#{1,6}\s+/.test(cleaned)) continue
+  for (const rawLine of logicalLines) {
+    const cleaned = rawLine.replace(/^(?:[-*+]|\d+[.)])\s+/, '').trim()
+    if (!cleaned) continue
     const linked = citations.filter((c) => cleaned.includes(c.raw))
-    if (linked.length === 0 && cleaned.length < 12) continue
     if (linked.length === 0) continue
     seq += 1
     const anchorValid = linked.some((c) => c.valid && c.symbolMatched !== false)
@@ -169,7 +314,16 @@ const MessageRow = memo(function MessageRow({
   onCreateInvestigationQuestion,
   onMarkClaimStatus
 }: MessageRowProps) {
-  const [claimsOpen, setClaimsOpen] = useState(false)
+  const hasInitialExplicitClaims = m.role === 'assistant' && Array.isArray(m.claims) && m.claims.length > 0
+  const [claimsOpen, setClaimsOpen] = useState(hasInitialExplicitClaims)
+  const hadExplicitClaimsRef = useRef(hasInitialExplicitClaims)
+  useEffect(() => {
+    const hasNow = m.role === 'assistant' && Array.isArray(m.claims) && m.claims.length > 0
+    if (hasNow && !hadExplicitClaimsRef.current) {
+      hadExplicitClaimsRef.current = true
+      setClaimsOpen(true)
+    }
+  }, [m])
   const [claimMarkings, setClaimMarkings] = useState<Record<string, 'incorrect' | 'missing' | ClaimRole>>({})
   const [sentQuestionClaims, setSentQuestionClaims] = useState<Record<string, true>>({})
 
@@ -186,12 +340,15 @@ const MessageRow = memo(function MessageRow({
     )
   }
 
-  const explicitClaims = Array.isArray(m.claims) && m.claims.length > 0 ? m.claims : null
+  const explicitClaims = Array.isArray(m.claims) && m.claims.length > 0
+    ? normalizeClaimsForDisplay(m.claims, m.citations)
+    : null
   const fallbackClaims = !m.error && !explicitClaims && m.citations.length > 0
     ? buildFallbackClaims(m.content, m.citations)
     : []
-  const claimsList = explicitClaims ?? (claimsOpen ? fallbackClaims : [])
-  const hasClaimsToInspect = Boolean(explicitClaims || fallbackClaims.length > 0)
+  const availableClaims = explicitClaims ?? fallbackClaims
+  const claimsList = claimsOpen ? availableClaims : []
+  const hasClaimsToInspect = availableClaims.length > 0
 
   const handleMark = (claimId: string, status: 'incorrect' | 'missing' | ClaimRole) => {
     setClaimMarkings((cur) => ({ ...cur, [claimId]: status }))
@@ -257,24 +414,28 @@ const MessageRow = memo(function MessageRow({
           aria-label={tr('Ngăn kiểm chứng nhận định')}
           style={{
             display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr)',
             gap: 6,
             marginTop: 8,
             padding: '8px 10px',
             border: '1px solid var(--color-border)',
             borderRadius: 8,
-            fontSize: 12
+            fontSize: 12,
+            width: '100%',
+            minWidth: 0,
+            maxWidth: '100%',
+            boxSizing: 'border-box',
+            overflowX: 'hidden'
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <strong>{tr('Kiểm từng nhận định')} ({claimsList.length})</strong>
-            {!explicitClaims && (
-              <button type="button" className="link" onClick={() => setClaimsOpen(false)}>
-                {tr('Thu gọn')}
-              </button>
-            )}
+          <div className="agent-claim-drawer-head" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, minWidth: 0, maxWidth: '100%' }}>
+            <strong style={{ minWidth: 0, overflowWrap: 'break-word' }}>{tr('Kiểm từng nhận định')} ({claimsList.length})</strong>
+            <button type="button" className="link" style={{ flexShrink: 0, whiteSpace: 'nowrap' }} onClick={() => setClaimsOpen(false)}>
+              {tr('Thu gọn')}
+            </button>
           </div>
-          <ul style={{ display: 'grid', gap: 6, margin: 0, padding: 0, listStyle: 'none' }}>
-            {claimsList.map((claim) => {
+          <ul style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, margin: 0, padding: 0, listStyle: 'none', minWidth: 0, maxWidth: '100%' }}>
+            {claimsList.map((claim, claimIndex) => {
               const marking = claimMarkings[claim.claimId]
               const effectiveRole: ClaimRole =
                 marking === 'supporting' || marking === 'contradicting' || marking === 'unknown'
@@ -287,16 +448,22 @@ const MessageRow = memo(function MessageRow({
                 <li
                   key={claim.claimId}
                   data-claim-id={claim.claimId}
+                  className="agent-claim-item"
                   style={{
                     display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1fr)',
                     gap: 4,
                     padding: '6px 8px',
                     border: '1px solid var(--color-border)',
-                    borderRadius: 6
+                    borderRadius: 6,
+                    minWidth: 0,
+                    maxWidth: '100%',
+                    boxSizing: 'border-box',
+                    overflow: 'hidden'
                   }}
                 >
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                    <span className="mono" style={{ fontSize: 10.5, opacity: 0.75 }}>{claim.claimId}</span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 6px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
+                    <span className="mono" style={{ fontSize: 10.5, opacity: 0.75 }}>#{claimIndex + 1}</span>
                     <span
                       className="mono"
                       style={{
@@ -320,7 +487,7 @@ const MessageRow = memo(function MessageRow({
                       {claimRoleLabel(effectiveRole)}
                     </span>
                     {(!effectiveSupported || claim.questionOpen) && (
-                      <span style={{ fontSize: 10.5, color: 'var(--amber)' }}>
+                      <span style={{ fontSize: 10.5, color: 'var(--amber)', overflowWrap: 'break-word' }}>
                         {tr('Chưa đủ chứng cứ · Câu hỏi mở')}
                       </span>
                     )}
@@ -331,15 +498,22 @@ const MessageRow = memo(function MessageRow({
                       <span style={{ fontSize: 10.5, color: 'var(--amber)' }}>{tr('Đã đánh dấu thiếu')}</span>
                     )}
                   </div>
-                  <div>{claim.text}</div>
-                  {claim.reason && <div className="muted" style={{ fontSize: 11 }}>{claim.reason}</div>}
+                  <div className="agent-claim-text" style={{ lineHeight: 1.5, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                    {renderCleanClaimText(claim.text)}
+                  </div>
+                  {claim.reason && (
+                    <div className="muted" style={{ fontSize: 11, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                      {claim.reason}
+                    </div>
+                  )}
                   {claim.citations.length > 0 && (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, minWidth: 0, maxWidth: '100%' }}>
                       {claim.citations.map((cit) => (
                         <button
                           key={`${claim.claimId}:${cit.raw}:${cit.file}:${cit.start}:${cit.end}`}
                           type="button"
                           className={cit.anchorValid ? 'cite' : 'cite bad'}
+                          style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                           disabled={!cit.anchorValid}
                           onClick={() => onCitationOpen(m.citations, cit.file, cit.start, cit.end)}
                         >
@@ -348,7 +522,7 @@ const MessageRow = memo(function MessageRow({
                       ))}
                     </div>
                   )}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <div className="agent-claim-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 10px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
                     <button
                       type="button"
                       className="link"
@@ -403,7 +577,7 @@ const MessageRow = memo(function MessageRow({
           ) : (
             <span>{vi.chat.verified(m.citations.filter((c) => c.valid).length, m.citations.length)}</span>
           )}
-          {hasClaimsToInspect && !explicitClaims && (
+          {hasClaimsToInspect && (
             <button type="button" className="link" onClick={() => setClaimsOpen((cur) => !cur)}>
               {claimsOpen ? tr('Ẩn kiểm chứng') : tr('Kiểm từng nhận định')}
             </button>

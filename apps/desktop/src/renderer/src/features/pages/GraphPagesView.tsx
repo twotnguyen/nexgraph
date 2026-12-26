@@ -1070,21 +1070,24 @@ export function GraphPagesView({
   return (
     <div className="graph-pages" ref={rootRef}>
       <div className="graph-pages-modes" role="tablist" aria-label={vi.workspace.pagesModes}>
-        {modes.map((item) => (
-          <button key={item.id} type="button" role="tab" aria-selected={!isWiki && !isNex && item.id === active?.id}
-            className={`graph-pages-mode${!isWiki && !isNex && item.id === active?.id ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage(item.id) }}>
-            {item.label}
-          </button>
-        ))}
+        {modes.map((item) => {
+          const isActiveMode = studioTab === 'none' && !isWiki && !isNex && item.id === active?.id
+          return (
+            <button key={item.id} type="button" role="tab" aria-selected={isActiveMode}
+              className={`graph-pages-mode${isActiveMode ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage(item.id) }}>
+              {item.label}
+            </button>
+          )
+        })}
         {hasAnyWiki && (
-          <button type="button" role="tab" aria-selected={isWiki}
-            className={`graph-pages-mode${isWiki ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('wiki') }}>
+          <button type="button" role="tab" aria-selected={studioTab === 'none' && isWiki}
+            className={`graph-pages-mode${studioTab === 'none' && isWiki ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('wiki') }}>
             {vi.workspace.pagesWiki}
           </button>
         )}
         {nexFiles.length > 0 && (
-          <button type="button" role="tab" aria-selected={isNex}
-            className={`graph-pages-mode${isNex ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('nex') }}>
+          <button type="button" role="tab" aria-selected={studioTab === 'none' && isNex}
+            className={`graph-pages-mode${studioTab === 'none' && isNex ? ' active' : ''}`} onClick={() => { setStudioTab('none'); setPage('nex') }}>
             {tr('Sơ đồ Nex')}
           </button>
         )}

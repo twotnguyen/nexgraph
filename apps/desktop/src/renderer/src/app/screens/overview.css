@@ -1,10 +1,13 @@
-/* Tổng quan dự án: 3 thẻ KPI đếm mượt + lưới 2×3 thẻ Xem mã hóa màu theo từng góc nhìn đồ thị.
+/* Tổng quan dự án: 4 thẻ KPI đếm mượt + lưới thẻ Xem mã hóa màu theo từng góc nhìn đồ thị.
    Tiền tố .screen.welcome-page để thắng các luật .overview .card cũ trong styles.css bất kể thứ tự nạp CSS. */
 .screen.welcome-page .graph-metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   padding: 4px 0 2px;
+}
+.screen.welcome-page .graph-metrics:not(:has(> :nth-child(4))) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .screen.welcome-page .graph-metrics > div {
   display: grid;
@@ -17,8 +20,9 @@
 }
 .screen.welcome-page .graph-metrics > div:nth-child(2) { animation-delay: 55ms; }
 .screen.welcome-page .graph-metrics > div:nth-child(3) { animation-delay: 110ms; }
+.screen.welcome-page .graph-metrics > div:nth-child(4) { animation-delay: 165ms; }
 .screen.welcome-page .graph-metrics strong { font-size: 21px; font-weight: 650; line-height: 1.2; color: var(--color-text); }
-.screen.welcome-page .graph-metrics span { color: var(--color-muted); font-size: 11.5px; }
+.screen.welcome-page .graph-metrics > div > span { color: var(--color-muted); font-size: 11.5px; }
 .screen.welcome-page .overview-metrics { overflow: visible; }
 .screen.welcome-page > .welcome > p[role='note'] { margin: -12px 6px 0; font-size: 12px; }
 
@@ -101,7 +105,7 @@
 }
 .screen.welcome-page .cards.view-cards .card > .card-icon svg { width: 15px; height: 15px; }
 .screen.welcome-page .cards.view-cards .card b { font-size: 13px; font-weight: 600; color: var(--color-text); }
-.screen.welcome-page .cards.view-cards .card > .muted { font-size: 11.5px; line-height: 1.4; }
+.screen.welcome-page .cards.view-cards .card > .muted { font-size: 11.5px; line-height: 1.4; -webkit-line-clamp: 3; }
 .screen.welcome-page .cards.view-cards button.card:hover:not(:disabled) {
   border: 1px solid color-mix(in srgb, var(--tone, var(--blue)) 58%, var(--color-border));
   background: color-mix(in srgb, var(--tone, var(--blue)) 9%, var(--color-surface));
@@ -111,6 +115,11 @@
 .screen.welcome-page .cards.view-cards button.card:hover:not(:disabled) .card-icon {
   background: color-mix(in srgb, var(--tone, var(--blue)) 22%, transparent);
   color: var(--tone, var(--blue));
+}
+
+@media (max-width: 720px) {
+  .screen.welcome-page .graph-metrics,
+  .screen.welcome-page .graph-metrics:not(:has(> :nth-child(4))) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 640px) {

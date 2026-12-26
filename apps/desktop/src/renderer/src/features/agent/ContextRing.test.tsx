@@ -316,4 +316,52 @@ describe('G033 (J07, K10, K03): chi phí phiên, CompactionCard & RuntimeDiagnos
       'diagram_validate'
     ])
   })
+
+  it('B05B-01 & B05B-03: bù token thực tế vào tab Nguồn khi breakdown=0 và dọn session-total, in/out ở tab Chi phí', async () => {
+    const zeroBreakdown: ContextBudgetBreakdown = {
+      budget: 200_000,
+      totalTokens: 0,
+      measuredTokens: 0,
+      estimatedTokens: 0,
+      dedupedTokens: 0,
+      truncated: false,
+      excludedFiles: [],
+      hiddenInstructionsRedacted: true,
+      layers: [
+        { layer: 'instructions', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, hiddenInstructionRedacted: true, sources: [] },
+        { layer: 'history', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'selection', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'symbols', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'neighbors', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'docs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'changes', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+        { layer: 'tool_outputs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] }
+      ]
+    }
+    const usageDetails: AgentSessionUsageDetails = {
+      sessionId: 'ses_live',
+      total: { inputTokens: 27_040, outputTokens: 563, cacheReadTokens: 63_488, cacheWriteTokens: 0, costUsd: 0 },
+      turns: [{ turnId: 'session-total', inputTokens: 27_040, outputTokens: 563, cacheReadTokens: 63_488, cacheWriteTokens: 0, costUsd: 0 }],
+      seenEventIds: [],
+      mostExpensiveTurnId: 'session-total'
+    }
+
+    render(
+      <ContextRing
+        context={{ tokens: 27_040, window: 200_000, breakdown: zeroBreakdown }}
+        usageDetails={usageDetails}
+        sessionTokenHints={{ totalInputTokens: 27_040, historyEstTokens: 900, toolOutputEstTokens: 4_200, messageCount: 2, toolCount: 8 }}
+      />
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'Phân rã ngân sách ngữ cảnh' }))
+    expect(screen.getByText('Thực đo: 27.040')).toBeInTheDocument()
+    expect(screen.getByText('900 thực đo')).toBeInTheDocument()
+    expect(screen.getByText('4.200 thực đo')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Chi phí' }))
+    expect(screen.getByText('Tổng phiên')).toBeInTheDocument()
+    expect(screen.getByText('27.040 vào · 563 ra')).toBeInTheDocument()
+    expect(screen.queryByText(/session-total/)).toBeNull()
+  })
 })

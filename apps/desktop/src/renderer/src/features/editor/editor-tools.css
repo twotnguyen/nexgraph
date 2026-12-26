@@ -19,8 +19,9 @@
 }
 .editor-outline button { overflow: hidden; padding: 5px 6px; text-overflow: ellipsis; white-space: nowrap; }
 .editor-outline button:hover, .editor-diagnostics button:hover { background: var(--track); }
-.editor-diagnostics h3 { overflow: hidden; margin: 12px 0 4px; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.editor-diagnostics h3 small, .editor-diagnostics button small { color: var(--color-muted); font-size: 11px; }
+.editor-diagnostics h3 { display: flex; align-items: baseline; gap: 4px; min-width: 0; margin: 12px 0 4px; font-size: 12px; }
+.editor-diagnostics h3 .diag-file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-diagnostics h3 small, .editor-diagnostics button small { color: var(--color-muted); font-size: 11px; flex: none; }
 .editor-diagnostics button { display: flex; flex-direction: column; gap: 3px; padding: 6px; overflow-wrap: anywhere; }
 .picker.editor-impl-dialog { width: min(820px, 95vw); }
 .editor-impl-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -66,3 +67,122 @@
 }
 .editor-impl-table td button:hover { background: var(--track); }
 .editor-impl-table td button small { color: var(--color-muted); font-size: 11px; }
+
+/* RuleStudioPanel: bố cục dọc gọn cho sidebar hẹp (~227px), không cắt ngang textarea YAML hay tràn phải. */
+.rule-studio-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 6px 0 10px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+.rule-studio-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.rule-studio-head h3 {
+  margin: 0;
+  font-size: 12.5px;
+  white-space: normal;
+}
+.rule-studio-head p {
+  margin: 2px 0 0;
+  line-height: 1.4;
+  overflow-wrap: break-word;
+}
+.rule-studio-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.rule-studio-toolbar label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.rule-studio-toolbar select,
+.rule-studio-toolbar button {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.rule-studio-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--panel, var(--color-surface));
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.rule-studio-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  min-width: 0;
+  line-height: 1.4;
+}
+.rule-studio-field {
+  min-width: 0;
+  max-width: 100%;
+}
+.rule-studio-field textarea {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+.rule-studio-errors,
+.rule-studio-outcomes,
+.rule-studio-findings,
+.rule-studio-exempted,
+.rule-studio-project-matches {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.rule-studio-outcomes li,
+.rule-studio-findings li,
+.rule-studio-exempted li,
+.rule-studio-project-matches li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rule-studio-findings li > button,
+.rule-studio-exempted li > button {
+  align-self: flex-start;
+  width: auto;
+  padding: 2px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.rule-studio-exempted pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 6px;
+  border-radius: 4px;
+  background: var(--color-bg);
+}

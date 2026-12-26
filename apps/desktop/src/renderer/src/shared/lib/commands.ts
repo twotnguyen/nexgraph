@@ -150,6 +150,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'view.overview', category: 'Xem', title: 'Tổng quan' },
   { id: 'view.arch', category: 'Xem', title: 'Kiến trúc' },
   { id: 'view.c4', category: 'Xem', title: 'Kiến trúc C4' },
+  { id: 'view.pages', category: 'Xem', title: 'Sơ đồ' },
   { id: 'view.api', category: 'Xem', title: 'API' },
   { id: 'view.stack', category: 'Xem', title: 'Tech stack' },
   { id: 'view.infra', category: 'Xem', title: 'Hạ tầng & Cấu hình' },
@@ -163,6 +164,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'view.history', category: 'Xem', title: 'Lịch sử' },
   { id: 'view.study', category: 'Xem', title: 'Học dự án' },
   { id: 'view.upgrades', category: 'Xem', title: 'Nâng cấp' },
+  { id: 'view.prs', category: 'Xem', title: 'Pull request' },
   { id: 'view.zoom_pane', category: 'Xem', title: 'Phóng to cửa sổ đang chọn', key: 'mod+shift+enter' },
   { id: 'view.centered_layout', category: 'Xem', title: 'Bố cục giữa' },
   { id: 'graph.export', category: 'Đồ thị', title: 'Xuất đồ thị' },
@@ -256,7 +258,7 @@ let baseId: BaseKeymapId = (() => {
   }
 })()
 
-const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 // Ngoài macOS phím Ctrl chính là "mod": phím mặc định viết "ctrl+…" (như ctrl+` của Wu) phải khớp với lần nhấn đã chuẩn hoá thành "mod+…".
 // ⌃⌘X của macOS (base keymap VS Code) tương ứng Ctrl+Alt+X.
 const forPlatform = (key: string) => (IS_MAC ? key : key.replace(/\bmod\+ctrl\+/g, 'mod+alt+').replace(/\bctrl\+/g, 'mod+'))
@@ -352,7 +354,7 @@ export function eventToStroke(event: Pick<KeyboardEvent, 'key' | 'code' | 'metaK
 }
 
 const MAC_GLYPH: Record<string, string> = { mod: '⌘', ctrl: '⌃', alt: '⌥', shift: '⇧', enter: '↩', escape: '⎋', backspace: '⌫', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→', space: '␣' }
-const PC_NAME: Record<string, string> = { mod: 'Ctrl', ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', escape: 'Esc', space: 'Space' }
+const PC_NAME: Record<string, string> = { mod: 'Ctrl', ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', escape: 'Esc', space: 'Space', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→' }
 
 /** "mod+shift+p" → "⌘⇧P" (macOS) hoặc "Ctrl+Shift+P"; hợp âm nối bằng dấu cách. */
 export function formatKey(key: string, mac = IS_MAC): string {

@@ -322,6 +322,100 @@ export function mergeRendererDiagnostics(
 }
 
 /**
+ * Khử trùng lặp kết quả chẩn đoán hợp nhất (đặc biệt khi main + engine trả 2 bản ghi LSP trùng nhau),
+ * vẫn bảo toàn mọi nguồn độc lập (`origins` / `source_evidences`) và tính lại `counts_by_origin` / `counts_by_severity`.
+ */
+export function deduplicateUnifiedDiagnostics(result: UnifiedDiagnosticsResult): UnifiedDiagnosticsResult {
+  const normFile = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '').trim()
+  const normRule = (ruleId?: string | null) =>
+    (ruleId ?? '').trim().toLowerCase().replace(/^ts(\d+)$/i, '$1')
+  const normMsg = (message: string) => message.trim().replace(/\s+/g, ' ').toLowerCase()
+
+  const mergeInto = (target: UnifiedDiagnosticItem, incoming: UnifiedDiagnosticItem): void => {
+    for (const origin of incoming.origins) {
+      if (!target.origins.includes(origin)) target.origins.push(origin)
+    }
+    const existingEv = target.source_evidences
+    for (const ev of incoming.source_evidences ?? []) {
+      const evRule = normRule(ev.rule_id)
+      const evMsg = normMsg(ev.message)
+      const dup = existingEv.some(
+        (cur) => cur.origin === ev.origin && normRule(cur.rule_id) === evRule && normMsg(cur.message) === evMsg
+      )
+      if (!dup) existingEv.push(ev)
+    }
+    if (SEVERITY_ORDER[incoming.severity] < SEVERITY_ORDER[target.severity]) {
+      target.severity = incoming.severity
+      target.message = incoming.message
+    }
+    if (!target.rule_id && incoming.rule_id) target.rule_id = incoming.rule_id
+    if (!target.enclosing_symbol && incoming.enclosing_symbol) target.enclosing_symbol = incoming.enclosing_symbol
+    if (target.working_tree_status === 'stale' && incoming.working_tree_status === 'current') {
+      target.stale = false
+      target.working_tree_status = 'current'
+    }
+  }
+
+  const byPrimary = new Map<string, UnifiedDiagnosticItem>()
+  for (const item of result.items) {
+    const file = normFile(item.file)
+    const rule = normRule(item.rule_id)
+    const msgKey = normMsg(item.message)
+    const loc = `${item.range.start_line}:${item.range.start_col}`
+    const key = rule ? `${file}::${loc}::rule:${rule}` : `${file}::${loc}::msg:${msgKey}`
+    const cloneEv: DiagnosticEvidenceOrigin[] = []
+    for (const ev of item.source_evidences ?? []) {
+      const dup = cloneEv.some(
+        (cur) => cur.origin === ev.origin && normRule(cur.rule_id) === normRule(ev.rule_id) && normMsg(cur.message) === normMsg(ev.message)
+      )
+      if (!dup) cloneEv.push({ ...ev })
+    }
+    const clone: UnifiedDiagnosticItem = {
+      ...item,
+      file,
+      origins: [...new Set(item.origins)],
+      source_evidences: cloneEv
+    }
+    const existing = byPrimary.get(key)
+    if (!existing) {
+      byPrimary.set(key, clone)
+    } else {
+      mergeInto(existing, clone)
+    }
+  }
+
+  // Bước 2: gộp mục thiếu rule_id nếu trùng khít (file, start_line, start_col, message) với mục đã có rule_id.
+  const byFileLocMsg = new Map<string, UnifiedDiagnosticItem>()
+  const mergedItems: UnifiedDiagnosticItem[] = []
+  for (const item of byPrimary.values()) {
+    const mKey = `${item.file}::${item.range.start_line}:${item.range.start_col}::${normMsg(item.message)}`
+    const prev = byFileLocMsg.get(mKey)
+    if (prev && (!prev.rule_id || !item.rule_id || normRule(prev.rule_id) === normRule(item.rule_id))) {
+      mergeInto(prev, item)
+      continue
+    }
+    byFileLocMsg.set(mKey, item)
+    mergedItems.push(item)
+  }
+
+  const countsByOrigin: Partial<Record<DiagnosticOrigin, number>> = {}
+  const countsBySeverity: Record<DiagnosticSeverity, number> = { error: 0, warning: 0, info: 0, hint: 0 }
+  for (const item of mergedItems) {
+    for (const origin of item.origins) {
+      countsByOrigin[origin] = (countsByOrigin[origin] ?? 0) + 1
+    }
+    countsBySeverity[item.severity] = (countsBySeverity[item.severity] ?? 0) + 1
+  }
+
+  return {
+    ...result,
+    items: mergedItems,
+    counts_by_origin: countsByOrigin,
+    counts_by_severity: countsBySeverity
+  }
+}
+
+/**
  * Lọc danh sách đã hợp nhất theo tập nguồn mà KHÔNG làm mất các nguồn khác trong `origins`/`source_evidences`.
  */
 export function filterUnifiedDiagnosticsByOrigins(

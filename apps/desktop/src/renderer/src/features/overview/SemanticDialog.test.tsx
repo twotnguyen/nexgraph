@@ -2,7 +2,7 @@
 
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { SemanticChunkProvenance, VectorProvenanceStatus } from '@nexgraph/contracts/semantic-search-types'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -437,5 +437,19 @@ describe('SemanticDialog — G024 D07 thanh tra chỉ mục vector & provenance'
 
     await user.click(screen.getByRole('button', { name: 'unverified' }))
     await waitFor(() => expect(chunksFn).toHaveBeenCalledWith('p1', { limit: 50, offset: 0, status: 'unverified' }))
+  })
+
+  it('SH-BUG-6: hỗ trợ nút đóng × trên header và phím Escape để đóng hộp thoại', async () => {
+    installNexgraph()
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    render(<SemanticDialog projectId="p1" onClose={onClose} />)
+    const dialog = await screen.findByRole('dialog')
+    const [headerClose] = within(dialog).getAllByRole('button', { name: 'Đóng' })
+    await user.click(headerClose)
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(2)
   })
 })

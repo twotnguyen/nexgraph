@@ -375,6 +375,11 @@ export function buildStackCsv(rawData: TechStackData): string {
 }
 
 const RADAR_MAX_LABELS = 10
+const RADAR_LABEL_MAX_CHARS = 16
+
+function formatRadarBlipLabel(name: string): string {
+  return name.length > RADAR_LABEL_MAX_CHARS ? `${name.slice(0, RADAR_LABEL_MAX_CHARS - 1)}…` : name
+}
 
 interface RadarBlip {
   dep: NormalizedDep
@@ -384,24 +389,32 @@ interface RadarBlip {
 }
 
 /**
- * Chọn tham lam các blip được gắn nhãn cố định: ưu tiên thư viện import nhiều, bỏ nhãn đè lên nhãn đã chọn
- * hoặc tràn khỏi khung 400×400 (ước lượng 5.6px mỗi ký tự mono 9px).
+ * Chọn tham lam các blip được gắn nhãn cố định: ưu tiên thư viện import nhiều, tránh đè lên tên vòng
+ * (Adopt/Trial/Assess/Hold), tránh đè lên chấm hoặc nhãn khác và không tràn khỏi khung 400×400.
  */
 export function pickRadarLabels(
   blips: ReadonlyArray<{ dep: { id: string; name: string; import_count: number }; x: number; y: number }>,
   max: number
 ): Set<string> {
   const chosen = new Set<string>()
-  const boxes: Array<[number, number, number, number]> = []
+  const boxes: Array<[number, number, number, number]> = RADAR_RINGS.map((r) => [
+    194,
+    200 - r.outerR + 2,
+    260,
+    200 - r.outerR + 19
+  ])
   const ordered = [...blips].sort((a, b) => b.dep.import_count - a.dep.import_count)
   for (const b of ordered) {
     if (chosen.size >= max) break
-    const x1 = b.x - 6
-    const x2 = b.x + 8 + b.dep.name.length * 5.6
-    const y1 = b.y - 8
-    const y2 = b.y + 6
-    if (x2 > 400) continue
-    if (boxes.some(([a1, b1, a2, b2]) => x1 < a2 && a1 < x2 && y1 < b2 && b1 < y2)) continue
+    const text = formatRadarBlipLabel(b.dep.name)
+    const width = text.length * 6.8 + 8
+    const alignLeft = b.x > 245
+    const x1 = alignLeft ? b.x - 8 - width : b.x + 6
+    const x2 = alignLeft ? b.x - 6 : b.x + 8 + width
+    const y1 = b.y - 9
+    const y2 = b.y + 7
+    if (x1 < 6 || x2 > 394 || y1 < 6 || y2 > 394) continue
+    if (boxes.some(([a1, b1, a2, b2]) => x1 - 3 < a2 && a1 < x2 + 3 && y1 - 3 < b2 && b1 < y2 + 3)) continue
     boxes.push([x1, y1, x2, y2])
     chosen.add(b.dep.id)
   }
@@ -449,12 +462,15 @@ export function buildStackRadarSvg(deps: readonly TechDependencyItem[]): string 
       `<circle cx="200" cy="200" r="${r.outerR}" fill="none" stroke="${r.color}" stroke-opacity="0.35" stroke-width="1.5" /><text x="204" y="${200 - r.outerR + 14}" font-family="sans-serif" font-size="11" font-weight="700" fill="${r.color}">${r.ring}</text>`
   ).join('')
   const dots = blips
+    .map((b) => `<circle cx="${b.x}" cy="${b.y}" r="5" fill="${b.color}" />`)
+    .join('')
+  const labels = blips
     .map(
       (b) =>
-        `<circle cx="${b.x}" cy="${b.y}" r="5" fill="${b.color}" /><text x="${b.x + 8}" y="${b.y + 3}" font-family="monospace" font-size="9.5" fill="#172536">${escapeXml(b.dep.name)}</text>`
+        `<text x="${b.x + 8}" y="${b.y + 3}" font-family="monospace" font-size="9.5" fill="#172536" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${escapeXml(b.dep.name)}</text>`
     )
     .join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="460" height="400" viewBox="0 0 460 400"><rect width="100%" height="100%" fill="#ffffff" />${circles}<line x1="200" y1="12" x2="200" y2="388" stroke="#ccd7e3" stroke-dasharray="4 4" /><line x1="12" y1="200" x2="388" y2="200" stroke="#ccd7e3" stroke-dasharray="4 4" />${dots}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="460" height="400" viewBox="0 0 460 400"><rect width="100%" height="100%" fill="#ffffff" />${circles}<line x1="200" y1="12" x2="200" y2="388" stroke="#ccd7e3" stroke-dasharray="4 4" /><line x1="12" y1="200" x2="388" y2="200" stroke="#ccd7e3" stroke-dasharray="4 4" /><g>${dots}</g><g>${labels}</g></svg>`
 }
 
 function triggerDownload(filename: string, content: string, mime: string): void {
@@ -508,6 +524,7 @@ export function TechStackView({
   const [unusedOnly, setUnusedOnly] = useState(false)
   const [query, setQuery] = useState('')
   const [selectedDepId, setSelectedDepId] = useState<string | null>(null)
+  const [hoveredBlipId, setHoveredBlipId] = useState<string | null>(null)
 
   const [fetchedRelease, setFetchedRelease] = useState<ReleaseManifestPayload | null>(
     injectedReleaseManifest ?? null
@@ -960,13 +977,11 @@ export function TechStackView({
     )
   }
 
+  const hasStackData = Boolean(stackData && (stackData.manifests.length > 0 || stackData.dependencies.length > 0))
   const hasReleaseEntries = Boolean(effectiveReleaseManifest && effectiveReleaseManifest.entries.length > 0)
-  const isEmpty =
-    (!stackData || (stackData.manifests.length === 0 && stackData.dependencies.length === 0)) &&
-    !hasReleaseEntries &&
-    displayMode !== 'release'
+  const isEmpty = !hasStackData && !hasReleaseEntries && displayMode !== 'release'
 
-  const toolbar = !isEmpty && (
+  const toolbar = (
     <div className="stack-toolbar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
       <div className="stack-mode-tabs" role="tablist" aria-label={tr('Chế độ hiển thị Tech stack')}>
         <button
@@ -1010,7 +1025,7 @@ export function TechStackView({
         </button>
       </div>
 
-      {ecosystems.length > 0 && (
+      {hasStackData && ecosystems.length > 0 && (
         <select
           className="stack-select"
           aria-label={tr('Lọc theo hệ sinh thái')}
@@ -1026,7 +1041,7 @@ export function TechStackView({
         </select>
       )}
 
-      {categories.length > 0 && (
+      {hasStackData && categories.length > 0 && (
         <select
           className="stack-select"
           aria-label={tr('Lọc theo nhóm chức năng')}
@@ -1042,7 +1057,7 @@ export function TechStackView({
         </select>
       )}
 
-      {stackData && (
+      {hasStackData && stackData && (
         <button
           type="button"
           className="stack-toggle-btn"
@@ -1053,14 +1068,16 @@ export function TechStackView({
         </button>
       )}
 
-      <input
-        type="search"
-        className="stack-search"
-        aria-label={tr('Tìm thư viện, giấy phép hoặc manifest')}
-        placeholder={tr('Tìm thư viện, giấy phép…')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+      {hasStackData && (
+        <input
+          type="search"
+          className="stack-search"
+          aria-label={tr('Tìm thư viện, giấy phép hoặc manifest')}
+          placeholder={tr('Tìm thư viện, giấy phép…')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
     </div>
   )
 
@@ -1222,21 +1239,40 @@ export function TechStackView({
                         {r.ring}
                       </text>
                     ))}
-                    {radarBlips.map((b) => (
-                      <g
-                        key={`blip-${b.dep.id}`}
-                        className={
-                          labeledBlipIds.has(b.dep.id) ? 'stack-radar-blip is-labeled' : 'stack-radar-blip'
-                        }
-                        onClick={() => setSelectedDepId(b.dep.id)}
-                      >
-                        <title>{`${b.dep.name} (${b.dep.radar_ring}) — ${b.dep.import_count} import`}</title>
-                        <circle cx={b.x} cy={b.y} r="5.5" fill={b.color} />
-                        <text x={b.x + 8} y={b.y + 3} className="stack-radar-blip-text">
-                          {b.dep.name}
-                        </text>
-                      </g>
-                    ))}
+                    <g className="stack-radar-dots">
+                      {radarBlips.map((b) => (
+                        <g
+                          key={`blip-${b.dep.id}`}
+                          className={
+                            labeledBlipIds.has(b.dep.id) ? 'stack-radar-blip is-labeled' : 'stack-radar-blip'
+                          }
+                          onClick={() => setSelectedDepId(b.dep.id)}
+                          onMouseEnter={() => setHoveredBlipId(b.dep.id)}
+                          onMouseLeave={() => setHoveredBlipId((cur) => (cur === b.dep.id ? null : cur))}
+                        >
+                          <title>{`${b.dep.name} (${b.dep.radar_ring}) — ${b.dep.import_count} import`}</title>
+                          <circle cx={b.x} cy={b.y} r="5" fill={b.color} />
+                        </g>
+                      ))}
+                    </g>
+                    <g className="stack-radar-labels" aria-hidden="true">
+                      {radarBlips
+                        .filter((b) => labeledBlipIds.has(b.dep.id) || hoveredBlipId === b.dep.id)
+                        .map((b) => {
+                          const alignLeft = b.x > 245
+                          return (
+                            <text
+                              key={`blip-label-${b.dep.id}`}
+                              x={alignLeft ? b.x - 8 : b.x + 8}
+                              y={b.y + 3}
+                              textAnchor={alignLeft ? 'end' : 'start'}
+                              className="stack-radar-blip-text is-visible"
+                            >
+                              {formatRadarBlipLabel(b.dep.name)}
+                            </text>
+                          )
+                        })}
+                    </g>
                   </svg>
                 </div>
 

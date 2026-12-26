@@ -256,7 +256,7 @@ export function SavedSliceControls({
 
       {isLocked && (
         <div className="search-toolbar-row" data-testid="slice-pagination-bar">
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 6px', minWidth: 0, width: '100%' }}>
             <button
               type="button"
               className="search-chip"
@@ -278,11 +278,18 @@ export function SavedSliceControls({
               {tr('Trang sau')}
             </button>
           </div>
-          <span className="muted small mono">
-            {activeCursorToken ? tr('cursor:{token}', { token: activeCursorToken.slice(0, 16) }) : tr('cursor:page-1')}
-            {kinds.length > 0 ? ` · ${kinds.join(',')}` : ''}
-            {` · ${mode}`}
-          </span>
+          {(() => {
+            const fullCursorText = `${activeCursorToken ? tr('cursor:{token}', { token: activeCursorToken.slice(0, 16) }) : tr('cursor:page-1')}${kinds.length > 0 ? ` · ${kinds.join(',')}` : ''} · ${mode}`
+            return (
+              <span
+                className="muted small mono"
+                title={fullCursorText}
+                style={{ display: 'block', minWidth: 0, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                {fullCursorText}
+              </span>
+            )
+          })()}
         </div>
       )}
 

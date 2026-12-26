@@ -234,6 +234,10 @@ it('F06: điều tra traceback 4 bước, hiện badge Cắt cụt tại dòng p
     />
   )
 
+  const tbToggle = screen.getByRole('button', { name: 'Điều tra Traceback' })
+  expect(tbToggle).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(tbToggle)
+
   fireEvent.change(screen.getByRole('textbox', { name: 'Nội dung traceback' }), {
     target: { value: 'Error: boom\n--- cut ---\n  at handle (handler.ts:42:5)' }
   })
@@ -333,6 +337,10 @@ it('F05: hiển thị bảng diff tĩnh vs vết chạy và bảng adapter tách
     />
   )
 
+  const diffToggle = screen.getByRole('button', { name: 'So sánh vết chạy & Adapter' })
+  expect(diffToggle).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(diffToggle)
+
   fireEvent.click(screen.getByRole('button', { name: 'Đối chiếu lại' }))
   await waitFor(() => expect(screen.getByText(/45 samples \(mẫu CPU, không phải lượt gọi\)/)).toBeInTheDocument())
   expect(screen.getByText('Không nhận dạng được (unrecognized)')).toBeInTheDocument()
@@ -389,6 +397,7 @@ it('nối đúng window.nexgraph.debug.tracebackInvestigate mặc định của 
     expect((child as HTMLElement).style.flexShrink).toBe('0')
   }
 
+  fireEvent.click(screen.getByRole('button', { name: 'Điều tra Traceback' }))
   fireEvent.change(screen.getByRole('textbox', { name: 'Nội dung traceback' }), {
     target: { value: 'Error: x\n  at run (src/app.ts:10:2)' }
   })

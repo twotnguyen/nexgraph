@@ -29,7 +29,7 @@ import {
   VIEW_ENTITY_PREVIEW_MAX
 } from './agentPanelModel'
 import type { AgentProfile } from './agentProfiles'
-import { ContextRing } from './ContextRing'
+import { ContextRing, type SessionTokenHints } from './ContextRing'
 import {
   appendVoiceDraft,
   arrayBufferToBase64,
@@ -70,6 +70,7 @@ export interface AgentComposerProps {
   availableModels: ModelInfo[]
   usage: string | null
   context: AgentWorkbench['context']
+  sessionTokenHints?: SessionTokenHints | null
   workPending: boolean
   workLoading: boolean
   activeFile?: FileContext
@@ -150,6 +151,7 @@ export function AgentComposer({
   availableModels,
   usage,
   context,
+  sessionTokenHints = null,
   workPending,
   workLoading,
   activeFile,
@@ -409,29 +411,53 @@ export function AgentComposer({
     }
   }, [text, attachments, onSubmit])
 
+  const computeSessionMeasured = useCallback(() => {
+    const activeBreakdown = simulatedBreakdown ?? context?.breakdown
+    if (activeBreakdown && (activeBreakdown.measuredTokens > 0 || activeBreakdown.estimatedTokens > 0)) {
+      return {
+        instructions: activeBreakdown.layers.find((l) => l.layer === 'instructions')?.measuredTokens,
+        history: activeBreakdown.layers.find((l) => l.layer === 'history')?.measuredTokens,
+        toolOutputs: activeBreakdown.layers.find((l) => l.layer === 'tool_outputs')?.measuredTokens
+      }
+    }
+    const totalObserved = Math.max(
+      usageDetails?.total.inputTokens ?? 0,
+      sessionTokenHints?.totalInputTokens ?? 0,
+      context?.tokens ?? 0
+    )
+    if (totalObserved <= 0) return undefined
+    const rawToolEst = sessionTokenHints?.toolOutputEstTokens ?? 0
+    const rawHistoryEst = sessionTokenHints?.historyEstTokens ?? 0
+    const toolOutputs = rawToolEst > 0
+      ? Math.min(rawToolEst, Math.floor(totalObserved * 0.55))
+      : (sessionTokenHints?.toolCount ?? 0) > 0
+        ? Math.min((sessionTokenHints?.toolCount ?? 0) * 140, Math.floor(totalObserved * 0.35))
+        : 0
+    const remainingAfterTools = Math.max(0, totalObserved - toolOutputs)
+    const history = rawHistoryEst > 0
+      ? Math.min(rawHistoryEst, remainingAfterTools)
+      : (sessionTokenHints?.messageCount ?? 0) > 0
+        ? Math.min(Math.max(120, Math.floor(totalObserved * 0.15)), remainingAfterTools)
+        : 0
+    const instructions = Math.max(0, totalObserved - toolOutputs - history)
+    return { instructions, history, toolOutputs }
+  }, [simulatedBreakdown, context?.breakdown, context?.tokens, usageDetails?.total.inputTokens, sessionTokenHints])
+
   const runSimulation = (excludedIds: string[]) => {
     const seq = ++simulateSeq.current
     const simFn = window.nexgraph.agent.simulateContextBudget
     if (typeof simFn !== 'function') return
     setSimLoading(true)
     setSimError(null)
-    const activeBreakdown = simulatedBreakdown ?? context?.breakdown
-    void simFn(projectId, {
+    const measured = computeSessionMeasured()
+    void Promise.resolve(simFn(projectId, {
       items: simulationItems,
       exclude: excludedIds,
       tokenBudget: context?.window ?? null,
-      ...(activeBreakdown
-        ? {
-            measured: {
-              instructions: activeBreakdown.layers.find((l) => l.layer === 'instructions')?.measuredTokens,
-              history: activeBreakdown.layers.find((l) => l.layer === 'history')?.measuredTokens,
-              toolOutputs: activeBreakdown.layers.find((l) => l.layer === 'tool_outputs')?.measuredTokens
-            }
-          }
-        : {})
-    })
+      ...(measured ? { measured } : {})
+    }))
       .then((bd) => {
-        if (mounted.current && simulateSeq.current === seq) {
+        if (bd && mounted.current && simulateSeq.current === seq) {
           setSimState({ key: simKey, breakdown: bd })
           setSimError(null)
         }
@@ -451,13 +477,15 @@ export function AgentComposer({
     if (typeof window.nexgraph.agent.simulateContextBudget !== 'function') return
     const seq = ++simulateSeq.current
     setSimLoading(true)
-    void window.nexgraph.agent.simulateContextBudget(projectId, {
+    const measured = computeSessionMeasured()
+    void Promise.resolve(window.nexgraph.agent.simulateContextBudget(projectId, {
       items: simulationItems,
       exclude: [],
-      tokenBudget: context.window ?? null
-    })
+      tokenBudget: context.window ?? null,
+      ...(measured ? { measured } : {})
+    }))
       .then((bd) => {
-        if (mounted.current && simulateSeq.current === seq) {
+        if (bd && mounted.current && simulateSeq.current === seq) {
           setSimState({ key: simKey, breakdown: bd })
           setSimError(null)
         }
@@ -470,7 +498,7 @@ export function AgentComposer({
       .finally(() => {
         if (mounted.current && simulateSeq.current === seq) setSimLoading(false)
       })
-  }, [projectId, simKey, context, simulatedBreakdown, activeSimError, simulationItems])
+  }, [projectId, simKey, context, simulatedBreakdown, activeSimError, simulationItems, computeSessionMeasured])
 
   const token = focused ? completionToken(text, cursor) : null
   const tokenKey = token ? `${token.kind}:${token.start}:${token.query}` : ''
@@ -1211,6 +1239,7 @@ export function AgentComposer({
         <ContextRing
           context={context && (simulatedBreakdown || context.breakdown) ? { ...context, breakdown: simulatedBreakdown ?? context.breakdown } : context}
           usageDetails={usageDetails}
+          sessionTokenHints={sessionTokenHints}
           breakdownLoading={simLoading}
           breakdownError={activeSimError}
           usageLoading={usageLoadingPid === projectId}

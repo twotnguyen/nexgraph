@@ -57,7 +57,7 @@ function CodeBlock({ children, node, source }: { children: ReactNode; node?: Tex
       if (!navigator.clipboard) return setCopyState('failed')
       void navigator.clipboard.writeText(text).then(() => setCopyState('copied')).catch(() => setCopyState('failed'))
     }}>{copyState === 'copied' ? tr('Đã sao chép') : copyState === 'failed' ? tr('Không sao chép được') : tr('Sao chép')}</button>
-    {mermaid ? <MermaidBlock code={text}>{children}</MermaidBlock> : <pre>{children}</pre>}
+    {mermaid ? <MermaidBlock code={text} allowLightbox>{children}</MermaidBlock> : <pre>{children}</pre>}
   </div>
 }
 

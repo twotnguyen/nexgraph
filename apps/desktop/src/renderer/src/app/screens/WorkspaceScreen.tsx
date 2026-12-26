@@ -225,6 +225,8 @@ export function WorkspaceScreen({
     debugStatus: dockAndTasks.debugState.status,
     debugTarget: dockAndTasks.debugTarget,
     collab: dockAndTasks.collab,
+    hasPages: projectState.hasPages,
+    prsAvailable: projectState.prsAvailable,
     selectView,
     highlightFromChat: graph.highlightFromChat,
     exportCurrent: graph.exportCurrent,

@@ -65,9 +65,9 @@ export function ProfileEditor() {
           {shown.map((tool) => (
             <label key={tool}><input type="checkbox" checked={!draft.disabled.has(tool)} onChange={() => toggle(tool)} /> {TOOL_LABELS[tool] ? <>{TOOL_LABELS[tool]} <code className="muted">{tool}</code></> : <code>{tool}</code>}</label>
           ))}
-          <label className="muted" title={tr('P0-16: subagent đang khoá cho tới khi kiểm chứng cô lập 3 tầng trên cả Windows và macOS.')}>
-            <input type="checkbox" checked={false} disabled readOnly />{' '}
-            <span>{tr('Tác tử con')} <code>subagent</code> · {tr('Hoãn có điều kiện (P0-16 · Khoá an toàn)')}</span>
+          <label className="muted" title={tr('Tác tử con chỉ đọc nexgraph_reader được cô lập 3 tầng (gỡ general/explore, depth=1, steps=8, 0 quyền ghi/lệnh/mạng) và luôn do hệ thống quản lý.')}>
+            <input type="checkbox" checked disabled readOnly />{' '}
+            <span>{tr('Tác tử con')} <code>subagent</code> · {tr('BẬT chỉ đọc (nexgraph_reader · cô lập 3 tầng)')}</span>
           </label>
         </fieldset>
         <div className="row">

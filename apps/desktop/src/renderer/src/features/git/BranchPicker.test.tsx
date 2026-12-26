@@ -130,4 +130,18 @@ describe('BranchPicker', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('không hợp lệ')
     expect(onCompare).not.toHaveBeenCalled()
   })
+
+  it('VQA5A-P2-04: mở BranchPicker tự đóng popover menu đang mở (pointerdown) và portal ra document.body', async () => {
+    const dismissSpy = vi.fn()
+    document.addEventListener('pointerdown', dismissSpy)
+    try {
+      setup()
+      expect(dismissSpy).toHaveBeenCalled()
+      const container = document.body.querySelector('.git-branch-container')
+      expect(container?.parentElement).toBe(document.body)
+      await screen.findByRole('option', { name: 'main' })
+    } finally {
+      document.removeEventListener('pointerdown', dismissSpy)
+    }
+  })
 })

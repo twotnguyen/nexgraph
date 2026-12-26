@@ -763,6 +763,7 @@ export function EvalMetricsSection({
       <section
         ref={rootRef}
         className={`eval-metrics-root${compact ? ' is-compact' : ''}`}
+        data-embedded={embedded || undefined}
         aria-label={tr('Phòng đo đánh giá truy hồi')}
       >
         <style>{EVAL_METRICS_CSS}</style>
@@ -779,11 +780,11 @@ export function EvalMetricsSection({
   }
 
   if (loading) {
-    if (embedded && internalRetry === 0) return null
     return (
       <section
         ref={rootRef}
         className={`eval-metrics-root${compact ? ' is-compact' : ''}`}
+        data-embedded={embedded || undefined}
         aria-label={tr('Phòng đo đánh giá truy hồi')}
       >
         <style>{EVAL_METRICS_CSS}</style>
@@ -795,11 +796,11 @@ export function EvalMetricsSection({
   }
 
   if (!summary) {
-    if (embedded) return null
     return (
       <section
         ref={rootRef}
         className={`eval-metrics-root${compact ? ' is-compact' : ''}`}
+        data-embedded={embedded || undefined}
         aria-label={tr('Phòng đo đánh giá truy hồi')}
       >
         <style>{EVAL_METRICS_CSS}</style>
@@ -807,9 +808,17 @@ export function EvalMetricsSection({
           <div className="eval-metrics-title-wrap">
             <h3 className="eval-metrics-title">{tr('Đo hồi quy truy hồi (D08)')}</h3>
           </div>
+          <button type="button" className="eval-btn" onClick={handleRetry}>
+            {tr('Kiểm tra lại')}
+          </button>
         </div>
         <div className="eval-empty-box">
-          {tr('Chưa có báo cáo đánh giá truy hồi offline (dev/holdout) cho dự án này. Hãy chạy bộ đo offline trước khi xét bật tuning mới.')}
+          <p style={{ margin: '0 0 6px' }}>
+            {tr('Chưa có báo cáo đánh giá truy hồi offline (dev/holdout) cho dự án này. Hãy chạy bộ đo offline trước khi xét bật tuning mới.')}
+          </p>
+          <p className="muted small" style={{ margin: 0 }}>
+            {tr('Phòng đo so sánh MRR, Recall@5, NDCG@k và khoảng tin cậy Bootstrap 95% giữa tập dev và holdout khi có tệp kết quả eval trong kho dữ liệu dự án.')}
+          </p>
         </div>
       </section>
     )
@@ -866,6 +875,7 @@ export function EvalMetricsSection({
       <section
         ref={rootRef}
         className={`eval-metrics-root${compact ? ' is-compact' : ''}`}
+        data-embedded={embedded || undefined}
         aria-label={tr('Phòng đo đánh giá truy hồi')}
       >
         <style>{EVAL_METRICS_CSS}</style>

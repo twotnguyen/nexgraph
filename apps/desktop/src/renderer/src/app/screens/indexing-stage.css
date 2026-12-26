@@ -214,7 +214,7 @@
   line-height: 1.2;
   color: var(--color-text);
 }
-.idx-stat-card span {
+.idx-stat-card > span {
   font-size: 11px;
   color: var(--color-muted);
 }

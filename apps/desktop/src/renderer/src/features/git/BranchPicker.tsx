@@ -1,5 +1,6 @@
 import type { GitCommit } from '@nexgraph/contracts/api'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { fuzzyFilter } from '../../shared/lib/fuzzy'
@@ -106,6 +107,15 @@ export function BranchPicker({
     return () => {
       mounted.current = false
     }
+  }, [])
+
+  // Đóng mọi popover menu đang mở (vd. menu tìm kiếm nhanh ở header) khi mở BranchPicker.
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return
+    const dismissEvent = typeof PointerEvent === 'function'
+      ? new PointerEvent('pointerdown', { bubbles: true })
+      : new Event('pointerdown', { bubbles: true })
+    document.body.dispatchEvent(dismissEvent)
   }, [])
 
   useEffect(() => {
@@ -243,13 +253,16 @@ export function BranchPicker({
     onClose()
   }
 
+  const renderModal = (node: ReactElement) =>
+    typeof document !== 'undefined' && document.body ? createPortal(node, document.body) : node
+
   if (mode === 'compare') {
     const compareLabel =
       activeSlot === 'base'
         ? tr('Chọn mốc Trước (Base) cho so sánh kiến trúc')
         : tr('Chọn mốc Sau (Head) cho so sánh kiến trúc')
 
-    return (
+    return renderModal(
       <div className="git-branch-container" aria-busy={loading}>
         <Picker
           label={compareLabel}
@@ -344,7 +357,7 @@ export function BranchPicker({
     )
   }
 
-  return (
+  return renderModal(
     <div className="git-branch-container" aria-busy={busy || loading}>
       <Picker
         label={tr('Chuyển nhánh')}

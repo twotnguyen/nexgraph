@@ -4,7 +4,7 @@ import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
-import { runCommand } from '../../shared/lib/commands'
+import { IS_MAC, runCommand } from '../../shared/lib/commands'
 import {
   coveragePercentLabel,
   normalizeParseErrors,
@@ -500,7 +500,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     ] : []),
     { label: tr('Dán'), action: () => paste(menuNode), disabled: !clipboard },
     ...(menuPath && menuNode ? [{ label: tr('Xoá'), action: () => trash(menuNode), disabled: !fs.trash }] : []),
-    { label: tr('Hiện trong Finder'), action: () => reveal(menuNode), disabled: !fs.reveal },
+    { label: IS_MAC ? tr('Hiện trong Finder') : tr('Hiện trong Explorer'), action: () => reveal(menuNode), disabled: !fs.reveal },
     { label: tr('Sao chép đường dẫn'), action: () => copyPath(menuNode, false), disabled: !projectPath },
     { label: tr('Sao chép đường dẫn tương đối'), action: () => copyPath(menuNode, true) }
   ]

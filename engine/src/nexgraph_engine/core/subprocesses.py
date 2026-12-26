@@ -53,18 +53,41 @@ def safe_git_cmd(
 
 
 def run_captured(
-    argv: list[str], *, cwd: Path, timeout: float, env: dict[str, str] | None = None,
+    argv: list[str],
+    *,
+    cwd: Path,
+    timeout: float,
+    env: dict[str, str] | None = None,
+    input_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     if os.name != "nt":
-        return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=timeout)
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL if input_bytes is None else None,
+            input=input_bytes,
+            capture_output=True,
+            timeout=timeout,
+        )
 
     # Git for Windows can spawn a child that keeps inherited handles open.
     # With pipes, subprocess.run() kills the wrapper on timeout and then waits
     # for EOF. File handles let that cleanup finish without waiting for the child.
     with TemporaryFile() as stdout, TemporaryFile() as stderr:
-        result = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=stdout, stderr=stderr, timeout=timeout)
+        if input_bytes is None:
+            result = subprocess.run(
+                argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=stdout, stderr=stderr, timeout=timeout,
+            )
+        else:
+            with TemporaryFile() as stdin_f:
+                stdin_f.write(input_bytes)
+                stdin_f.seek(0)
+                result = subprocess.run(
+                    argv, cwd=cwd, env=env, stdin=stdin_f,
+                    stdout=stdout, stderr=stderr, timeout=timeout,
+                )
         stdout.seek(0)
         stderr.seek(0)
         return subprocess.CompletedProcess(result.args, result.returncode, stdout.read(), stderr.read())

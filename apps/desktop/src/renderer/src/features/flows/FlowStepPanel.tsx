@@ -729,7 +729,7 @@ export function FlowStepPanel({
             </div>
           )}
           {currentStep.caller && callLine != null && (
-            <div className="muted small">
+            <div className="muted small" style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
               {vi.flows.calledFrom(callerText(currentStep), callLine)}
               {callerFile ? ` (${callerFile}:${callLine}:${callCol})` : ''}
               {currentStep.confidence && (
@@ -786,7 +786,7 @@ export function FlowStepPanel({
           )}
 
           {returnAnchor && (
-            <div className="flow-return-anchor muted small">
+            <div className="flow-return-anchor muted small" style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
               <span>
                 {`${returnAnchor.callerLabel} (${returnAnchor.callerFile}:${returnAnchor.line}:${returnAnchor.col}) → ${returnAnchor.calleeLabel}`}
               </span>
@@ -797,7 +797,7 @@ export function FlowStepPanel({
           )}
 
           {codeSlice && (
-            <pre className="detail-code">
+            <pre className="detail-code" style={{ maxWidth: '100%', overflowX: 'auto', boxSizing: 'border-box' }}>
               <code>{codeSlice}</code>
             </pre>
           )}
@@ -907,7 +907,7 @@ export function FlowStepPanel({
       )}
 
       {allBoundaries.length > 0 && (
-        <section className="flow-boundaries" aria-label={tr('Điểm dừng của luồng')} style={{ padding: '8px 12px', borderTop: '1px solid var(--color-border)', display: 'grid', gap: 8 }}>
+        <section className="flow-boundaries" aria-label={tr('Điểm dừng của luồng')} style={{ padding: '8px 12px', borderTop: '1px solid var(--color-border)', display: 'grid', gap: 8, minWidth: 0 }}>
           <div className="small"><strong>{tr('Điểm dừng của luồng ({count})', { count: allBoundaries.length })}</strong></div>
           {allBoundaries.map((b, idx) => {
             const boundaryKey = `${b.reason}:${b.node_id ?? ''}:${b.file ?? ''}:${b.line ?? ''}:${idx}`
@@ -925,20 +925,20 @@ export function FlowStepPanel({
                 key={boundaryKey}
                 className="flow-boundary-card"
                 data-boundary-reason={b.reason}
-                style={{ padding: 8, border: '1px solid var(--color-border)', borderRadius: 8, display: 'grid', gap: 6 }}
+                style={{ padding: 8, border: '1px solid var(--color-border)', borderRadius: 8, display: 'grid', gap: 6, minWidth: 0, overflowWrap: 'anywhere' }}
               >
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span className="flow-control-badge">{boundaryReasonTitle(b.reason)}</span>
-                  <code className="small muted">{b.reason}</code>
+                  <code className="small muted" style={{ overflowWrap: 'anywhere' }}>{b.reason}</code>
                   {(b.label ?? b.node_label ?? b.target_label) && (
-                    <strong className="small">{b.label ?? b.node_label ?? b.target_label}</strong>
+                    <strong className="small" style={{ overflowWrap: 'anywhere' }}>{b.label ?? b.node_label ?? b.target_label}</strong>
                   )}
                 </div>
-                <p className="muted small" style={{ margin: 0 }}>
+                <p className="muted small" style={{ margin: 0, overflowWrap: 'anywhere' }}>
                   {b.message ?? b.detail ?? boundaryDefaultMessage(b.reason)}
                 </p>
                 {openFile && (
-                  <div className="mono muted small">
+                  <div className="mono muted small" style={{ overflowWrap: 'anywhere', wordBreak: 'normal' }}>
                     {`${openFile}:${openLine}${openCol != null ? `:${openCol}` : ''}`}
                   </div>
                 )}

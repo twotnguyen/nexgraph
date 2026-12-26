@@ -381,4 +381,16 @@ describe('pickRadarLabels', () => {
     expect(pickRadarLabels([blip('a', 10, 10, 3), blip('b', 10, 60, 2), blip('c', 10, 120, 1)], 2).size).toBe(2)
     expect(pickRadarLabels([blip('very-long-package-name', 380, 50, 9)], 5).size).toBe(0)
   })
+
+  it('VQA-P2-08: lớp nhãn Tech Radar SVG vẽ sau lớp chấm tròn để chấm không đè lên chữ', () => {
+    const { container } = render(<TechStackView projectId="p1" data={sampleStack()} onOpenCode={vi.fn()} />)
+    const svg = container.querySelector('.stack-radar-svg')
+    expect(svg).not.toBeNull()
+    const dots = svg?.querySelector('.stack-radar-dots')
+    const labels = svg?.querySelector('.stack-radar-labels')
+    expect(dots).not.toBeNull()
+    expect(labels).not.toBeNull()
+    // DOCUMENT_POSITION_FOLLOWING (4) xác nhận lớp nhãn nằm sau toàn bộ chấm tròn trong thứ tự vẽ SVG.
+    expect(dots && labels ? (dots.compareDocumentPosition(labels) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 : false).toBe(true)
+  })
 })

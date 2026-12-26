@@ -538,11 +538,12 @@ describe('AgentPanel composer', () => {
     expect(within(dialog).getByText(/Nội dung M3/)).toBeInTheDocument()
     expect(within(dialog).getByRole('alert')).toHaveTextContent('fork sống thiếu history replay')
     const safety = within(dialog).getByRole('status')
-    expect(safety).toHaveTextContent('Chế độ chỉ đọc (ask)')
+    expect(safety).toHaveTextContent('Chế độ chỉ đọc (Hỏi)')
+    expect(safety).not.toHaveTextContent('(ask)')
     expect(safety).toHaveStyle({ gap: '6px' })
     expect(within(dialog).getByRole('group', { name: 'Chính sách dữ liệu phụ khi rẽ nhánh' })).toHaveStyle({ gap: '8px' })
 
-    await userEvent.click(within(dialog).getByRole('radio', { name: /Khởi tạo sạch \(initial\)/ }))
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Khởi tạo sạch/ }))
     expect(onChangeForkPolicy).toHaveBeenCalledWith('initial')
 
     await userEvent.click(within(dialog).getByRole('button', { name: /Hỏi Nex/ }))
@@ -881,10 +882,13 @@ describe('AgentPanel composer', () => {
     render(<AgentPanel {...props} />)
     await box()
 
-    // 1. Khi voiceStatus báo model_missing -> nút mic disabled và hiện banner Hoãn có điều kiện
+    // 1. Khi voiceStatus báo model_missing -> nút mic báo aria-disabled, không chèn banner inline làm vỡ hàng nút, bấm mic hiện popover Hoãn có điều kiện
     await waitFor(() => expect(voiceStatus).toHaveBeenCalledWith(props.projectId))
+    const micButton = screen.getByRole('button', { name: 'Nhập bằng giọng nói' })
+    await waitFor(() => expect(micButton).toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.queryByText(/Hoãn có điều kiện: thiếu model faster-whisper cục bộ/)).toBeNull()
+    await userEvent.click(micButton)
     expect(await screen.findByText(/Hoãn có điều kiện: thiếu model faster-whisper cục bộ/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Nhập bằng giọng nói' })).toBeDisabled()
 
     // 2. Mở danh mục công cụ từ composer -> popover mở lên trên (bottom: calc(100% + 6px)) trong vùng neo .agent-composer-slot bao quanh .agent-composer
     await userEvent.click(screen.getByRole('button', { name: 'Danh mục công cụ và Query Studio' }))

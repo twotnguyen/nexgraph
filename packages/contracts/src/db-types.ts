@@ -431,6 +431,12 @@ export interface DbCrudRow {
   cells: Record<string, DbCrudCell>
 }
 
+export interface DbUnresolvedDynamicSql {
+  file: string
+  line: number
+  snippet?: string
+}
+
 export interface DbCrudMatrix {
   /** `empty`: không có bảng hoặc chưa có mã nào đọc/ghi bảng (thường cần lập chỉ mục lại). */
   status: DbSchemaGraph['status']
@@ -441,6 +447,7 @@ export interface DbCrudMatrix {
   truncated: boolean
   ddl_warnings?: DbDdlParseWarning[]
   unresolved_dynamic_count?: number
+  unresolved_dynamic_queries?: DbUnresolvedDynamicSql[]
   stats: {
     tables: number
     tables_covered: number

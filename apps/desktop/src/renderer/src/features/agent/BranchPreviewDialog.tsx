@@ -2,6 +2,25 @@ import type { AgentMode, BranchPreviewResult, ForkPolicyMode } from '@nexgraph/c
 import { useEffect, useId } from 'react'
 import { tr } from '../../i18n/strings'
 
+function formatBranchModeLabel(mode: AgentMode | null | undefined): string {
+  if (mode === 'plan') return tr('Kế hoạch')
+  if (mode === 'edit') return tr('Sửa')
+  return tr('Hỏi')
+}
+
+function cleanBranchPreviewText(raw: string): string {
+  return raw
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export interface BranchPreviewDialogProps {
   open: boolean
   preview: BranchPreviewResult | null
@@ -126,7 +145,7 @@ export function BranchPreviewDialog({
           <span>
             {mode === 'edit'
               ? tr('Chế độ Sửa: thao tác này không đụng tệp workspace; khôi phục mã nguồn phải đi qua cổng duyệt checkpoint riêng.')
-              : tr('Chế độ chỉ đọc ({mode}): không thể khôi phục hoặc sửa tệp workspace trên đĩa.', { mode: mode ?? 'ask' })}
+              : tr('Chế độ chỉ đọc ({mode}): không thể khôi phục hoặc sửa tệp workspace trên đĩa.', { mode: formatBranchModeLabel(mode) })}
           </span>
         </div>
 
@@ -172,7 +191,7 @@ export function BranchPreviewDialog({
               disabled={disabled}
               onChange={() => onChangeForkPolicy?.('asOf')}
             />
-            <span>{tr('Tại thời điểm mốc (asOf) — giữ usage và nhật ký hoạt động tới mốc rẽ')}</span>
+            <span>{tr('Tại thời điểm mốc — giữ thống kê token và nhật ký hoạt động tới mốc rẽ')}</span>
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
             <input
@@ -183,7 +202,7 @@ export function BranchPreviewDialog({
               disabled={disabled}
               onChange={() => onChangeForkPolicy?.('initial')}
             />
-            <span>{tr('Khởi tạo sạch (initial) — đặt lại bộ đếm phụ, chỉ giữ mạch tin nhắn')}</span>
+            <span>{tr('Khởi tạo sạch — đặt lại bộ đếm phụ, chỉ giữ mạch tin nhắn')}</span>
           </label>
         </fieldset>
 
@@ -193,17 +212,35 @@ export function BranchPreviewDialog({
         >
           <div>
             <strong>{tr('Tin giữ lại ({count})', { count: preview.keptCount })}</strong>
-            <p className="mono" style={{ margin: '4px 0 0' }}>
+            <p
+              style={{
+                margin: '4px 0 0',
+                fontSize: 12.5,
+                lineHeight: 1.5,
+                wordBreak: 'normal',
+                overflowWrap: 'break-word',
+                whiteSpace: 'normal'
+              }}
+            >
               {preview.lastKeptMessageId
-                ? `${tr('Tin cuối giữ lại')}: ${preview.lastKeptPreview ?? preview.lastKeptMessageId}`
+                ? `${tr('Tin cuối giữ lại')}: ${cleanBranchPreviewText(preview.lastKeptPreview ?? preview.lastKeptMessageId)}`
                 : tr('Không giữ tin nào trước mốc đã chọn')}
             </p>
           </div>
           <div>
             <strong>{tr('Tin sẽ bỏ khỏi nhánh ({count})', { count: preview.droppedCount })}</strong>
-            <p className="mono" style={{ margin: '4px 0 0' }}>
+            <p
+              style={{
+                margin: '4px 0 0',
+                fontSize: 12.5,
+                lineHeight: 1.5,
+                wordBreak: 'normal',
+                overflowWrap: 'break-word',
+                whiteSpace: 'normal'
+              }}
+            >
               {preview.firstDroppedMessageId
-                ? `${tr('Tin đầu bị bỏ')}: ${preview.firstDroppedPreview ?? preview.firstDroppedMessageId}`
+                ? `${tr('Tin đầu bị bỏ')}: ${cleanBranchPreviewText(preview.firstDroppedPreview ?? preview.firstDroppedMessageId)}`
                 : tr('Không có tin nào bị bỏ')}
             </p>
           </div>

@@ -38,15 +38,35 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .cycles-popover .cycle-edge-row .cycle-jump-btn {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  width: auto;
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.cycles-popover .cycle-edge-row .cycle-jump-btn:hover {
+  background: var(--ws-row-hover, var(--track));
+}
+
+.cycles-popover .cycle-edge-row .cycle-jump-btn .mono {
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .cycles-popover .cycle-edge-row.is-hidden-sim {
@@ -79,14 +99,23 @@
 }
 
 .cycles-popover .cycle-sim-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: auto;
-  flex: none;
-  padding: 2px 7px;
+  flex: 0 0 auto;
+  padding: 2px 8px;
   border: 1px solid var(--color-border);
   border-radius: 5px;
   background: transparent;
+  color: var(--color-text);
   font-size: 11px;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.cycles-popover .cycle-sim-btn:hover {
+  background: var(--ws-row-hover, var(--track));
 }
 
 .cycles-popover .cycle-cuts {

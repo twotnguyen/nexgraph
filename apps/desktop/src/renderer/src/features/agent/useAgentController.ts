@@ -285,8 +285,12 @@ export function useAgentController({
     lastAskNonce.current = ask.nonce
     activate()
     setView('chat')
-    const safeContext = ask.context ? resetViewSummaryConfirmed([ask.context])[0] : undefined
-    setComposer({ text: scrubPromptWhitespace(ask.text), attachments: safeContext ? [safeContext] : [], images: [] })
+    const rawContexts: AgentContextItem[] = [
+      ...(ask.context ? [ask.context] : []),
+      ...(ask.contexts ?? [])
+    ]
+    const safeContexts = rawContexts.length > 0 ? resetViewSummaryConfirmed(rawContexts) : []
+    setComposer({ text: scrubPromptWhitespace(ask.text), attachments: safeContexts, images: [] })
     if (ask.mode) pendingModeRef.current = ask.mode
     requestAnimationFrame(() => inputRef.current?.focus())
   }, [ask, activate, setComposer])

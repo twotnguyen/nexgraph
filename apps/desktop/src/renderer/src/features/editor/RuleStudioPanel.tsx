@@ -752,7 +752,13 @@ const fieldTextareaStyle: CSSProperties = {
   display: 'block',
   width: '100%',
   boxSizing: 'border-box',
-  resize: 'vertical'
+  resize: 'vertical',
+  fontFamily: 'var(--font-mono, monospace)',
+  fontSize: 11.5,
+  lineHeight: 1.45,
+  padding: '6px 8px',
+  overflowX: 'auto',
+  whiteSpace: 'pre'
 }
 
 export function RuleStudioPanel({ projectId, initialPresetId, onOpenLocation }: RuleStudioPanelProps) {
@@ -1015,23 +1021,25 @@ export function RuleStudioPanel({ projectId, initialPresetId, onOpenLocation }: 
         </div>
       )}
 
-      <div className="rule-studio-editors" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="rule-studio-editors" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
         <label className="rule-studio-field" style={fieldLabelStyle}>
           <span className="small" style={fieldCaptionStyle}>{tr('Định nghĩa luật YAML')}</span>
           <textarea
             aria-label={tr('Định nghĩa luật YAML')}
-            rows={8}
+            rows={10}
+            wrap="off"
             style={fieldTextareaStyle}
             value={yamlText}
             onChange={(e) => setYamlText(e.target.value)}
           />
         </label>
-        <div className="rule-studio-examples" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="rule-studio-examples" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
           <label className="rule-studio-field" style={fieldLabelStyle}>
             <span className="small" style={fieldCaptionStyle}>{tr('Ví dụ dương (phải bắt lỗi)')}</span>
             <textarea
               aria-label={tr('Ví dụ dương')}
               rows={4}
+              wrap="off"
               style={fieldTextareaStyle}
               value={positiveCode}
               onChange={(e) => setPositiveCode(e.target.value)}
@@ -1042,6 +1050,7 @@ export function RuleStudioPanel({ projectId, initialPresetId, onOpenLocation }: 
             <textarea
               aria-label={tr('Ví dụ âm')}
               rows={4}
+              wrap="off"
               style={fieldTextareaStyle}
               value={negativeCode}
               onChange={(e) => setNegativeCode(e.target.value)}

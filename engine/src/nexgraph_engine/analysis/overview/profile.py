@@ -603,6 +603,44 @@ def _preview_cards(
     ]
 
 
+_INFRA_SKIP_DIRS = frozenset({".git", ".nexgraph", "node_modules", ".venv", "venv", "dist", "build", "out", "__pycache__", ".next"})
+
+
+def _scan_disk_infra_files(
+    root_path: Path,
+    keep_file: Callable[[str], bool] | None,
+    seen: set[str],
+) -> None:
+    """Bổ sung tệp hạ tầng/CI trên đĩa (Dockerfile, docker-compose, .github/workflows/*) ngoài bảng `tep`."""
+    if not root_path.is_dir():
+        return
+    for pattern_dir in (".github/workflows", "k8s", "deploy"):
+        sub = root_path / pattern_dir
+        if not sub.is_dir() or sub.is_symlink():
+            continue
+        try:
+            for item in sub.iterdir():
+                if item.is_file() and not item.is_symlink() and item.suffix.lower() in (".yml", ".yaml"):
+                    rel = item.relative_to(root_path).as_posix()
+                    if keep_file is None or keep_file(rel):
+                        seen.add(rel)
+        except OSError:
+            continue
+    try:
+        top_dirs = [root_path, *[p for p in root_path.iterdir() if p.is_dir() and not p.is_symlink() and p.name not in _INFRA_SKIP_DIRS]]
+    except OSError:
+        return
+    for depth_dir in top_dirs:
+        try:
+            for item in depth_dir.iterdir():
+                if item.is_file() and not item.is_symlink() and _INFRA_FILENAME_RE.match(item.name):
+                    rel = item.relative_to(root_path).as_posix()
+                    if keep_file is None or keep_file(rel):
+                        seen.add(rel)
+        except OSError:
+            continue
+
+
 def _collect_file_inventory(
     conn: Any,
     root_path: Path,
@@ -616,7 +654,7 @@ def _collect_file_inventory(
     allowed_files: list[str] = []
     code_files: list[tuple[str, str]] = []
     test_file_count = 0
-    infra_file_count = 0
+    infra_files_seen: set[str] = set()
     for r in file_rows:
         rel = str(r["duong_dan_tuong_doi"])
         if rel == EXTERNAL_FILE or (keep_file is not None and not keep_file(rel)):
@@ -626,12 +664,15 @@ def _collect_file_inventory(
         allowed_files.append(rel)
         base = posixpath.basename(rel)
         if _INFRA_FILENAME_RE.match(base) or rel.startswith((".github/workflows/", "k8s/", "deploy/")):
-            infra_file_count += 1
+            infra_files_seen.add(rel)
         if _is_test_file(rel, int(r["la_kiem_thu"])):
             test_file_count += 1
             continue
         if not _is_doc_or_asset(rel, f_lang):
             code_files.append((rel, f_lang))
+
+    _scan_disk_infra_files(root_path, keep_file, infra_files_seen)
+    infra_file_count = len(infra_files_seen)
 
     loc_by_file: dict[str, int] = {}
     lang_files: Counter[str] = Counter()

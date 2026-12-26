@@ -250,13 +250,15 @@
   fill: var(--color-text);
   paint-order: stroke;
   stroke: var(--panel);
-  stroke-width: 3px;
+  stroke-width: 4px;
+  stroke-linejoin: round;
   opacity: 0;
   pointer-events: none;
 }
 
 .stack-radar-blip.is-labeled .stack-radar-blip-text,
-.stack-radar-blip:hover .stack-radar-blip-text {
+.stack-radar-blip:hover .stack-radar-blip-text,
+.stack-radar-blip-text.is-visible {
   opacity: 1;
 }
 

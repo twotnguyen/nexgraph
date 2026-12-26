@@ -1034,10 +1034,10 @@ export function SigmaView({
           className="map-panels-dock"
           style={{
             position: 'absolute',
-            top: 52,
+            top: 92,
             left: 12,
             right: 12,
-            bottom: 96,
+            bottom: 100,
             zIndex: 6,
             display: 'flex',
             flexWrap: 'wrap',
@@ -1052,8 +1052,9 @@ export function SigmaView({
             <div
               style={{
                 pointerEvents: 'auto',
-                flex: '1 1 360px',
-                maxWidth: hyperedgesEnabled ? 460 : 520,
+                flex: '0 1 580px',
+                width: 'min(580px, 100%)',
+                maxWidth: '100%',
                 maxHeight: '100%',
                 minWidth: 0,
                 display: 'flex',
@@ -1285,7 +1286,13 @@ export function SigmaView({
             style={controlBtnStyle}
             aria-pressed={showRolePanel}
             title={tr('Mở bảng chỉ số vai trò & điểm nối (B07)')}
-            onClick={() => setShowRolePanel((v) => !v)}
+            onClick={() => {
+              setShowRolePanel((v) => {
+                const next = !v
+                if (next && showHyperedges === undefined) setLocalHyperedgesOpen(false)
+                return next
+              })
+            }}
           >
             {tr('Vai trò')}
           </button>
@@ -1295,7 +1302,13 @@ export function SigmaView({
               style={controlBtnStyle}
               aria-pressed={hyperedgesEnabled}
               title={tr('Bật hoặc tắt lớp vùng bao siêu cạnh (B11)')}
-              onClick={() => setLocalHyperedgesOpen((v) => !v)}
+              onClick={() => {
+                setLocalHyperedgesOpen((v) => {
+                  const next = !v
+                  if (next) setShowRolePanel(false)
+                  return next
+                })
+              }}
             >
               {resolvedHyperedges.length > 0 ? tr('Siêu cạnh ({n})', { n: resolvedHyperedges.length }) : tr('Siêu cạnh')}
             </button>

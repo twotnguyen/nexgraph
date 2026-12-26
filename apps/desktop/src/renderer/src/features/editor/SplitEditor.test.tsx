@@ -40,7 +40,7 @@ it('bật Vim mode thì mirror.setVim nhận node trạng thái', () => {
 it('giữ dấu \\ trong nhãn tiếng Anh của nút đóng khung chia đôi', () => {
   setLocale('en')
   render(<SplitEditor projectId="p1" file="src/a.ts" onClose={vi.fn()} />)
-  expect(screen.getByRole('button', { name: 'Close split pane' }).title).toBe('Close split pane (⌘\\)')
+  expect(screen.getByRole('button', { name: 'Close split pane' }).title).toMatch(/^Close split pane \((⌘|Ctrl\+)\\\)$/)
 })
 
 const sampleTwin = (): SemanticTwinData => ({
@@ -215,4 +215,72 @@ it('G011: hiển thị role=alert khi graph.semanticTwin thất bại thay vì n
 
   render(<SplitEditor projectId="p1" file="src/pay.ts" onClose={vi.fn()} />)
   expect(await screen.findByRole('alert')).toHaveTextContent('Twin service unavailable')
+})
+
+it('VQA5A-P2-05: khử trùng lặp thẻ L29, khử lặp IO, IO, không dán nhãn comment là Thực thi và bỏ backtick thô', () => {
+  const dirtyTwin: SemanticTwinData = {
+    node_id: 'backend/src/main.ts::bootstrap#function',
+    file: 'backend/src/main.ts',
+    revision: 'rev-1',
+    stale: false,
+    provenance: 'deterministic',
+    deterministic: {
+      provenance: 'deterministic',
+      signature: 'async function bootstrap()',
+      caller_ids: [],
+      summary: 'Bootstrap',
+      blocks: [
+        {
+          id: 'b1',
+          index: 1,
+          kind: 'statement',
+          file: 'backend/src/main.ts',
+          line_start: 15,
+          line_end: 15,
+          summary: 'Thực thi `// Support for BigInt serialization` tại L15.'
+        },
+        {
+          id: 'b9',
+          index: 9,
+          kind: 'call',
+          file: 'backend/src/main.ts',
+          line_start: 29,
+          line_end: 29,
+          summary: 'Gọi use, helmet tại L29.'
+        },
+        {
+          id: 'b10',
+          index: 10,
+          kind: 'call',
+          file: 'backend/src/main.ts',
+          line_start: 29,
+          line_end: 29,
+          summary: 'Gọi use, helmet tại L29.'
+        },
+        {
+          id: 'b12',
+          index: 12,
+          kind: 'call',
+          file: 'backend/src/main.ts',
+          line_start: 32,
+          line_end: 34,
+          summary: 'Gọi useStaticAssets, join, cwd tại L32. Tác dụng phụ: IO, IO.'
+        }
+      ]
+    }
+  }
+
+  const { container } = render(
+    <SplitEditor projectId="p1" file="backend/src/main.ts" mode="twin" twin={dirtyTwin} onClose={vi.fn()} />
+  )
+
+  const cards = container.querySelectorAll('.twin-block-card')
+  expect(cards).toHaveLength(3)
+  expect(cards[0]).toHaveTextContent('Ghi chú')
+  expect(cards[0]).toHaveTextContent('Support for BigInt serialization')
+  expect(cards[0].textContent).not.toContain('Thực thi')
+  expect(cards[0].textContent).not.toContain('`')
+  expect(cards[1]).toHaveTextContent('Gọi use, helmet tại L29.')
+  expect(cards[2]).toHaveTextContent('Tác dụng phụ: IO.')
+  expect(cards[2].textContent).not.toContain('IO, IO')
 })

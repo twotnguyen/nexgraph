@@ -272,8 +272,9 @@ describe('TourPanel', () => {
       />
     )
 
-    expect(await screen.findByText(/Nhánh điều kiện \(G011\): maybe/)).toBeInTheDocument()
-    expect(screen.getByText(/Điểm dừng \(G006\): unresolved_reference \(cb\(\)\)/)).toBeInTheDocument()
+    expect(await screen.findByText('Nhánh điều kiện: maybe')).toBeInTheDocument()
+    expect(screen.getByText('Điểm dừng: Tham chiếu chưa phân giải (cb())')).toBeInTheDocument()
+    expect(screen.queryByText(/\(G011\)|\(G006\)|unresolved_reference/)).toBeNull()
 
     // Mở hành trình mơ hồ: không tự nhảy bừa, hiện danh sách ứng viên để chọn
     h.onOpenNode.mockClear()

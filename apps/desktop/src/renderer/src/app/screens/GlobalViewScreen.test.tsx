@@ -199,4 +199,20 @@ describe('GlobalViewScreen', () => {
     expect(contractsTab.style.whiteSpace).toBe('nowrap')
     expect(mcpBtn.style.whiteSpace).toBe('nowrap')
   })
+
+  it('SH-BUG-5: hiển thị thông báo notice ngay trong tab Hợp đồng liên repo khi sao chép cấu hình MCP', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    installNexgraph({
+      globalGraph: {
+        graph: vi.fn(async () => ({ projects: [{ project_id: 'pa', name: 'api' }], nodes: [], edges: [], truncated: false, skipped: [] })),
+        contracts: vi.fn(async () => ({ active_project_ids: ['pa'], items: [], total: 0, next_cursor: null, has_more: false }))
+      },
+      mcp: { globalConfig: vi.fn(async () => ({ stdio: '{"global":true}' })) }
+    })
+    render(<GlobalViewScreen projectIds={['pa']} onBack={() => {}} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Hợp đồng liên repo' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép cấu hình MCP toàn cục (--global --data-dir)' }))
+    expect(await screen.findByText('Đã sao chép cấu hình MCP toàn cục (--global --data-dir)')).toBeInTheDocument()
+  })
 })

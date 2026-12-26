@@ -2,7 +2,7 @@
 import type { ArchDelta, MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { CochangeResult } from '@nexgraph/contracts/m4-review'
 import type { GitHistoryData } from '@nexgraph/contracts/m4-views'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { CochangePartnerList } from '../changes/CochangePartnerList'
@@ -872,5 +872,31 @@ describe('HistoryView', () => {
     )
     const cochangeRegion = await screen.findByRole('region', { name: 'Tệp thường đổi cùng nhưng chưa sửa' })
     expect(within(cochangeRegion).getByRole('alert')).toHaveTextContent('Không đọc được lịch sử đồng thay đổi')
+  })
+
+  it('NEW-BUG-07: kho không phải Git vẫn giữ thanh sub-tab để mở Trí nhớ (2 trục) và Bài học', async () => {
+    const user = userEvent.setup()
+    const loadMemory = vi.fn(async () => ({ memories: [] }))
+    render(
+      <HistoryView
+        projectId="p-nongit"
+        data={{
+          has_git: false,
+          commits: [],
+          hotspots: [],
+          bus_factor: [],
+          change_coupling: [],
+          stats: { total_commits: 0, total_authors: 0, at_risk_areas: 0, coupling_pairs: 0 }
+        }}
+        loadMemory={loadMemory}
+        onOpenCode={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Thư mục chưa dùng Git')).toBeInTheDocument()
+    const memoryTab = screen.getByRole('tab', { name: /Trí nhớ \(2 trục\)/ })
+    await user.click(memoryTab)
+    expect(memoryTab).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(loadMemory).toHaveBeenCalled())
+    expect(screen.queryByText('Thư mục chưa dùng Git')).toBeNull()
   })
 })

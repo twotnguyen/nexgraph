@@ -3,7 +3,7 @@ import { tr } from '../../i18n/strings'
 import { Icon, type IconName, Logo } from '../../shared/ui/icons'
 import { PopoverMenu, type MenuItem } from '../../shared/ui/PopoverMenu'
 import { NotificationCenter } from '../../shared/ui/NotificationCenter'
-import { runCommand } from '../../shared/lib/commands'
+import { bindingFor, formatKey, runCommand } from '../../shared/lib/commands'
 import { useEditorPrefs } from '../../shared/lib/editorPrefs'
 import { THEMES, observeTheme, useTheme, useThemeId } from '../../shared/lib/useTheme'
 import { ThemePickerHost, openThemePicker } from './ThemePicker'
@@ -107,7 +107,7 @@ export function WorkbenchBar({ project }: { project?: { project_id: string; name
       <div className="workbench-center-actions" data-workbench-center-actions="" />
       <div className="workbench-actions">
         <NotificationCenter />
-        <button type="button" className="theme-toggle" data-theme-id={themeId} aria-label={tr('Giao diện: {name}', { name: themeName })} title={tr('Chọn chủ đề màu · ⌘K ⌘T')} aria-haspopup="dialog" onClick={openThemePicker}>
+        <button type="button" className="theme-toggle" data-theme-id={themeId} aria-label={tr('Giao diện: {name}', { name: themeName })} title={tr('Chọn chủ đề màu · {key}', { key: formatKey(bindingFor('theme_selector.toggle') || 'mod+k mod+t') })} aria-haspopup="dialog" onClick={openThemePicker}>
           <Icon name={dark ? 'moon' : 'sun'} size={14} />
           <span>{themeName}</span>
         </button>

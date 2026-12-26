@@ -572,9 +572,10 @@ export function LineAnnotationGutter({
               onChange={(e) => setDraftShared(e.target.checked)}
             />
             <span>
-              {draftShared
-                ? tr('Chia sẻ (Nex có thể đọc qua @ và recall)')
-                : tr('Riêng tư (chỉ bạn xem)')}
+              {tr('Chia sẻ với Nex (@ context)')}{' '}
+              <span className="muted">
+                {draftShared ? tr('(Đang bật)') : tr('(Mặc định: Riêng tư)')}
+              </span>
             </span>
           </label>
           <button

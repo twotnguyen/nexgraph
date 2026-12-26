@@ -103,6 +103,31 @@ function tourKindLabel(kind: TourStep['kind']): string {
   }
 }
 
+const STOP_BOUNDARY_REASON_LABELS: Record<string, string> = {
+  unresolved_reference: 'Tham chiếu chưa phân giải',
+  dynamic_call: 'Lời gọi động',
+  external_dependency: 'Phụ thuộc bên ngoài',
+  external_call: 'Lời gọi bên ngoài',
+  external_module: 'Mô-đun bên ngoài',
+  depth_limit: 'Đạt giới hạn độ sâu',
+  max_depth: 'Đạt giới hạn độ sâu',
+  max_steps: 'Đạt giới hạn số bước',
+  cycle: 'Vòng lặp gọi',
+  cycle_detected: 'Phát hiện vòng lặp gọi',
+  callback: 'Ranh giới callback',
+  async_boundary: 'Ranh giới bất đồng bộ',
+  framework_boundary: 'Ranh giới framework',
+  missing_target: 'Không tìm thấy đích',
+  not_found: 'Không tìm thấy đích'
+}
+
+function formatStopBoundaryReason(reason: string): string {
+  const key = reason.trim().toLowerCase()
+  const mapped = STOP_BOUNDARY_REASON_LABELS[key]
+  if (mapped) return tr(mapped)
+  return reason.replace(/_/g, ' ')
+}
+
 function formatTourReturnAnchor(
   step: TourStep,
   fallbackFile: string,
@@ -599,14 +624,19 @@ export function TourPanel({
         </div>
         {trailNotice && <p role="status" className="muted small">{msgText(trailNotice)}</p>}
         {savedTrails.length > 0 && (
-          <ul className="tour-saved-trails" aria-label={tr('Hành trình đã lưu')}>
+          <ul className="tour-saved-trails" aria-label={tr('Hành trình đã lưu')} style={{ margin: '6px 0 0', padding: 0, listStyle: 'none', display: 'grid', gap: 4 }}>
             {savedTrails.map((trItem) => {
               const isSelected = trItem.id === activeTrailId
               return (
-                <li key={trItem.id} className={isSelected ? 'cur' : undefined}>
+                <li
+                  key={trItem.id}
+                  className={isSelected ? 'cur' : undefined}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 }}
+                >
                   <button
                     type="button"
                     aria-pressed={isSelected}
+                    style={{ flex: '1 1 auto', minWidth: 0, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                     onClick={() => handleOpenSavedTrail(trItem)}
                   >
                     {trItem.title} ({trItem.steps.length})
@@ -614,6 +644,7 @@ export function TourPanel({
                   </button>
                   <button
                     type="button"
+                    style={{ flex: 'none' }}
                     aria-label={tr('Xoá hành trình {title}', { title: trItem.title })}
                     onClick={() => void handleDeleteTrail(trItem.id)}
                   >
@@ -688,16 +719,16 @@ export function TourPanel({
                 <b>{s.title}</b>
                 <p>{s.purpose ?? s.body}</p>
                 {s.branch_condition && (
-                  <span className="muted small">
-                    {tr('Nhánh điều kiện (G011): {label}', { label: s.branch_condition.control_label })}
+                  <span className="muted small" style={{ display: 'block', marginTop: 2 }}>
+                    {tr('Nhánh điều kiện: {label}', { label: s.branch_condition.control_label })}
                   </span>
                 )}
                 {s.stop_boundary && (
-                  <span className="muted small">
-                    {tr('Điểm dừng (G006): {reason}', {
+                  <span className="muted small" style={{ display: 'block', marginTop: 2 }}>
+                    {tr('Điểm dừng: {reason}', {
                       reason: s.stop_boundary.ref_name
-                        ? `${s.stop_boundary.reason} (${s.stop_boundary.ref_name})`
-                        : s.stop_boundary.reason
+                        ? `${formatStopBoundaryReason(s.stop_boundary.reason)} (${s.stop_boundary.ref_name})`
+                        : formatStopBoundaryReason(s.stop_boundary.reason)
                     })}
                   </span>
                 )}

@@ -406,6 +406,13 @@ describe('SearchPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Tìm theo mẫu AST' }))
     expect(await screen.findByText('pay(10)')).toBeInTheDocument()
     expect(screen.getByText('$ARG=10')).toBeInTheDocument()
+    const loc = document.querySelector('.ast-loc') as HTMLElement | null
+    const pos = document.querySelector('.ast-loc-pos') as HTMLElement | null
+    expect(loc).not.toBeNull()
+    expect(loc?.classList.contains('mono')).toBe(false)
+    expect(loc?.style.display).toBe('flex')
+    expect(pos?.textContent).toBe(':8:5')
+    expect(pos?.style.flexShrink).toBe('0')
 
     // Nhập mẫu lỗi -> hiện lỗi inline nhưng kết quả hợp lệ trước đó vẫn còn nguyên.
     const patInput = screen.getByLabelText('Mẫu AST')
