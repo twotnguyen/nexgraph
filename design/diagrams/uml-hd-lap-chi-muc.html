@@ -58,7 +58,7 @@
 
   <rect x="678" y="78" width="454" height="780" class="lane"/>
   <rect x="678" y="78" width="454" height="30" class="lane-h"/>
-  <text x="905" y="97" class="lane-t">3. BỘ PHÂN TÍCH &amp; SQLITE STAGING (GRAPH.DB V8)</text>
+  <text x="905" y="97" class="lane-t">3. BỘ PHÂN TÍCH &amp; SQLITE STAGING (GRAPH.DB V14)</text>
 
   <!-- Initial Node (Lane 1) -->
   <circle cx="173" cy="130" r="9" fill="#1b2a3a"/>
@@ -104,11 +104,11 @@
   <rect x="296" y="174" width="48" height="13" class="grd-bg"/>
   <text x="320" y="183" class="grd">/index</text>
 
-  <rect x="536" y="348" width="156" height="13" class="grd-bg"/>
-  <text x="614" y="357" class="grd">[5 ngôn ngữ chính]</text>
+  <rect x="530" y="348" width="144" height="13" class="grd-bg"/>
+  <text x="602" y="357" class="grd">[Mặc định (mọi ngôn ngữ)]</text>
 
-  <rect x="514" y="454" width="176" height="13" class="grd-bg"/>
-  <text x="602" y="463" class="grd">[ngôn ngữ khác / tương thích]</text>
+  <rect x="522" y="454" width="160" height="13" class="grd-bg"/>
+  <text x="602" y="463" class="grd">[Bật chế độ tương thích]</text>
 
   <rect x="708" y="600" width="114" height="13" class="grd-bg"/>
   <text x="765" y="609" class="grd">[hủy hoặc lỗi]</text>
@@ -162,16 +162,16 @@
   <text x="360" y="298" class="as">Áp .gitignore, lọc đường dẫn không phân biệt</text>
   <text x="360" y="311" class="as">hoa/thường, chặn symlink .nexgraph/</text>
 
-  <!-- Step 4A: Default 5-language path -->
+  <!-- Step 4A: Default auto path -->
   <rect x="704" y="324" width="402" height="86" rx="14" class="act-hi"/>
-  <text x="718" y="346" class="at">4A. Đường mặc định (TS/JS/Python/C#/Dart)</text>
-  <text x="718" y="363" class="as">Pha 1: Dart dùng bộ phân tích Tree-sitter riêng; 4 ngôn ngữ</text>
-  <text x="718" y="378" class="as">kết hợp bộ trích xuất cơ sở + tính dòng kết thúc thực → staging</text>
-  <text x="718" y="393" class="as">Pha 2: phân giải liên tệp, nối TESTED_BY, gom cụm, luồng, FTS5</text>
+  <text x="718" y="346" class="at">4A. Đường mặc định (5 lõi + 7 bộ phân giải M5, ~40 ngôn ngữ)</text>
+  <text x="718" y="363" class="as">Pha 1: trích xuất AST + dòng kết thúc thực + lược đồ CSDL/ORM</text>
+  <text x="718" y="378" class="as">(SQL, Prisma, 6 bộ ORM M5) &amp; route HTTP/điều hướng UI → staging</text>
+  <text x="718" y="393" class="as">Pha 2: phân giải liên tệp, SCIP, TESTED_BY, gom cụm, luồng, FTS5</text>
 
-  <!-- Step 4B: Extended / compat path -->
+  <!-- Step 4B: Optional compat path -->
   <rect x="704" y="432" width="402" height="80" rx="14" class="act"/>
-  <text x="718" y="454" class="at">4B. Đường mở rộng đa ngôn ngữ / chế độ tương thích</text>
+  <text x="718" y="454" class="at">4B. Đường tương thích tùy chọn (khi người dùng bật)</text>
   <text x="718" y="471" class="as">Trích xuất cấu trúc đa ngôn ngữ &amp; phân tích khoảng dòng</text>
   <text x="718" y="486" class="as">Nạp đồ thị trung gian vào SQLite staging, lọc quy tắc loại trừ,</text>
   <text x="718" y="501" class="as">tạo chỉ mục tìm kiếm toàn văn và dựng danh sách luồng</text>
@@ -190,10 +190,10 @@
 
   <!-- Step 5: Atomic Publish -->
   <rect x="704" y="716" width="402" height="88" rx="14" class="act-hi"/>
-  <text x="718" y="738" class="at">5. Công bố SQLite nguyên tử &amp; dựng trang</text>
+  <text x="718" y="738" class="at">5. Công bố SQLite nguyên tử &amp; dựng trang theo thế hệ</text>
   <text x="718" y="755" class="as">Sao lưu nguyên tử + checkpoint WAL (trusted_schema = OFF)</text>
-  <text x="718" y="770" class="as">Ghi tạm rồi thay thế nguyên tử 4 trang ngoại tuyến (CSP chặt);</text>
-  <text x="718" y="785" class="as">khi refresh dùng PageRebuilder nền (debounce 1,5 s) giữ &lt; 2 s</text>
+  <text x="718" y="770" class="as">Công bố 4 trang ngoại tuyến qua pages.json (0 CDN, CSP chặt);</text>
+  <text x="718" y="785" class="as">refresh dùng PageRebuilder (1,5 s) + nhúng vector ONNX opt-in</text>
 
   <!-- Step 6 -->
   <rect x="346" y="728" width="304" height="66" rx="14" class="act"/>

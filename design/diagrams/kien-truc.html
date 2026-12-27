@@ -6,9 +6,9 @@
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="710" viewBox="0 0 1120 710" role="img" aria-labelledby="arch-title arch-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="730" viewBox="0 0 1120 730" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Kiến trúc tổng thể hệ thống NexGraph</title>
-  <desc id="arch-desc">Sơ đồ kiến trúc ứng dụng desktop NexGraph gồm giao diện React và trình soạn thảo mã tích hợp, tiến trình chính Electron, hai tiến trình phụ là bộ phân tích Python (6 tầng, pipeline kết hợp) và sidecar trợ lý AI Nex khởi động theo nhu cầu, kết nối lưu trữ cục bộ SQLite (graph.db v8, app.db v4, global.db v1).</desc>
+  <desc id="arch-desc">Sơ đồ kiến trúc ứng dụng desktop NexGraph gồm giao diện React với 16 thẻ ViewShell, 11 chế độ Bàn làm việc CSDL và trình soạn thảo Monaco, tiến trình chính Electron với cập nhật SHA-512, hai tiến trình phụ là bộ phân tích Python (6 tầng, 47 công cụ MCP, 5 ngôn ngữ lõi + 7 bộ phân giải M5) và sidecar trợ lý AI Nex (OpenCode 2.6.7, tác tử con 3 tầng, Whisper small INT8), kết nối lưu trữ cục bộ SQLite (Graph v14, App v9, Global v2, Semantic v2).</desc>
   <defs>
     <marker id="arch-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#1b2a3a"/>
@@ -20,7 +20,7 @@
 
   <style>
     .ttl { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 18px; font-weight: 700; fill: #1b2a3a; }
-    .sub { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.5px; fill: #3d4b5c; }
+    .sub { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.2px; fill: #3d4b5c; }
     .zone { fill: #f9fafb; stroke: #1b2a3a; stroke-width: 1.2; }
     .zone-ext { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.2; stroke-dasharray: 6 4; }
     .zone-t { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.8px; font-weight: 700; fill: #1b2a3a; letter-spacing: 0.04em; }
@@ -29,29 +29,29 @@
     .box-ext { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.2; stroke-dasharray: 5 4; }
     .tag { fill: #ffffff; stroke: #1b2a3a; stroke-width: 0.9; }
     .tag-t { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.2px; font-weight: 700; fill: #1b2a3a; text-anchor: middle; }
-    .bt { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 12.5px; font-weight: 700; fill: #1b2a3a; }
-    .bs { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #3d4b5c; }
-    .bm { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.2px; fill: #1b2a3a; }
+    .bt { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 12.2px; font-weight: 700; fill: #1b2a3a; }
+    .bs { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.2px; fill: #3d4b5c; }
+    .bm { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9px; fill: #1b2a3a; }
     .ln { fill: none; stroke: #1b2a3a; stroke-width: 1.4; }
     .ln-d { fill: none; stroke: #1b2a3a; stroke-width: 1.2; stroke-dasharray: 5 4; }
     .el-bg { fill: #ffffff; }
-    .el { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; font-weight: 600; fill: #1b2a3a; text-anchor: middle; }
+    .el { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.4px; font-weight: 600; fill: #1b2a3a; text-anchor: middle; }
     .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
   </style>
 
-  <rect x="0" y="0" width="1120" height="710" fill="#ffffff"/>
+  <rect x="0" y="0" width="1120" height="730" fill="#ffffff"/>
   <text x="28" y="34" class="ttl">Kiến trúc tổng thể hệ thống NexGraph</text>
-  <text x="28" y="54" class="sub">Ứng dụng desktop đa nền tảng (macOS arm64 &amp; Windows x64) · Pipeline kết hợp · Trợ lý AI tích hợp Nex · Lưu trữ cục bộ SQLite</text>
+  <text x="28" y="54" class="sub">Ứng dụng desktop đa nền tảng (macOS arm64 &amp; Windows x64) · Pipeline kết hợp · Trợ lý AI Nex (OpenCode 2.6.7) · Lưu trữ SQLite (v14 / v9 / v2)</text>
   <line x1="28" y1="64" x2="1092" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
 
   <!-- Containers -->
-  <rect x="172" y="80" width="584" height="552" rx="6" class="zone"/>
-  <text x="186" y="100" class="zone-t">ỨNG DỤNG DESKTOP NEXGRAPH (ELECTRON + REACT)</text>
+  <rect x="172" y="80" width="584" height="574" rx="6" class="zone"/>
+  <text x="186" y="100" class="zone-t">ỨNG DỤNG DESKTOP NEXGRAPH (ELECTRON + REACT + MONACO)</text>
 
   <rect x="804" y="80" width="288" height="214" rx="6" class="zone-ext"/>
   <text x="818" y="100" class="zone-t">HỆ THỐNG BÊN NGOÀI (TÙY CHỌN)</text>
 
-  <rect x="804" y="316" width="288" height="316" rx="6" class="zone"/>
+  <rect x="804" y="316" width="288" height="338" rx="6" class="zone"/>
   <text x="818" y="336" class="zone-t">LƯU TRỮ CỤC BỘ TRÊN MÁY</text>
 
   <!-- Connectors -->
@@ -59,21 +59,21 @@
   <path d="M 464,214 L 464,266" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
   <path d="M 316,364 L 316,424" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
   <path d="M 604,364 L 604,424" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
-  <path d="M 432,516 L 478,516" class="ln" marker-end="url(#arch-arr)"/>
+  <path d="M 432,526 L 478,526" class="ln" marker-end="url(#arch-arr)"/>
 
   <!-- Sidecar AI -> External AI (HTTPS primary LLM call) -->
   <path d="M 396,424 L 396,408 L 780,408 L 780,172 L 822,172" class="ln-d" marker-end="url(#arch-arr)"/>
-  <!-- Main -> External AI (HTTPS connection check / OAuth probe) -->
+  <!-- Main -> External AI (HTTPS connection check / OAuth / SHA-512 release check) -->
   <path d="M 730,296 L 762,296 L 762,140 L 822,140" class="ln-d" marker-end="url(#arch-arr)"/>
   <!-- External MCP Agent -> Engine -->
   <path d="M 822,242 L 794,242 L 794,444 L 730,444" class="ln-d" marker-end="url(#arch-arr)"/>
 
   <!-- Engine -> Project folder -->
-  <path d="M 730,470 L 764,470 L 764,388 L 822,388" class="ln" marker-end="url(#arch-arr)"/>
+  <path d="M 730,470 L 764,470 L 764,386 L 822,386" class="ln" marker-end="url(#arch-arr)"/>
   <!-- Engine <-> .nexgraph/ -->
   <path d="M 730,506 L 822,506" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
   <!-- Engine <-> userData -->
-  <path d="M 730,582 L 822,582" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
+  <path d="M 730,594 L 822,594" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
 
   <!-- Edge Labels -->
   <rect x="478" y="233" width="38" height="13" class="el-bg"/>
@@ -84,18 +84,18 @@
   <text x="659" y="393" class="el">HTTP + BEARER</text>
   <rect x="442" y="401" width="126" height="13" class="el-bg"/>
   <text x="505" y="410" class="el">HTTPS (GỌI MÔ HÌNH)</text>
-  <rect x="438" y="496" width="34" height="13" class="el-bg"/>
-  <text x="455" y="505" class="el">MCP</text>
-  <rect x="742" y="121" width="58" height="13" class="el-bg"/>
+  <rect x="438" y="506" width="34" height="13" class="el-bg"/>
+  <text x="455" y="515" class="el">MCP</text>
+  <rect x="738" y="121" width="66" height="13" class="el-bg"/>
   <text x="771" y="130" class="el">HTTPS (DÒ)</text>
   <rect x="794" y="224" width="26" height="13" class="el-bg"/>
   <text x="807" y="233" class="el">MCP</text>
-  <rect x="732" y="368" width="44" height="13" class="el-bg"/>
-  <text x="754" y="377" class="el">ĐỌC MÃ</text>
-  <rect x="738" y="486" width="74" height="13" class="el-bg"/>
-  <text x="775" y="495" class="el">SQLITE V8</text>
-  <rect x="738" y="562" width="74" height="13" class="el-bg"/>
-  <text x="775" y="571" class="el">APP V4/GLB</text>
+  <rect x="732" y="366" width="44" height="13" class="el-bg"/>
+  <text x="754" y="375" class="el">ĐỌC MÃ</text>
+  <rect x="734" y="486" width="80" height="13" class="el-bg"/>
+  <text x="774" y="495" class="el">SQLITE V14</text>
+  <rect x="734" y="574" width="80" height="13" class="el-bg"/>
+  <text x="774" y="583" class="el">APP V9 / VEC</text>
 
   <!-- Actor -->
   <rect x="24" y="122" width="124" height="88" rx="6" class="box"/>
@@ -109,86 +109,91 @@
   <rect x="198" y="116" width="532" height="98" rx="6" class="box-hi"/>
   <rect x="210" y="124" width="68" height="14" class="tag"/>
   <text x="244" y="134" class="tag-t">RENDERER</text>
-  <text x="210" y="157" class="bt">Giao diện React &amp; Trình soạn thảo mã tích hợp (Sandbox + CSP)</text>
-  <text x="210" y="176" class="bs">3 cột: Cây tệp | Soạn thảo, Sơ đồ ngoại tuyến, Kiến trúc, Luồng, Bản đồ | Trợ lý Nex</text>
-  <text x="210" y="194" class="bs">Vùng ảnh hưởng, Tìm kiếm toàn văn, Tham quan, Phê duyệt diff &amp; Hoàn tác</text>
+  <text x="210" y="157" class="bt">Giao diện React, ViewShell &amp; Trình soạn thảo Monaco (Sandbox + CSP)</text>
+  <text x="210" y="176" class="bs">3 cột: Cây tệp | 16 thẻ ViewShell phẳng + 11 chế độ CSDL ngoại tuyến | Trợ lý Nex</text>
+  <text x="210" y="194" class="bs">Tổng quan, Kiến trúc, C4, API, Sơ đồ 0-CDN, Luồng, Lịch sử, Học dự án, Diff &amp; Hoàn tác</text>
 
   <!-- Main -->
   <rect x="198" y="266" width="532" height="98" rx="6" class="box"/>
   <rect x="210" y="274" width="44" height="14" class="tag"/>
   <text x="232" y="284" class="tag-t">MAIN</text>
-  <text x="210" y="307" class="bt">Tiến trình chính Electron Main (Điều phối, Bảo mật &amp; F16)</text>
-  <text x="210" y="326" class="bs">Kho khóa HĐH · project-fs (O_NOFOLLOW) · ApprovalGate · Checkpoint · nxpage:// (0 CDN)</text>
-  <text x="210" y="344" class="bs">LSP, Terminal, Git, Gỡ lỗi (DAP), Cộng tác mạng cục bộ (Yjs), Phần mở rộng</text>
+  <text x="210" y="307" class="bt">Tiến trình chính Electron Main (Điều phối, Bảo mật, F16 &amp; Cập nhật)</text>
+  <text x="210" y="326" class="bs">Kho khóa HĐH · project-fs (O_NOFOLLOW) · ApprovalGate · Hoàn tác hunk · nxpage://</text>
+  <text x="210" y="344" class="bs">LSP, Terminal, Git, DAP, LAN (Yjs), Xuất PDF (printToPDF), Tự cập nhật SHA-512</text>
 
   <!-- Sidecar AI -->
-  <rect x="198" y="424" width="234" height="190" rx="6" class="box"/>
+  <rect x="198" y="424" width="234" height="212" rx="6" class="box"/>
   <rect x="210" y="432" width="128" height="14" class="tag"/>
   <text x="274" y="442" class="tag-t">SIDECAR TRỢ LÝ AI</text>
-  <text x="210" y="465" class="bt">Trợ lý AI tích hợp Nex</text>
-  <text x="210" y="484" class="bs">Khởi động theo nhu cầu (lazy-start)</text>
-  <text x="210" y="501" class="bs">Chế độ Hỏi / Kế hoạch / Sửa có duyệt</text>
-  <text x="210" y="518" class="bs">Chỉ nạp máy chủ MCP của NexGraph</text>
-  <text x="210" y="535" class="bs">Tắt chạy lệnh shell mặc định</text>
-  <text x="210" y="555" class="bm">• Cô lập biến môi trường &amp; HOME</text>
-  <text x="210" y="572" class="bm">• Chặn SSRF &amp; kiểm SHA-256 TOCTOU</text>
-  <text x="210" y="589" class="bm">• Chặn ghi bộ nhớ ở chế độ chỉ đọc</text>
+  <text x="210" y="464" class="bt">Trợ lý AI Nex (OpenCode 2.6.7)</text>
+  <text x="210" y="482" class="bs">Khởi động trì hoãn · gỡ 14 plugin dư</text>
+  <text x="210" y="498" class="bs">Hỏi / Kế hoạch / Sửa duyệt + Form</text>
+  <text x="210" y="514" class="bs">Tác tử con chỉ đọc 3 tầng (reader)</text>
+  <text x="210" y="530" class="bs">Giọng nói cục bộ (Whisper small INT8)</text>
+  <text x="210" y="550" class="bm">• Cô lập HOME/env · shell tắt mặc định</text>
+  <text x="210" y="566" class="bm">• Chặn SSRF &amp; kiểm SHA-256 TOCTOU</text>
+  <text x="210" y="582" class="bm">• Chặn ghi ký ức ở chế độ chỉ đọc</text>
+  <text x="210" y="598" class="bm">• Ngăn kiểm chứng &amp; hoàn tác hunk</text>
+  <text x="210" y="614" class="bm">• PyAV/FFmpeg thuần LGPL-2.1</text>
 
   <!-- Sidecar Engine -->
-  <rect x="478" y="424" width="252" height="190" rx="6" class="box-hi"/>
+  <rect x="478" y="424" width="252" height="212" rx="6" class="box-hi"/>
   <rect x="490" y="432" width="118" height="14" class="tag"/>
   <text x="549" y="442" class="tag-t">SIDECAR ENGINE</text>
-  <text x="490" y="465" class="bt">Bộ phân tích (Engine Python)</text>
-  <text x="490" y="484" class="bs">6 tầng một chiều (import-linter)</text>
-  <text x="490" y="501" class="bs">Pipeline kết hợp: 5 ngôn ngữ chính</text>
-  <text x="490" y="518" class="bs">+ mở rộng đa ngôn ngữ (tương thích)</text>
-  <text x="490" y="535" class="bs">Dựng nguyên tử 4 trang (debounce 1,5 s)</text>
-  <text x="490" y="555" class="bm">• MCP: 28 công cụ · 6 tài nguyên</text>
-  <text x="490" y="572" class="bm">• HTTP 127.0.0.1 + Bearer + Host</text>
-  <text x="490" y="589" class="bm">• SQLite trusted_schema = OFF</text>
+  <text x="490" y="464" class="bt">Bộ phân tích (Engine Python)</text>
+  <text x="490" y="482" class="bs">6 tầng một chiều (import-linter 4/4)</text>
+  <text x="490" y="498" class="bs">5 ngôn ngữ lõi + 7 bộ phân giải M5</text>
+  <text x="490" y="514" class="bs">(~40 ngôn ngữ · SCIP · DB Workbench)</text>
+  <text x="490" y="530" class="bs">Dựng trang pages.json (debounce 1,5 s)</text>
+  <text x="490" y="550" class="bm">• MCP: 47 công cụ (48 --global)</text>
+  <text x="490" y="566" class="bm">• 1 compact · +search_tools · 6 res</text>
+  <text x="490" y="582" class="bm">• HTTP 127.0.0.1 + Bearer + Host</text>
+  <text x="490" y="598" class="bm">• SQLite trusted_schema = OFF</text>
+  <text x="490" y="614" class="bm">• ONNX INT8 opt-in (tự giải phóng 60s)</text>
 
   <!-- External AI Provider -->
   <rect x="822" y="116" width="252" height="76" rx="6" class="box-ext"/>
-  <text x="836" y="140" class="bt">Nhà cung cấp AI</text>
+  <text x="836" y="140" class="bt">Nhà cung cấp AI &amp; Phát hành</text>
   <text x="836" y="159" class="bs">Mô hình miễn phí · OAuth · API key · Cục bộ</text>
-  <text x="836" y="176" class="bs">Chấp thuận gửi dữ liệu theo từng dự án</text>
+  <text x="836" y="176" class="bs">Chấp thuận gửi dữ liệu · Tải cập nhật SHA-512</text>
 
   <!-- External MCP Agent -->
   <rect x="822" y="206" width="252" height="74" rx="6" class="box-ext"/>
   <text x="836" y="230" class="bt">Trợ lý AI bên ngoài</text>
   <text x="836" y="249" class="bs">Claude Code, Codex, Cursor… (21 nền tảng)</text>
-  <text x="836" y="266" class="bs">Kết nối qua MCP stdio hoặc HTTP cục bộ</text>
+  <text x="836" y="266" class="bs">Kết nối qua MCP stdio hoặc HTTP có khóa</text>
 
   <!-- Local Storage -->
-  <rect x="822" y="352" width="252" height="74" rx="6" class="box"/>
-  <text x="836" y="376" class="bt">Thư mục mã nguồn dự án</text>
-  <text x="836" y="395" class="bs">Chỉ đọc khi lập chỉ mục (hỗ trợ kho chỉ đọc)</text>
-  <text x="836" y="412" class="bs">Chỉ ghi khi người dùng lưu hoặc duyệt diff</text>
+  <rect x="822" y="350" width="252" height="72" rx="6" class="box"/>
+  <text x="836" y="373" class="bt">Thư mục mã nguồn dự án</text>
+  <text x="836" y="391" class="bs">Chỉ đọc khi lập chỉ mục (hỗ trợ kho chỉ đọc)</text>
+  <text x="836" y="407" class="bs">Chỉ ghi khi người dùng lưu hoặc duyệt diff</text>
 
-  <rect x="822" y="442" width="252" height="88" rx="6" class="box-hi"/>
-  <text x="836" y="466" class="bt">Đồ thị dự án (.nexgraph/)</text>
-  <text x="836" y="485" class="bm">graph.db (SQLite v8 · 15 bảng + FTS5)</text>
-  <text x="836" y="502" class="bm">graph.json · graph.html · GRAPH_TREE</text>
-  <text x="836" y="519" class="bm">&lt;project&gt;-callflow.html (ngoại tuyến)</text>
+  <rect x="822" y="436" width="252" height="90" rx="6" class="box-hi"/>
+  <text x="836" y="459" class="bt">Đồ thị dự án (.nexgraph/)</text>
+  <text x="836" y="478" class="bm">graph.db (v14 · 26 bảng + FTS5)</text>
+  <text x="836" y="495" class="bm">graph.json · graph.html · pages.json</text>
+  <text x="836" y="512" class="bm">callflow · GRAPH_TREE · nex-*.html</text>
 
-  <rect x="822" y="544" width="252" height="76" rx="6" class="box"/>
-  <text x="836" y="568" class="bt">Dữ liệu ứng dụng (userData)</text>
-  <text x="836" y="587" class="bm">app.db (v4: 2 bảng) · global.db (v1)</text>
-  <text x="836" y="604" class="bm">Lịch sử JSONL · Checkpoint · Kho khóa HĐH</text>
+  <rect x="822" y="540" width="252" height="98" rx="6" class="box"/>
+  <text x="836" y="563" class="bt">Dữ liệu ứng dụng (userData)</text>
+  <text x="836" y="582" class="bm">app.db (v9: 12 bảng) · global.db (v2)</text>
+  <text x="836" y="599" class="bm">semantic/&lt;id&gt;.db (v2: 3 bảng ONNX)</text>
+  <text x="836" y="616" class="bm">JSONL · opencode.db · Checkpoint · HĐH</text>
 
   <!-- Legend -->
-  <line x1="28" y1="654" x2="1092" y2="654" stroke="#1b2a3a" stroke-width="0.9"/>
-  <text x="28" y="680" class="zone-t">CHÚ GIẢI:</text>
-  <rect x="114" y="669" width="18" height="13" rx="2" class="box-hi"/>
-  <text x="140" y="680" class="lgd">Thành phần lõi &amp; CSDL đồ thị</text>
-  <rect x="348" y="669" width="18" height="13" rx="2" class="box"/>
-  <text x="374" y="680" class="lgd">Tiến trình điều phối / Sidecar AI</text>
-  <rect x="598" y="669" width="18" height="13" rx="2" class="box-ext"/>
-  <text x="624" y="680" class="lgd">Hệ thống ngoài (tùy chọn)</text>
-  <line x1="806" y1="675" x2="834" y2="675" class="ln" marker-end="url(#arch-arr)"/>
-  <text x="842" y="680" class="lgd">Giao tiếp cục bộ</text>
-  <line x1="964" y1="675" x2="992" y2="675" class="ln-d" marker-end="url(#arch-arr)"/>
-  <text x="1000" y="680" class="lgd">Kết nối ngoài</text>
+  <line x1="28" y1="674" x2="1092" y2="674" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="28" y="700" class="zone-t">CHÚ GIẢI:</text>
+  <rect x="114" y="689" width="18" height="13" rx="2" class="box-hi"/>
+  <text x="140" y="700" class="lgd">Thành phần lõi &amp; CSDL đồ thị</text>
+  <rect x="348" y="689" width="18" height="13" rx="2" class="box"/>
+  <text x="374" y="700" class="lgd">Tiến trình điều phối / Sidecar AI</text>
+  <rect x="598" y="689" width="18" height="13" rx="2" class="box-ext"/>
+  <text x="624" y="700" class="lgd">Hệ thống ngoài (tùy chọn)</text>
+  <line x1="806" y1="695" x2="834" y2="695" class="ln" marker-end="url(#arch-arr)"/>
+  <text x="842" y="700" class="lgd">Giao tiếp cục bộ</text>
+  <line x1="964" y1="695" x2="992" y2="695" class="ln-d" marker-end="url(#arch-arr)"/>
+  <text x="1000" y="700" class="lgd">Kết nối ngoài</text>
 </svg>
 </body>
 </html>
