@@ -898,6 +898,7 @@ export function NodeInspector({
         <NodeMemory
           projectId={projectId}
           nodeId={node.id}
+          nodeKind={node.kind}
           relPath={node.file}
           line={node.line_start ?? 1}
           onJumpToLine={onOpenCode ? (relPath, targetLine) => onOpenCode(relPath, targetLine) : undefined}

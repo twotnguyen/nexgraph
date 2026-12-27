@@ -1008,7 +1008,7 @@ export class NexSession implements AgentSession {
           const childId = meta ? asString(meta.sessionID) : ''
           if (childId && childId !== this.ocId) this.trackChildSession(childId)
         }
-        if (!name || /edit|write|patch/i.test(name)) {
+        if (!name || /edit|write|patch|replace|create/i.test(name)) {
           this.finalizeApprovedEdits(id || undefined)
         }
         if (!name || /shell|bash|command/i.test(name)) {
@@ -1023,7 +1023,7 @@ export class NexSession implements AgentSession {
       case 'session.tool.failed': {
         const id = asString(data.id)
         const name = this.toolNames.get(id) ?? ''
-        if (!name || /edit|write|patch/i.test(name)) {
+        if (!name || /edit|write|patch|replace|create/i.test(name)) {
           // BUG-10: chỉ xoá trạng thái của đúng `callId` thất bại, không làm mất checkpoint/CRLF của tool song song khác.
           this.discardPendingEditsForCall(id || undefined)
         }
@@ -1192,6 +1192,15 @@ export class NexSession implements AgentSession {
           store.delete(NexSession.UNSCOPED_CALL_ID)
           return [...unscoped]
         }
+        // B27-17: OpenCode 2.6.7 có thể gửi `source.id` (part/message ID) khác `data.id` (toolCallId).
+        // Nếu chỉ còn 1 bucket không trùng bất kỳ toolCallId nào đã biết, chốt ngay khi tool edit thành công.
+        if (store.size === 1) {
+          const entry = [...store.entries()][0]
+          if (entry && !this.toolNames.has(entry[0])) {
+            store.delete(entry[0])
+            return [...entry[1]]
+          }
+        }
         return []
       }
       const all: [string, T][] = []
@@ -1268,8 +1277,12 @@ export class NexSession implements AgentSession {
 
   private finish(stopReason: StopReason, error?: string): void {
     this.clearIdleTimer()
-    this.crlfFixupsByCall.clear()
-    this.pendingEditsByCall.clear()
+    if (stopReason !== 'aborted' && stopReason !== 'error') {
+      this.finalizeApprovedEdits()
+    } else {
+      this.crlfFixupsByCall.clear()
+      this.pendingEditsByCall.clear()
+    }
     this.finalizeApprovedCommand()
     if (!this.pending || this.pending.settled) return
     const pending = this.pending
@@ -1614,7 +1627,13 @@ export class NexSession implements AgentSession {
       }
       if (decision.allow) {
         const source = isObject(data.source) ? data.source : null
-        const callKey = (source && asString(source.id)) || asString(data.callID) || asString(data.toolCallId) || NexSession.UNSCOPED_CALL_ID
+        const tool = isObject(data.tool) ? data.tool : null
+        const callKey =
+          (tool && asString(tool.callID))
+          || asString(data.callID)
+          || asString(data.toolCallId)
+          || (source && (asString(source.callID) || asString(source.toolCallId) || asString(source.id)))
+          || NexSession.UNSCOPED_CALL_ID
         const fixups = this.crlfFixupsByCall.get(callKey) ?? new Map<string, string>()
         const edits = this.pendingEditsByCall.get(callKey) ?? new Map<string, FileContent | null>()
         for (const { request } of fileEntries) {

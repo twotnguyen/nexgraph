@@ -58,6 +58,10 @@ const PRS_VIEW_CSS = `
   overflow-x: hidden;
 }
 
+.prs-view-root > * {
+  flex: 0 0 auto;
+}
+
 .prs-view-root > section,
 .prs-view-root .report-head {
   min-width: 0;

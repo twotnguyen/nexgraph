@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { StrictMode, createRef } from 'react'
+import { StrictMode, createRef, useEffect } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +9,7 @@ import { WorkspaceMainViews } from './WorkspaceMainViews'
 import {
   closePreviewOverlay,
   openPreviewOverlay,
+  releaseProjectOverlayStore,
   resetWorkspaceOverlayStoreForTest,
   revokePreviewAccess
 } from './useWorkspaceDockAndTasks'
@@ -148,6 +149,8 @@ describe('G020 J10: streaming-safe dock switch & inert preview overlay', () => {
     // Chuyển khung chat từ dock sang vùng giữa ngay khi đang stream
     await userEvent.click(screen.getByRole('button', { name: 'Mở chat ở vùng giữa' }))
     expect(screen.getByRole('region', { name: 'Khung trò chuyện ở vùng giữa' })).toBeInTheDocument()
+    expect(document.querySelector('.ws-center-chat-slot .ws-chat-portal-inner')).not.toBeNull()
+    expect(document.querySelector('.ws-dock-slot .ws-chat-portal-inner')).toBeNull()
     expect(api.agent.abort).not.toHaveBeenCalled()
     expect(prompt).toHaveBeenCalledTimes(1)
     expect((api.agent.onEvent as ReturnType<typeof vi.fn>).mock.calls.length).toBe(listenerCountBefore)
@@ -319,6 +322,121 @@ describe('G020 J10: streaming-safe dock switch & inert preview overlay', () => {
     )
     expect(await screen.findByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })).toBeInTheDocument()
     expect(document.querySelector('.ws-dock-slot .ws-chat-portal-inner')).not.toBeNull()
+    view.unmount()
+    expect(document.querySelector('.ws-chat-portal-inner')).toBeNull()
+  })
+
+  it('B27-16: StrictMode + releaseProjectOverlayStore + HMR store reset vẫn chuyển .ws-chat-portal-inner sang .ws-center-chat-slot', async () => {
+    installNexgraph()
+    const editorContexts = createRef<Map<string, () => null>>()
+    ;(editorContexts as { current: Map<string, () => null> }).current = new Map()
+
+    function StrictWorkspaceHost() {
+      useEffect(() => () => { releaseProjectOverlayStore('p-b27-16') }, [])
+      return (
+        <>
+          <WorkspaceMainViews
+            projectId="p-b27-16"
+            projectName="demo"
+            revision={1}
+            hidden={false}
+            tab="overview"
+            chatOpen
+            openSeq={1}
+            pagesStatus={null}
+            hasPages={false}
+            focus={null}
+            highlights={{}}
+            overlay={null}
+            notice={null}
+            selected={null}
+            menu={null}
+            files={[]}
+            multiBuffers={[]}
+            previewSide={null}
+            previewSideShown={false}
+            side={null}
+            sideShown={false}
+            readOnlyFiles={{}}
+            lockedFiles={new Set<string>()}
+            viewerErrors={{}}
+            inspections={[]}
+            collab={{ role: null, file: null, peers: 0, share: null, remote: [], error: null }}
+            diffs={[]}
+            feedback={null}
+            onArchContextChange={vi.fn()}
+            onFlowContextChange={vi.fn()}
+            onOpenNode={vi.fn()}
+            onOpenNodeId={vi.fn()}
+            onOpenCode={vi.fn()}
+            onOpenArch={vi.fn()}
+            onSelectView={vi.fn()}
+            onImpactById={vi.fn()}
+            onImpactNode={vi.fn()}
+            onAskNex={vi.fn()}
+            onAskGraph={vi.fn()}
+            onSelectGraphNode={vi.fn()}
+            onNodeContextMenu={vi.fn()}
+            onClearOverlay={vi.fn()}
+            onClearSelected={vi.fn()}
+            onBackToRoot={vi.fn()}
+            onCloseNodeMenu={vi.fn()}
+            onFindPathFrom={vi.fn()}
+            onOpenExport={vi.fn()}
+            onCloseFile={vi.fn()}
+            onDirtyChange={vi.fn()}
+            onContextReady={vi.fn()}
+            onSplitFile={vi.fn()}
+            onReadOnlyChange={vi.fn()}
+            onLoadError={vi.fn()}
+            onSavedAs={vi.fn()}
+            onCloseMulti={vi.fn()}
+            onClosePreview={vi.fn()}
+            onClosePreviewSide={vi.fn()}
+            onCloseSide={vi.fn()}
+            onCloseDiff={vi.fn()}
+            onDismissFeedback={vi.fn()}
+          />
+          <WorkspaceChatDock
+            chatId="chat-b27-16"
+            projectId="p-b27-16"
+            projectName="demo"
+            chatDock="right"
+            chatOpen
+            ask={null}
+            editorContexts={editorContexts as never}
+            beforePrompt={async () => {}}
+            onClose={vi.fn()}
+            onConnectOpenCode={vi.fn()}
+            onInspect={vi.fn()}
+            onCloseInspect={vi.fn()}
+            onOpenCode={vi.fn()}
+            onHighlight={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onToggleDock={vi.fn()}
+          />
+        </>
+      )
+    }
+
+    const view = render(
+      <StrictMode>
+        <StrictWorkspaceHost />
+      </StrictMode>
+    )
+
+    expect(await screen.findByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' })).toBeInTheDocument()
+    expect(document.querySelector('.ws-dock-slot .ws-chat-portal-inner')).not.toBeNull()
+
+    // Bấm Mở chat ở vùng giữa -> .ws-chat-portal-inner PHẢI di chuyển sang .ws-center-chat-slot
+    await userEvent.click(screen.getByRole('button', { name: 'Mở chat ở vùng giữa' }))
+    expect(document.querySelector('.ws-center-chat-slot .ws-chat-portal-inner')).not.toBeNull()
+    expect(document.querySelector('.ws-dock-slot .ws-chat-portal-inner')).toBeNull()
+
+    // Đưa về thanh bên -> quay lại .ws-dock-slot
+    await userEvent.click(screen.getByRole('button', { name: 'Đưa chat về thanh bên' }))
+    expect(document.querySelector('.ws-dock-slot .ws-chat-portal-inner')).not.toBeNull()
+
     view.unmount()
     expect(document.querySelector('.ws-chat-portal-inner')).toBeNull()
   })

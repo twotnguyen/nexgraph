@@ -306,6 +306,78 @@ class Indexer:
                 store.conn.rollback()
                 logger.warning("Liên kết xuyên tầng (%s) gặp lỗi: %s", linker_name, exc, exc_info=True)
 
+    def _resolve_phase(self, run_id: int, files: list[DiscoveredFile], total: int) -> bool:
+        """Pha 2 (phân giải tham chiếu, CSDL, liên kết xuyên tầng, luồng, cụm); trả `False` nếu đã bị hủy."""
+        store = self.store
+        steps: tuple[Callable[[], Any], ...] = (
+            lambda: add_batch_calls(
+                store,
+                self.root,
+                [(f.rel_path, f.language) for f in files if is_batch_language(f.language) and not f.oversized],
+                cancel=self.cancel,
+            ),
+            self._run_di_and_refs,
+            self._run_call_order_step,
+            lambda: derive_tested_by(store),
+            lambda: self._run_db_schema_step(run_id, total),
+            lambda: self._run_cross_layer_linkers(store),
+            lambda: self._run_optional_resolve_step(total, lambda: rebuild_flows(store, self.root), "Không dựng được luồng"),
+            lambda: self._run_optional_resolve_step(total, lambda: detect_communities(store), "Không phát hiện được cụm"),
+            lambda: self._run_optional_resolve_step(total, lambda: persist_arch_snapshot(store, self.root), "Không chụp được kiến trúc"),
+        )
+        for step in steps:
+            if self.cancel.is_set():
+                return False
+            step()
+        return not self.cancel.is_set()
+
+    def _run_di_and_refs(self) -> None:
+        with suppress(Exception):
+            enrich_di_bindings(self.store, self.root)
+        if self.cancel.is_set():
+            return
+        pubspec = self.root / "pubspec.yaml"
+        name = _package_name(pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None)
+        resolve_references(self.store, package_name=name)
+
+    def _run_call_order_step(self) -> None:
+        try:
+            apply_call_order_to_store(self.store, self.root)
+            self.store.commit()
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            self.store.conn.rollback()
+            logger.warning("Phân tích thứ tự thực thi CALLS gặp lỗi: %s", exc, exc_info=True)
+
+    def _run_db_schema_step(self, run_id: int, total: int) -> None:
+        try:
+            build_database_schema(
+                self.store,
+                self.root,
+                run_id=run_id,
+                subdir=self.subdir,
+                exclude=self.exclude,
+                include_globs=self.include_globs or None,
+                postgres_dsn=self.sources.postgres_dsn if self.sources is not None else None,
+                cancel=self.cancel,
+            )
+            self.store.commit()
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            self.store.conn.rollback()
+            self.on_progress(ProgressEvent("resolve", total, total, f"Không phân tích được lược đồ CSDL: {exc}"))
+
+    def _run_optional_resolve_step(self, total: int, fn: Callable[[], Any], err_prefix: str) -> None:
+        try:
+            fn()
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            self.store.conn.rollback()
+            self.on_progress(ProgressEvent("resolve", total, total, f"{err_prefix}: {exc}"))
+
     def run(self) -> RunResult:
         t0 = time.time()
         store = self.store
@@ -344,67 +416,8 @@ class Indexer:
                                cancel=self.cancel)
             store.set_run_state(run_id, "phan_giai", files_done=total)
             self.on_progress(ProgressEvent("resolve", total, total))
-            if self.cancel.is_set():
+            if not self._resolve_phase(run_id, files, total):
                 return self._finish(run_id, "huy", t0, ProgressEvent("cancelled", total, total))
-            add_batch_calls(
-                store,
-                self.root,
-                [(f.rel_path, f.language) for f in files if is_batch_language(f.language) and not f.oversized],
-                cancel=self.cancel,
-            )
-            with suppress(Exception):
-                enrich_di_bindings(store, self.root)
-            pubspec = self.root / "pubspec.yaml"
-            name = _package_name(pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None)
-            resolve_references(store, package_name=name)
-            try:
-                apply_call_order_to_store(store, self.root)
-                store.commit()
-            except sqlite3.Error:
-                raise
-            except Exception as exc:
-                store.conn.rollback()
-                logger.warning("Phân tích thứ tự thực thi CALLS gặp lỗi: %s", exc, exc_info=True)
-            derive_tested_by(store)
-            try:
-                build_database_schema(
-                    store,
-                    self.root,
-                    run_id=run_id,
-                    subdir=self.subdir,
-                    exclude=self.exclude,
-                    include_globs=self.include_globs or None,
-                    postgres_dsn=self.sources.postgres_dsn if self.sources is not None else None,
-                    cancel=self.cancel,
-                )
-                store.commit()
-            except sqlite3.Error:
-                raise
-            except Exception as exc:
-                store.conn.rollback()
-                self.on_progress(ProgressEvent("resolve", total, total, f"Không phân tích được lược đồ CSDL: {exc}"))
-            self._run_cross_layer_linkers(store)
-            try:
-                rebuild_flows(store, self.root)
-            except sqlite3.Error:
-                raise
-            except Exception as exc:
-                store.conn.rollback()
-                self.on_progress(ProgressEvent("resolve", total, total, f"Không dựng được luồng: {exc}"))
-            try:
-                detect_communities(store)
-            except sqlite3.Error:
-                raise
-            except Exception as exc:  # khối cộng đồng chỉ là phần phụ: lỗi ở đây không làm hỏng lần lập chỉ mục
-                store.conn.rollback()
-                self.on_progress(ProgressEvent("resolve", total, total, f"Không phát hiện được cụm: {exc}"))
-            try:
-                persist_arch_snapshot(store, self.root)
-            except sqlite3.Error:
-                raise
-            except Exception as exc:  # mốc kiến trúc (Lịch sử) là phần phụ
-                store.conn.rollback()
-                self.on_progress(ProgressEvent("resolve", total, total, f"Không chụp được kiến trúc: {exc}"))
             store.snapshot_baseline()
             store.set_run_state(run_id, "hoan_tat", files_done=total, resolution_inputs_digest=resolution_digest)
             self.on_progress(ProgressEvent("done", total, total, self._failure_message()))
@@ -712,6 +725,10 @@ class Indexer:
                 if workers > 1:
                     serial_files += 1
                 consume(f, x)
+                if workers <= 1 and not self.cancel.is_set():
+                    # Nhường GIL ngắn giữa từng tệp khi chạy nội tiến trình (Windows) để HTTP/SSE/cancel không bị đói CPU;
+                    # dùng cancel.wait để thức dậy tức thì khi bị huỷ và không phụ thuộc monkeypatch `time`.
+                    self.cancel.wait(0.005)
         finally:
             if serial_executor is not None:
                 serial_executor.shutdown(wait=False, cancel_futures=True)

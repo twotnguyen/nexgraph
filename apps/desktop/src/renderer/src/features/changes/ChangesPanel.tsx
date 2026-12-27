@@ -566,7 +566,7 @@ export function ChangesPanel({
                             {compatBadgeLabel(compat)}
                           </span>
                           {hit.via_file && (
-                            <span className="muted mono">
+                            <span className="changes-via-file muted mono">
                               {hit.via_file}{hit.via_line != null ? `:${hit.via_line}` : ''}
                             </span>
                           )}

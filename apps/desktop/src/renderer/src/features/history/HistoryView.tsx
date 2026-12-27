@@ -485,7 +485,12 @@ export function HistoryView({
   const [cochangeError, setCochangeError] = useState<Message | null>(null)
   const [cochangeReloadSeq, setCochangeReloadSeq] = useState(0)
   const lastAutoCompareKeyRef = useRef<string | null>(null)
+  const compareSeqRef = useRef<number>(0)
   const prevCompareProjectRef = useRef<string>(projectId)
+
+  useEffect(() => () => {
+    compareSeqRef.current += 1
+  }, [])
 
   const [knownMemoryTicks, setKnownMemoryTicks] = useState<{ validTicks: number[]; knownTicks: number[] }>({
     validTicks: [],
@@ -506,6 +511,7 @@ export function HistoryView({
     setDeltaLoadingKey(null)
     setDeltaError(null)
     setCompareDelta(null)
+    setCompareDeltaLoading(false)
     setCompareDeltaError(null)
     setFetchedCochange(null)
     setCochangeError(null)
@@ -515,6 +521,7 @@ export function HistoryView({
     setPinned(false)
     setNotice(null)
     lastAutoCompareKeyRef.current = null
+    compareSeqRef.current += 1
   }, [projectId])
 
   // H07: trạng thái Trí nhớ hai trục (as_of × known_at)
@@ -990,6 +997,7 @@ export function HistoryView({
       const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as HistoryBridge | undefined) : undefined
       const deltaLoader = loadDelta ?? bridge?.git?.archDelta ?? bridge?.arch?.delta
       if (!deltaLoader) return
+      const seq = ++compareSeqRef.current
       lastAutoCompareKeyRef.current = `${projectId}::${opts.base}->${opts.head}::${opts.scope ?? ''}`
       setCompareDeltaLoading(true)
       setCompareDeltaError(null)
@@ -999,12 +1007,14 @@ export function HistoryView({
           ...(opts.head ? { head: opts.head } : {}),
           ...(opts.scope ? { scope: opts.scope } : {})
         })
+        if (compareSeqRef.current !== seq) return
         setCompareDelta(res)
       } catch (err: unknown) {
+        if (compareSeqRef.current !== seq) return
         setCompareDelta(null)
         setCompareDeltaError(errorMsg(err))
       } finally {
-        setCompareDeltaLoading(false)
+        if (compareSeqRef.current === seq) setCompareDeltaLoading(false)
       }
     },
     [loadDelta, projectId]

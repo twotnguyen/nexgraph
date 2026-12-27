@@ -370,5 +370,6 @@ export const uiEnAgent: Record<string, string> = {
   'Nội dung dự kiến': 'Expected content',
   'Chưa hỗ trợ lưu sổ điều tra.': 'Saving investigations is not supported yet.',
   'Không tìm được @symbol từ đồ thị.': 'Could not look up @symbol in the graph.',
-  'Không tìm được @symbol từ đồ thị ({detail}).': 'Could not look up @symbol in the graph ({detail}).'
+  'Không tìm được @symbol từ đồ thị ({detail}).': 'Could not look up @symbol in the graph ({detail}).',
+  'Tác vụ nền (chỉ đọc)': 'Background tasks (read-only)'
 }

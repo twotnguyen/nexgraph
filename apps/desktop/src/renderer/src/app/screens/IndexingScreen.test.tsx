@@ -145,12 +145,29 @@ describe('IndexingScreen', () => {
     act(() => setLocale('vi'))
   })
 
-  it('cancel button calls index.cancel with the job id', async () => {
-    const h = setup()
+  it('cancel button calls index.cancel with the job id and shows "Đang hủy…" while pending', async () => {
+    let finishCancel!: () => void
+    const h = setup({ index: { cancel: vi.fn(() => new Promise<void>((resolve) => { finishCancel = resolve })) } })
+    await waitFor(() => expect(h.api.index.start).toHaveBeenCalled())
+    emit(h, progress('structure', 1, 100))
+    const cancelBtn = await screen.findByRole('button', { name: 'Hủy' })
+    await userEvent.click(cancelBtn)
+    expect(h.api.index.cancel).toHaveBeenCalledWith('j1')
+    expect(screen.getByRole('button', { name: 'Đang hủy…' })).toBeDisabled()
+    await act(async () => { finishCancel() })
+    emit(h, progress('cancelled', 1, 100))
+    expect(await screen.findByRole('heading', { name: 'Đã hủy lập chỉ mục: demo' })).toBeInTheDocument()
+  })
+
+  it('re-enables cancel and preserves cancel error even if another progress event arrives', async () => {
+    const h = setup({ index: { cancel: vi.fn(async () => { throw new Error('Engine bận') }) } })
     await waitFor(() => expect(h.api.index.start).toHaveBeenCalled())
     emit(h, progress('structure', 1, 100))
     await userEvent.click(await screen.findByRole('button', { name: 'Hủy' }))
-    expect(h.api.index.cancel).toHaveBeenCalledWith('j1')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Engine bận')
+    expect(screen.getByRole('button', { name: 'Hủy' })).toBeEnabled()
+    emit(h, progress('structure', 2, 100))
+    expect(screen.getByRole('alert')).toHaveTextContent('Engine bận')
   })
 
   it('ignores events of another project', async () => {

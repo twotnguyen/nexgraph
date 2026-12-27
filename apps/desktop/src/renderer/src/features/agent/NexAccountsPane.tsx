@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { NexAccountMethod, NexAccountProvider, NexAccountsView, NexAuthStartView } from '@nexgraph/contracts/agent-types'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -57,10 +58,11 @@ type Attempt = {
  * Khối "Tài khoản AI cho Nex" trong màn kết nối: danh sách nhà cung cấp lấy từ sidecar,
  * đăng nhập/đăng xuất, chọn model mặc định. Token do sidecar lưu; renderer không nhận token.
  */
-export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
+export function NexAccountsPane({ onConnected, onClose, onBusyChange, footerSlot }: {
   onConnected(): void
   onClose(): void
   onBusyChange(busy: boolean): void
+  footerSlot?: HTMLDivElement | null
 }) {
   const [view, setView] = useState<NexAccountsView | null>(null)
   const [error, setError] = useState<Message | null>(null)
@@ -313,10 +315,15 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
           </li>
         })}
       </ul>}
-      <footer className="connection-footer">
-        <button type="button" onClick={onClose}>{tr('Đóng')}</button>
-        <button type="button" className="primary" disabled={busy} onClick={onConnected}>{tr('Dùng kết nối')}</button>
-      </footer>
+      {(() => {
+        const footerNode = (
+          <footer className="connection-footer">
+            <button type="button" onClick={onClose}>{tr('Đóng')}</button>
+            <button type="button" className="primary" disabled={busy} onClick={onConnected}>{tr('Dùng kết nối')}</button>
+          </footer>
+        )
+        return footerSlot ? createPortal(footerNode, footerSlot) : footerNode
+      })()}
     </div>
   )
 }

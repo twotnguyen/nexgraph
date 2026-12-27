@@ -367,10 +367,19 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const pages = PAGES().filter((page) => page.sections.some(shows))
   // Bấm danh mục thì giữ mục đó sáng dù trang cuối quá ngắn để cuộn tới đỉnh.
   const jumped = useRef(0)
+  const contentRef = useRef<HTMLDivElement>(null)
   const goTo = useCallback((id: string) => {
     setActivePage(id)
     jumped.current = Date.now()
-    document.getElementById(`settings-${id}`)?.scrollIntoView?.({ block: 'start' })
+    const target = document.getElementById(`settings-${id}`)
+    const container = contentRef.current
+    if (target && container) {
+      const padTop = Number.parseFloat(window.getComputedStyle(container).scrollPaddingTop || '0') || 0
+      const delta = target.getBoundingClientRect().top - container.getBoundingClientRect().top
+      container.scrollTop = Math.max(0, container.scrollTop + delta - padTop)
+    } else {
+      target?.scrollIntoView?.({ block: 'start' })
+    }
   }, [])
   useEffect(() => { if (initialPage) goTo(initialPage) }, [initialPage, goTo])
   // Đánh dấu trang đang đọc theo vị trí cuộn, như thanh trái của Wu.
@@ -392,7 +401,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
           <Icon name={page.icon} size={15} /><span>{page.label}</span>
         </button>)}
       </nav>
-      <div className="settings-content" onScroll={onScroll}>
+      <div className="settings-content" ref={contentRef} onScroll={onScroll}>
       {error && <p role="alert" className="inline-message error">{msgText(error)}</p>}
       {toasts.length > 0 && <div className="toast-stack">
         {toasts.map((t) => <Toast key={t.id} message={t.message} tone={t.tone} onDismiss={() => dismissToast(t.id)} />)}

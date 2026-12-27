@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import type { ArchPattern } from '@nexgraph/contracts/graph-types'
 import { Icon } from '../../shared/ui/icons'
 import { useLocale } from '../../shared/lib/locale'
@@ -15,24 +15,31 @@ export interface ArchPatternBadgeProps {
 /** Chip gọn trên thanh tiêu đề Workspace kèm popover mô hình kiến trúc, phân tầng thực tế và vi phạm chiều phụ thuộc. */
 export function ArchPatternBadge({ pattern, onOpenArch, onAskNex }: ArchPatternBadgeProps) {
   useLocale()
+  const overlayId = useId()
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
+    window.dispatchEvent(new CustomEvent('nexgraph:overlay-open', { detail: overlayId }))
+    const onOverlayOpen = (event: Event): void => {
+      if ((event as CustomEvent<string>).detail !== overlayId) setOpen(false)
+    }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setOpen(false)
     }
     const onPointerDown = (e: MouseEvent): void => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false)
     }
+    window.addEventListener('nexgraph:overlay-open', onOverlayOpen)
     document.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onPointerDown)
     return () => {
+      window.removeEventListener('nexgraph:overlay-open', onOverlayOpen)
       document.removeEventListener('keydown', onKey)
       document.removeEventListener('mousedown', onPointerDown)
     }
-  }, [open])
+  }, [open, overlayId])
 
   if (!hasVisiblePattern(pattern)) return null
 

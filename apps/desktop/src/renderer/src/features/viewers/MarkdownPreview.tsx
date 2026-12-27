@@ -64,12 +64,27 @@ function CodeBlock({ children, node, source }: { children: ReactNode; node?: Tex
     if (resetTimer.current) clearTimeout(resetTimer.current)
     resetTimer.current = setTimeout(() => setCopyState(null), 2000)
   }
+  const copyButton = (
+    <button
+      type="button"
+      className={mermaid ? 'md-mermaid-zoom-btn' : undefined}
+      onClick={() => {
+        if (!navigator.clipboard) return setTimedState('failed')
+        void navigator.clipboard.writeText(text).then(() => setTimedState('copied')).catch(() => setTimedState('failed'))
+      }}
+    >
+      {copyState === 'copied' ? tr('Đã sao chép') : copyState === 'failed' ? tr('Không sao chép được') : tr('Sao chép')}
+    </button>
+  )
   return <div className="md-code-block">
-    <button type="button" onClick={() => {
-      if (!navigator.clipboard) return setTimedState('failed')
-      void navigator.clipboard.writeText(text).then(() => setTimedState('copied')).catch(() => setTimedState('failed'))
-    }}>{copyState === 'copied' ? tr('Đã sao chép') : copyState === 'failed' ? tr('Không sao chép được') : tr('Sao chép')}</button>
-    {mermaid ? <MermaidBlock code={text} allowLightbox>{children}</MermaidBlock> : <pre>{children}</pre>}
+    {mermaid ? (
+      <MermaidBlock code={text} allowLightbox extraActions={copyButton}>{children}</MermaidBlock>
+    ) : (
+      <>
+        {copyButton}
+        <pre>{children}</pre>
+      </>
+    )}
   </div>
 }
 

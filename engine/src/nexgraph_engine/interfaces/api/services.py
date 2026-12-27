@@ -32,6 +32,7 @@ class Services:
         self.refresh = RefreshService(self.registry, self.bus, self.jobs, self.locks)
         self.pages = PageRebuilder(self.registry)
         self.semantic = SemanticSearchService(self.registry, self.data_dir)
+        self.jobs.on_index_start.append(lambda pid: self.pages.cancel(pid, wait=False))
         self.jobs.on_index_done.append(self.pages.cancel)
         self.jobs.on_index_done.append(self._schedule_stale_pages_after_index)
         self.jobs.on_index_done.append(self._relink_if_member)

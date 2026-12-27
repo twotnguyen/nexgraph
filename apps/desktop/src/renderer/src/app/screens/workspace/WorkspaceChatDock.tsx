@@ -14,6 +14,7 @@ import type { OpenFile } from './types'
 import {
   getOrCreateStableChatContainer,
   openPreviewOverlay,
+  registerChatPortalContainer,
   registerDockChatSlot,
   setChatPlacement,
   toggleChatPlacement,
@@ -83,11 +84,25 @@ export function WorkspaceChatDock({
   }, [projectId])
 
   useLayoutEffect(() => {
+    const slotEl = dockSlotRef.current
+    if (stableContainer) registerChatPortalContainer(projectId, stableContainer)
+    registerDockChatSlot(projectId, slotEl)
+    return () => {
+      registerDockChatSlot(projectId, null, slotEl)
+      if (stableContainer) registerChatPortalContainer(projectId, null, stableContainer)
+    }
+  }, [projectId, stableContainer])
+
+  // Bảo đảm container luôn được đồng bộ lại với store hiện hành kể cả sau StrictMode/HMR.
+  useLayoutEffect(() => {
+    void placement
+    if (stableContainer) registerChatPortalContainer(projectId, stableContainer)
     registerDockChatSlot(projectId, dockSlotRef.current)
-    return () => registerDockChatSlot(projectId, null)
-  }, [projectId])
+  }, [projectId, stableContainer, placement])
 
   const handleTogglePlacement = () => {
+    if (stableContainer) registerChatPortalContainer(projectId, stableContainer)
+    registerDockChatSlot(projectId, dockSlotRef.current)
     const next = toggleChatPlacement(projectId)
     if (next === 'center') onOpenChat?.()
   }

@@ -229,6 +229,8 @@ def _read_scan_file_text(
     resolved_root: Path,
     rel: str,
     source: SourcePolicy | None,
+    *,
+    verified_dirs: set[Path] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
     try:
         if source is not None:
@@ -248,7 +250,13 @@ def _read_scan_file_text(
                     {"code": "file_read_error", "file": rel, "reason": "file_too_large", "message": f"Tệp vượt quá giới hạn kích thước khi quét dead_code: {rel}"},
                 )
             return source.read(rel, path).decode("utf-8-sig", errors="replace"), None, None
-        _, text = read_contained_text(resolved_root, rel, max_bytes=_MAX_SCAN_FILE_BYTES)
+        _, text = read_contained_text(
+            resolved_root,
+            rel,
+            max_bytes=_MAX_SCAN_FILE_BYTES,
+            canonical_root=resolved_root,
+            verified_dirs=verified_dirs,
+        )
         return text, None, None
     except ApiError as exc:
         if exc.code == "protected_source":
@@ -324,6 +332,8 @@ def _scan_disk_dynamic_symbols(
     files: set[str],
     source: SourcePolicy | None,
     keep_file: Callable[[str], bool] | None,
+    *,
+    file_texts: dict[str, str] | None = None,
 ) -> tuple[
     set[str],
     set[str],
@@ -337,6 +347,7 @@ def _scan_disk_dynamic_symbols(
     if root is None or not files:
         return set(), set(), {}, {}, {}, [], []
     resolved_root = Path(root).resolve()
+    verified_dirs: set[Path] = set()
     reflection_names: set[str] = set()
     all_exported_names: set[str] = set()
     referenced_locs: dict[str, set[tuple[str, int]]] = {}
@@ -354,7 +365,13 @@ def _scan_disk_dynamic_symbols(
             or (keep_file is not None and not keep_file(rel))
         ):
             continue
-        text, skip_info, warn_info = _read_scan_file_text(resolved_root, rel, source)
+        text: str | None
+        if file_texts is not None and rel in file_texts:
+            text, skip_info, warn_info = file_texts[rel], None, None
+        else:
+            text, skip_info, warn_info = _read_scan_file_text(
+                resolved_root, rel, source, verified_dirs=verified_dirs,
+            )
         if text is None:
             if skip_info is not None:
                 skipped_files.append(skip_info)
@@ -667,6 +684,7 @@ def detect_dead_code(
     mode: str = "full",
     include_exempted: bool = True,
     include_clones: bool = True,
+    file_texts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run the 5-pass offline dead-code filter over SQLite `nut` & `canh` (kèm exempted & AST clones)."""
     effective_keep: Callable[[str], bool] | None
@@ -738,7 +756,7 @@ def detect_dead_code(
         disk_warnings,
         disk_skipped,
     ) = _scan_disk_dynamic_symbols(
-        root, ctx["project_files"], source, effective_keep,
+        root, ctx["project_files"], source, effective_keep, file_texts=file_texts,
     )
 
     items: list[dict[str, Any]] = []

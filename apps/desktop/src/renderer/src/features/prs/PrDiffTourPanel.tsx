@@ -51,6 +51,7 @@ const PR_TOUR_CSS = `
 .pr-tour-root {
   container-type: inline-size;
   container-name: pr-tour;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -63,7 +64,7 @@ const PR_TOUR_CSS = `
   background: var(--panel);
   color: var(--color-text);
   box-sizing: border-box;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .pr-tour-head {

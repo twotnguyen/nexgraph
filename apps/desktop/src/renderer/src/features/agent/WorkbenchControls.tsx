@@ -349,8 +349,10 @@ export function WorkbenchSettings({
 /** Trạng thái tác vụ, token và công cụ của phiên; nằm ngay trên ô soạn tin. */
 export function WorkbenchStatus({ projectId, work, busy, onInspect, onPreview }: { projectId: string; work: AgentWorkbench; busy: boolean; onInspect?: (inspection: AgentInspection) => void; onPreview?: (request: AgentPreviewRequest) => void }) {
   const [localError, setLocalError] = useState<Message | null>(null)
-  const activeTask = useRef(work.task?.id)
-  activeTask.current = work.task?.id
+  const rollbackTask = work.rollbackTask ?? (work.task?.checkpointIds?.length ? work.task : null)
+  const displayTask = work.task ?? rollbackTask
+  const activeRollbackTask = useRef(rollbackTask?.id)
+  activeRollbackTask.current = rollbackTask?.id
   useEffect(() => { void projectId; setLocalError('') }, [projectId])
   const taskLabels = { running: tr('Đang thực hiện'), waiting_approval: tr('Chờ duyệt'), completed: tr('Hoàn tất'), failed: tr('Thất bại'), cancelled: tr('Đã dừng') }
   return <>
@@ -358,13 +360,13 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect, onPreview }:
     {localError && <p role="alert" className="error">{msgText(localError)}</p>}
     {work.notice && <p role="status" className="agent-notice">{msgText(work.notice)}</p>}
     {work.notice && work.noticeDetail && <details className="agent-notice-detail"><summary>{tr('Chi tiết kỹ thuật')}</summary><pre>{work.noticeDetail}</pre></details>}
-    {work.task && <div className="agent-task-status" role="status"><span>{taskLabels[work.task.status]}{tr(' · {turns} lượt', { turns: work.task.turns })}</span>
-      {!busy && !!work.task.checkpointIds?.length && <>
+    {displayTask && <div className="agent-task-status" role="status"><span>{taskLabels[displayTask.status]}{tr(' · {turns} lượt', { turns: displayTask.turns })}</span>
+      {!busy && !!rollbackTask?.checkpointIds?.length && <>
         <button type="button" disabled={work.pending || work.loading} onClick={() => {
-          const taskId = work.task?.id
+          const taskId = rollbackTask.id
           if (!taskId) return
           void window.nexgraph.agent.checkpoints(projectId, taskId).then((checkpoints) => {
-            if (activeTask.current !== taskId) return
+            if (activeRollbackTask.current !== taskId) return
             for (const checkpoint of checkpoints) onInspect?.({ id: checkpoint.id, title: tr('Thay đổi · {path}', { path: checkpoint.path }), file: checkpoint.path, before: checkpoint.before, after: checkpoint.after })
           }).catch((e) => setLocalError(errorMsg(e)))
         }}>{tr('Xem thay đổi')}</button>

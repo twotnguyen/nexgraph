@@ -338,7 +338,15 @@ type ProjectWorkspaceOverlayStore = {
   listeners: Set<() => void>
 }
 
-const projectStores = new Map<string, ProjectWorkspaceOverlayStore>()
+const OVERLAY_STORE_KEY = '__nexgraphWorkspaceOverlayStores__'
+const projectStores: Map<string, ProjectWorkspaceOverlayStore> = (() => {
+  const host = globalThis as Record<string, unknown>
+  const existing = host[OVERLAY_STORE_KEY]
+  if (existing instanceof Map) return existing as Map<string, ProjectWorkspaceOverlayStore>
+  const created = new Map<string, ProjectWorkspaceOverlayStore>()
+  host[OVERLAY_STORE_KEY] = created
+  return created
+})()
 let handleSeq = 0
 
 function getProjectStore(projectId: string): ProjectWorkspaceOverlayStore {
@@ -387,14 +395,41 @@ export function getOrCreateStableChatContainer(projectId: string): HTMLDivElemen
   return store.stableContainer
 }
 
-export function registerDockChatSlot(projectId: string, el: HTMLElement | null): void {
+export function registerChatPortalContainer(
+  projectId: string,
+  container: HTMLDivElement | null,
+  expected?: HTMLDivElement | null
+): void {
   const store = getProjectStore(projectId)
+  if (container) {
+    store.stableContainer = container
+    syncChatPortalContainer(projectId)
+    return
+  }
+  if (!expected || store.stableContainer === expected) {
+    store.stableContainer?.remove()
+    store.stableContainer = null
+  }
+}
+
+export function registerDockChatSlot(
+  projectId: string,
+  el: HTMLElement | null,
+  expected?: HTMLElement | null
+): void {
+  const store = getProjectStore(projectId)
+  if (el === null && expected && store.dockSlot !== expected) return
   store.dockSlot = el
   syncChatPortalContainer(projectId)
 }
 
-export function registerCenterChatSlot(projectId: string, el: HTMLElement | null): void {
+export function registerCenterChatSlot(
+  projectId: string,
+  el: HTMLElement | null,
+  expected?: HTMLElement | null
+): void {
   const store = getProjectStore(projectId)
+  if (el === null && expected && store.centerSlot !== expected) return
   store.centerSlot = el
   syncChatPortalContainer(projectId)
 }
@@ -521,14 +556,16 @@ export function releaseProjectOverlayStore(projectId: string): void {
   if (!store) return
   disposePreviewMedia(store.previewOverlay)
   store.previewOverlay = null
-  store.dockSlot = null
-  store.centerSlot = null
-  store.stableContainer?.remove()
-  store.stableContainer = null
   store.revokedHandles.clear()
   store.revokedFiles.clear()
-  store.listeners.clear()
-  projectStores.delete(projectId)
+  // Chỉ xoá hẳn slot/container khi không còn WorkspaceChatDock/WorkspaceMainViews nào đang gắn
+  // (tránh StrictMode double-invoke hoặc key-remount xoá mất dockSlot/stableContainer của bản sống).
+  if (!store.dockSlot && !store.centerSlot && store.listeners.size === 0) {
+    store.placement = 'dock'
+    store.stableContainer?.remove()
+    store.stableContainer = null
+    projectStores.delete(projectId)
+  }
 }
 
 export function resetWorkspaceOverlayStoreForTest(projectId?: string): void {

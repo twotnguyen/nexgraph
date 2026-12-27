@@ -600,7 +600,7 @@ export function DebugPanel({
           </button>
         </div>
         {diffOpen && (
-          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto', overflowX: 'auto' }}>
+          <div style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto', overflowX: 'hidden', minWidth: 0 }}>
             <RuntimeStaticDiffSection
               diff={runtimeDiff}
               loading={diffLoading}

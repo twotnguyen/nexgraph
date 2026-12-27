@@ -47,6 +47,12 @@ const writePins = (projectId: string, ids: string[]): boolean => {
   try { localStorage.setItem(pinKeyPrefix + projectId, JSON.stringify(ids)); return true } catch { return false }
 }
 
+const resolveRollbackTask = (currentTask: AgentTask | null, savedCheckpointTask: AgentTask | null): AgentTask | null => {
+  if (currentTask?.checkpointIds?.length) return currentTask
+  if (savedCheckpointTask?.checkpointIds?.length) return savedCheckpointTask
+  return null
+}
+
 /** Telemetry and durable history are separate from the in-flight composer draft. */
 export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: AgentSessionSnapshot) => void, enabled = true) {
   const alive = useRef(true)
@@ -64,6 +70,9 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
   const pinnedIds = pins.projectId === projectId ? pins.ids : readPins(projectId)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [task, setTask] = useState<AgentTask | null>(null)
+  const [checkpointTask, setCheckpointTask] = useState<AgentTask | null>(null)
+  const checkpointTaskRef = useRef<AgentTask | null>(null)
+  checkpointTaskRef.current = checkpointTask
   const [tools, setTools] = useState<AgentToolRun[]>([])
   const [activity, setActivity] = useState<AgentActivityTimeline>(() => createEmptyActivityTimeline(null))
   const [usage, setUsage] = useState<AgentUsage>(emptyUsage)
@@ -87,6 +96,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     const nextSessionId = snapshot.session?.id ?? null
     setSessionId(nextSessionId)
     setTask(snapshot.task)
+    setCheckpointTask(resolveRollbackTask(snapshot.task, snapshot.checkpointTask ?? null))
     setHunkRollbackPreview(null)
     setHunkRollbackResult(null)
     setSelectedHunkIds([])
@@ -150,7 +160,22 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       const snapshot = await window.nexgraph.agent.snapshot(projectId)
       if (!current()) return
       if (restore) apply(snapshot)
-      else { setSessionId(snapshot.session?.id ?? null); setTask(snapshot.task); setUsage(snapshot.usage); setContext(snapshot.context ?? null) }
+      else {
+        const nextSid = snapshot.session?.id ?? null
+        setSessionId(nextSid)
+        setTask(snapshot.task)
+        if (snapshot.task?.checkpointIds?.length) {
+          setCheckpointTask(snapshot.task)
+        } else if (snapshot.checkpointTask?.checkpointIds?.length) {
+          setCheckpointTask(snapshot.checkpointTask)
+        } else if (snapshot.checkpointTask === null) {
+          setCheckpointTask(null)
+        } else if (checkpointTaskRef.current && (checkpointTaskRef.current.sessionId !== nextSid || snapshot.task?.id === checkpointTaskRef.current.id)) {
+          setCheckpointTask(null)
+        }
+        setUsage(snapshot.usage)
+        setContext(snapshot.context ?? null)
+      }
       if (restore && snapshot.session?.id && typeof window.nexgraph.agent.sessionActivity === 'function') {
         try {
           const persisted = await window.nexgraph.agent.sessionActivity(projectId, snapshot.session.id)
@@ -170,7 +195,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     const load = ++loadingSeq.current
     loadingRef.current = true
     setLoading(true)
-    setSessions([]); setSessionId(null); setTask(null); setTools([]); setActivity(createEmptyActivityTimeline(null)); setUsage(emptyUsage); setContext(null)
+    setSessions([]); setSessionId(null); setTask(null); setCheckpointTask(null); setTools([]); setActivity(createEmptyActivityTimeline(null)); setUsage(emptyUsage); setContext(null)
     try { await refresh(true) }
     finally {
       if (alive.current && load === loadingSeq.current) { loadingRef.current = false; setLoading(false) }
@@ -194,10 +219,18 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       if (!mutating.current && ['session', 'task', 'tool_detail', 'usage', 'command_output'].includes(event.type)) readSeq.current++
       if (event.type === 'session') {
         setSessionId(event.sessionId)
+        if (checkpointTaskRef.current && checkpointTaskRef.current.sessionId !== event.sessionId) {
+          setCheckpointTask(null)
+        }
         setActivity((cur) => cur.sessionId === event.sessionId ? cur : createEmptyActivityTimeline(event.sessionId))
       }
       if (event.type === 'task') {
         setTask(event.task)
+        if (event.task.checkpointIds?.length) {
+          setCheckpointTask(event.task)
+        } else if (checkpointTaskRef.current && (event.task.id === checkpointTaskRef.current.id || event.task.sessionId !== checkpointTaskRef.current.sessionId)) {
+          setCheckpointTask(null)
+        }
         activeTurnIdRef.current = event.task.id
         if (event.task.status === 'running' && event.task.turns === 0) {
           setTools([]); setNotice(''); setNoticeDetail('')
@@ -295,8 +328,11 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       }
     }
   }
+  const rollbackTask = resolveRollbackTask(task, checkpointTask)
+
   const previewHunkRollback = useCallback(async (opts?: { hunkIds?: string[]; requiredGroups?: Array<{ group_id: string; hunk_ids: string[]; reason: string }> }): Promise<HunkRollbackPreviewType | null> => {
-    if (!task) return null
+    const targetTask = resolveRollbackTask(task, checkpointTask)
+    if (!targetTask) return null
     const previewFn = window.nexgraph.agent.previewHunkRollback
     if (typeof previewFn !== 'function') {
       const m = msg('Chức năng xem trước hoàn tác theo hunk chưa được tích hợp trên runtime này.')
@@ -308,7 +344,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     setHunkRollbackBusy(true)
     setHunkRollbackError(null)
     try {
-      const preview = await previewFn(projectId, task.id, opts)
+      const preview = await previewFn(projectId, targetTask.id, opts)
       if (!alive.current || seq !== readSeq.current) return null
       setHunkRollbackPreview(preview)
       setHunkRollbackResult(null)
@@ -326,10 +362,11 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     } finally {
       if (alive.current && seq === readSeq.current) setHunkRollbackBusy(false)
     }
-  }, [projectId, task])
+  }, [projectId, task, checkpointTask])
 
   const rollbackHunks = useCallback(async (hunkIds: string[], opts?: { approved?: boolean; requiredGroups?: Array<{ group_id: string; hunk_ids: string[]; reason: string }> }): Promise<HunkRollbackResult | null> => {
-    if (!task) return null
+    const targetTask = resolveRollbackTask(task, checkpointTask)
+    if (!targetTask) return null
     const rollbackHunksFn = window.nexgraph.agent.rollbackHunks
     if (typeof rollbackHunksFn !== 'function') {
       const m = msg('Chức năng hoàn tác theo hunk chưa được tích hợp trên runtime này.')
@@ -347,15 +384,17 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     setError('')
     setHunkRollbackError(null)
     try {
-      const res = await rollbackHunksFn(projectId, task.id, opts?.approved ?? true, {
+      const res = await rollbackHunksFn(projectId, targetTask.id, opts?.approved ?? true, {
         ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}),
         hunkIds,
         ...(opts?.requiredGroups ? { requiredGroups: opts.requiredGroups } : {})
       })
-      const checkpoints = await window.nexgraph.agent.checkpoints(projectId, task.id)
+      const checkpoints = await window.nexgraph.agent.checkpoints(projectId, targetTask.id)
       if (!current()) return null
       const remaining = checkpoints.filter((c) => !c.restored).map((c) => c.id)
-      setTask({ ...task, checkpointIds: remaining })
+      const updatedTarget = { ...targetTask, checkpointIds: remaining }
+      if (task && task.id === targetTask.id) setTask(updatedTarget)
+      setCheckpointTask(remaining.length > 0 ? updatedTarget : null)
       setHunkRollbackResult(res)
       const keepPreview =
         res.files_not_restored.length > 0 ||
@@ -371,7 +410,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
         )
       } else if (!keepPreview) {
         if (remaining.length > 0 && typeof window.nexgraph.agent.previewHunkRollback === 'function') {
-          const refreshed = await window.nexgraph.agent.previewHunkRollback(projectId, task.id)
+          const refreshed = await window.nexgraph.agent.previewHunkRollback(projectId, targetTask.id)
           if (current()) {
             setHunkRollbackPreview(refreshed)
             setSelectedHunkIds(refreshed.selectedHunkIds ?? refreshed.hunks.filter((h) => h.can_restore).map((h) => h.hunk_id))
@@ -406,7 +445,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
         setHunkRollbackBusy(false)
       }
     }
-  }, [projectId, task])
+  }, [projectId, task, checkpointTask])
 
   const toggleHunkSelection = useCallback((hunkId: string, selected: boolean) => {
     setSelectedHunkIds((prev) => selected ? [...new Set([...prev, hunkId])] : prev.filter((id) => id !== hunkId))
@@ -442,7 +481,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     setHunkRollbackError(null)
   }, [])
 
-  return { sessions, pinnedIds, sessionId, task, tools, activity, usage, context, execution, notice, noticeDetail, error, pending, loading,
+  return { sessions, pinnedIds, sessionId, task, rollbackTask, tools, activity, usage, context, execution, notice, noticeDetail, error, pending, loading,
     hunkRollbackPreview,
     hunkRollbackResult,
     selectedHunkIds,
@@ -477,16 +516,19 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     }, (snapshot) => { if (snapshot) apply(snapshot) }),
     saveExecution: (value: AgentExecutionSettings) => mutate(() => window.nexgraph.agent.setExecution(projectId, value), () => setExecution(value)),
     rollback: (opts?: { hunkIds?: string[] }) => {
-      if (!task) return Promise.resolve()
+      const targetTask = resolveRollbackTask(task, checkpointTask)
+      if (!targetTask) return Promise.resolve()
       if (opts?.hunkIds) return rollbackHunks(opts.hunkIds).then(() => undefined)
       return mutate(async () => {
-        const result = await window.nexgraph.agent.rollback(projectId, task.id)
-        const checkpoints = await window.nexgraph.agent.checkpoints(projectId, task.id)
+        const result = await window.nexgraph.agent.rollback(projectId, targetTask.id)
+        const checkpoints = await window.nexgraph.agent.checkpoints(projectId, targetTask.id)
         return { result, remaining: checkpoints.filter((checkpoint) => !checkpoint.restored).map((checkpoint) => checkpoint.id) }
       }, ({ result, remaining }) => {
         const conflicts = result.conflicts.length ? tr(' Xung đột: {items}', { items: result.conflicts.map((c) => `${c.path}: ${c.reason}`).join('; ') }) : ''
         setNotice(msg('Đã khôi phục {count} tệp.{conflicts}', { count: result.restored.length, conflicts }))
-        setTask({ ...task, checkpointIds: remaining })
+        const updatedTarget = { ...targetTask, checkpointIds: remaining }
+        if (task && task.id === targetTask.id) setTask(updatedTarget)
+        setCheckpointTask(remaining.length > 0 ? updatedTarget : null)
       })
     }
   }

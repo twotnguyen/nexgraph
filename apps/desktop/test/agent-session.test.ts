@@ -943,6 +943,74 @@ describe('AgentService + NexSession (checkpoint, rollback, retry)', () => {
     }
   })
 
+  it('B27-17b: enqueueDelivery(send_now) không tự bắn đúp lượt thứ 2 và snapshot giữ checkpointTask qua lượt hỏi chỉ đọc kế tiếp', async () => {
+    const { svc, root, base, emit, of } = setupNex()
+    try {
+      svc.setMode('p1', 'edit')
+      // Khởi tạo phiên rồi xếp `send_now` giống hệt luồng useAgentController.run()
+      const initRun = svc.prompt('p1', 'khởi tạo', TARGET)
+      await vi.waitFor(() => expect(of('session')).toHaveLength(1))
+      await tick()
+      emit({ type: 'session.text.delta', data: { sessionID: 'ses_nex', delta: 'Sẵn sàng.' } })
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_nex' } })
+      await initRun
+
+      const sid = (await svc.snapshot('p1')).session?.id ?? ''
+      expect(sid).toBeTruthy()
+      const dlv = await svc.enqueueDelivery('p1', { sessionId: sid, kind: 'send_now', text: 'sửa a.py', status: 'queued' })
+
+      const tasksBefore = of('task').length
+      const editRun = svc.prompt('p1', 'sửa a.py', TARGET)
+      await tick()
+      emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_nex', id: 'c_edit_b27', name: 'edit' } })
+      const diff = '--- a.py\n+++ a.py\n@@ -1,1 +1,2 @@\n x = 1\n+y = 2\n'
+      emit({
+        type: 'permission.asked',
+        data: { sessionID: 'ses_nex', id: 'per_b27', action: 'edit', resources: ['a.py'], metadata: { filepath: 'a.py', diff } }
+      })
+      await vi.waitFor(() => expect(of('approval').length).toBeGreaterThanOrEqual(1))
+      const req = (of('approval').at(-1) as Extract<AgentEvent, { type: 'approval' }>).request
+      svc.approve('p1', req.id, true)
+      await tick()
+      writeFileSync(join(root, 'a.py'), 'x = 1\ny = 2\n')
+      emit({ type: 'session.tool.success', data: { sessionID: 'ses_nex', id: 'c_edit_b27', content: [] } })
+      emit({ type: 'session.text.delta', data: { sessionID: 'ses_nex', delta: 'Đã sửa a.py.' } })
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_nex' } })
+      await editRun
+
+      // Chờ vài tick để chắc chắn không có lượt ma nào tự chạy thêm từ deliveryQueue
+      await new Promise((r) => setTimeout(r, 40))
+      const editTasks = of('task').slice(tasksBefore) as Extract<AgentEvent, { type: 'task' }>[]
+      const distinctTaskIds = new Set(editTasks.map((ev) => ev.task.id))
+      expect(distinctTaskIds.size).toBe(1)
+      const editTask = editTasks.at(-1)?.task
+      expect(editTask?.checkpointIds).toHaveLength(1)
+      const dlvAfter = (await svc.getDeliveryState('p1', sid)).items.find((i) => i.id === dlv.id)
+      expect(dlvAfter?.status).toBe('acknowledged')
+
+      // Lượt hỏi tiếp theo (chỉ đọc, checkpointIds: []) KHÔNG làm mất checkpointTask trong snapshot
+      const followRun = svc.prompt('p1', 'giải thích ngắn', TARGET)
+      await tick()
+      emit({ type: 'session.text.delta', data: { sessionID: 'ses_nex', delta: 'Đã thêm y = 2.' } })
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_nex' } })
+      await followRun
+
+      const snap = await svc.snapshot('p1')
+      expect(snap.task?.id).not.toBe(editTask?.id)
+      expect(snap.task?.checkpointIds).toEqual([])
+      expect(snap.checkpointTask?.id).toBe(editTask?.id)
+      expect(snap.checkpointTask?.checkpointIds).toHaveLength(1)
+
+      // Hoàn tác editTask -> checkpointTask trên snapshot sạch
+      await svc.rollback('p1', editTask?.id ?? '')
+      const snapAfter = await svc.snapshot('p1')
+      expect(snapAfter.checkpointTask).toBeUndefined()
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('[P1-R2-2] Nex gặp session.retry.scheduled (ECONNREFUSED) → hiện retry rồi kết thúc bằng ai_unreachable', async () => {
     const { svc, base, emit, of, interrupts } = setupNex()
     try {

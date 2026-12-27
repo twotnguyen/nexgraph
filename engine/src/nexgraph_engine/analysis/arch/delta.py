@@ -34,6 +34,7 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 _GIT_TIMEOUT = 10
 _MAX_FALLBACK_FILES = 400
 _MAX_SYMBOL_DIFF_FILES = 120
+_MAX_BATCH_BLOB_BYTES = 2 * 1024 * 1024
 _SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/^~@{}][A-Za-z0-9._/^~@{}-]{0,127}$")
 _SAFE_SCOPE_PREFIX_RE = re.compile(r"^[A-Za-z0-9._/-]{1,256}$")
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
@@ -387,7 +388,12 @@ def _git_probe(root: Path) -> tuple[str, bool]:
     """Return `(git_status, is_shallow)` where `git_status` in `{'ok', 'no_git', 'not_repo'}`."""
     try:
         proc = run_captured(
-            safe_git_cmd("rev-parse", "--is-inside-work-tree", config=("core.quotepath=off",)),
+            safe_git_cmd(
+                "rev-parse",
+                "--is-inside-work-tree",
+                "--is-shallow-repository",
+                config=("core.quotepath=off",),
+            ),
             cwd=root,
             env=safe_git_env(),
             timeout=_GIT_TIMEOUT,
@@ -396,21 +402,10 @@ def _git_probe(root: Path) -> tuple[str, bool]:
         return "no_git", False
     except (OSError, subprocess.SubprocessError):
         return "not_repo", False
-    if proc.returncode != 0 or proc.stdout.decode("utf-8", "replace").strip() != "true":
+    lines = [line.strip().lower() for line in proc.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+    if proc.returncode != 0 or not lines or lines[0] != "true":
         return "not_repo", False
-
-    try:
-        sh = run_captured(
-            safe_git_cmd("rev-parse", "--is-shallow-repository", config=("core.quotepath=off",)),
-            cwd=root,
-            env=safe_git_env(),
-            timeout=_GIT_TIMEOUT,
-        )
-    except FileNotFoundError:
-        return "no_git", False
-    except (OSError, subprocess.SubprocessError):
-        return "ok", False
-    is_shallow = sh.returncode == 0 and sh.stdout.decode("utf-8", "replace").strip().lower() == "true"
+    is_shallow = len(lines) >= 2 and lines[1] == "true"
     return "ok", is_shallow
 
 
@@ -427,6 +422,72 @@ def _git_output(root: Path, *args: str) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.decode("utf-8", "replace")
+
+
+def _parse_cat_file_batch(raw: bytes, specs: list[str]) -> dict[str, str]:
+    """Parse binary-safe `git cat-file --batch` stdout into `{spec: utf8_text}`."""
+    out: dict[str, str] = {}
+    pos = 0
+    total = len(raw)
+    for spec in specs:
+        if pos >= total:
+            break
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = raw[pos:nl].rstrip(b"\r").decode("utf-8", "replace")
+        pos = nl + 1
+        parts = header.split(" ")
+        if len(parts) < 3 or not parts[-1].isdigit():
+            continue
+        obj_type = parts[-2]
+        size = int(parts[-1])
+        end = pos + size
+        if end > total:
+            break
+        if obj_type == "blob" and size <= _MAX_BATCH_BLOB_BYTES:
+            out[spec] = raw[pos:end].decode("utf-8", "replace")
+        pos = end + (1 if end < total and raw[end : end + 1] == b"\n" else 0)
+    return out
+
+
+def _git_read_blobs_batch(root: Path, specs: list[str]) -> dict[str, str]:
+    """Read many Git blobs in ONE `git cat-file --batch` subprocess (avoids N spawns on Windows)."""
+    unique_specs = list(dict.fromkeys(s for s in specs if s and "\n" not in s and "\r" not in s and "\0" not in s))
+    if not unique_specs:
+        return {}
+    stdin_bytes = ("\n".join(unique_specs) + "\n").encode("utf-8")
+    try:
+        proc = run_captured(
+            safe_git_cmd("cat-file", "--batch", config=("core.quotepath=off",)),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=max(_GIT_TIMEOUT, 20),
+            input_bytes=stdin_bytes,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    return _parse_cat_file_batch(proc.stdout, unique_specs)
+
+
+def _parse_ls_tree_long_z(raw: str) -> list[tuple[str, str, int]]:
+    """Parse `git ls-tree -r -l -z` output into `(path, oid, size)` tuples for blobs."""
+    out: list[tuple[str, str, int]] = []
+    for entry in raw.split("\0"):
+        if not entry:
+            continue
+        meta, sep, path = entry.partition("\t")
+        if not sep or not path:
+            continue
+        parts = meta.split()
+        if len(parts) < 4 or parts[1] != "blob":
+            continue
+        oid = parts[2]
+        size = int(parts[3]) if parts[3].isdigit() else 0
+        out.append((path, oid, size))
+    return out
 
 
 def resolve_git_commit(root: Path, ref: str = "HEAD") -> str | None:
@@ -739,24 +800,29 @@ def build_view_from_git(
     scope_prefix: str | None = None,
     store: GraphStore | None = None,
     keep_file: Callable[[str], bool] | None = None,
+    resolved_sha: str | None = None,
 ) -> tuple[ArchView | None, str | None]:
-    """Fast read-only fallback: reconstruct an `ArchView` at `ref` via `git ls-tree` + `git show`."""
-    sha = resolve_git_commit(root, ref)
+    """Fast read-only fallback: reconstruct an `ArchView` at `ref` via `git ls-tree` + batched `git cat-file`."""
+    sha = resolved_sha or resolve_git_commit(root, ref)
     if not sha:
         return None, None
-    tree_out = _git_output(root, "ls-tree", "-r", "--name-only", "-z", sha, "--")
+    tree_out = _git_output(root, "ls-tree", "-r", "-l", "-z", sha, "--")
     if tree_out is None:
         return None, sha
-    files = sorted(
-        p for p in tree_out.split("\0")
-        if p
-        and _is_code_file(p)
-        and _matches_scope_prefix(p, scope_prefix)
-        and (keep_file is None or keep_file(p))
+    entries = sorted(
+        (
+            (p, oid, size)
+            for p, oid, size in _parse_ls_tree_long_z(tree_out)
+            if _is_code_file(p)
+            and _matches_scope_prefix(p, scope_prefix)
+            and (keep_file is None or keep_file(p))
+        ),
+        key=lambda item: item[0],
     )
-    if not files:
+    if not entries:
         return ArchView(parent=None, blocks=[], links=[]), sha
 
+    files = [p for p, _, _ in entries]
     block_files, block_meta, file_to_block = _assign_git_blocks(
         files, scope_mode=scope_mode, scope_prefix=scope_prefix, store=store,
     )
@@ -778,9 +844,15 @@ def build_view_from_git(
                 dir_index[sub].append(f)
                 dir_index[sub.lower()].append(f)
 
+    limited = entries[:_MAX_FALLBACK_FILES]
+    blobs_by_oid = _git_read_blobs_batch(
+        root,
+        [oid for _, oid, size in limited if 0 < size <= _MAX_BATCH_BLOB_BYTES],
+    )
+
     edge_counts: Counter[tuple[str, str]] = Counter()
-    for f in files[:_MAX_FALLBACK_FILES]:
-        content = _git_output(root, "show", "--end-of-options", f"{sha}:{f}")
+    for f, oid, _ in limited:
+        content = blobs_by_oid.get(oid)
         if not content:
             continue
         src_b = file_to_block[f]
@@ -1170,23 +1242,32 @@ def _detect_renames_and_symbols(
     base_hashes: dict[str, str] = {}
     head_hashes: dict[str, str] = {}
 
-    def _load_side(sha: str, path: str, syms_map: dict[str, dict[str, tuple[str, str]]], hash_map: dict[str, str]) -> None:
-        if path in syms_map:
-            return
-        text = _git_output(root, "show", "--end-of-options", f"{sha}:{path}") or ""
-        syms_map[path] = _extract_file_symbols(path, text)
-        hash_map[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
-
+    base_paths: list[str] = []
+    head_paths: list[str] = []
     for _, old_p, new_p in git_renames[:_MAX_SYMBOL_DIFF_FILES]:
-        _load_side(base_sha, old_p, base_syms_by_file, base_hashes)
-        _load_side(head_sha, new_p, head_syms_by_file, head_hashes)
-    for p in deleted[:_MAX_SYMBOL_DIFF_FILES]:
-        _load_side(base_sha, p, base_syms_by_file, base_hashes)
-    for p in added[:_MAX_SYMBOL_DIFF_FILES]:
-        _load_side(head_sha, p, head_syms_by_file, head_hashes)
+        base_paths.append(old_p)
+        head_paths.append(new_p)
+    base_paths.extend(deleted[:_MAX_SYMBOL_DIFF_FILES])
+    head_paths.extend(added[:_MAX_SYMBOL_DIFF_FILES])
     for p in modified[:_MAX_SYMBOL_DIFF_FILES]:
-        _load_side(base_sha, p, base_syms_by_file, base_hashes)
-        _load_side(head_sha, p, head_syms_by_file, head_hashes)
+        base_paths.append(p)
+        head_paths.append(p)
+
+    unique_base = list(dict.fromkeys(base_paths))
+    unique_head = list(dict.fromkeys(head_paths))
+    blobs = _git_read_blobs_batch(
+        root,
+        [f"{base_sha}:{p}" for p in unique_base] + [f"{head_sha}:{p}" for p in unique_head],
+    )
+
+    for p in unique_base:
+        text = blobs.get(f"{base_sha}:{p}", "")
+        base_syms_by_file[p] = _extract_file_symbols(p, text)
+        base_hashes[p] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    for p in unique_head:
+        text = blobs.get(f"{head_sha}:{p}", "")
+        head_syms_by_file[p] = _extract_file_symbols(p, text)
+        head_hashes[p] = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     renames, unique_renamed_pairs, paired_del, paired_add = _pair_renames(
         git_renames,
@@ -1299,7 +1380,10 @@ def _resolve_head_side(
     conn = store.conn
     default_folder = scope_mode == "folder" and scope_prefix is None and parent is None and keep_file is None
     if head is not None:
-        resolved_head = resolve_git_commit(root_path, head) if git_status == "ok" else None
+        if git_status == "ok":
+            resolved_head = current_git_head if head == "HEAD" and current_git_head else resolve_git_commit(root_path, head)
+        else:
+            resolved_head = None
         snap = _load_snapshot_by_sha(conn, resolved_head or head)
         if snap is not None and (default_folder or git_status != "ok"):
             return snap[0], snap[1], "snapshot", None
@@ -1338,6 +1422,7 @@ def _resolve_head_side(
             scope_prefix=scope_prefix,
             store=store,
             keep_file=keep_file,
+            resolved_sha=resolved_head,
         )
         return hv, resolved_head, "git_show", None
 
@@ -1425,6 +1510,7 @@ def _resolve_base_side(
             scope_prefix=scope_prefix,
             store=store,
             keep_file=keep_file,
+            resolved_sha=resolved_base,
         )
         if gv is None:
             return None, None, "unavailable", _fail_closed_delta(
@@ -1548,8 +1634,8 @@ def arch_delta_for_project(
         and base_commit
         and head_commit
         and not is_shallow
-        and resolve_git_commit(root_path, base_commit)
-        and resolve_git_commit(root_path, head_commit)
+        and (base_source != "snapshot" or resolve_git_commit(root_path, base_commit))
+        and (head_source != "snapshot" or resolve_git_commit(root_path, head_commit))
     ):
         renames, symbol_changes = _detect_renames_and_symbols(
             root_path, base_commit, head_commit, scope_prefix=scope_prefix, keep_file=keep_file,

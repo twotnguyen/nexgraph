@@ -674,7 +674,7 @@ export class EngineApi {
     return this.request('GET', `/v1/jobs/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5_000))
   }
   cancelJob(id: string): Promise<{ cancelled: boolean }> {
-    return this.request('DELETE', `/v1/jobs/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5_000))
+    return this.request('DELETE', `/v1/jobs/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(15_000))
   }
   stats(pid: string, o?: { sections?: string[] | string }): Promise<GraphStats & { eval?: EvalSummaryPayload }> {
     const p = new URLSearchParams()

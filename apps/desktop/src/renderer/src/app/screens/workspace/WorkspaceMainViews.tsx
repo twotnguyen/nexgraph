@@ -310,8 +310,9 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       registerCenterChatSlot(p.projectId, null)
       return
     }
-    registerCenterChatSlot(p.projectId, centerSlotRef.current)
-    return () => registerCenterChatSlot(p.projectId, null)
+    const slotEl = centerSlotRef.current
+    registerCenterChatSlot(p.projectId, slotEl)
+    return () => registerCenterChatSlot(p.projectId, null, slotEl)
   }, [p.projectId, showCenterChat])
 
   const previewHandleId = previewOverlay?.handleId

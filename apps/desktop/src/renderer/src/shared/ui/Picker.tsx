@@ -47,6 +47,17 @@ export function Picker<T>({ label, placeholder, items, itemKey, itemText, render
   const rows = useRef<HTMLUListElement>(null)
   const onActiveRef = useRef(onActive)
   onActiveRef.current = onActive
+  const onCancelRef = useRef(onCancel)
+  onCancelRef.current = onCancel
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('nexgraph:overlay-open', { detail: listId }))
+    const onOverlayOpen = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== listId) onCancelRef.current()
+    }
+    window.addEventListener('nexgraph:overlay-open', onOverlayOpen)
+    return () => window.removeEventListener('nexgraph:overlay-open', onOverlayOpen)
+  }, [listId])
 
   useEffect(() => {
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null

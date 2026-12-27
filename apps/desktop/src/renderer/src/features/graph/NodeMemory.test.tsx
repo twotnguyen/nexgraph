@@ -183,6 +183,24 @@ describe('NodeMemory', () => {
       expect(within(annItem).getByText('Đã neo')).toBeInTheDocument()
     }
   })
+
+  it('B27-07: nút repository/thư mục (relPath=".") không gọi annotationsList với "." và hiện thông báo gọn thay vì lỗi đỏ', async () => {
+    const annotationsList = vi.fn(async () => [])
+    installNexgraph({
+      memory: {
+        recall: vi.fn(async () => ({ memories: [] })),
+        annotationsList
+      } as never
+    })
+    render(<NodeMemory projectId="p1" nodeId="repo#repository" nodeKind="repository" relPath="." line={1} />)
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Ghi chú dòng' }))
+    expect(
+      screen.getByText(/Ghi chú dòng chỉ áp dụng cho nút gắn với tệp mã nguồn/)
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(annotationsList).not.toHaveBeenCalled()
+  })
 })
 
 describe('LineAnnotationGutter (H06)', () => {
@@ -234,7 +252,7 @@ describe('LineAnnotationGutter (H06)', () => {
     const shareToggle = screen.getByRole('checkbox', { name: /Chia sẻ ghi chú này với Nex/ })
     expect(shareToggle).not.toBeChecked()
     const shareLabel = shareToggle.closest('label')
-    expect(shareLabel).toHaveStyle({ display: 'inline-flex', width: 'auto', whiteSpace: 'nowrap' })
+    expect(shareLabel).toHaveStyle({ display: 'inline-flex', width: 'auto', whiteSpace: 'normal' })
     const filterGroup = screen.getByRole('group', { name: 'Lọc ghi chú theo quyền và trạng thái neo' })
     expect(filterGroup).toHaveStyle({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
     for (const btn of within(filterGroup).getAllByRole('button')) {

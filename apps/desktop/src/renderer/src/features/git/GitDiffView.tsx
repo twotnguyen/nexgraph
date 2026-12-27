@@ -630,7 +630,27 @@ export function GitDiffView({
           </button>
         </div>
       )}
-      {error && <p role="alert" className="ws-editor-loading error">{msgText(error)}</p>}
+      {error && prHunk?.diff_text ? (
+        <div
+          role="status"
+          data-testid="git-pr-hunk-fallback-notice"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 12px',
+            borderBottom: '1px solid var(--color-border)',
+            background: 'var(--color-surface)',
+            color: 'var(--color-muted)',
+            fontSize: 12
+          }}
+        >
+          <span>{tr('Commit PR chưa được fetch cục bộ — đang hiển thị bản vá hunk từ GitHub PR.')}</span>
+        </div>
+      ) : error ? (
+        <p role="alert" className="ws-editor-loading error">{msgText(error)}</p>
+      ) : null}
       {actionError && <p role="alert" className="ws-editor-loading error git-hunk-error">{msgText(actionError)}</p>}
       {cursorError && !overlayOpen && <p role="alert" className="ws-editor-loading error">{msgText(cursorError)}</p>}
       {overlayOpen && (
@@ -760,16 +780,20 @@ export function GitDiffView({
                 margin: 0,
                 padding: '10px 12px',
                 overflow: 'auto',
-                borderBottom: '1px solid var(--color-border)',
+                borderBottom: diffSides?.before != null ? '1px solid var(--color-border)' : undefined,
                 background: 'var(--panel, var(--color-surface))',
                 whiteSpace: 'pre',
-                maxHeight: 240
+                ...(diffSides?.before != null ? { maxHeight: 240 } : { flex: '1 1 auto', minHeight: 160 })
               }}
             >
               <code>{prHunk.diff_text}</code>
             </pre>
           )}
-          <div ref={host} className="editor-host diff-host git-hunk-host" />
+          <div
+            ref={host}
+            className="editor-host diff-host git-hunk-host"
+            style={error && prHunk?.diff_text && diffSides?.before == null ? { display: 'none' } : undefined}
+          />
         </>
       )}
     </div>

@@ -69,6 +69,11 @@ export function NotificationCenter() {
   const bellRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
+    const overlayId = 'notification-center'
+    window.dispatchEvent(new CustomEvent('nexgraph:overlay-open', { detail: overlayId }))
+    const onOverlayOpen = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== overlayId) closeNotifications()
+    }
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) closeNotifications() }
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -76,9 +81,11 @@ export function NotificationCenter() {
         bellRef.current?.focus()
       }
     }
+    window.addEventListener('nexgraph:overlay-open', onOverlayOpen)
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
     return () => {
+      window.removeEventListener('nexgraph:overlay-open', onOverlayOpen)
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('keydown', escape)
     }

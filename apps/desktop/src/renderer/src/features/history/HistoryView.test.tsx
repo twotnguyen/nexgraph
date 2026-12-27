@@ -899,4 +899,49 @@ describe('HistoryView', () => {
     await waitFor(() => expect(loadMemory).toHaveBeenCalled())
     expect(screen.queryByText('Thư mục chưa dùng Git')).toBeNull()
   })
+
+  it('B27-08: phản hồi/lỗi trễ của lượt So sánh 2 mốc trước không ghi đè lượt mới hơn khi đổi dự án', async () => {
+    const rejectFirstRef: { fn: ((err: unknown) => void) | null } = { fn: null }
+    let call = 0
+    const loadDelta = vi.fn(async (_pid: string, opts?: { base?: string; head?: string }) => {
+      call += 1
+      if (call === 1) {
+        return new Promise<ArchDelta>((_resolve, reject) => {
+          rejectFirstRef.fn = reject
+        })
+      }
+      return sampleDelta({ base_commit: opts?.base ?? 'HEAD~5', head_commit: opts?.head ?? 'HEAD' })
+    })
+
+    const { rerender } = render(
+      <HistoryView
+        projectId="p1"
+        data={sampleHistory()}
+        initialSubView="compare"
+        loadDelta={loadDelta}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(loadDelta).toHaveBeenCalledTimes(1))
+    rerender(
+      <HistoryView
+        projectId="p2"
+        data={sampleHistory()}
+        initialSubView="compare"
+        loadDelta={loadDelta}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(loadDelta).toHaveBeenCalledTimes(2))
+    expect(await screen.findByRole('region', { name: 'Ba cột Trước, Thay đổi, Sau' })).toBeInTheDocument()
+
+    // Lượt 1 (p1) timeout sau khi lượt 2 (p2) đã hiển thị -> không được xóa kết quả hoặc hiện alert lỗi
+    rejectFirstRef.fn?.({ code: 'engine_timeout', message: 'Engine không phản hồi kịp. Hãy thử lại.' })
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: 'Ba cột Trước, Thay đổi, Sau' })).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })

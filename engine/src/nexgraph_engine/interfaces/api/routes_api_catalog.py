@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
@@ -33,6 +36,70 @@ from nexgraph_engine.storage.store.publication import GraphWriteBusy, graph_writ
 router = APIRouter(prefix="/v1/projects/{project_id}")
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._:@+-]{1,128}$")
+_OVERVIEW_CACHE_MAX = 16
+_OVERVIEW_CACHE_LOCK = threading.Lock()
+_OVERVIEW_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_OVERVIEW_INFLIGHT: dict[tuple[Any, ...], threading.Event] = {}
+
+
+def _file_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _overview_cache_key(project_id: str, info: ProjectInfo, store: GraphStore, lang: str) -> tuple[Any, ...]:
+    db_path = info.graph_db
+    wal_path = db_path.with_name(f"{db_path.name}-wal")
+    return (
+        project_id,
+        str(db_path),
+        _file_sig(db_path),
+        _file_sig(wal_path),
+        store.last_completed_run(),
+        lang,
+    )
+
+
+def _cached_overview(project_id: str, info: ProjectInfo, store: GraphStore, lang: str) -> dict[str, Any]:
+    """Bộ đệm snapshot + chống tính trùng song song (single-flight) cho `/overview` phía UI."""
+    key = _overview_cache_key(project_id, info, store, lang)
+    while True:
+        with _OVERVIEW_CACHE_LOCK:
+            cached = _OVERVIEW_CACHE.get(key)
+            if cached is not None:
+                _OVERVIEW_CACHE.move_to_end(key)
+                return cached
+            inflight = _OVERVIEW_INFLIGHT.get(key)
+            if inflight is None:
+                inflight = threading.Event()
+                _OVERVIEW_INFLIGHT[key] = inflight
+                owner = True
+                break
+            owner = False
+        inflight.wait(timeout=30.0)
+        with _OVERVIEW_CACHE_LOCK:
+            cached = _OVERVIEW_CACHE.get(key)
+            if cached is not None:
+                _OVERVIEW_CACHE.move_to_end(key)
+                return cached
+        # Lượt trước thất bại hoặc quá hạn chờ: tự tính lại.
+    assert owner
+    try:
+        payload = build_overview(store, info.path, project_id=project_id, keep_file=None, lang=lang)
+        with _OVERVIEW_CACHE_LOCK:
+            _OVERVIEW_CACHE[key] = payload
+            _OVERVIEW_CACHE.move_to_end(key)
+            while len(_OVERVIEW_CACHE) > _OVERVIEW_CACHE_MAX:
+                _OVERVIEW_CACHE.popitem(last=False)
+        return payload
+    finally:
+        with _OVERVIEW_CACHE_LOCK:
+            done = _OVERVIEW_INFLIGHT.pop(key, None)
+            if done is not None:
+                done.set()
 
 
 class ObservedHttpTraceImportBody(BaseModel):
@@ -98,8 +165,11 @@ def project_overview(
 ) -> dict[str, Any]:
     """Hồ sơ tổng quan dự án: danh tính, ngôn ngữ/LOC, số liệu, điểm bắt đầu và thẻ xem trước."""
     with open_store(request, project_id) as (store, info):
-        keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
-        payload = build_overview(store, info.path, project_id=project_id, keep_file=keep, lang=lang)
+        if for_model(request):
+            keep = SourcePolicy(info.path, store.last_exclude()).allows
+            payload = build_overview(store, info.path, project_id=project_id, keep_file=keep, lang=lang)
+        else:
+            payload = dict(_cached_overview(project_id, info, store, lang))
         if goal is not None:
             payload = {
                 **payload,

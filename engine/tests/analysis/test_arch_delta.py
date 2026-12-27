@@ -300,3 +300,32 @@ def test_arch_delta_fail_closed_invalid_ref_shallow_no_git_and_not_repo(tmp_path
     no_git_res = arch_delta_for_project(store, repo, base="HEAD~1", head="HEAD")
     assert no_git_res["comparable"] is False
     assert no_git_res["status"] == "no_git"
+
+
+def test_arch_delta_batch_parser_handles_missing_non_blob_and_spaces(tmp_path):
+    from nexgraph_engine.analysis.arch.delta import _parse_cat_file_batch, build_view_from_git
+
+    raw = (
+        b"deadbeef missing\n"
+        b"1111111111111111111111111111111111111111 tree 4\nabcd\n"
+        b"2222222222222222222222222222222222222222 blob 11\nhello world\n"
+        b"3333333333333333333333333333333333333333 blob 0\n\n"
+    )
+    parsed = _parse_cat_file_batch(raw, ["s:missing", "s:tree", "s:with space.ts", "s:empty.ts"])
+    assert parsed == {"s:with space.ts": "hello world", "s:empty.ts": ""}
+
+    repo = tmp_path / "space_repo"
+    (repo / "a").mkdir(parents=True)
+    (repo / "b").mkdir(parents=True)
+    (repo / "b" / "target file.ts").write_text("export const x = 1\n", encoding="utf-8")
+    (repo / "a" / "main.ts").write_text("import { x } from '../b/target file'\nexport const y = x\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@nexgraph.local")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "c1")
+
+    view, sha = build_view_from_git(repo, "HEAD")
+    assert sha is not None
+    assert view is not None
+    assert any(link.source == "dir:a" and link.target == "dir:b" for link in view.links)

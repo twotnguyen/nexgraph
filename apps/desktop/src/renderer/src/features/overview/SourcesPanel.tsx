@@ -320,11 +320,11 @@ export function SourcesPanel({ projectId, loadContributions, previewRemove }: So
       )}
       {items?.length === 0 && <p className="muted">{vi.sources.empty}</p>}
       {items && items.length > 0 && (
-        <ul className="recent">
+        <ul className="sources-list">
           {items.map((s) => {
             const isSelected = selectedSource?.name === s.name
             return (
-              <li key={s.name} className="row">
+              <li key={s.name} className="sources-row">
                 <span className="recent-identity">
                   <b className="mono">{s.name}</b>
                   {s.url && (
@@ -335,11 +335,10 @@ export function SourcesPanel({ projectId, loadContributions, previewRemove }: So
                 </span>
                 <button
                   type="button"
-                  className="link"
+                  className="link sources-preview-btn"
                   aria-label={tr('Xem đóng góp {name}', { name: s.name })}
                   aria-expanded={isSelected}
                   disabled={busy}
-                  style={{ width: 'auto', flex: 'none', fontSize: 11.5, padding: '4px 8px' }}
                   onClick={() => void openInspection(s)}
                 >
                   {isSelected ? tr('Ẩn xem trước') : tr('Xem đóng góp')}

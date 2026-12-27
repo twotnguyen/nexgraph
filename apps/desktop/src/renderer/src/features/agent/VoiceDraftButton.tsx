@@ -86,7 +86,7 @@ const pillBaseStyle: CSSProperties = {
 
 const floatingNoticeStyle: CSSProperties = {
   boxSizing: 'border-box',
-  zIndex: 14
+  zIndex: 8
 }
 
 const activeBarStyle: CSSProperties = {
@@ -351,6 +351,8 @@ export function VoiceDraftButton({
     if (!isModelMissing) setMissingNoticeOpen(false)
   }, [isModelMissing])
 
+  const containerRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
     if (!missingNoticeOpen) return
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
@@ -359,8 +361,17 @@ export function VoiceDraftButton({
         setMissingNoticeOpen(false)
       }
     }
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target
+      if (target instanceof Node && containerRef.current?.contains(target)) return
+      setMissingNoticeOpen(false)
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('pointerdown', onPointerDown)
+    }
   }, [missingNoticeOpen])
 
   const handleContainerKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -376,7 +387,7 @@ export function VoiceDraftButton({
   }
 
   return (
-    <div className="agent-voice-draft" style={pillBaseStyle} onKeyDown={handleContainerKeyDown}>
+    <div ref={containerRef} className="agent-voice-draft" style={pillBaseStyle} onKeyDown={handleContainerKeyDown}>
       {snap.status === 'requesting_mic' && (
         <div style={activeBarStyle} role="status" aria-live="polite">
           <span>{tr('Đang xin quyền micro…')}</span>

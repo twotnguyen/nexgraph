@@ -729,15 +729,21 @@ export class AgentService {
         existing.excludePatterns,
         Boolean(existing.excludePatternsFailed)
       )
+      const latestTask = existing.task ?? existing.stored.record.task ?? null
+      const checkpointTask = latestTask?.checkpointIds?.length
+        ? latestTask
+        : this.store.latestCheckpointTask(existing.stored.scope, existing.stored.record.id)
       return {
-        ...defaults, session: info, messages, task: existing.task ?? existing.stored.record.task ?? null,
+        ...defaults, session: info, messages, task: latestTask,
+        ...(checkpointTask ? { checkpointTask } : {}),
         usage: transcriptUsage(existing.stored), ...(context ? { context } : {})
       }
     }
     // GUI-06: đọc lịch sử cục bộ trên đĩa mà KHÔNG khởi động sidecar `opencode serve` cho tới khi gửi prompt thật.
     const root = realpathSync.native(await this.deps.rootOf(projectId))
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
-    const stored = await this.store.open(this.scope(projectId, root, recipient), recipient.model.id)
+    const scope = this.scope(projectId, root, recipient)
+    const stored = await this.store.open(scope, recipient.model.id)
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
     defaultArtifactStore.openSession(projectId, stored.record.id)
     const { patterns: excludePatterns, failed: excludesFailed } = await this.loadSourceExcludes(projectId)
@@ -751,8 +757,13 @@ export class AgentService {
       excludePatterns,
       excludesFailed
     )
+    const latestTask = stored.record.task ?? null
+    const checkpointTask = latestTask?.checkpointIds?.length
+      ? latestTask
+      : this.store.latestCheckpointTask(scope, stored.record.id)
     return {
-      ...defaults, session: info, messages, task: stored.record.task ?? null,
+      ...defaults, session: info, messages, task: latestTask,
+      ...(checkpointTask ? { checkpointTask } : {}),
       usage: transcriptUsage(stored)
     }
   }
@@ -1584,12 +1595,15 @@ export class AgentService {
               })
             }
           }
-          if (completed) entry.stored.manager.appendCustomEntry('nexgraph_result', {
-            text: cleanAgentText(result.text, 200_000),
-            citations: result.citations,
-            ...(result.claims ? { claims: result.claims } : {}),
-            tools: [...entry.tools.values()]
-          })
+          if (completed) {
+            this.acknowledgePromptDeliveries(projectId, entry.stored.record.id, text, task.id)
+            entry.stored.manager.appendCustomEntry('nexgraph_result', {
+              text: cleanAgentText(result.text, 200_000),
+              citations: result.citations,
+              ...(result.claims ? { claims: result.claims } : {}),
+              tools: [...entry.tools.values()]
+            })
+          }
           this.persistTask(projectId, entry)
           this.deps.emit(projectId, result)
           this.deps.emit(projectId, { type: 'usage', usage: transcriptUsage(entry.stored) })
@@ -1613,13 +1627,8 @@ export class AgentService {
       } finally {
         if (entry.execution?.checkpoints.list().length) await this.refreshGraph(projectId)
         this.steerTracker.completeMainTurn(entry.stored.record.id, task.id)
-        const shouldDrainQueue = task.status === 'completed' && !entry.stopped && active()
-        const sessionIdToDrain = entry.stored.record.id
         entry.busy = false
         entry.execution = undefined
-        if (shouldDrainQueue) {
-          this.scheduleDeliveryDrain(projectId, sessionIdToDrain, recipient.target)
-        }
       }
     } catch (error) {
       if (active()) throw error
@@ -2033,26 +2042,25 @@ export class AgentService {
     this.deps.emit(projectId, { type: 'usage', usage: transcriptUsage(entry.stored) })
   }
 
-  private scheduleDeliveryDrain(projectId: string, sessionId: string, target: AiConsentTarget): void {
-    const next = this.deliveryQueue.getState(sessionId).items.find((item) => item.status === 'queued')
-    if (!next) return
-    const turnId = randomUUID()
-    try {
-      this.beginDeliverySend(projectId, sessionId, next.id, turnId)
-    } catch {
-      return
+  /**
+   * Đồng bộ trạng thái đã giao cho mục delivery tương ứng khi lượt `prompt()` do renderer điều phối kết thúc thành công.
+   * Không tự phát lại `this.prompt()` từ Main để tránh gửi đúp lượt `send_now` và tránh tranh chấp hàng đợi `useAgentController`.
+   */
+  private acknowledgePromptDeliveries(projectId: string, sessionId: string, promptText: string, taskId: string): void {
+    const trimmed = promptText.trim()
+    const items = this.deliveryQueue.getState(sessionId).items
+    for (const item of items) {
+      if (item.status !== 'queued' && item.status !== 'sending') continue
+      const isDirectMatch = item.kind === 'send_now' || item.kind === 'steer'
+      const isExactQueuedMatch = item.text.trim() === trimmed || trimmed.startsWith(`${item.text.trim()}\n`)
+      if (!isDirectMatch && !isExactQueuedMatch) continue
+      try {
+        this.acknowledgeDelivery(projectId, sessionId, item.id, taskId)
+      } catch {
+        /* đã chuyển trạng thái trước đó */
+      }
+      if (!isDirectMatch) break
     }
-    queueMicrotask(() => {
-      const entry = this.entries.get(projectId)
-      if (!entry || entry.stopped || entry.busy || entry.stored.record.id !== sessionId) return
-      void this.prompt(projectId, next.text, target)
-        .then(() => {
-          try { this.acknowledgeDelivery(projectId, sessionId, next.id, turnId) } catch { /* đã xử lý trước đó */ }
-        })
-        .catch(() => {
-          /* Lỗi mạng đã đánh dấu ack_lost trong prompt(); lỗi khác giữ nguyên trạng thái an toàn không tự gửi lại. */
-        })
-    })
   }
 
   private recordActivity(entry: Entry, event: AgentActivityEventInput): void {

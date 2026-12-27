@@ -911,8 +911,11 @@ def _compute_dead_code_axis(
     *,
     root: Path | None = None,
     source: SourcePolicy | None = None,
+    file_texts: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], int, float]:
-    dead = detect_dead_code(conn, limit=50, root=root, source=source, include_clones=False)
+    dead = detect_dead_code(
+        conn, limit=50, root=root, source=source, include_clones=False, file_texts=file_texts,
+    )
     dead_code_count = int(dead["total"])
     scanned_symbols = int(dead["scanned_symbols"])
     dead_code_ratio = dead_code_count / max(scanned_symbols, 1)
@@ -955,6 +958,8 @@ def compute_health(
     source: SourcePolicy | None = None,
     previous_health: dict[str, Any] | None = None,
     history: Sequence[dict[str, Any]] | None = None,
+    include_complexity: bool = True,
+    file_texts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compute deterministic 0–100 Architecture Health Score, deduction attribution, trend, and McCabe complexity."""
     total_files = int(
@@ -1000,7 +1005,7 @@ def compute_health(
         god_ax, god_node_count, god_node_ratio = _compute_god_nodes_axis(conn, total_symbols, _allowed_file, anti_patterns)
         orphan_ax, orphan_module_count, orphan_module_ratio = _compute_orphan_axis(conn, total_files, _allowed_file, anti_patterns)
         dead_ax, dead_code_count, dead_code_ratio = _compute_dead_code_axis(
-            conn, _allowed_file, anti_patterns, root=root, source=source,
+            conn, _allowed_file, anti_patterns, root=root, source=source, file_texts=file_texts,
         )
         breakdown = {
             "cycles": cycles_ax,
@@ -1022,7 +1027,7 @@ def compute_health(
         previous_health=previous_health,
         history=history,
     )
-    complexity = measure_project_mccabe(conn, root, source=source)
+    complexity = measure_project_mccabe(conn, root, source=source) if include_complexity else None
 
     return {
         "score": overall,

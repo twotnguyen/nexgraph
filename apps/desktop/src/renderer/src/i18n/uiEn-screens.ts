@@ -22,6 +22,8 @@ export const uiEnScreens: Record<string, string> = {
   'Gỡ dự án khỏi danh sách': 'Remove project from list',
   'sẽ biến mất khỏi danh sách dự án gần đây. Mã nguồn và đồ thị đã lưu vẫn được giữ để mở lại sau.': 'will disappear from the recent projects list. The source code and saved graph are kept so you can open it again later.',
   'Hủy': 'Cancel',
+  'Đang hủy…': 'Cancelling…',
+  'Đang hủy lập chỉ mục…': 'Cancelling indexing…',
   'Đang gỡ…': 'Removing…',
   'Gỡ dự án': 'Remove project',
   'Đã gỡ {name} khỏi danh sách gần đây.': 'Removed {name} from the recent list.',

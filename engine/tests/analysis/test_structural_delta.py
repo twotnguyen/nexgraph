@@ -520,3 +520,26 @@ def test_analyze_contract_delta_fails_closed_on_git_errors_and_unparseable_signa
     assert sig_item["contract_status"] == "uncertain"
     assert sig_item["breaking_kind"] == "unparseable_signature"
     assert affected == []
+
+
+def test_git_show_batch_checked_multi_file_and_fail_closed(tmp_path, monkeypatch):
+    from nexgraph_engine.analysis.changes import structural_delta as sd
+
+    repo = tmp_path / "batch_repo"
+    _init_git_repo(repo, {
+        "a.py": "def fa():\n    return 1\n",
+        "dir with space/b.py": "def fb():\n    return 2\n",
+    })
+    blobs, err = sd.git_show_batch_checked(repo, "HEAD", ["a.py", "dir with space/b.py", "missing.py"])
+    assert err is None
+    assert set(blobs.keys()) == {"a.py", "dir with space/b.py"}
+    assert b"def fa()" in blobs["a.py"]
+    assert b"def fb()" in blobs["dir with space/b.py"]
+
+    def _boom(*args, **kwargs):
+        raise OSError("cat-file timeout")
+
+    monkeypatch.setattr(sd, "run_captured", _boom)
+    blobs_err, err_msg = sd.git_show_batch_checked(repo, "HEAD", ["a.py", "dir with space/b.py"])
+    assert blobs_err == {}
+    assert err_msg is not None and "git show" in err_msg

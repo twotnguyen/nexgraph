@@ -31,6 +31,7 @@ export interface SqliteExternalViewerProps {
   projectId: string
   file: string
   active?: boolean
+  side?: boolean
   tables?: string[]
   initialTable?: string
   pageSize?: number
@@ -70,6 +71,10 @@ const SQLITE_VIEWER_CSS = `
   color: var(--color-text);
   font-family: var(--font-sans);
 }
+.sev-root.code-viewer {
+  width: auto;
+  max-width: none;
+}
 .sev-root *,
 .sev-root *::before,
 .sev-root *::after {
@@ -93,7 +98,7 @@ const SQLITE_VIEWER_CSS = `
   gap: 8px;
   min-width: 0;
   max-width: 100%;
-  flex: 1 1 340px;
+  flex: 1 1 200px;
 }
 .sev-file-path {
   font-family: var(--font-mono);
@@ -284,7 +289,8 @@ const SQLITE_VIEWER_CSS = `
   background: var(--color-surface);
 }
 .sev-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
   font: 12px/1.5 var(--font-mono);
@@ -427,6 +433,7 @@ export function SqliteExternalViewer({
   projectId,
   file,
   active = true,
+  side = false,
   tables: tablesProp,
   initialTable,
   pageSize: pageSizeProp = DEFAULT_PAGE_SIZE,
@@ -759,7 +766,7 @@ export function SqliteExternalViewer({
 
   return (
     <section
-      className="sev-root"
+      className={`code-viewer editor-tab sev-root${side ? ' editor-side' : ''}`}
       aria-label={tr('Trình xem SQLite ngoài chỉ đọc: {name}', { name: file })}
       style={active ? undefined : { display: 'none' }}
     >

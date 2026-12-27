@@ -343,6 +343,48 @@ export class SessionStore {
     this.touch(session, session.record.model)
   }
 
+  /** Tìm tác vụ gần nhất trong phiên còn checkpoint chưa hoàn tác trên đĩa. */
+  latestCheckpointTask(scope: SessionScope, sessionId: string): AgentTask | null {
+    if (!ID.test(sessionId)) return null
+    const tasksDir = join(this.directory(scope), 'tasks')
+    if (!existsSync(tasksDir)) return null
+    let best: AgentTask | null = null
+    let bestTime = -1
+    let names: string[]
+    try {
+      names = readdirSync(tasksDir)
+    } catch {
+      return null
+    }
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const fullPath = join(tasksDir, name)
+      try {
+        if (lstatSync(fullPath).isSymbolicLink()) continue
+        const parsed = JSON.parse(readFileSync(fullPath, 'utf8')) as AgentTask
+        if (
+          !parsed ||
+          typeof parsed.id !== 'string' ||
+          parsed.sessionId !== sessionId ||
+          !Array.isArray(parsed.checkpointIds) ||
+          parsed.checkpointIds.length === 0
+        ) continue
+        const ts = typeof parsed.finishedAt === 'number'
+          ? parsed.finishedAt
+          : typeof parsed.startedAt === 'number'
+            ? parsed.startedAt
+            : 0
+        if (ts >= bestTime) {
+          bestTime = ts
+          best = parsed
+        }
+      } catch {
+        /* bỏ qua tệp tác vụ hỏng lẻ */
+      }
+    }
+    return best
+  }
+
   recordRollback(scope: SessionScope, taskId: string, checkpointIds: string[]): AgentTask {
     if (!ID.test(taskId)) throw failure('bad_param', 'Mã tác vụ không hợp lệ')
     const index = this.index(scope)

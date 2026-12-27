@@ -1,6 +1,6 @@
 import type { GraphNode, MemoryItem, MemoryKind, MemoryQuery, MemoryRecall, SearchHit } from '@nexgraph/contracts/graph-types'
 import type { AnchorAnnotation } from '@nexgraph/contracts/m3-analysis'
-import { type CSSProperties, type FormEvent, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate } from '../../shared/lib/locale'
@@ -9,6 +9,26 @@ import { type LineAnnotationBridge, LineAnnotationGutter } from './LineAnnotatio
 
 const KINDS: MemoryKind[] = ['lesson', 'decision', 'incident', 'owner']
 const MAX_ANCHORS = 50
+const NON_FILE_ANNOTATION_KINDS = new Set<string>(['repository', 'directory', 'folder', 'community'])
+
+function normalizeAnnotatableRelPath(
+  relPath: string | null | undefined,
+  nodeId: string,
+  nodeKind?: string
+): string | null {
+  if (nodeKind && NON_FILE_ANNOTATION_KINDS.has(nodeKind)) return null
+  let candidate = relPath?.trim() ?? ''
+  if (!candidate) {
+    const idx = nodeId.indexOf('#')
+    if (idx > 0 && nodeId.slice(0, idx).includes('.')) {
+      candidate = nodeId.slice(0, idx)
+    }
+  }
+  const cleaned = candidate.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  if (!cleaned || cleaned === 'unknown' || cleaned.startsWith('/')) return null
+  if (cleaned.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return null
+  return cleaned
+}
 
 function toEpochSeconds(dateStr: string): number | null {
   const trimmed = dateStr.trim()
@@ -42,12 +62,14 @@ const metaChipStyle: CSSProperties = {
 export function NodeMemory({
   projectId,
   nodeId,
+  nodeKind,
   relPath,
   line = 1,
   onJumpToLine
 }: {
   projectId: string
   nodeId: string
+  nodeKind?: GraphNode['kind']
   relPath?: string | null
   line?: number
   onJumpToLine?: (relPath: string, line: number) => void
@@ -75,10 +97,6 @@ export function NodeMemory({
   const [knownAtDraft, setKnownAtDraft] = useState('')
   const [appliedAsOf, setAppliedAsOf] = useState<number | null>(null)
   const [appliedKnownAt, setAppliedKnownAt] = useState<number | null>(null)
-
-  // H06: danh sách ghi chú dòng gắn với nút (khi mở tab Ghi chú dòng)
-  const [nodeAnnotations, setNodeAnnotations] = useState<AnchorAnnotation[] | null>(null)
-  const [annError, setAnnError] = useState<Message | null>(null)
 
   const includeHistory = tab === 'history'
 
@@ -108,47 +126,10 @@ export function NodeMemory({
   }, [projectId, nodeId, activeQuery, includeHistory, tab, appliedAsOf, appliedKnownAt, reload])
 
   useEffect(() => {
-    void reload
-    if (tab !== 'annotations') return
-    let alive = true
-    const bridge =
-      typeof window !== 'undefined' ? (window.nexgraph as unknown as LineAnnotationBridge | undefined) : undefined
-    const listApi = bridge?.memory?.annotationsList
-    setAnnError(null)
-    if (listApi) {
-      void listApi(projectId, { nodeId, includePrivate: true })
-        .then((items) => {
-          if (alive) setNodeAnnotations(Array.isArray(items) ? items : [])
-        })
-        .catch((err: unknown) => {
-          if (alive) {
-            setNodeAnnotations([])
-            setAnnError(errorMsg(err))
-          }
-        })
-    } else {
-      void window.nexgraph.memory.recall(projectId, { node: nodeId, scope: 'annotations' })
-        .then((r) => {
-          if (!alive) return
-          const raw = Array.isArray(r.annotations) ? (r.annotations as unknown as AnchorAnnotation[]) : []
-          setNodeAnnotations(raw)
-        })
-        .catch((err: unknown) => {
-          if (alive) {
-            setNodeAnnotations([])
-            setAnnError(errorMsg(err))
-          }
-        })
-    }
-    return () => { alive = false }
-  }, [tab, projectId, nodeId, reload])
-
-  useEffect(() => {
     void projectId
     void nodeId
     setNote(null)
     setRecallError(null)
-    setAnnError(null)
     setText('')
     setSuperseding(null)
     setTab('active')
@@ -163,7 +144,6 @@ export function NodeMemory({
     setKnownAtDraft('')
     setAppliedAsOf(null)
     setAppliedKnownAt(null)
-    setNodeAnnotations(null)
   }, [projectId, nodeId])
 
   useEffect(() => {
@@ -282,12 +262,28 @@ export function NodeMemory({
     }
   }
 
-  const derivedRelPath = useMemo(() => {
-    if (relPath?.trim()) return relPath.trim()
-    const idx = nodeId.indexOf('#')
-    if (idx > 0 && nodeId.slice(0, idx).includes('.')) return nodeId.slice(0, idx)
-    return 'unknown'
-  }, [relPath, nodeId])
+  const derivedRelPath = useMemo(
+    () => normalizeAnnotatableRelPath(relPath, nodeId, nodeKind),
+    [relPath, nodeId, nodeKind]
+  )
+
+  const loadNodeAnnotations = useCallback(
+    async (
+      pid: string,
+      opts: { relPath?: string; nodeId?: string; includePrivate?: boolean }
+    ): Promise<AnchorAnnotation[]> => {
+      const bridge =
+        typeof window !== 'undefined' ? (window.nexgraph as unknown as LineAnnotationBridge | undefined) : undefined
+      const listApi = bridge?.memory?.annotationsList
+      if (listApi) {
+        const items = await listApi(pid, { nodeId, includePrivate: opts.includePrivate ?? true })
+        return Array.isArray(items) ? items : []
+      }
+      const r = await window.nexgraph.memory.recall(pid, { node: nodeId, scope: 'annotations' })
+      return Array.isArray(r.annotations) ? (r.annotations as unknown as AnchorAnnotation[]) : []
+    },
+    [nodeId]
+  )
 
   const hasBiTemporalActive = appliedAsOf !== null || appliedKnownAt !== null
 
@@ -320,19 +316,21 @@ export function NodeMemory({
       </div>
 
       {tab === 'annotations' ? (
-        <>
-          {annError && (
-            <p role="alert" className="error small">{msgText(annError)}</p>
-          )}
+        derivedRelPath ? (
           <LineAnnotationGutter
+            key={`${projectId}:${nodeId}`}
             projectId={projectId}
             relPath={derivedRelPath}
             line={line}
             nodeId={nodeId}
-            annotations={nodeAnnotations ?? undefined}
+            onLoadAnnotations={loadNodeAnnotations}
             onJumpToLine={onJumpToLine}
           />
-        </>
+        ) : (
+          <p className="muted small" style={{ margin: 0 }}>
+            {tr('Ghi chú dòng chỉ áp dụng cho nút gắn với tệp mã nguồn. Hãy chọn một tệp hoặc ký hiệu để xem và tạo ghi chú dòng.')}
+          </p>
+        )
       ) : (
         <>
           {biTemporalOpen && (

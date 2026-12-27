@@ -132,16 +132,36 @@ def _is_doc_or_asset(rel: str, lang: str) -> bool:
     return posixpath.splitext(rel)[1].lower() in _DOC_OR_ASSET_EXTS
 
 
+def _read_loc_and_text_safe(
+    root: Path,
+    rel_path: str,
+    *,
+    canonical_root: Path | None = None,
+    verified_dirs: set[Path] | None = None,
+) -> tuple[int, str | None]:
+    """Đọc tệp nguồn UTF-8 một lần an toàn trong `root` để đếm LOC và tái sử dụng cho phân tích dead-code."""
+    try:
+        _, raw = read_contained_bytes(
+            root,
+            rel_path,
+            max_bytes=MAX_LOC_FILE_BYTES,
+            canonical_root=canonical_root,
+            verified_dirs=verified_dirs,
+        )
+    except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
+        return 0, None
+    if not raw or b"\x00" in raw:
+        return 0, None
+    text = raw.decode("utf-8", errors="replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return len(text.splitlines()), text
+
+
 def _count_loc_safe(root: Path, rel_path: str) -> int:
     """Đếm dòng UTF-8 an toàn trong `root` (bỏ qua symlink, file nhị phân, file > MAX_LOC_FILE_BYTES)."""
-    try:
-        _, raw = read_contained_bytes(root, rel_path, max_bytes=MAX_LOC_FILE_BYTES)
-    except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
-        return 0
-    if not raw or b"\x00" in raw:
-        return 0
-    text = raw.decode("utf-8", errors="replace")
-    return len(text.splitlines())
+    loc, _ = _read_loc_and_text_safe(root, rel_path)
+    return loc
 
 
 def _infer_project_type(
@@ -660,7 +680,7 @@ def _collect_file_inventory(
     conn: Any,
     root_path: Path,
     keep_file: Callable[[str], bool] | None,
-) -> tuple[dict[int, str], list[str], list[tuple[str, str]], int, int, dict[str, int], list[dict[str, Any]], Counter[str]]:
+) -> tuple[dict[int, str], list[str], list[tuple[str, str]], int, int, dict[str, int], list[dict[str, Any]], Counter[str], dict[str, str]]:
     file_rows = conn.execute(
         "SELECT ma_tep, duong_dan_tuong_doi, ngon_ngu, la_kiem_thu FROM tep ORDER BY duong_dan_tuong_doi"
     ).fetchall()
@@ -689,12 +709,22 @@ def _collect_file_inventory(
     _scan_disk_infra_files(root_path, keep_file, infra_files_seen)
     infra_file_count = len(infra_files_seen)
 
+    canonical_root = root_path.resolve()
+    verified_dirs: set[Path] = set()
     loc_by_file: dict[str, int] = {}
+    file_texts: dict[str, str] = {}
     lang_files: Counter[str] = Counter()
     lang_loc: Counter[str] = Counter()
     for code_rel, f_lang in code_files:
-        loc = _count_loc_safe(root_path, code_rel)
+        loc, text = _read_loc_and_text_safe(
+            root_path,
+            code_rel,
+            canonical_root=canonical_root,
+            verified_dirs=verified_dirs,
+        )
         loc_by_file[code_rel] = loc
+        if text is not None:
+            file_texts[code_rel] = text
         lang_files[f_lang] += 1
         lang_loc[f_lang] += loc
 
@@ -721,6 +751,7 @@ def _collect_file_inventory(
         loc_by_file,
         languages_breakdown,
         lang_files,
+        file_texts,
     )
 
 
@@ -1460,6 +1491,7 @@ def build_overview(
         loc_by_file,
         languages_breakdown,
         lang_files,
+        file_texts,
     ) = _collect_file_inventory(conn, root_path, keep_file)
 
     symbols_per_file, counts = _collect_node_counts(conn, allowed_ids)
@@ -1487,7 +1519,9 @@ def build_overview(
             effective_source = owner
 
     pattern_info = detect_arch_pattern(store, root_path, lang=locale, keep_file=keep_file)
-    health = compute_health(conn, root=root_path, source=effective_source)
+    health = compute_health(
+        conn, root=root_path, source=effective_source, include_complexity=False, file_texts=file_texts,
+    )
 
     monorepo_pkgs = {p for rel, _ in code_files if (p := _monorepo_package_of(rel)) is not None}
     is_monorepo_layout = "Monorepo" in pattern_info["secondary_tags"] or len(monorepo_pkgs) >= 2

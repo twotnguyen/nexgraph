@@ -457,4 +457,73 @@ describe('useAgentWorkbench ordering', () => {
     expect(screen.getByRole('region', { name: 'Xem trước hoàn tác theo hunk' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Xem trước hoàn tác theo hunk' })).toHaveTextContent('Quyền ghi bị từ chối')
   })
+
+  it('B27-17b: WorkbenchStatus vẫn hiện Xem thay đổi & Hoàn tác từ checkpointTask sau lượt hỏi chỉ đọc kế tiếp', async () => {
+    const initial: AgentSessionSnapshot = {
+      ...emptyAgentSnapshot(),
+      session: info,
+      task: {
+        id: 'task-followup',
+        sessionId: 's1',
+        status: 'completed',
+        startedAt: 10,
+        finishedAt: 20,
+        turns: 1,
+        checkpointIds: []
+      },
+      checkpointTask: {
+        id: 'task-edit-1',
+        sessionId: 's1',
+        status: 'completed',
+        startedAt: 1,
+        finishedAt: 5,
+        turns: 1,
+        checkpointIds: ['cp-edit-1']
+      }
+    }
+    const previewHunkRollback = vi.fn(async () => ({
+      sessionId: 's1',
+      taskId: 'task-edit-1',
+      hunks: [
+        {
+          hunk_id: 'demo.js#0',
+          checkpoint_id: 'cp-edit-1',
+          path: 'demo.js',
+          old_start: 1,
+          old_lines: 1,
+          new_start: 1,
+          new_lines: 2,
+          before_sha256: '1'.repeat(64),
+          after_sha256: '2'.repeat(64),
+          eol: 'LF',
+          can_restore: true,
+          preview_diff: '+/** JSDoc */'
+        }
+      ],
+      requiredGroups: [],
+      conflicts: [],
+      can_apply: true,
+      preserved_preview: true as const
+    }))
+    const checkpoints = vi.fn(async () => [
+      { id: 'cp-edit-1', path: 'demo.js', before: 'export const x = 1\n', after: '/** JSDoc */\nexport const x = 1\n', createdAt: 4 }
+    ])
+    installNexgraph({
+      agent: {
+        snapshot: vi.fn(async () => initial),
+        previewHunkRollback,
+        checkpoints
+      }
+    })
+
+    render(<Controls />)
+    const inspectBtn = await enabledButton('Xem thay đổi')
+    fireEvent.click(inspectBtn)
+    await waitFor(() => expect(checkpoints).toHaveBeenCalledWith('p1', 'task-edit-1'))
+
+    const rollbackBtn = await enabledButton('Hoàn tác')
+    fireEvent.click(rollbackBtn)
+    await waitFor(() => expect(previewHunkRollback).toHaveBeenCalledWith('p1', 'task-edit-1', undefined))
+    expect(await screen.findByRole('region', { name: 'Xem trước hoàn tác theo hunk' })).toBeInTheDocument()
+  })
 })

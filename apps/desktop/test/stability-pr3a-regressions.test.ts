@@ -392,6 +392,74 @@ describe('BUG-10: NexSession tách pendingEdits & crlfFixups theo callId, tool l
     expect(recorded[0]).toMatchObject({ path: 'a.ts', before: 'const a = 1\n', after: 'const a = 2\n' })
     await session.dispose()
   })
+
+  it('B27-17: OpenCode 2.6.7 gửi source.id khác toolCallId vẫn chốt checkpoint và gọi onCheckpoint trước khi prompt xong', async () => {
+    const root = tmp()
+    writeFileSync(join(root, 'demo.js'), 'export const x = 1\n')
+
+    const listenerRef: { fn: ((event: { type: string; data?: Record<string, unknown> }) => void) | null } = { fn: null }
+    const recorded: { path: string; before: string | null; after: string | null }[] = []
+    let checkpointNotifications = 0
+    const client: NexSessionClient = {
+      createSession: async () => ({ id: 'ses_b27_17' }),
+      prompt: async () => {},
+      interrupt: async () => {},
+      setModel: async () => {},
+      replyPermission: async () => {},
+      subscribe: (cb) => { listenerRef.fn = cb; return () => { listenerRef.fn = null } }
+    }
+
+    const session = new NexSession({
+      root,
+      client,
+      model: { provider: 'opencode', id: 'deepseek' },
+      isEdit: () => true,
+      gate: {
+        request: async () => ({ allow: true }),
+        checkCommand: async () => ({ allow: false, reason: 'off' })
+      },
+      getCheckpoints: () => ({
+        recordExternalWrite: async ({ path, before, after }) => {
+          recorded.push({ path, before: before?.text ?? null, after: after?.text ?? null })
+          return true
+        }
+      }),
+      onCheckpoint: () => { checkpointNotifications++ }
+    })
+    session.subscribe(() => {})
+
+    const promptPromise = session.prompt('thêm JSDoc')
+    await new Promise((r) => setTimeout(r, 20))
+
+    // OpenCode 2.6.7: toolCallId là `call_abc`, nhưng permission.asked gắn `source.id` là `prt_xyz` (khác `call_abc`)
+    const emit = listenerRef.fn
+    expect(emit).not.toBeNull()
+    if (!emit) throw new Error('missing listener')
+    emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_b27_17', id: 'call_abc', name: 'edit' } })
+    emit({
+      type: 'permission.asked',
+      data: {
+        sessionID: 'ses_b27_17', id: 'perm_b27', action: 'edit',
+        source: { type: 'part', id: 'prt_xyz' },
+        metadata: { filepath: 'demo.js', diff: '@@ -1,1 +1,2 @@\n+/** JSDoc */\n export const x = 1\n' }
+      }
+    })
+    await new Promise((r) => setTimeout(r, 30))
+
+    writeFileSync(join(root, 'demo.js'), '/** JSDoc */\nexport const x = 1\n')
+    emit({ type: 'session.tool.success', data: { sessionID: 'ses_b27_17', id: 'call_abc', content: [] } })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_b27_17' } })
+    await promptPromise
+
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0]).toMatchObject({
+      path: 'demo.js',
+      before: 'export const x = 1\n',
+      after: '/** JSDoc */\nexport const x = 1\n'
+    })
+    expect(checkpointNotifications).toBe(1)
+    await session.dispose()
+  })
 })
 
 describe('ENG-09 (Desktop): tắt êm engine qua POST /v1/shutdown có Bearer token trước khi SIGTERM/SIGKILL', () => {

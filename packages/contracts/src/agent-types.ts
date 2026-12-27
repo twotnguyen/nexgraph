@@ -870,6 +870,8 @@ export type AgentTranscriptMessage = {
 export type AgentSessionSnapshot = {
   runtime?: 'nex'
   session: AgentSessionInfo | null; messages: AgentTranscriptMessage[]; task: AgentTask | null
+  /** Tác vụ gần nhất còn checkpoint chưa hoàn tác trong cùng phiên (giữ khả năng Xem thay đổi / Hoàn tác qua các lượt hỏi tiếp theo). */
+  checkpointTask?: AgentTask | null
   mode: AgentMode; policy: AgentExecutionPolicy; execution: AgentExecutionSettings; usage: AgentUsage
   context?: AgentContextUsage
 }

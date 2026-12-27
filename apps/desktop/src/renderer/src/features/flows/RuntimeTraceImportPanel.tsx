@@ -141,6 +141,135 @@ export interface RuntimeStaticDiffSectionProps {
   onOpenFile?: (file: string, line: number) => void
 }
 
+const RT_DIFF_CSS = `
+.rt-diff-section {
+  container-type: inline-size;
+  container-name: rt-diff;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.rt-diff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-bottom: 6px;
+  min-width: 0;
+}
+.rt-diff-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rt-diff-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+.rt-diff-filters .btn-action {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.3;
+}
+.rt-diff-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  margin-bottom: 10px;
+}
+.rt-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.rt-diff-table thead tr {
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+}
+.rt-diff-table th,
+.rt-diff-table td {
+  padding: 4px 6px;
+  vertical-align: top;
+}
+.rt-diff-table tbody tr {
+  border-bottom: 1px solid var(--color-border);
+}
+.rt-diff-status-cell {
+  white-space: nowrap;
+}
+.rt-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--panel-raised, var(--panel));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  max-width: 100%;
+}
+.rt-diff-link-btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: left;
+}
+@container rt-diff (max-width: 480px) {
+  .rt-diff-table-wrap {
+    overflow-x: hidden;
+  }
+  .rt-diff-table,
+  .rt-diff-table tbody,
+  .rt-diff-table tr,
+  .rt-diff-table td {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .rt-diff-table thead {
+    display: none;
+  }
+  .rt-diff-table tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    margin-bottom: 6px;
+    border: 1px solid var(--color-border);
+    border-radius: 7px;
+    background: var(--panel);
+  }
+  .rt-diff-table tbody td {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+  .rt-diff-table tbody td[data-label]::before {
+    content: attr(data-label) ': ';
+    color: var(--color-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+}
+`
+
 export function RuntimeStaticDiffSection({
   diff,
   loading = false,
@@ -172,9 +301,10 @@ export function RuntimeStaticDiffSection({
 
   return (
     <section aria-label={tr('So sánh dự đoán tĩnh và vết chạy thực tế')} className="rt-diff-section">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+      <style>{RT_DIFF_CSS}</style>
+      <div className="rt-diff-head">
         <strong>{tr('So sánh tĩnh vs vết chạy thực tế')}</strong>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="rt-diff-head-meta">
           {diff?.graph_revision && (
             <span className="muted small" title={diff.graph_revision}>
               {tr('Revision: {rev}', { rev: diff.graph_revision.slice(0, 10) })}
@@ -202,7 +332,7 @@ export function RuntimeStaticDiffSection({
 
       {diff && (
         <>
-          <div role="group" aria-label={tr('Lọc trạng thái so sánh vết chạy')} style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+          <div role="group" aria-label={tr('Lọc trạng thái so sánh vết chạy')} className="rt-diff-filters">
             {DIFF_STATUS_FILTER_ORDER.map((status) => {
               const count = status === 'all' ? totalCount : (diff.counts[status] ?? 0)
               return (
@@ -224,26 +354,26 @@ export function RuntimeStaticDiffSection({
               {tr('Không có mục nào khớp bộ lọc hiện tại.')}
             </p>
           ) : (
-            <div style={{ overflowX: 'auto', marginBottom: 10 }}>
-              <table aria-label={tr('Bảng diff dự đoán tĩnh và vết chạy thực tế')} style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+            <div className="rt-diff-table-wrap">
+              <table aria-label={tr('Bảng diff dự đoán tĩnh và vết chạy thực tế')} className="rt-diff-table">
                 <thead>
-                  <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--color-border)' }}>
-                    <th style={{ padding: '4px 6px' }}>{tr('Trạng thái')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Liên kết / Vị trí')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Tín hiệu & Đơn vị')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Lần chạy')}</th>
+                  <tr>
+                    <th>{tr('Trạng thái')}</th>
+                    <th>{tr('Liên kết / Vị trí')}</th>
+                    <th>{tr('Tín hiệu & Đơn vị')}</th>
+                    <th>{tr('Lần chạy')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredItems.map((item, idx) => (
-                    <tr key={itemKeys[idx]} data-diff-status={item.status} style={{ borderBottom: '1px solid var(--color-border)' }}>
-                      <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}>
+                    <tr key={itemKeys[idx]} data-diff-status={item.status}>
+                      <td className="rt-diff-status-cell">
                         <span className="rt-status-badge">{diffStatusLabel(item.status)}</span>
                         {item.stale_reason && (
                           <div className="muted small">{item.stale_reason}</div>
                         )}
                       </td>
-                      <td style={{ padding: '4px 6px' }}>
+                      <td data-label={tr('Liên kết / Vị trí')}>
                         <div>
                           {item.source_node_id || item.target_node_id
                             ? `${item.source_node_id ?? '?'} → ${item.target_node_id ?? '?'}`
@@ -254,7 +384,7 @@ export function RuntimeStaticDiffSection({
                           return onOpenFile ? (
                             <button
                               type="button"
-                              className="btn-link small"
+                              className="btn-link small rt-diff-link-btn"
                               onClick={() => onOpenFile(itemFile, item.line ?? 1)}
                             >
                               {itemFile}{item.line != null ? `:${item.line}` : ''}
@@ -266,11 +396,11 @@ export function RuntimeStaticDiffSection({
                           )
                         })()}
                       </td>
-                      <td style={{ padding: '4px 6px' }}>
+                      <td data-label={tr('Tín hiệu & Đơn vị')}>
                         <div>{signalTypeLabel(item.signal_type)}</div>
                         <div className="muted small">{formatObservedDisplay(item)}</div>
                       </td>
-                      <td style={{ padding: '4px 6px' }}>
+                      <td data-label={tr('Lần chạy')}>
                         {item.run_ids.length > 0 ? item.run_ids.join(', ') : '—'}
                       </td>
                     </tr>
@@ -281,33 +411,33 @@ export function RuntimeStaticDiffSection({
           )}
 
           {diff.adapters.length > 0 && (
-            <div style={{ overflowX: 'auto' }}>
+            <div className="rt-diff-table-wrap">
               <h4 style={{ margin: '6px 0 4px', fontSize: 12 }}>{tr('Bảng trạng thái Adapter')}</h4>
-              <table aria-label={tr('Bảng trạng thái Adapter vết chạy')} style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+              <table aria-label={tr('Bảng trạng thái Adapter vết chạy')} className="rt-diff-table">
                 <thead>
-                  <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--color-border)' }}>
-                    <th style={{ padding: '4px 6px' }}>{tr('Định dạng')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Hỗ trợ')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Tín hiệu')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Call stack')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Đơn vị')}</th>
-                    <th style={{ padding: '4px 6px' }}>{tr('Phân loại lỗi')}</th>
+                  <tr>
+                    <th>{tr('Định dạng')}</th>
+                    <th>{tr('Hỗ trợ')}</th>
+                    <th>{tr('Tín hiệu')}</th>
+                    <th>{tr('Call stack')}</th>
+                    <th>{tr('Đơn vị')}</th>
+                    <th>{tr('Phân loại lỗi')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {diff.adapters.map((adapter) => (
-                    <tr key={adapter.format} data-adapter-format={adapter.format} data-error-kind={adapter.error_kind ?? 'ok'} style={{ borderBottom: '1px solid var(--color-border)' }}>
-                      <td style={{ padding: '4px 6px' }}>
+                    <tr key={adapter.format} data-adapter-format={adapter.format} data-error-kind={adapter.error_kind ?? 'ok'}>
+                      <td data-label={tr('Định dạng')}>
                         <code>{adapter.format}</code>
                         {adapter.note && <div className="muted small">{adapter.note}</div>}
                       </td>
-                      <td style={{ padding: '4px 6px' }}>
+                      <td data-label={tr('Hỗ trợ')}>
                         {adapter.supported ? tr('Có hỗ trợ') : tr('Chưa hỗ trợ')}
                       </td>
-                      <td style={{ padding: '4px 6px' }}>{signalTypeLabel(adapter.signal_type)}</td>
-                      <td style={{ padding: '4px 6px' }}>{adapter.has_call_stack ? tr('Có') : tr('Không')}</td>
-                      <td style={{ padding: '4px 6px' }}>{adapter.unit ?? '—'}</td>
-                      <td style={{ padding: '4px 6px' }}>{adapterErrorLabel(adapter.error_kind)}</td>
+                      <td data-label={tr('Tín hiệu')}>{signalTypeLabel(adapter.signal_type)}</td>
+                      <td data-label={tr('Call stack')}>{adapter.has_call_stack ? tr('Có') : tr('Không')}</td>
+                      <td data-label={tr('Đơn vị')}>{adapter.unit ?? '—'}</td>
+                      <td data-label={tr('Phân loại lỗi')}>{adapterErrorLabel(adapter.error_kind)}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -1562,20 +1562,14 @@
 }
 
 .db-view .db-concept-notice {
-  position: absolute;
-  top: 10px;
-  left: 50%;
-  z-index: 5;
-  max-width: min(640px, 90%);
+  flex: 0 0 auto;
   margin: 0;
-  padding: 6px 12px;
-  transform: translateX(-50%);
-  border: 1px solid var(--db-border);
-  border-radius: 7px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--db-divider);
   background: var(--db-card);
   color: var(--db-ink);
   font-size: 12px;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--db-ink) 14%, transparent);
+  text-align: center;
 }
 
 .db-view .db-concept-legend-key {

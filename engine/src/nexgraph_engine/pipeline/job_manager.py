@@ -67,6 +67,8 @@ class JobManager:
         self._threads: list[threading.Thread] = []
         self._lock = threading.Lock()
         self._phase_clock = PhaseClockTracker()
+        # Gọi với project_id khi bắt đầu lập chỉ mục (huỷ hẹn dựng trang nền cũ để không tranh CPU).
+        self.on_index_start: list[Callable[[str], None]] = []
         # Gọi với project_id sau khi job index công bố đồ thị mới (W8: tính lại cạnh liên repo).
         self.on_index_done: list[Callable[[str], None]] = []
 
@@ -129,6 +131,11 @@ class JobManager:
                                                                  graphify_compat, whisper_model, precision_mode,
                                                                  norm_globs or None), daemon=True,
                                       name=f"index-{job_id[:8]}")
+        for hook in list(self.on_index_start):
+            try:
+                hook(project_id)
+            except Exception:
+                logger.warning("Móc trước khi index lỗi (dự án %s)", project_id, exc_info=True)
         self._bus.publish({"type": "job_progress", **self._jobs[job_id]})
         thread.start()
         with self._lock:

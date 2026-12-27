@@ -17,6 +17,7 @@ from typing import Any
 
 from nexgraph_engine.analysis.changes.structural_delta import (
     git_ls_tree_files,
+    git_show_batch_checked,
     is_safe_git_ref,
     resolve_git_sha,
 )
@@ -115,7 +116,14 @@ def _git_show_text(root: Path, ref: str, rel_path: str) -> str | None:
     return out.stdout.decode("utf-8", "replace")
 
 
-def _read_disk_text(root: Path, rel_path: str, source_policy: SourcePolicy | None) -> str | None:
+def _read_disk_text(
+    root: Path,
+    rel_path: str,
+    source_policy: SourcePolicy | None,
+    *,
+    canonical_root: Path | None = None,
+    verified_dirs: set[Path] | None = None,
+) -> str | None:
     try:
         norm = _norm_rel(rel_path)
     except ValueError:
@@ -132,7 +140,13 @@ def _read_disk_text(root: Path, rel_path: str, source_policy: SourcePolicy | Non
             return None
     try:
         safe_project_path(root, norm)
-        _, text = read_contained_text(root, norm, max_bytes=MAX_MODEL_SOURCE_BYTES)
+        _, text = read_contained_text(
+            root,
+            norm,
+            max_bytes=MAX_MODEL_SOURCE_BYTES,
+            canonical_root=canonical_root,
+            verified_dirs=verified_dirs,
+        )
         return text
     except (ApiError, FileNotFoundError, UnsafeProjectPathError, OSError, ValueError):
         return None
@@ -230,15 +244,32 @@ def _load_git_pair_texts(
     selected = _gather_taint_candidate_files(
         store, root, files=files, base_sha=base_sha, head_sha=head_sha, source_policy=source_policy,
     )
-    base_texts: dict[str, str] = {}
+    base_raw_map, base_err = git_show_batch_checked(root, base_sha, selected)
+    if base_err is not None:
+        return None, None, base_err, "missing_base"
+    base_texts: dict[str, str] = {
+        rel: raw.decode("utf-8", "replace") for rel, raw in base_raw_map.items()
+    }
     head_texts: dict[str, str] = {}
-    for rel in selected:
-        b_txt = _git_show_text(root, base_sha, rel)
-        if b_txt is not None:
-            base_texts[rel] = b_txt
-        h_txt = _git_show_text(root, head_sha, rel) if head_sha is not None else _read_disk_text(root, rel, source_policy)
-        if h_txt is not None:
-            head_texts[rel] = h_txt
+    if head_sha is not None:
+        head_raw_map, head_err = git_show_batch_checked(root, head_sha, selected)
+        if head_err is not None:
+            return None, None, head_err, "missing_head"
+        for rel, raw in head_raw_map.items():
+            head_texts[rel] = raw.decode("utf-8", "replace")
+    else:
+        canonical_root = Path(root).resolve(strict=False)
+        verified_dirs: set[Path] = set()
+        for rel in selected:
+            h_txt = _read_disk_text(
+                root,
+                rel,
+                source_policy,
+                canonical_root=canonical_root,
+                verified_dirs=verified_dirs,
+            )
+            if h_txt is not None:
+                head_texts[rel] = h_txt
 
     if not base_texts:
         return None, None, "Không đọc được tệp mã nguồn phía base; không tự gán delta bằng 0.", "missing_base"

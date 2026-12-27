@@ -75,7 +75,7 @@ export function IndexingStepper({ activeIndex, completed, halted = false }: { ac
 }
 
 export function IndexingScreen({ project, subdir, options, rebuild, onExplore, onBack, onShowExisting, onRetry, renderExisting, hidden }: Props) {
-  const { job, error, cancel } = useIndexJob(project.project_id, subdir, options)
+  const { job, error, cancelling, cancel } = useIndexJob(project.project_id, subdir, options)
   const state = job?.state
   const completed = state === 'done'
   const phase1Done = state === 'resolve' || completed
@@ -179,6 +179,7 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
   const stageCaption = completed ? tr('Đã sẵn sàng khám phá đồ thị')
     : state === 'cancelled' ? tr('Lập chỉ mục đã dừng')
     : state === 'error' || (!running && error) ? tr('Không thể hoàn tất lập chỉ mục')
+    : cancelling ? tr('Đang hủy lập chỉ mục…')
     : state === 'resolve' ? tr('Đang phân cụm cộng đồng & nối quan hệ…')
     : structureNote ?? tr('Đang dựng đồ thị tri thức từ mã nguồn…')
 
@@ -265,7 +266,9 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
         {onBack && !running && !preparing ? (
           <button type="button" onClick={() => { setStayPaused(true); onBack(completed) }}>{vi.indexing.back}</button>
         ) : (
-          <button type="button" disabled={!running} onClick={cancel}>{vi.indexing.cancel}</button>
+          <button type="button" disabled={!running || cancelling} onClick={cancel}>
+            {cancelling ? tr('Đang hủy…') : vi.indexing.cancel}
+          </button>
         )}
         {rebuild && !completed && onShowExisting ? (
           <button type="button" className="primary" onClick={() => onShowExisting(terminal)}>{vi.indexing.openExisting}</button>

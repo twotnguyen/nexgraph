@@ -240,7 +240,7 @@ def start_index(project_id: str, request: Request, body: IndexBody | None = None
 
 
 @router.get("/jobs/{job_id}")
-def get_job(job_id: str, request: Request) -> dict:
+async def get_job(job_id: str, request: Request) -> dict:
     job = request.app.state.services.jobs.get(job_id)
     if job is None:
         raise ApiError(404, "unknown_job", f"Không có công việc {job_id}")
@@ -248,7 +248,7 @@ def get_job(job_id: str, request: Request) -> dict:
 
 
 @router.delete("/jobs/{job_id}")
-def cancel_job(job_id: str, request: Request) -> dict:
+async def cancel_job(job_id: str, request: Request) -> dict:
     jobs = request.app.state.services.jobs
     if jobs.get(job_id) is None:
         raise ApiError(404, "unknown_job", f"Không có công việc {job_id}")

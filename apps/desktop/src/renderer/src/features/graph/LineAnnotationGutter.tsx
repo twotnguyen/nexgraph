@@ -146,10 +146,12 @@ const filterBtnStyle = (active: boolean): CSSProperties => ({
 const checkboxLabelStyle: CSSProperties = {
   display: 'inline-flex',
   width: 'auto',
-  alignItems: 'center',
+  maxWidth: '100%',
+  alignItems: 'flex-start',
   justifyContent: 'flex-start',
   gap: 6,
-  whiteSpace: 'nowrap',
+  whiteSpace: 'normal',
+  lineHeight: 1.35,
   fontSize: 11.5,
   color: 'var(--color-text)',
   cursor: 'pointer'
@@ -158,7 +160,13 @@ const checkboxLabelStyle: CSSProperties = {
 const checkboxInputStyle: CSSProperties = {
   width: 'auto',
   flexShrink: 0,
-  margin: 0
+  margin: '2px 0 0'
+}
+
+function isValidAnnotationRelPath(relPath: string): boolean {
+  const cleaned = relPath.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!cleaned || cleaned.startsWith('/')) return false
+  return !cleaned.split('/').some((seg) => !seg || seg === '.' || seg === '..')
 }
 
 function formatShortWhen(ts: number): string {
@@ -233,6 +241,11 @@ export function LineAnnotationGutter({
     }
     const loader = onLoadAnnotations ?? bridge?.memory?.annotationsList
     if (!loader) return
+    if (!onLoadAnnotations && !isValidAnnotationRelPath(relPath)) {
+      setFetched([])
+      setError(null)
+      return
+    }
     const seq = ++refreshSeqRef.current
     const expectedProjectId = projectId
     const expectedRelPath = relPath
@@ -493,9 +506,9 @@ export function LineAnnotationGutter({
           gap: 8
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
           <strong style={{ fontSize: 13 }}>{tr('Ghi chú dòng')}</strong>
-          <span className="mono muted" style={{ fontSize: 11.5 }}>
+          <span className="mono muted" style={{ fontSize: 11.5, overflowWrap: 'anywhere' }}>
             {relPath}:{line}
           </span>
         </div>

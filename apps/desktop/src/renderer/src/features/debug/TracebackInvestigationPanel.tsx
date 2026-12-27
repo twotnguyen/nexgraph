@@ -196,7 +196,11 @@ export function TracebackInvestigationPanel({
   }, [result, selectedCandidates])
 
   return (
-    <section aria-label={tr('Điều tra traceback 4 bước')} className="tb-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <section
+      aria-label={tr('Điều tra traceback 4 bước')}
+      className="tb-panel"
+      style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0, maxWidth: '100%', overflowX: 'hidden' }}
+    >
       {error && (
         <p role="alert" className="dbg-error" style={{ margin: 0 }}>
           {msgText(error)}
@@ -275,8 +279,8 @@ export function TracebackInvestigationPanel({
           )}
 
           {/* Bước 2: Xác nhận frame từ điểm lỗi */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }}>
               <strong style={{ fontSize: 12 }}>{tr('Bước 2 · Xác nhận frame ({count})', { count: result.frames.length })}</strong>
               {ambiguousUnresolvedCount > 0 && (
                 <span className="muted small" role="status">
@@ -288,7 +292,7 @@ export function TracebackInvestigationPanel({
             {result.frames.length === 0 ? (
               <p className="muted small" style={{ margin: 0 }}>{tr('Không trích xuất được frame hợp lệ nào.')}</p>
             ) : (
-              <ol style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <ol style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, maxWidth: '100%' }}>
                 {result.frames.map((frame) => {
                   const chosen = resolvedCandidateForFrame(frame, selectedCandidates)
                   const targetFile = frame.in_project
@@ -296,9 +300,9 @@ export function TracebackInvestigationPanel({
                     : null
                   const targetLine = chosen?.line ?? frame.line ?? 1
                   return (
-                    <li key={`${frame.index}:${frame.raw_line}`} style={{ fontSize: 12 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                        <div>
+                    <li key={`${frame.index}:${frame.raw_line}`} style={{ fontSize: 12, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', minWidth: 0, maxWidth: '100%' }}>
+                        <div style={{ flex: '1 1 120px', minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                           <b>{frame.function_name ?? tr('(ẩn danh)')}</b>{' '}
                           <span className="muted">
                             {targetFile ?? frame.file_raw ?? tr('(không rõ tệp)')}
@@ -331,7 +335,7 @@ export function TracebackInvestigationPanel({
                         <div
                           role="group"
                           aria-label={tr('Chọn tệp cho frame {n}', { n: frame.index + 1 })}
-                          style={{ marginTop: 4, padding: '6px 8px', borderRadius: 4, border: '1px solid var(--warning, #d97706)', display: 'flex', flexDirection: 'column', gap: 4 }}
+                          style={{ marginTop: 4, padding: '6px 8px', borderRadius: 4, border: '1px solid var(--warning, #d97706)', display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}
                         >
                           <span style={{ fontSize: 11, fontWeight: 600 }}>
                             {tr('Trùng tên tệp — vui lòng chọn đúng tệp:')}
@@ -339,14 +343,14 @@ export function TracebackInvestigationPanel({
                           {frame.candidates.map((cand) => {
                             const selected = chosen?.file === cand.file
                             return (
-                              <label key={`${frame.index}:${cand.file}:${cand.line}`} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                              <label key={`${frame.index}:${cand.file}:${cand.line}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11, minWidth: 0 }}>
                                 <input
                                   type="radio"
                                   name={`tb-cand-${frame.index}`}
                                   checked={selected}
                                   onChange={() => void handleSelectCandidate(frame.index, cand.file)}
                                 />
-                                <span>
+                                <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                                   {cand.file}:{cand.line}
                                   {cand.symbol_label ? ` · ${cand.symbol_label}` : ''}
                                 </span>
@@ -386,12 +390,13 @@ export function TracebackInvestigationPanel({
               )}
             </div>
             {result.linked_diagnostics.length > 0 && (
-              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
                 {result.linked_diagnostics.map((diag) => (
-                  <li key={diag.id}>
+                  <li key={diag.id} style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                     <button
                       type="button"
                       className="btn-link"
+                      style={{ textAlign: 'left', overflowWrap: 'anywhere' }}
                       onClick={() => onOpenFile(diag.file, diag.range.start_line)}
                     >
                       {diag.file}:{diag.range.start_line}
@@ -404,22 +409,22 @@ export function TracebackInvestigationPanel({
           </div>
 
           {/* Bước 4: Kiểm tra gợi ý & Ghim giả thuyết */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
             <strong style={{ fontSize: 12 }}>{tr('Bước 4 · Gợi ý kiểm tra và ghim giả thuyết')}</strong>
             {result.suggested_checks.length > 0 && (
-              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12 }}>
+              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, minWidth: 0 }}>
                 {result.suggested_checks.map((check) => (
-                  <li key={check}>{check}</li>
+                  <li key={check} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{check}</li>
                 ))}
               </ul>
             )}
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
               <input
                 aria-label={tr('Giả thuyết điều tra')}
                 placeholder={tr('Ghi nhận giả thuyết từ traceback…')}
                 value={hypothesisText}
                 onChange={(e) => setHypothesisText(e.target.value)}
-                style={{ flex: '1 1 180px', minWidth: 140 }}
+                style={{ flex: '1 1 120px', minWidth: 0, maxWidth: '100%' }}
               />
               <button
                 type="button"

@@ -49,7 +49,7 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
       <ConnectionProviderPicker value={provider} disabled={busy} onChange={setProvider} />
       <div className="connection-provider-detail">
         {provider === 'nex'
-          ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
+          ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} footerSlot={footerSlot} />
           : <ProviderConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider} footerSlot={footerSlot}
               initialMethod={provider === 'local' ? 'local' : provider === 'gemini' || provider === 'other' ? 'api_key' : initialMethod === 'api_key' ? 'api_key' : 'oauth'} onBusyChange={setBusy} />}
       </div>

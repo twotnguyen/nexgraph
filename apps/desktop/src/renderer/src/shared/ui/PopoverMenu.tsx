@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Icon, type IconName } from './icons'
 import './popover-menu.css'
 
@@ -25,6 +25,7 @@ const focusable = (menu: HTMLElement | null): HTMLButtonElement[] =>
 
 /** Menu bật từ một nút: popover bo 12px, hàng bo 7px như popover của Wu. Bấm ra ngoài hoặc Esc thì đóng. */
 export function PopoverMenu({ label, trigger, items, className = '', buttonClass }: { label: string; trigger: ReactNode; items: MenuItem[]; className?: string; buttonClass?: string }) {
+  const overlayId = useId()
   const [open, setOpen] = useState(false)
   const [submenu, setSubmenu] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -47,6 +48,10 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
   }, [])
   useEffect(() => {
     if (!open) return
+    window.dispatchEvent(new CustomEvent('nexgraph:overlay-open', { detail: overlayId }))
+    const onOverlayOpen = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== overlayId) close(false)
+    }
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close(false) }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -60,13 +65,15 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
       }
       close(true)
     }
+    window.addEventListener('nexgraph:overlay-open', onOverlayOpen)
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
     return () => {
+      window.removeEventListener('nexgraph:overlay-open', onOverlayOpen)
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('keydown', escape)
     }
-  }, [open, close, focusParentRow])
+  }, [open, close, focusParentRow, overlayId])
   // Mở menu thì đưa focus vào mục đầu (bàn phím đi tiếp từ đây); menu con cũng vậy.
   useEffect(() => {
     if (!open) return

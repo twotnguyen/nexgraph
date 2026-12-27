@@ -715,7 +715,15 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
       {renderError(ROOT)}
       {operationError && <div className="tree-error" role="alert">{msgText(operationError)}</div>}
       {!errors.has(ROOT) && !loaded.has(ROOT) && <p role="status" className="muted">{list ? tr('Đang đọc thư mục…') : vi.tree.loading}</p>}
-      {loaded.has(ROOT) && rows.length === 0 && !edit && <p className="muted">{list ? tr('Thư mục trống.') : tr('Chưa có tệp trong phạm vi chỉ mục.')}</p>}
+      {loaded.has(ROOT) && rows.length === 0 && !edit && (
+        <p className="muted">
+          {normalizedFilter
+            ? tr('Không tìm thấy tệp khớp bộ lọc.')
+            : list
+              ? tr('Thư mục trống.')
+              : tr('Chưa có tệp trong phạm vi chỉ mục.')}
+        </p>
+      )}
       <div ref={tree} role="tree" aria-label={vi.tree.label} tabIndex={items.length ? undefined : 0}
         onKeyDown={(event) => {
           if (!canEdit || event.target !== event.currentTarget) return

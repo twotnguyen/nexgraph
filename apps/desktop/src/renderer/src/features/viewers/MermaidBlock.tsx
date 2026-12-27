@@ -184,6 +184,8 @@ export interface MermaidBlockProps {
   /** Layout cache (sẽ bị loại bỏ nếu vi phạm biên). */
   cachedLayout?: unknown
   title?: string
+  /** Nút thao tác phụ hiển thị cùng hàng với nút Phóng to ở góc trên-phải sơ đồ. */
+  extraActions?: ReactNode
 }
 
 /** Vẽ khối ```mermaid hoặc tệp `.mmd` thành SVG bằng đúng một bản mermaid-11.min.js dùng chung với trang đồ thị. */
@@ -196,7 +198,8 @@ export function MermaidBlock({
   allowedNodeIds,
   onNodeSelect,
   cachedLayout,
-  title
+  title,
+  extraActions
 }: MermaidBlockProps) {
   const theme = useTheme()
   // Gõ liên tục trong khung bên cạnh: chỉ vẽ khi nội dung đứng yên, lần đầu vẽ ngay.
@@ -304,17 +307,20 @@ export function MermaidBlock({
   if (result.svg) {
     return (
       <div className="md-mermaid-wrap" data-layout-cached={validatedCache ? 'valid' : undefined}>
-        {allowLightbox && (
+        {(allowLightbox || extraActions) && (
           <div className="md-mermaid-actions">
-            <button
-              ref={zoomButtonRef}
-              type="button"
-              className="md-mermaid-zoom-btn"
-              aria-label={tr('Phóng to sơ đồ')}
-              onClick={openLightbox}
-            >
-              {tr('Phóng to')}
-            </button>
+            {extraActions}
+            {allowLightbox && (
+              <button
+                ref={zoomButtonRef}
+                type="button"
+                className="md-mermaid-zoom-btn"
+                aria-label={tr('Phóng to sơ đồ')}
+                onClick={openLightbox}
+              >
+                {tr('Phóng to')}
+              </button>
+            )}
           </div>
         )}
         <div
@@ -371,14 +377,18 @@ export function MermaidBlock({
 
   if (!result.error) {
     return (
-      <p role="status" className="muted md-mermaid-loading">
-        {tr('Đang dựng sơ đồ…')}
-      </p>
+      <div className="md-mermaid-wrap">
+        {extraActions && <div className="md-mermaid-actions">{extraActions}</div>}
+        <p role="status" className="muted md-mermaid-loading">
+          {tr('Đang dựng sơ đồ…')}
+        </p>
+      </div>
     )
   }
 
   return (
     <div className="md-mermaid-error-wrap">
+      {extraActions && <div className="md-mermaid-actions">{extraActions}</div>}
       <p role="alert" className="md-mermaid-error" style={{ overflowWrap: 'anywhere', maxWidth: '100%' }}>
         {tr('Không vẽ được sơ đồ: {error}', { error: msgText(result.error) })}
       </p>

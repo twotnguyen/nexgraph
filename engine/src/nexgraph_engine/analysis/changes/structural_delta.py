@@ -310,6 +310,9 @@ def _read_file_text(
     root: Path | None,
     file_texts: dict[str, str] | None,
     source: SourcePolicy | None = None,
+    *,
+    canonical_root: Path | None = None,
+    verified_dirs: set[Path] | None = None,
 ) -> str:
     if file_texts is not None and rel_path in file_texts:
         return file_texts[rel_path]
@@ -327,7 +330,13 @@ def _read_file_text(
         except (ApiError, OSError):
             return ""
     try:
-        _, text = read_contained_text(root, rel_path, max_bytes=MAX_MODEL_SOURCE_BYTES)
+        _, text = read_contained_text(
+            root,
+            rel_path,
+            max_bytes=MAX_MODEL_SOURCE_BYTES,
+            canonical_root=canonical_root,
+            verified_dirs=verified_dirs,
+        )
         return text
     except (FileNotFoundError, UnsafeProjectPathError, OSError, ValueError):
         return ""
@@ -1471,6 +1480,73 @@ def _git_show_bytes(root: Path, ref: str, rel_path: str) -> bytes | None:
     return data
 
 
+_MAX_BATCH_BLOB_BYTES = 2 * 1024 * 1024
+
+
+def _parse_cat_file_batch_bytes(raw: bytes, rel_paths: list[str]) -> dict[str, bytes]:
+    """Parse binary-safe `git cat-file --batch` stdout into `{rel_path: blob_bytes}`."""
+    out: dict[str, bytes] = {}
+    pos = 0
+    total = len(raw)
+    for rel in rel_paths:
+        if pos >= total:
+            break
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = raw[pos:nl].rstrip(b"\r").decode("utf-8", "replace")
+        pos = nl + 1
+        parts = header.split(" ")
+        if len(parts) < 3 or not parts[-1].isdigit():
+            continue
+        obj_type = parts[-2]
+        size = int(parts[-1])
+        end = pos + size
+        if end > total:
+            break
+        if obj_type == "blob" and size <= _MAX_BATCH_BLOB_BYTES:
+            out[rel] = raw[pos:end]
+        pos = end + (1 if end < total and raw[end : end + 1] == b"\n" else 0)
+    return out
+
+
+def git_show_batch_checked(
+    root: Path,
+    ref: str,
+    rel_paths: Iterable[str],
+) -> tuple[dict[str, bytes], str | None]:
+    """Đọc hàng loạt blob tại `ref` bằng 1 tiến trình `git cat-file --batch` (fail-closed khi Git lỗi)."""
+    clean_paths = list(
+        dict.fromkeys(p for p in rel_paths if p and "\0" not in p and "\n" not in p and "\r" not in p)
+    )
+    if not clean_paths:
+        return {}, None
+    if not _SAFE_GIT_REF_RE.fullmatch(ref):
+        return {}, f"Tham chiếu Git không hợp lệ: {ref!r}"
+    if not (Path(root) / ".git").exists():
+        return {}, "Không phải kho Git."
+    if len(clean_paths) == 1:
+        raw_one, err_one = _git_show_checked(root, ref, clean_paths[0])
+        if err_one is not None:
+            return {}, err_one
+        return ({clean_paths[0]: raw_one} if raw_one is not None else {}), None
+    stdin_bytes = "".join(f"{ref}:{p}\n" for p in clean_paths).encode("utf-8")
+    try:
+        out = run_captured(
+            safe_git_cmd("cat-file", "--batch", config=("core.quotepath=off",)),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=20,
+            input_bytes=stdin_bytes,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return {}, f"Lỗi/timeout khi chạy git show (cat-file --batch) tại {ref}: {type(exc).__name__}"
+    if out.returncode != 0:
+        stderr_txt = out.stderr.decode("utf-8", "replace").strip()
+        return {}, f"git show (cat-file --batch) thất bại tại {ref}: {stderr_txt or f'exit {out.returncode}'}"
+    return _parse_cat_file_batch_bytes(out.stdout, clean_paths), None
+
+
 def _db_symbol_at_line(conn: sqlite3.Connection, rel_path: str, line: int) -> SymbolSnap | None:
     excluded = ",".join(f"'{k}'" for k in _SYMBOL_EXCLUDED)
     rows = conn.execute(
@@ -2084,12 +2160,12 @@ def _load_contract_snapshots(
     if before_snapshots is not None:
         base_snaps = dict(before_snapshots)
     elif base_sha is not None:
-        for rel in sorted(base_all_files)[:300]:
-            raw_b, err_b = _git_show_checked(root_path, base_sha, rel)
-            if err_b is not None:
-                return {}, {}, {}, err_b
-            if raw_b is not None:
-                base_texts[rel] = raw_b.decode("utf-8", "replace")
+        base_list = sorted(base_all_files)[:300]
+        raw_base_map, err_b = git_show_batch_checked(root_path, base_sha, base_list)
+        if err_b is not None:
+            return {}, {}, {}, err_b
+        for rel, raw_b in raw_base_map.items():
+            base_texts[rel] = raw_b.decode("utf-8", "replace")
         base_snaps = {
             rel: (_build_source_snapshot(rel, base_texts[rel], conn=conn) if rel in base_texts else FileSnapshot(rel_path=rel))
             for rel in touched
@@ -2098,17 +2174,28 @@ def _load_contract_snapshots(
     else:
         base_snaps = capture_file_snapshots(conn, touched)
 
-    for rel in sorted(base_all_files | set(touched))[:300]:
-        if head_sha is not None:
-            raw_h, err_h = _git_show_checked(root_path, head_sha, rel)
-            if err_h is not None:
-                return {}, {}, {}, err_h
-            if raw_h is not None:
-                head_texts[rel] = raw_h.decode("utf-8", "replace")
-        else:
-            txt = _read_file_text(rel, root_path, None, source=source)
+    head_list = sorted(base_all_files | set(touched))[:300]
+    if head_sha is not None:
+        raw_head_map, err_h = git_show_batch_checked(root_path, head_sha, head_list)
+        if err_h is not None:
+            return {}, {}, {}, err_h
+        for rel, raw_h in raw_head_map.items():
+            head_texts[rel] = raw_h.decode("utf-8", "replace")
+    else:
+        canonical_root = root_path.resolve(strict=False)
+        verified_dirs: set[Path] = set()
+        for rel in head_list:
+            txt = _read_file_text(
+                rel,
+                root_path,
+                None,
+                source=source,
+                canonical_root=canonical_root,
+                verified_dirs=verified_dirs,
+            )
             if txt:
                 head_texts[rel] = txt
+    for rel in head_list:
         if rel in touched:
             head_snaps[rel] = _build_source_snapshot(rel, head_texts.get(rel), conn=conn)
     return base_snaps, head_snaps, head_texts, None

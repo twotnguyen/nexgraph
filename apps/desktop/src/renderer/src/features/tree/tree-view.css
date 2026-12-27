@@ -177,15 +177,34 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
   padding-top: 4px;
   border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
 }
 
 .tree-parse-error-meta {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 4px;
+  min-width: 0;
+}
+
+.tree-parse-error-meta > .link {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.tree-parse-error-meta .tree-cov-pill {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .tree-parse-error-sub {
