@@ -312,6 +312,9 @@ def _parse_python_context(
         py_syntax_error_line = 1
     if py_ast is None:
         return None, _py_module_aliases(source_bytes, tree=None), {}, None, py_syntax_error_line
+    # Tệp không chứa từ khoá `import` lẫn dấu `(` thì không thể có lệnh import hay lời gọi hàm.
+    if b"\x00" not in source_bytes and b"import" not in source_bytes and b"(" not in source_bytes:
+        return py_ast, {}, {}, None, py_syntax_error_line
     py_aliases, py_sym_aliases, has_local_imports, has_calls = _py_scan_imports_and_calls(py_ast, rel_path)
     if py_aliases or has_local_imports or has_calls:
         shadows = _py_shadow_scopes(source_bytes, tree=py_ast, aliases=py_aliases)
@@ -1008,12 +1011,13 @@ def _cross_file_calls(
         parse_error_line, extra_info, extra_file_bindings,
     ) = _collect_lang_ast_info(path, suffix, source, raw, parent_class or {}, rel_path, py_ast, py_sym_aliases)
     aliases = py_aliases if py_aliases is not None else (_py_module_aliases(source, tree=py_ast) if python else {})
-    if shadows is None and python:
+    raw_calls = per_file.get("raw_calls") or []
+    if shadows is None and python and raw_calls:
         shadows = _py_shadow_scopes(source, tree=py_ast, aliases=aliases)
     per_file_fid = next((n["id"] for n in per_file.get("nodes", []) if n.get("label") == path.name), None)
     path_suffix = path.suffix.lstrip(".")
     seen_out: set[tuple[str | None, str, int]] = set()
-    for rc in per_file.get("raw_calls") or []:
+    for rc in raw_calls:
         parsed = _parse_raw_call(
             rc, per_file_fid=per_file_fid, file_gid=file_gid, path_suffix=path_suffix,
             by_suffix=by_suffix, source=source, aliases=aliases, shadows=shadows, is_go=is_go,
@@ -1944,6 +1948,8 @@ def _py_scan_imports_and_calls(tree: ast.AST, rel_path: str) -> tuple[dict[str, 
     stack: list[tuple[ast.AST, bool]] = [(tree, False)]
     while stack:
         node, in_fn = stack.pop()
+        if isinstance(node, (ast.Name, ast.Constant, ast.expr_context)):
+            continue
         if isinstance(node, ast.Import):
             for item in node.names:
                 local = item.asname or (item.name if "." not in item.name else "")

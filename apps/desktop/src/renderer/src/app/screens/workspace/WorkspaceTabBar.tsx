@@ -131,6 +131,8 @@ export function WorkspaceTabBar({
   const pinnedMainSet = new Set(managerPrefs.filter((p) => p.pinned).map((p) => p.id))
   const visibleCount = shownMainTabs.length
   const hiddenCount = managerPrefs.filter((p) => p.hidden).length
+  const featureHasOverflow = featureOverflow.left || featureOverflow.right
+  const fileHasOverflow = fileOverflow.left || fileOverflow.right
 
   const updateOverflowPosition = useCallback(() => {
     const trigger = overflowBtnRef.current
@@ -248,11 +250,11 @@ export function WorkspaceTabBar({
       : fileList.current
     const active = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
     active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-    // Tránh thẻ đang chọn bị che một phần phía sau nút cuộn ‹ / › (28px).
+    // Tránh thẻ đang chọn bị mờ ở dải fade 18px hai mép thanh cuộn ngang.
     if (list && active) {
       const listRect = list.getBoundingClientRect()
       const activeRect = active.getBoundingClientRect()
-      const pad = 34
+      const pad = 18
       if (activeRect.right > listRect.right - pad) {
         list.scrollLeft += activeRect.right - (listRect.right - pad)
       } else if (activeRect.left < listRect.left + pad) {
@@ -310,12 +312,12 @@ export function WorkspaceTabBar({
     <>
       <div className="ws-tabs-wrap">
         <div className="ws-tab-row ws-feature-row" data-overflow-left={featureOverflow.left || undefined} data-overflow-right={featureOverflow.right || undefined}>
-        {featureOverflow.left && (
-          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} onClick={() => scrollTabs(featureList.current, -180)}>
+        {featureHasOverflow && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} disabled={!featureOverflow.left} onClick={() => scrollTabs(featureList.current, -180)}>
             ‹
           </button>
         )}
-      <div className="tabs ws-tabs ws-feature-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={featureList} style={{ scrollPaddingInline: 34 }} onKeyDown={onTabKeys} onWheel={onTabWheel}>
+      <div className="tabs ws-tabs ws-feature-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={featureList} style={{ scrollPaddingInline: 18 }} onKeyDown={onTabKeys} onWheel={onTabWheel}>
         {shownMainTabs.map((t) => {
           const isPinned = pinnedMainSet.has(t)
           return (
@@ -375,8 +377,8 @@ export function WorkspaceTabBar({
           </button>
         )}
       </div>
-        {featureOverflow.right && (
-          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} onClick={() => scrollTabs(featureList.current, 180)}>
+        {featureHasOverflow && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} disabled={!featureOverflow.right} onClick={() => scrollTabs(featureList.current, 180)}>
             ›
           </button>
         )}
@@ -395,12 +397,12 @@ export function WorkspaceTabBar({
         </div>
         {hasDocumentTabs && (
         <div className="ws-tab-row ws-file-row" data-overflow-left={fileOverflow.left || undefined} data-overflow-right={fileOverflow.right || undefined}>
-        {fileOverflow.left && (
-          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} onClick={() => scrollTabs(fileList.current, -180)}>
+        {fileHasOverflow && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} disabled={!fileOverflow.left} onClick={() => scrollTabs(fileList.current, -180)}>
             ‹
           </button>
         )}
-      <div className="tabs ws-tabs ws-file-tabs" role="tablist" aria-label={tr('Các thẻ tệp đang mở')} ref={fileList} style={{ scrollPaddingInline: 34 }} onKeyDown={onTabKeys} onWheel={onTabWheel}>
+      <div className="tabs ws-tabs ws-file-tabs" role="tablist" aria-label={tr('Các thẻ tệp đang mở')} ref={fileList} style={{ scrollPaddingInline: 18 }} onKeyDown={onTabKeys} onWheel={onTabWheel}>
         {visibleOrderedFiles.map((f) => {
           const locked = lockedFiles.has(f.file)
           const isPreview = ephemeralPreview === f.file
@@ -491,8 +493,8 @@ export function WorkspaceTabBar({
           </span>
         ))}
       </div>
-        {fileOverflow.right && (
-          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} onClick={() => scrollTabs(fileList.current, 180)}>
+        {fileHasOverflow && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} disabled={!fileOverflow.right} onClick={() => scrollTabs(fileList.current, 180)}>
             ›
           </button>
         )}

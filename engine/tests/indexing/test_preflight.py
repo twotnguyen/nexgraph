@@ -195,12 +195,13 @@ def test_scan_model_filters_all_path_fields_and_fails_closed_on_unreadable_graph
     pid = api.open(root)["project_id"]
     job_id = api.post(f"/v1/projects/{pid}/index", json={"exclude": ["secret_dir/**"]}).json()["job_id"]
     deadline = time.time() + 30
+    st = ""
     while time.time() < deadline:
         st = api.get(f"/v1/jobs/{job_id}").json()["state"]
         if st in ("done", "error", "cancelled"):
-            assert st == "done"
             break
         time.sleep(0.02)
+    assert st == "done", f"Index job chưa hoàn tất trong 30s (state={st!r})"
 
     ui_body = api.get(f"/v1/projects/{pid}/scan").json()
     assert any(g["path"].startswith("gi_secret") for g in ui_body["preflight"]["generated_dirs"])

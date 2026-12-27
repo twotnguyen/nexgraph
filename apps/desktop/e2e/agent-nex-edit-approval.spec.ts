@@ -34,12 +34,13 @@ test('[E2E-NEX-EDIT] Nex Sửa: duyệt, từ chối và hoàn tác checkpoint',
     await composer.fill('E2E_EDIT_SERVICE')
     const baselineFirst = await snapshotAgentAlerts(page)
     await composer.press('Enter')
-    const approvalCard = page.locator('aside.agent-panel .approval')
+    const approvalCard = page.locator('aside.agent-panel .approval[data-approval-state="pending"]')
     await expectVisibleOrFailFast(session, approvalCard, 'thẻ duyệt thay đổi service.py', { baseline: baselineFirst })
     await expect(approvalCard).toContainText('service.py')
     await expect(approvalCard.locator('.approval-diff')).toBeVisible()
     await approvalCard.getByRole('button', { name: 'Từ chối' }).click()
     await expect(approvalCard).toBeHidden({ timeout: 30_000 })
+    await expect(page.locator('aside.agent-panel .approval[data-approval-state="rejected"]')).toContainText('Đã từ chối', { timeout: 30_000 })
     await expect(page.locator('aside.agent-panel .msgs .ai.error').last()).toBeVisible({ timeout: 30_000 })
     expect(readFileSync(join(projectDir, 'service.py'), 'utf8')).toBe(originalService)
 
@@ -57,12 +58,12 @@ test('[E2E-NEX-EDIT] Nex Sửa: duyệt, từ chối và hoàn tác checkpoint',
     await expect(rollbackBtn).toBeVisible({ timeout: 60_000 })
     expect(readFileSync(join(projectDir, 'service.py'), 'utf8')).toContain('# e2e-nex-approved')
 
-    // c. Hoàn tác checkpoint → khôi phục nguyên bản tệp service.py.
+    // c. Hoàn tác checkpoint (xem trước theo hunk G039) → khôi phục nguyên bản tệp service.py.
     await rollbackBtn.click()
-    const rollbackConfirm = page.getByRole('alertdialog')
-    await expect(rollbackConfirm).toBeVisible()
-    await rollbackConfirm.getByRole('button', { name: 'Hoàn tác' }).click()
-    await expect(page.locator('.agent-workbench-status .agent-notice')).toContainText('Đã khôi phục 1 tệp', { timeout: 30_000 })
+    const rollbackPreview = page.getByRole('region', { name: 'Xem trước hoàn tác theo hunk' })
+    await expect(rollbackPreview).toBeVisible({ timeout: 30_000 })
+    await rollbackPreview.getByRole('button', { name: 'Hoàn tác các hunk đã chọn' }).click()
+    await expect(page.locator('.agent-workbench-status .agent-notice')).toContainText('Đã hoàn tác 1 hunk', { timeout: 30_000 })
     expect(readFileSync(join(projectDir, 'service.py'), 'utf8')).toBe(originalService)
 
     await expect(page.locator('.error-boundary')).toHaveCount(0)

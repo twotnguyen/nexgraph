@@ -200,7 +200,12 @@ export function ApprovalCard({
   }
 
   return (
-    <div className="approval" role="group" aria-label={title}>
+    <div
+      className={rejectedState ? 'approval approval-rejected-card' : 'approval'}
+      data-approval-state={rejectedState ? 'rejected' : 'pending'}
+      role="group"
+      aria-label={title}
+    >
       <div className="approval-head">
         <p className="mono" title={title}>{title}</p>
         {isFile(request) && onInspect && (

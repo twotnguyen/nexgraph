@@ -40,6 +40,12 @@ test('[E2E-M0-VIEWSHELL-TABS] Gỡ công tắc mức chi tiết, quản lý th�
     await expect(dialog).toHaveCount(0)
     const reportTab = featureTabs.getByRole('tab', { name: 'Báo cáo', exact: true })
     const flowsTab = featureTabs.getByRole('tab', { name: 'Luồng', exact: true })
+    // Trên màn hình hẹp (vd 1024×768 của CI), cuộn dải thẻ trước để cả `Luồng` và `Báo cáo` đều nằm trong vùng nhìn thấy,
+    // tránh `dragTo` tự cuộn ngược giữa `mousedown` và `dragstart` làm trượt mục tiêu kéo.
+    await featureTabs.evaluate((list) => {
+      const target = list.querySelector<HTMLElement>('[role="tab"][data-tab-id="flows"]')
+      if (target) list.scrollLeft = Math.max(0, target.offsetLeft - 24)
+    })
     await reportTab.dragTo(flowsTab)
 
     let orderBeforeReload: (string | null)[] = []

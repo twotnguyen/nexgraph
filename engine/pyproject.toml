@@ -105,6 +105,11 @@ packages = ["src/nexgraph_engine", "src/graphify"]
 testpaths = ["tests"]
 markers = ["slow: test chậm (đo đồ thị/vendor) — vẫn chạy trong CI, không skip"]
 
+# Python 3.12 PEP 669 (`sysmon`): tránh suy thoái ~100x của `ctrace` khi đi qua `walk()` lớn trong vendor `graphify/`.
+[tool.coverage.run]
+core = "sysmon"
+omit = ["src/graphify/*"]
+
 # Luật phụ thuộc giữa module (ADR 0026). Chạy: `pnpm rules:report` ở gốc repo.
 # Mỗi tầng là một package con (pha 4c). `nexgraph_engine.cli` ở gốc chỉ là điểm vào công khai, gọi interfaces.cli.
 [tool.importlinter]

@@ -32,8 +32,8 @@ test('[E2E-NEX-CITE] Nex lazy-start, Hỏi và kiểm chứng chip trích dẫn 
     await composer.press('Enter')
     await expect(page.getByRole('dialog', { name: 'Gửi dữ liệu tới nhà cung cấp AI' })).toBeHidden()
 
-    const validCite = page.locator('aside.agent-panel button.cite:not(.bad)', { hasText: 'service.py:5–7' })
-    const badCite = page.locator('aside.agent-panel button.cite.bad', { hasText: 'khong-ton-tai.py:1–2' })
+    const validCite = page.locator('aside.agent-panel .chat-text button.cite:not(.bad)', { hasText: 'service.py:5–7' })
+    const badCite = page.locator('aside.agent-panel .chat-text button.cite.bad', { hasText: 'khong-ton-tai.py:1–2' })
     await expectVisibleOrFailFast(session, validCite, 'chip trích dẫn thật service.py:5–7', { baseline })
     await expect(validCite).toBeVisible()
     await expect(validCite).toBeEnabled()

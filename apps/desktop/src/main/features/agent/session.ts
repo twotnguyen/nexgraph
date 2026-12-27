@@ -1524,6 +1524,8 @@ export class AgentService {
         timestamp: task.startedAt,
         status: 'running'
       })
+      let finalEmit: { result: AgentEvent; usage: ReturnType<typeof transcriptUsage> } | undefined
+      let refreshed = false
       try {
         const getToolPolicyText = this.deps.getToolPolicyText
         const getRuntimeCapabilitiesText = this.deps.getRuntimeCapabilitiesText
@@ -1604,9 +1606,16 @@ export class AgentService {
               tools: [...entry.tools.values()]
             })
           }
-          this.persistTask(projectId, entry)
-          this.deps.emit(projectId, result)
-          this.deps.emit(projectId, { type: 'usage', usage: transcriptUsage(entry.stored) })
+          if (entry.execution) {
+            task.checkpointIds = entry.execution.checkpoints.list().map((item) => item.id)
+            if (task.checkpointIds.length) {
+              refreshed = true
+              await this.refreshGraph(projectId)
+            }
+          }
+          if (active()) {
+            finalEmit = { result, usage: transcriptUsage(entry.stored) }
+          }
         }
       } catch (error) {
         if (active()) {
@@ -1625,10 +1634,20 @@ export class AgentService {
           throw error
         }
       } finally {
-        if (entry.execution?.checkpoints.list().length) await this.refreshGraph(projectId)
+        if (!refreshed && entry.execution?.checkpoints.list().length) {
+          refreshed = true
+          await this.refreshGraph(projectId)
+        }
         this.steerTracker.completeMainTurn(entry.stored.record.id, task.id)
         entry.busy = false
         entry.execution = undefined
+      }
+      // Xả cờ bận (`entry.busy` + `starting`) TRƯỚC khi phát `task`/`done` để thao tác nối tiếp ngay lập tức (vd: Hoàn tác hunk) không dính `agent_busy`.
+      if (this.starting.get(projectId) === generation) this.starting.delete(projectId)
+      if (finalEmit && active()) {
+        this.persistTask(projectId, entry)
+        this.deps.emit(projectId, finalEmit.result)
+        this.deps.emit(projectId, { type: 'usage', usage: finalEmit.usage })
       }
     } catch (error) {
       if (active()) throw error

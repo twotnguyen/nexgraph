@@ -943,6 +943,51 @@ describe('AgentService + NexSession (checkpoint, rollback, retry)', () => {
     }
   })
 
+  it('xả cờ bận trước khi phát done/task(completed) khi refreshGraph chậm để rollbackWithApproval gọi ngay không dính agent_busy', async () => {
+    const { svc, root, base, refresh, emit, of } = setupNex()
+    const refreshGate = deferred<Record<string, never>>()
+    refresh.mockImplementationOnce(() => refreshGate.promise)
+    try {
+      svc.setMode('p1', 'edit')
+      const run = svc.prompt('p1', 'sửa a.py', TARGET)
+      await vi.waitFor(() => expect(of('session')).toHaveLength(1))
+      await tick()
+      emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_nex', id: 'c_edit_idle', name: 'edit' } })
+      const diff = '--- a.py\n+++ a.py\n@@ -1,1 +1,2 @@\n x = 1\n+y = 2\n'
+      emit({ type: 'permission.asked', data: { sessionID: 'ses_nex', id: 'per_idle', action: 'edit', resources: ['a.py'], metadata: { filepath: 'a.py', diff } } })
+      await vi.waitFor(() => expect(of('approval')).toHaveLength(1))
+      const req = (of('approval')[0] as Extract<AgentEvent, { type: 'approval' }>).request
+      svc.approve('p1', req.id, true)
+      await tick()
+      writeFileSync(join(root, 'a.py'), 'x = 1\ny = 2\n')
+      emit({ type: 'session.tool.success', data: { sessionID: 'ses_nex', id: 'c_edit_idle', content: [] } })
+      emit({ type: 'session.text.delta', data: { sessionID: 'ses_nex', delta: 'Đã sửa a.py.' } })
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_nex' } })
+
+      // Trong lúc refreshGraph còn đang chờ, chưa được phát `done` hay task `completed`.
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+      expect(of('done')).toHaveLength(0)
+      expect(svc.hasActiveTurn()).toBe(true)
+
+      // Ngay khi refreshGraph xong, `done` phát ra khi hasActiveTurn() đã false -> rollbackWithApproval chạy ngay không lỗi.
+      refreshGate.resolve({})
+      await vi.waitFor(() => expect(of('done')).toHaveLength(1))
+      expect(svc.hasActiveTurn()).toBe(false)
+      const lastTask = (of('task').at(-1) as Extract<AgentEvent, { type: 'task' }>).task
+      expect(lastTask.status).toBe('completed')
+      expect(lastTask.checkpointIds).toHaveLength(1)
+
+      const preview = await svc.previewHunkRollback('p1', lastTask.id)
+      const rolled = await svc.rollbackWithApproval('p1', lastTask.id, true, { hunkIds: preview.hunks.map((h) => h.hunk_id) })
+      expect(rolled.applied_hunks).toHaveLength(1)
+      expect(readFileSync(join(root, 'a.py'), 'utf8')).toBe('x = 1\n')
+      await run
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('B27-17b: enqueueDelivery(send_now) không tự bắn đúp lượt thứ 2 và snapshot giữ checkpointTask qua lượt hỏi chỉ đọc kế tiếp', async () => {
     const { svc, root, base, emit, of } = setupNex()
     try {

@@ -335,9 +335,13 @@
   cursor: pointer;
   z-index: 2;
 }
-.workspace-shell .ws-tab-scroll:hover {
+.workspace-shell .ws-tab-scroll:hover:not(:disabled) {
   color: var(--color-text);
   background: color-mix(in srgb, var(--ws-tab-active) 70%, transparent);
+}
+.workspace-shell .ws-tab-scroll:disabled {
+  opacity: 0.32;
+  cursor: default;
 }
 .workspace-shell .ws-tab-scroll-left { border-right: 1px solid var(--color-border); }
 .workspace-shell .ws-tab-scroll-right { border-left: 1px solid var(--color-border); }
