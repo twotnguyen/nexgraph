@@ -8,6 +8,7 @@ import type {
   MemoryAddResult, MemoryDeleteResult, MemoryItem, MemoryRecall, ProjectSummary, VerificationReport
 } from '@nexgraph/contracts/graph-types'
 import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
+import type { UpdateState } from '@nexgraph/contracts/update-types'
 import { vi } from 'vitest'
 
 export const emptyAgentSnapshot = (): AgentSessionSnapshot => ({
@@ -241,6 +242,24 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     },
     licenses: { read: vi.fn(async () => ({ text: '# Phần mềm bên thứ ba\n', path: '/x/THIRD_PARTY_LICENSES.md' })), ...over.licenses },
     app: { version: vi.fn(async () => '0.0.0-test'), ...over.app },
+    update: {
+      getState: vi.fn(async (): Promise<UpdateState> => ({
+        phase: 'idle', currentVersion: '0.0.0-test', platform: 'win32', canAutoInstall: false, signed: false
+      })),
+      check: vi.fn(async (): Promise<UpdateState> => ({
+        phase: 'up-to-date', currentVersion: '0.0.0-test', platform: 'win32', canAutoInstall: false, signed: false
+      })),
+      download: vi.fn(async (): Promise<UpdateState> => ({
+        phase: 'ready', currentVersion: '0.0.0-test', platform: 'win32', canAutoInstall: true, signed: false
+      })),
+      installAndRestart: vi.fn(async () => {}),
+      openReleasePage: vi.fn(async () => {}),
+      dismiss: vi.fn(async (): Promise<UpdateState> => ({
+        phase: 'idle', currentVersion: '0.0.0-test', platform: 'win32', canAutoInstall: false, signed: false, dismissed: true
+      })),
+      onState: vi.fn(() => () => {}),
+      ...over.update
+    },
     index: {
       scan: vi.fn(async () => ({ files: 10, by_language: {}, large: false, threshold: 5000, top_dirs: [] })),
       start: vi.fn(async () => ({ jobId: 'j1' })), options: vi.fn(async () => null), status: vi.fn(async () => progress('queued', 0, 0)), cancel: vi.fn(async () => {}),

@@ -1,4 +1,5 @@
 import type { EngineStatus } from './engine-status'
+import type { UpdateState } from './update-types'
 import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration-types'
 import type { DetectedAgent } from './runtime-agents'
 import type { SemanticChunkProvenance, SemanticExplorePageResult, SemanticSavedSlice, SemanticSearchCursor, SemanticSearchMode, SemanticSearchStatus, VectorProvenanceStatus } from './semantic-search-types'
@@ -333,6 +334,16 @@ export interface NexGraphApi {
   /** Thông tin phiên bản cho mục Giới thiệu trong Cài đặt. */
   app?: {
     version(): Promise<string>
+  }
+  /** Tự động kiểm tra, tải (kèm xác thực SHA-512), cài đặt và khởi động lại bản mới (Windows & macOS). */
+  update?: {
+    getState(): Promise<UpdateState>
+    check(): Promise<UpdateState>
+    download(): Promise<UpdateState>
+    installAndRestart(): Promise<void>
+    openReleasePage(): Promise<void>
+    dismiss(): Promise<UpdateState>
+    onState(cb: (state: UpdateState) => void): () => void
   }
   index: {
     scan(projectId: string, opts?: ScanOptions): Promise<ScanInfo>

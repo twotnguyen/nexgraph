@@ -42,7 +42,7 @@ CI sẽ tự chạy `version-check`, `lint`, `module-rules`, `engine`×2 OS, `de
 - Kích thước tham chiếu (macOS arm64): trước H1 `383.993.471 B` (366,2 MiB); sau H1 `885.468.811 B` (844,4 MiB; SHA-256 `c89edc584134413761138efebd9a1176a3884d13079d52f8e89594c4dd603217`) — vẫn dưới trần `< 2 GiB` (`MAX_INSTALLER_BYTES`).
 - Engine đóng gói nhận model qua env `NEXGRAPH_WHISPER_DIR=<resources>/models/whisper` do launcher truyền; model người dùng tải trong `<userData>/models/whisper` vẫn thắng bản đóng sẵn. `THIRD_PARTY_LICENSES.md` có mục `faster-whisper-small` (MIT, Systran/OpenAI Whisper).
 
-## 4. Lưu ý mở bộ cài chưa ký số
+## 4. Lưu ý mở bộ cài chưa ký số & Cập nhật trong app
 
-- **macOS:** mở lần đầu gặp Gatekeeper → **System Settings → Privacy & Security → Open Anyway** (hoặc `xattr -dr com.apple.quarantine /Applications/NexGraph.app`).
-- **Windows:** SmartScreen → **More info → Run anyway**. Trình cập nhật trong app tắt `autoInstallOnAppQuit` khi chưa ký số Authenticode và mở trang GitHub Releases để người dùng tải thủ công.
+- **macOS:** mở lần đầu gặp Gatekeeper → **System Settings → Privacy & Security → Open Anyway** (hoặc `xattr -dr com.apple.quarantine /Applications/NexGraph.app`). Khi đã cài trong `/Applications/NexGraph.app` (có quyền ghi), trình cập nhật trong app tự tải `.dmg`, xác thực mã băm **`SHA-512`** từ `latest-mac.yml`, thay thế nguyên tử `NexGraph.app` (`ditto` kèm rollback tự động) sau khi dừng sạch Engine/Nex và tự khởi động lại sang bản mới (`open -n`); nếu chạy từ DMG chỉ đọc hoặc App Translocation thì tự lùi về mở liên kết DMG thủ công.
+- **Windows:** SmartScreen (lần cài đầu) → **More info → Run anyway**. Trình cập nhật trong app kiểm tra `latest.yml`, hiện banner không chặn thao tác; khi người dùng bấm xác nhận sẽ tải bộ cài trong nền có tiến độ `%` (xác thực **`SHA-512`**), đóng sạch Engine/Nex rồi gọi `quitAndInstall(true, true)` để cài đè và tự khởi động lại bản mới. Với bản chưa ký số Authenticode, `autoInstallOnAppQuit` luôn tắt để không bao giờ tự cài ngầm khi người dùng không bấm xác nhận.

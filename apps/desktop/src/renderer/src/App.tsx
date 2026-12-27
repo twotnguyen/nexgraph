@@ -10,6 +10,7 @@ import { errorText } from './shared/lib/errorText'
 import { openFileFromMenu } from './app/fileMenuActions'
 import { installAppMenuBridge } from './app/appMenuBridge'
 import { WorkbenchBar } from './app/layout/WorkbenchBar'
+import { UpdateBanner } from './app/layout/UpdateBanner'
 import { ErrorBoundary } from './shared/ui/ErrorBoundary'
 import { CommandPaletteHost } from './app/layout/CommandPalette'
 import { CommandsEnabled, installKeymap, useCommand } from './shared/lib/commands'
@@ -235,6 +236,7 @@ function AppInner() {
     <WorkspaceTabsProvider>
     <div className="app">
       {!window.nexgraph?.host && <WorkbenchBar project={'project' in screen ? screen.project : null} />}
+      {!window.nexgraph?.host && <UpdateBanner />}
       {hostError && screen.name === 'projects' && <p role="alert" className="inline-message error">{msgText(hostError)}</p>}
       {screen.name === 'projects' && (
         <ProjectsScreen engineReady={status.state === 'ready'}

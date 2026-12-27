@@ -2,7 +2,7 @@ import type { BrowserWindow, WebContents } from 'electron'
 import { join } from 'node:path'
 import type { EngineStatus } from '@nexgraph/contracts/engine-status'
 import type { AccountDevHooks } from './platform/ipc-context'
-import { registerAppIpc } from './app/ipc'
+import { registerAppIpc, type UpdateLifecycle } from './app/ipc'
 import type { EngineCommand, EngineHandle } from './platform/engine/launcher'
 import { registerAdvisorIpc } from './features/advisor/ipc'
 import { registerApiRoutesIpc } from './features/api/ipc'
@@ -78,14 +78,16 @@ export function registerIpc(
   /** Dựng lại menu hệ thống sau khi đổi ngôn ngữ (index.ts nối vào appMenu). */
   rebuildMenu?: (locale: 'vi' | 'en') => void,
   /** Vòng đời engine (trạng thái & khởi động lại), đăng ký qua `ctx.onTrusted` để xác thực `mainFrame`. */
-  engineLifecycle?: EngineLifecycle
+  engineLifecycle?: EngineLifecycle,
+  /** Vòng đời cập nhật ứng dụng (kiểm tra, tải, cài đè & khởi động lại). */
+  updateLifecycle?: UpdateLifecycle
 ): { approveProjectPath: (dirPath: string) => void } {
   const ctx = createIpcContext({ getHandle, getWindow, getCommand, dataDir, devHooks, openWindow, rebuildMenu })
   if (engineLifecycle) {
     ctx.onTrusted('engine:status', async () => engineLifecycle.getStatus())
     ctx.onTrusted('engine:restart', async () => engineLifecycle.restart())
   }
-  registerAppIpc(ctx)
+  registerAppIpc(ctx, updateLifecycle)
   // Thứ tự đăng ký cũng là thứ tự dọn khi gỡ dự án (`onProjectRemove`).
   registerProjectsIpc(ctx)
   registerGraphPagesIpc(ctx, join(__dirname, '../preload'))

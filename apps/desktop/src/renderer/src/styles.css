@@ -4612,3 +4612,146 @@ html.nx-theme-switching *::after {
   /* biome-ignore lint/complexity/noImportantStyles: tạm khoá transition 1 khung hình khi đổi chủ đề để mọi vùng vẽ lại đồng nhất tức thì. */
   transition: none !important;
 }
+
+/* ── Thanh thông báo cập nhật không chặn thao tác (UpdateBanner & Cài đặt → Giới thiệu) ── */
+.update-banner {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.update-banner--info {
+  background: var(--accent-soft);
+  color: var(--color-text);
+  border-bottom-color: color-mix(in srgb, var(--blue) 32%, var(--color-border));
+}
+.update-banner--ready {
+  background: var(--success-soft);
+  color: var(--color-text);
+  border-bottom-color: color-mix(in srgb, var(--green) 36%, var(--color-border));
+}
+.update-banner--error {
+  background: var(--error-soft);
+  color: var(--color-text);
+  border-bottom-color: color-mix(in srgb, var(--color-error-red) 38%, var(--color-border));
+}
+.update-banner--neutral {
+  background: var(--panel);
+  color: var(--color-text);
+}
+.update-banner-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.update-banner-title {
+  font-weight: 500;
+}
+.update-banner-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-surface) 75%, transparent);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.update-banner-detail {
+  color: var(--color-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 520px;
+}
+.update-banner-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.update-banner-track {
+  position: relative;
+  width: 140px;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-text) 14%, transparent);
+}
+.update-banner-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--blue);
+  transition: width 160ms var(--nx-ease-standard);
+}
+.update-banner--ready .update-banner-fill {
+  background: var(--green);
+}
+.update-banner-meta {
+  color: var(--color-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.update-banner-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+.update-banner-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.update-banner-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-muted);
+}
+.update-banner-btn.ghost:hover {
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+  color: var(--color-text);
+}
+.update-banner-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+}
+.update-banner-close:hover {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
+  color: var(--color-text);
+}
+.settings-update-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.settings-update-actions {
+  flex-shrink: 0;
+}
+.settings-update-error {
+  color: var(--color-error-red);
+  font-size: 12px;
+}

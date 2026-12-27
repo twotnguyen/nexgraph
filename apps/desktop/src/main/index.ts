@@ -134,6 +134,7 @@ async function createWindow(show = true): Promise<void> {
   // Renderer chặn unload khi còn tệp chưa lưu (beforeunload); preventDefault ở đây là cho phép đóng.
   win.webContents.on('will-prevent-unload', (e) => {
     if (confirmUnload((o) => dialog.showMessageBoxSync(win, o))) e.preventDefault()
+    else updater.cancelInstallOnQuit()
   })
   // Reload/renderer chết của MỘT cửa sổ chỉ dọn phiên agent + terminal của chính cửa sổ đó.
   win.webContents.on('did-start-navigation', (e) => { if (closesAgents(e)) closeWindowResources(contents) })
@@ -178,8 +179,10 @@ async function createWindow(show = true): Promise<void> {
 }
 
 const focusedOrMainWindow = (): BrowserWindow | null => BrowserWindow.getFocusedWindow() ?? mainWindowRef()
-// Cập nhật từ GitHub Releases: kiểm khi mở app + mục menu; cài bản mới ở bước cuối của before-quit.
-const updater = new Updater(electronUpdateEnv(focusedOrMainWindow, getMenuLocale))
+// Cập nhật từ GitHub Releases: kiểm khi mở app + mục menu/Cài đặt; cài bản mới ở bước cuối của before-quit.
+const updater = new Updater(electronUpdateEnv(focusedOrMainWindow, getMenuLocale, (state) => {
+  broadcast('update:state-changed', state)
+}))
 setCheckUpdatesHandler(() => { void updater.check(true) })
 const ipc = registerIpc(
   () => supervisor.getHandle(),
@@ -189,7 +192,15 @@ const ipc = registerIpc(
   accountDevHooks(app.isPackaged),
   () => { void createWindow() },
   (locale) => installAppMenu(mainWindowRef, locale),
-  { getStatus: () => supervisor.getStatus(), restart: () => supervisor.restart() }
+  { getStatus: () => supervisor.getStatus(), restart: () => supervisor.restart() },
+  {
+    getState: () => updater.getState(),
+    check: () => updater.check(true),
+    download: () => updater.download(),
+    installAndRestart: () => updater.installAndRestart(),
+    openReleasePage: () => updater.openReleasePage(),
+    dismiss: () => updater.dismiss()
+  }
 )
 
 // NEXGRAPH_SMOKE=1: kiểm engine; script smoke:packaged còn kiểm index/fs/agent qua preload và IPC thật.

@@ -23,6 +23,7 @@ import { formatNumber, setLocale, useLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { STATUS_BAR_ITEMS } from '../../shared/lib/statusBarRegistry'
 import { setTheme, THEMES, useThemeId, useThemesVersion } from '../../shared/lib/useTheme'
+import { formatUpdateBytes, formatUpdateSpeed, useAppUpdate } from '../../shared/lib/useAppUpdate'
 import { Icon, type IconName } from '../../shared/ui/icons'
 import { Toast, type ToastTone } from '../../shared/ui/Toast'
 import './settings.css'
@@ -59,7 +60,7 @@ const SECTION_WORDS = {
   model: () => tr('Mô hình model runtime Nex kiểm tra kết nối chẩn đoán năng lực OpenCode'),
   eval: () => tr('Phòng đo Eval hồi quy benchmark recall ndcg mrr chất lượng truy hồi'),
   privacy: () => tr('Quyền riêng tư dữ liệu bảo mật'),
-  about: () => tr('Giới thiệu về phiên bản giấy phép mã nguồn mở open source license'),
+  about: () => tr('Giới thiệu về phiên bản cập nhật update mới tự động giấy phép mã nguồn mở open source license'),
   language: () => tr('Ngôn ngữ giao diện language locale Tiếng Việt English')
 }
 const PAGES = (): { id: string; label: string; icon: IconName; sections: (keyof typeof SECTION_WORDS)[] }[] => [
@@ -143,6 +144,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const hiddenStatusItems = useHiddenStatusItems()
   const locale = useLocale()
   const [appVersion, setAppVersion] = useState('')
+  const updateState = useAppUpdate()
   const [runtimeOpen, setRuntimeOpen] = useState(false)
   const [runtimeReport, setRuntimeReport] = useState<RuntimeCapabilitiesReport | null>(null)
   const [runtimeLoading, setRuntimeLoading] = useState(false)
@@ -911,9 +913,72 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {pages.some((p) => p.id === 'about') && <h1 id="settings-about" data-settings-page="about" className="settings-page-title">{tr('Giới thiệu')}</h1>}
       {shows('about') && <section className="settings-section" aria-labelledby="settings-about-title">
         <h2 id="settings-about-title">NexGraph</h2>
-        <p className="muted">{appVersion ? tr('Phiên bản {version}', { version: appVersion }) : tr('Đang đọc phiên bản…')}</p>
-        <p className="muted small">{tr('Phần mềm bên thứ ba và giấy phép đi kèm bản cài.')}</p>
-        <button type="button" disabled={!onOpenLicenses} onClick={onOpenLicenses}>{tr('Giấy phép mã nguồn mở')}</button>
+        <div className="settings-row">
+          <div>
+            <span className="settings-label">{appVersion ? tr('Phiên bản {version}', { version: appVersion }) : tr('Đang đọc phiên bản…')}</span>
+            <p>
+              {updateState?.message
+                ? updateState.message
+                : tr('Tự kiểm tra bản mới từ GitHub Releases khi khởi động (Windows & macOS · xác thực SHA-512).')}
+            </p>
+            {updateState?.detail && (
+              <p className={updateState.phase === 'error' ? 'settings-update-error' : 'muted small'}>{updateState.detail}</p>
+            )}
+            {(updateState?.phase === 'downloading' || updateState?.phase === 'verifying') && (
+              <div className="settings-update-progress">
+                <div className="update-banner-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(updateState.percent ?? 0)}>
+                  <div className="update-banner-fill" style={{ width: `${updateState.phase === 'verifying' ? 100 : Math.round(updateState.percent ?? 0)}%` }} />
+                </div>
+                <span className="muted small mono">
+                  {updateState.phase === 'verifying'
+                    ? tr('Đang kiểm tra SHA-512…')
+                    : [
+                        formatUpdateBytes(updateState.transferredBytes) && formatUpdateBytes(updateState.totalBytes ?? updateState.sizeBytes)
+                          ? `${formatUpdateBytes(updateState.transferredBytes)} / ${formatUpdateBytes(updateState.totalBytes ?? updateState.sizeBytes)}`
+                          : `${Math.round(updateState.percent ?? 0)}%`,
+                        formatUpdateSpeed(updateState.bytesPerSecond)
+                      ].filter(Boolean).join(' · ')}
+                </span>
+              </div>
+            )}
+          </div>
+          <div className="row settings-update-actions">
+            {updateState?.phase === 'ready' ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={updateState.installOnQuit === true}
+                onClick={() => void window.nexgraph.update?.installAndRestart()}
+              >
+                {updateState.installOnQuit ? tr('Đang chuẩn bị cài đặt…') : tr('Khởi động lại & cập nhật')}
+              </button>
+            ) : updateState?.phase === 'available' ? (
+              <>
+                <button type="button" className="primary" onClick={() => void window.nexgraph.update?.download()}>
+                  {updateState.canAutoInstall ? tr('Cập nhật ngay') : tr('Tải bản mới')}
+                </button>
+                <button type="button" onClick={() => void window.nexgraph.update?.openReleasePage()}>
+                  {tr('Xem thay đổi')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={!window.nexgraph?.update || updateState?.phase === 'checking' || updateState?.phase === 'downloading' || updateState?.phase === 'verifying'}
+                onClick={() => void window.nexgraph.update?.check()}
+              >
+                {updateState?.phase === 'checking' ? tr('Đang kiểm tra…') : tr('Kiểm tra cập nhật')}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="settings-row">
+          <div>
+            <span className="settings-label">{tr('Giấy phép mã nguồn mở')}</span>
+            <p>{tr('Phần mềm bên thứ ba và giấy phép đi kèm bản cài.')}</p>
+          </div>
+          <button type="button" disabled={!onOpenLicenses} onClick={onOpenLicenses}>{tr('Giấy phép mã nguồn mở')}</button>
+        </div>
       </section>}
       </div>
       {connecting && <ConnectionDialog initialMethod={connecting} onClose={() => setConnecting(null)}

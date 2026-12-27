@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AppMenuAction, NexGraphApi } from '@nexgraph/contracts/api'
 import type { EngineStatus } from '@nexgraph/contracts/engine-status'
+import type { UpdateState } from '@nexgraph/contracts/update-types'
 import type { EngineEvent } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
 import type { AgentFormRequest } from '@nexgraph/contracts/m5-extensions'
@@ -63,6 +64,15 @@ const api: NexGraphApi = {
   },
   licenses: { read: () => call('licenses:read') },
   app: { version: () => call('app:version') },
+  update: {
+    getState: () => call('update:state'),
+    check: () => call('update:check'),
+    download: () => call('update:download'),
+    installAndRestart: () => call('update:install'),
+    openReleasePage: () => call('update:open-release'),
+    dismiss: () => call('update:dismiss'),
+    onState: (cb) => subscribe<UpdateState>('update:state-changed', cb)
+  },
   index: {
     scan: (projectId, opts) => call('index:scan', projectId, opts),
     start: (projectId, opts) => call('index:start', projectId, opts),
