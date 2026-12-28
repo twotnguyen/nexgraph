@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ApprovalRequest,
   FileApprovalRequest,
@@ -9,6 +9,7 @@ import type {
 import { escapeDisplayIdentifier, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { createDiffEditor, languageFor } from '../editor/monaco'
 import { tr, vi } from '../../i18n/strings'
+import { eventToStroke, resolveKeyContext, resolvePlatformKey } from '../../shared/lib/commands'
 import { HunkRollbackPreview } from './HunkRollbackPreview'
 import './approval-card.css'
 
@@ -129,6 +130,8 @@ export function ApprovalCard({
   onInspect
 }: Props) {
   const host = useRef<HTMLDivElement>(null)
+  const feedbackRef = useRef<HTMLTextAreaElement>(null)
+  const focusFeedbackPending = useRef(false)
   const [trackedId, setTrackedId] = useState(request.id)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [feedbackText, setFeedbackText] = useState('')
@@ -138,6 +141,13 @@ export function ApprovalCard({
     setFeedbackText('')
   }
   const title = titleOf(request)
+
+  useEffect(() => {
+    if (feedbackOpen && focusFeedbackPending.current) {
+      focusFeedbackPending.current = false
+      feedbackRef.current?.focus()
+    }
+  }, [feedbackOpen])
 
   const inspection = useMemo(() => {
     if (isFile(request)) {
@@ -199,12 +209,40 @@ export function ApprovalCard({
     setFeedbackText('')
   }
 
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || rejectedState) return
+    const ctx = resolveKeyContext(event.target)
+    if (ctx.inputFocus || ctx.dialogOpen) return
+    const stroke = eventToStroke(event)
+    if (!stroke) return
+    const diffStroke = resolvePlatformKey({ win: 'alt+d', mac: 'ctrl+alt+d' })
+    const feedbackStroke = resolvePlatformKey({ win: 'alt+r', mac: 'ctrl+alt+r' })
+    if (stroke === diffStroke && isFile(request) && onInspect) {
+      event.preventDefault()
+      event.stopPropagation()
+      onInspect(request)
+      return
+    }
+    if (stroke === feedbackStroke && !disabled) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (feedbackOpen) {
+        feedbackRef.current?.focus()
+      } else {
+        focusFeedbackPending.current = true
+        setFeedbackOpen(true)
+      }
+    }
+  }
+
   return (
     <div
       className={rejectedState ? 'approval approval-rejected-card' : 'approval'}
       data-approval-state={rejectedState ? 'rejected' : 'pending'}
       role="group"
       aria-label={title}
+      tabIndex={-1}
+      onKeyDown={handleCardKeyDown}
     >
       <div className="approval-head">
         <p className="mono" title={title}>{title}</p>
@@ -292,6 +330,7 @@ export function ApprovalCard({
           {feedbackOpen && (
             <div className="approval-feedback-form">
               <textarea
+                ref={feedbackRef}
                 aria-label={tr('Góp ý khi từ chối')}
                 placeholder={tr('Nhập góp ý để Nex sửa kế hoạch…')}
                 value={feedbackText}

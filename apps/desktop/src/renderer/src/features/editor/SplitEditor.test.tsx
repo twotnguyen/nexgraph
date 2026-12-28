@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { runCommand, setBinding } from '../../shared/lib/commands'
 import { setLocale } from '../../shared/lib/locale'
 import { installNexgraph, must } from '../../test-utils'
+import { setActiveEditor } from './activeEditor'
 import { SplitEditor, type SemanticTwinData } from './SplitEditor'
 
 const mirrors = vi.hoisted(() => ({ createMirror: vi.fn() }))
@@ -10,7 +12,7 @@ vi.mock('./monaco', () => ({ createMirror: mirrors.createMirror }))
 const prefs = vi.hoisted(() => ({ vim: false }))
 vi.mock('../../shared/lib/editorPrefs', async (importOriginal) => ({ ...(await importOriginal()), useVimMode: () => prefs.vim }))
 
-const mirror = () => ({ setVim: vi.fn(), setReadOnly: vi.fn(), onDisposeModel: vi.fn(), dispose: vi.fn() })
+const mirror = () => ({ focus: vi.fn(), setVim: vi.fn(), setReadOnly: vi.fn(), onDisposeModel: vi.fn(), dispose: vi.fn() })
 
 beforeEach(() => {
   prefs.vim = false
@@ -18,7 +20,7 @@ beforeEach(() => {
   mirrors.createMirror.mockReturnValue(mirror())
   setLocale('vi')
 })
-afterEach(() => setLocale('vi'))
+afterEach(() => { setLocale('vi'); setBinding('editor.split_right', null); setActiveEditor(null) })
 
 it('mở mirror ở chế độ chỉ đọc và áp cả khi toggle sau khi đã mở', () => {
   const view = render(<SplitEditor projectId="p1" file="src/a.ts" locked onClose={vi.fn()} />)
@@ -283,4 +285,26 @@ it('VQA5A-P2-05: khử trùng lặp thẻ L29, khử lặp IO, IO, không dán n
   expect(cards[1]).toHaveTextContent('Gọi use, helmet tại L29.')
   expect(cards[2]).toHaveTextContent('Tác dụng phụ: IO.')
   expect(cards[2].textContent).not.toContain('IO, IO')
+})
+
+it('Wave 2B: nối editor.split_toggle_mode, editor.focus_split_left/right và shortcutHint', () => {
+  const leftFocus = vi.fn()
+  setActiveEditor({
+    file: 'src/pay.ts',
+    handle: { getValue: () => '', setValue: () => {}, onChange: () => {}, revealLines: () => {}, setReadOnly: () => {}, focus: leftFocus, dispose: () => {} },
+    text: () => ''
+  })
+  const { container } = render(<SplitEditor projectId="p1" file="src/pay.ts" mode={undefined} twin={sampleTwin()} onClose={vi.fn()} />)
+  const root = container.querySelector('.editor-side')
+  expect(root).toHaveAttribute('data-split-mode', 'twin')
+  act(() => { expect(runCommand('editor.split_toggle_mode')).toBe(true) })
+  expect(root).toHaveAttribute('data-split-mode', 'mirror')
+  const handle = mirrors.createMirror.mock.results[0].value
+  act(() => { expect(runCommand('editor.focus_split_right')).toBe(true) })
+  expect(handle.focus).toHaveBeenCalledOnce()
+  act(() => { expect(runCommand('editor.focus_split_left')).toBe(true) })
+  expect(leftFocus).toHaveBeenCalledOnce()
+
+  act(() => setBinding('editor.split_right', ''))
+  expect(screen.getByRole('button', { name: 'Đóng khung chia đôi' }).title).toBe('Đóng khung chia đôi')
 })

@@ -156,6 +156,10 @@
 .keymap tr:hover .keymap-actions button, .keymap-actions button:focus-visible { opacity: 1; }
 .keymap-actions button:hover { background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text); }
 .keymap-recorder { display: inline-block; padding: 1px 6px; border: 1px solid var(--blue); border-radius: 4px; outline: 0; color: var(--color-text); font-size: 12px; }
+.keymap-recorder.is-invalid { border-color: var(--color-error-red, #e5534b); }
+.keymap-recorder-cell { display: flex; flex-direction: column; gap: 3px; padding: 3px 0; }
+.keymap-validation-error { color: var(--color-error-red, #e5534b); font-size: 11.5px; line-height: 1.35; }
+.keymap-validation-warn { color: var(--amber, #d29922); font-size: 11.5px; line-height: 1.35; }
 
 /* Hồ sơ trợ lý: danh sách hàng 28px, biểu mẫu tên + chế độ + danh sách tool dạng cột. */
 .profile-editor { display: grid; gap: 12px; }

@@ -4,6 +4,7 @@ import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-t
 import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { Icon } from '../../shared/ui/icons'
 import { GraphifyRcEditor } from './GraphifyRcEditor'
 
@@ -207,13 +208,7 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
     }).catch(() => {})
     return () => { live = false; offEvents() }
   }, [projectId])
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, true, onClose)
 
   const exclude = text.split('\n').map((l) => l.trim()).filter(Boolean)
   const includeGlobs = includeGlobsText.split('\n').map((l) => l.trim()).filter(Boolean)

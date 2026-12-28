@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { eventToStroke, setActiveContext } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { getEscapeLayerCount } from '../../shared/lib/escapeStack'
+import { subscribeLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { registerActiveLocalShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import type { AgentContextItem, AgentContextItemM5Extension, CompactionPreviewResult } from '@nexgraph/contracts/agent-types'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import type { SubagentTaskTree } from '@nexgraph/contracts/m5-extensions'
 import { AgentApprovalCard } from './AgentApprovalCard'
-import { AgentComposer } from './AgentComposer'
+import { AgentComposer, type AgentComposerShortcutActions } from './AgentComposer'
 import { AgentMessageList } from './AgentMessageList'
 import { AgentToolbar } from './AgentToolbar'
 import { BackgroundTasksDrawer } from './BackgroundTasksDrawer'
@@ -45,6 +49,9 @@ function ProjectAgentPanel(props: AgentPanelProps) {
     onDiagramPinned
   } = props
   const c = useAgentController(props)
+  const composerShortcutsRef = useRef<AgentComposerShortcutActions | null>(null)
+  const pendingFocusRef = useRef(0)
+  const lastEscStopAtRef = useRef(0)
   const usage = workbenchUsage(c.work)
   const sessionTokenHints = useMemo(() => {
     let historyChars = 0
@@ -230,6 +237,279 @@ function ProjectAgentPanel(props: AgentPanelProps) {
       }
     : undefined
 
+  const focusComposerNow = useCallback(() => {
+    c.activate()
+    c.setView('chat')
+    c.inputRef.current?.focus()
+    requestAnimationFrame(() => {
+      if (mountedRef.current) c.inputRef.current?.focus()
+    })
+  }, [c.activate, c.setView, c.inputRef])
+
+  useEffect(() => {
+    const onFocusComposer = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string } | undefined>).detail
+      if (detail?.projectId && detail.projectId !== projectId) return
+      if (hidden) {
+        pendingFocusRef.current = Date.now()
+        return
+      }
+      pendingFocusRef.current = 0
+      focusComposerNow()
+    }
+    window.addEventListener('nexgraph:focus-agent-composer', onFocusComposer)
+    return () => window.removeEventListener('nexgraph:focus-agent-composer', onFocusComposer)
+  }, [projectId, hidden, focusComposerNow])
+
+  useEffect(() => {
+    if (hidden || !pendingFocusRef.current) return
+    const fresh = Date.now() - pendingFocusRef.current < 1000
+    pendingFocusRef.current = 0
+    if (fresh) focusComposerNow()
+  }, [hidden, focusComposerNow])
+
+  useEffect(() => {
+    setActiveContext({
+      agentBusy: hidden ? false : c.busy,
+      hasPendingApproval: hidden ? false : c.approvals.length > 0
+    })
+  }, [hidden, c.busy, c.approvals.length])
+
+  useEffect(() => () => {
+    setActiveContext({ agentBusy: false, hasPendingApproval: false })
+  }, [])
+
+  useEffect(() => {
+    if (hidden) return
+    const buildItems = (): LocalShortcutMeta[] => {
+      const category = tr('Trợ lý AI')
+      const scope = 'AgentPanel'
+      return [
+        { key: 'mod+shift+backspace', title: tr('Dừng sinh phản hồi AI (hoặc 2× Esc)'), category, scope },
+        { key: 'mod+alt+n', title: tr('Tạo phiên trò chuyện AI mới'), category, scope },
+        { key: 'mod+shift+.', title: tr('Đổi vòng chế độ (Hỏi → Kế hoạch → Sửa)'), category, scope },
+        { key: 'mod+alt+enter', title: tr('Duyệt đề xuất đang chờ đầu tiên'), category, scope },
+        { key: 'mod+alt+backspace', title: tr('Từ chối đề xuất đang chờ đầu tiên'), category, scope },
+        { key: 'mod+alt+e', title: tr('Đính kèm tệp / vùng chọn Editor'), category, scope },
+        { key: 'mod+alt+p', title: tr('Mở bộ chọn Model AI'), category, scope },
+        { key: 'mod+alt+shift+y', title: tr('Bật/tắt Lịch sử trò chuyện'), category, scope },
+        { key: 'mod+alt+q', title: tr('Mở Tin nhắn đã lưu & Playbook'), category, scope },
+        { key: 'mod+alt+v', title: tr('Bật/tắt Nhập giọng nói cục bộ'), category, scope },
+        { key: 'mod+alt+z', title: tr('Mở rộng/thu gọn khung Chat'), category, scope },
+        { key: 'mod+alt+shift+z', title: tr('Đổi phía khung Chat Trái ↔ Phải'), category, scope },
+        { key: 'mod+alt+t', title: tr('Mở Danh mục công cụ & Query Studio'), category, scope },
+        { key: 'mod+alt+u', title: tr('Mở Phân rã Ngữ cảnh & Chi phí'), category, scope },
+        { key: 'mod+alt+x', title: tr('Xem trước Hoàn tác theo hunk'), category, scope },
+        { key: 'mod+alt+j', title: tr('Bật/tắt Ngăn Tác vụ nền'), category, scope },
+        { key: 'mod+alt+shift+n', title: tr('Mở Xem trước Rẽ nhánh & Tua lại'), category, scope },
+        { key: 'mod+alt+shift+q', title: tr('Mở Quyền & giới hạn / Nén ngữ cảnh'), category, scope },
+        { key: 'mod+enter', title: tr('Chèn hướng xử lý khi AI đang chạy (steer)'), category, scope },
+        { key: 'alt+enter', title: tr('Hỏi bên lề khi AI đang chạy (side_question)'), category, scope },
+        { key: { win: 'alt+d', mac: 'ctrl+alt+d' }, title: tr('Mở diff của thẻ duyệt ở vùng giữa'), category, scope },
+        { key: { win: 'alt+r', mac: 'ctrl+alt+r' }, title: tr('Bật & focus ô Góp ý từ chối'), category, scope }
+      ]
+    }
+    let unregister = registerActiveLocalShortcuts(buildItems())
+    const offLocale = subscribeLocale(() => {
+      unregister()
+      unregister = registerActiveLocalShortcuts(buildItems())
+    })
+    return () => {
+      offLocale()
+      unregister()
+    }
+  }, [hidden])
+
+  const openModelPicker = () => {
+    const select = c.modelSelectRef.current
+    if (!select) {
+      c.setError(msg('Chưa có danh sách model. Hãy kết nối AI trước.'))
+      return
+    }
+    select.focus()
+    try {
+      select.showPicker?.()
+    } catch {
+      // Trình duyệt không hỗ trợ hoặc từ chối showPicker ngoài tương tác trực tiếp: giữ focus trên select.
+    }
+  }
+
+  const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (hidden || event.defaultPrevented || event.nativeEvent.isComposing) return
+    const targetEl = event.target instanceof Element ? event.target : null
+    if (targetEl?.closest('[data-keymap-recorder]')) return
+    if (
+      c.connect
+      || c.branchPreviewOpen
+      || targetEl?.closest('[role="dialog"][aria-modal="true"], [role="alertdialog"]')
+    ) {
+      lastEscStopAtRef.current = 0
+      return
+    }
+    const stroke = eventToStroke(event)
+    if (!stroke) return
+
+    if (stroke === 'escape') {
+      if (!c.busy || c.stopping || c.savedOpen || getEscapeLayerCount() > 0) {
+        lastEscStopAtRef.current = 0
+        return
+      }
+      const now = Date.now()
+      if (lastEscStopAtRef.current > 0 && now - lastEscStopAtRef.current <= 600) {
+        lastEscStopAtRef.current = 0
+        event.preventDefault()
+        event.stopPropagation()
+        c.stop()
+        return
+      }
+      lastEscStopAtRef.current = now
+      return
+    }
+    lastEscStopAtRef.current = 0
+
+    const consume = () => {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+
+    switch (stroke) {
+      case 'mod+shift+backspace':
+        if (c.busy && !c.stopping) {
+          consume()
+          c.stop()
+        }
+        return
+      case 'mod+alt+n':
+        consume()
+        if (!c.workLocked) {
+          c.activate()
+          void c.work.create()
+          c.setView('chat')
+          requestAnimationFrame(() => c.inputRef.current?.focus())
+        }
+        return
+      case 'mod+shift+.': {
+        consume()
+        if (c.modeLocked || c.busy) return
+        const current = c.mode ?? 'ask'
+        const nextMode =
+          current === 'ask'
+            ? 'plan'
+            : current === 'plan'
+              ? (c.toolsUnavailable ? 'ask' : 'edit')
+              : 'ask'
+        c.activate()
+        void c.pickProfile(null, nextMode)
+        return
+      }
+      case 'mod+alt+enter':
+        if (c.approvals.length > 0 && !c.changingMode) {
+          consume()
+          c.decide(c.approvals[0].id, true)
+        }
+        return
+      case 'mod+alt+backspace':
+        if (c.approvals.length > 0 && !c.changingMode) {
+          consume()
+          c.decide(c.approvals[0].id, false)
+        }
+        return
+      case 'mod+alt+e':
+        consume()
+        if (!c.composerLocked && (activeFile || getEditorContext)) {
+          c.activate()
+          if (c.view !== 'chat') c.setView('chat')
+          c.attachEditor()
+        }
+        return
+      case 'mod+alt+p':
+        consume()
+        if (c.busy || c.modeLocked) return
+        c.activate()
+        if (c.view !== 'chat') {
+          c.setView('chat')
+          requestAnimationFrame(() => { if (mountedRef.current) openModelPicker() })
+        } else {
+          openModelPicker()
+        }
+        return
+      case 'mod+alt+shift+y':
+        consume()
+        if (!c.workLocked) {
+          c.activate()
+          c.setView(c.view === 'history' ? 'chat' : 'history')
+          void c.work.refresh().catch(() => {})
+        }
+        return
+      case 'mod+alt+q':
+        consume()
+        c.activate()
+        if (c.view !== 'chat') c.setView('chat')
+        c.setSavedOpen((open) => !open)
+        return
+      case 'mod+alt+v':
+        consume()
+        if (!c.composerLocked) {
+          c.activate()
+          if (c.view !== 'chat') c.setView('chat')
+          composerShortcutsRef.current?.toggleVoice()
+        }
+        return
+      case 'mod+alt+z':
+        consume()
+        onTogglePlacement?.()
+        return
+      case 'mod+alt+shift+z':
+        consume()
+        if (!c.busy && !c.checking) onToggleDock?.()
+        return
+      case 'mod+alt+t':
+        consume()
+        if (!c.composerLocked) {
+          c.activate()
+          if (c.view !== 'chat') c.setView('chat')
+          composerShortcutsRef.current?.toggleCatalog()
+        }
+        return
+      case 'mod+alt+u':
+        consume()
+        c.activate()
+        if (c.view !== 'chat') c.setView('chat')
+        composerShortcutsRef.current?.toggleContextRing()
+        return
+      case 'mod+alt+x': {
+        consume()
+        const rollbackTask = c.work.rollbackTask ?? (c.work.task?.checkpointIds?.length ? c.work.task : null)
+        if (!c.busy && rollbackTask?.checkpointIds?.length && !c.work.pending && !c.work.hunkRollbackBusy) {
+          if (c.view !== 'chat') c.setView('chat')
+          if (c.work.hunkRollbackPreview) c.work.dismissHunkRollback()
+          else void c.work.previewHunkRollback()
+        }
+        return
+      }
+      case 'mod+alt+j': {
+        consume()
+        c.activate()
+        if (c.view !== 'chat') c.setView('chat')
+        const next = !tasksDrawerOpen
+        setTasksDrawerOpen(next)
+        if (next) void loadBackgroundTasks()
+        return
+      }
+      case 'mod+alt+shift+n':
+        consume()
+        if (c.work.sessionId && !c.busy && !c.checking && !c.branchPreviewLoading) {
+          void c.openBranchPreview()
+        }
+        return
+      case 'mod+alt+shift+q':
+        consume()
+        c.activate()
+        c.setView(c.view === 'settings' ? 'chat' : 'settings')
+        return
+    }
+  }
+
   return (
     <aside
       id={id}
@@ -240,6 +520,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
       onPointerDownCapture={c.activate}
       onFocusCapture={c.activate}
       onKeyDownCapture={c.activate}
+      onKeyDown={handlePanelKeyDown}
     >
       <AgentToolbar
         view={c.view}
@@ -480,6 +761,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           savedOpen={c.savedOpen}
           inputRef={c.inputRef}
           modelSelectRef={c.modelSelectRef}
+          shortcutsRef={composerShortcutsRef}
           onTextChange={(next, pos) => { c.setText(next); c.setCursor(pos) }}
           onCursorChange={c.setCursor}
           onFileContextChange={c.setFileContext}

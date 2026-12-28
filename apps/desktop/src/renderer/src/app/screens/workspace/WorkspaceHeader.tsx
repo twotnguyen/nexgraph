@@ -5,7 +5,7 @@ import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadg
 import { FreshnessStatus } from '../../../features/changes/FreshnessStatus'
 import { CollabBar } from '../../../features/collab/CollabUi'
 import { tr, vi } from '../../../i18n/strings'
-import { bindingFor, formatKey, useKeybindings } from '../../../shared/lib/commands'
+import { shortcutHint, useKeybindings } from '../../../shared/lib/commands'
 import { shortPath } from '../../../shared/lib/formatPath'
 import type { Message } from '../../../shared/lib/messages'
 import { Icon } from '../../../shared/ui/icons'
@@ -137,7 +137,8 @@ export function WorkspaceHeader({
   }, [hosted, hidden, titlebarSlot])
 
   useKeybindings()
-  const chatToggleShortcut = formatKey(bindingFor('agent.toggle') || 'mod+l')
+  const chatToggleShortcut = shortcutHint('agent.toggle')
+  const exportShortcut = shortcutHint('graph.export')
   const header = (
     <header className="ws-head">
       {onBack && (
@@ -172,7 +173,7 @@ export function WorkspaceHeader({
             <Icon name="spark" size={16} /><span>{vi.chat.title}</span>
           </button>
         )}
-        <button type="button" aria-label={vi.workspace.export} title={vi.workspace.export} onClick={onExport} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+        <button type="button" aria-label={vi.workspace.export} title={exportShortcut ? `${vi.workspace.export} · ${exportShortcut}` : vi.workspace.export} onClick={onExport} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
           <Icon name="export" size={16} /><span>{vi.workspace.export}</span>
         </button>
       </span>

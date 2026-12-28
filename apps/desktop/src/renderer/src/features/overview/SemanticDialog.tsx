@@ -7,6 +7,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { waitJob } from '../../shared/lib/waitJob'
@@ -315,16 +316,9 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const selectedChunk = filteredChunks.find((c) => chunkKeyOf(c) === selectedChunkKey)
     ?? chunksList.find((c) => chunkKeyOf(c) === selectedChunkKey)
     ?? null
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || busy) return
-      event.preventDefault()
-      event.stopPropagation()
-      onClose()
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [busy, onClose])
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, true, () => {
+    if (!busy) onClose()
+  })
   return (
     <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
       <div role="dialog" aria-modal="true" aria-label={(fixed && TITLE_OF(fixed)) || vi.semantic.title} className="modal">

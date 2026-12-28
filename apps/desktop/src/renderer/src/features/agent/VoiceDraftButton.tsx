@@ -1,5 +1,6 @@
-import { type CSSProperties, type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type MutableRefObject, useEffect, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import {
   VoiceCaptureController,
   type VoiceCaptureSnapshot,
@@ -23,6 +24,8 @@ export interface VoiceDraftButtonProps {
   onCleanupProject?: (projectId: string) => Promise<void> | void
   getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>
   createRecorder?: (stream: MediaStream, options?: MediaRecorderOptions) => MediaRecorder
+  /** Cho phép phím tắt của AgentPanel bật/tắt nhanh ghi âm cục bộ. */
+  toggleRef?: MutableRefObject<(() => void) | null>
 }
 
 function MicIcon({ size = 15 }: { size?: number }) {
@@ -188,7 +191,8 @@ export function VoiceDraftButton({
   onCancelRemote,
   onCleanupProject,
   getUserMedia,
-  createRecorder
+  createRecorder,
+  toggleRef
 }: VoiceDraftButtonProps) {
   const callbacksRef = useRef({
     onDraftReady,
@@ -330,19 +334,9 @@ export function VoiceDraftButton({
 
   const isActive = snap.status === 'requesting_mic' || snap.status === 'recording' || snap.status === 'transcribing'
 
-  useEffect(() => {
-    if (!isActive) return
-    const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        controllerRef.current?.cancel()
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [isActive])
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, isActive, () => {
+    controllerRef.current?.cancel()
+  })
 
   const isModelMissing = snap.status === 'model_missing' || modelStatus === 'model_missing'
   const isCheckingModel = modelStatus === 'checking'
@@ -353,41 +347,48 @@ export function VoiceDraftButton({
 
   const containerRef = useRef<HTMLDivElement>(null)
 
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, missingNoticeOpen, () => {
+    setMissingNoticeOpen(false)
+  })
+
   useEffect(() => {
     if (!missingNoticeOpen) return
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setMissingNoticeOpen(false)
-      }
-    }
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target
       if (target instanceof Node && containerRef.current?.contains(target)) return
       setMissingNoticeOpen(false)
     }
-    window.addEventListener('keydown', onKeyDown)
     window.addEventListener('pointerdown', onPointerDown)
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointerdown', onPointerDown)
     }
   }, [missingNoticeOpen])
 
-  const handleContainerKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape' && isActive) {
-      event.preventDefault()
-      event.stopPropagation()
-      controllerRef.current?.cancel()
-    } else if (event.key === 'Escape' && missingNoticeOpen) {
-      event.preventDefault()
-      event.stopPropagation()
-      setMissingNoticeOpen(false)
+  useEffect(() => {
+    if (!toggleRef) return
+    toggleRef.current = () => {
+      if (disabled || isCheckingModel) return
+      if (snap.status === 'recording') {
+        void controllerRef.current?.stopAndTranscribe()
+        return
+      }
+      if (snap.status === 'requesting_mic' || snap.status === 'transcribing') {
+        controllerRef.current?.cancel()
+        return
+      }
+      if (isModelMissing) {
+        setMissingNoticeOpen((v) => !v)
+        return
+      }
+      void controllerRef.current?.start()
     }
-  }
+    return () => {
+      if (toggleRef.current) toggleRef.current = null
+    }
+  }, [toggleRef, disabled, isCheckingModel, isModelMissing, snap.status])
 
   return (
-    <div ref={containerRef} className="agent-voice-draft" style={pillBaseStyle} onKeyDown={handleContainerKeyDown}>
+    <div ref={containerRef} className="agent-voice-draft" style={pillBaseStyle}>
       {snap.status === 'requesting_mic' && (
         <div style={activeBarStyle} role="status" aria-live="polite">
           <span>{tr('Đang xin quyền micro…')}</span>

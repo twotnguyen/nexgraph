@@ -1,4 +1,20 @@
 /* Thẻ Kiến trúc C4 (M2): 3 mức Context -> Container -> Component trên React Flow + ELK. */
+.c4-shell-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.c4-shell-wrap.is-maximized {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--bg);
+}
+
 .c4-root {
   display: flex;
   flex-direction: column;

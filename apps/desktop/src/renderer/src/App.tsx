@@ -5,7 +5,8 @@ import type { HostCommand } from '@nexgraph/contracts/api'
 import type { EngineStatus } from '@nexgraph/contracts/engine-status'
 import type { IndexOptions, ProjectSummary, ScanInfo } from '@nexgraph/contracts/graph-types'
 import { EngineStatusBar } from './shared/ui/EngineStatusBar'
-import { notify } from './shared/ui/NotificationCenter'
+import { clearNotifications, notify, toggleNotifications } from './shared/ui/NotificationCenter'
+import { ShortcutCheatsheetModal } from './shared/ui/ShortcutCheatsheetModal'
 import { errorText } from './shared/lib/errorText'
 import { openFileFromMenu } from './app/fileMenuActions'
 import { installAppMenuBridge } from './app/appMenuBridge'
@@ -14,7 +15,7 @@ import { UpdateBanner } from './app/layout/UpdateBanner'
 import { ErrorBoundary } from './shared/ui/ErrorBoundary'
 import { CommandPaletteHost } from './app/layout/CommandPalette'
 import { CommandsEnabled, installKeymap, useCommand } from './shared/lib/commands'
-import { setBlame, setVimMode, useBlame, useVimMode } from './shared/lib/editorPrefs'
+import { getEditorPrefs, setBlame, setEditorPrefs, setVimMode, useBlame, useVimMode } from './shared/lib/editorPrefs'
 import { loadExtensions } from './features/extensions/extensions'
 import { LargeProjectScreen } from './app/screens/LargeProjectScreen'
 import { IndexingScreen, IndexingStepper } from './app/screens/IndexingScreen'
@@ -38,7 +39,7 @@ type Screen =
   | { name: 'indexing'; project: ProjectSummary; subdir: string | null; options?: IndexOptions; rebuild?: boolean; exploring?: boolean; attempt?: number }
   | { name: 'overview'; project: ProjectSummary }
   | { name: 'workspace'; project: ProjectSummary; tab?: WorkspaceTab; initialLayerId?: string; initialCommand?: HostCommand }
-  | { name: 'settings'; back: Screen; page?: string }
+  | { name: 'settings'; back: Screen; page?: string; keymapQuery?: string }
   | { name: 'licenses'; back: Screen }
   | { name: 'global'; projectIds: string[] }
 
@@ -88,6 +89,7 @@ function AppInner() {
   const locale = useLocale()
   const [status, setStatus] = useState<EngineStatus>({ state: 'starting' })
   const [screen, setScreen] = useState<Screen>({ name: 'projects' })
+  const [cheatsheetOpen, setCheatsheetOpen] = useState(false)
   const initialHostCommand = useRef(window.nexgraph?.host?.initialCommand)
   const [hostError, setHostError] = useState<Message | null>(null)
 
@@ -221,9 +223,34 @@ function AppInner() {
   useCommand('window.close', () => { window.close() }, desktop)
   // Khi Không gian làm việc hiện, màn đó tự đăng ký lệnh; Cài đặt vẫn mở được trang phím tắt.
   const appCommands = !(screen.name === 'workspace' || (screen.name === 'indexing' && screen.exploring))
-  const openSettings = (page?: string) => setScreen((s) => s.name === 'settings' ? { ...s, page } : { name: 'settings', back: s, page })
+  const openSettings = (page?: string, keymapQuery?: string) => setScreen((s) =>
+    s.name === 'settings'
+      ? { ...s, page, ...(keymapQuery !== undefined ? { keymapQuery } : {}) }
+      : { name: 'settings', back: s, page, ...(keymapQuery !== undefined ? { keymapQuery } : {}) }
+  )
+  useCommand('help.shortcuts', () => setCheatsheetOpen((v) => !v))
   useCommand('settings.open', () => openSettings(), appCommands)
   useCommand('keymap.open', () => openSettings('keymap'), appCommands)
+  useCommand('extensions.open', () => openSettings('extensions'), appCommands)
+  useCommand('notifications.toggle', toggleNotifications, desktop)
+  useCommand('notification.clear', clearNotifications, desktop)
+  useCommand('window.toggle_fullscreen', () => {
+    void window.nexgraph?.window?.toggleFullscreen?.().catch(() => {})
+  }, desktop)
+  useCommand('app.zoom_in', () => {
+    void window.nexgraph?.window?.zoom?.('in').catch(() => {})
+  }, desktop)
+  useCommand('app.zoom_out', () => {
+    void window.nexgraph?.window?.zoom?.('out').catch(() => {})
+  }, desktop)
+  useCommand('app.zoom_reset', () => {
+    void window.nexgraph?.window?.zoom?.('reset').catch(() => {})
+  }, desktop)
+  useCommand('file.toggle_auto_save', () => {
+    const on = getEditorPrefs().autoSave === 'off'
+    setEditorPrefs({ autoSave: on ? 'afterDelay' : 'off' })
+    notify(on ? tr('Đã bật tự lưu') : tr('Đã tắt tự lưu'))
+  }, desktop)
   // Menu Help → Giấy phép mã nguồn mở; mở được từ mọi màn, kể cả khi Không gian làm việc đang hiện.
   useCommand('licenses.open', () => setScreen((s) => (s.name === 'licenses' ? s : { name: 'licenses', back: s })))
   useCommand('projects.open', () => setScreen({ name: 'projects' }), appCommands && screen.name !== 'projects' && !workspace && !indexing?.exploring)
@@ -299,11 +326,20 @@ function AppInner() {
       {screen.name === 'global' && <GlobalViewScreen projectIds={screen.projectIds} onBack={() => setScreen({ name: 'projects' })} />}
       {screen.name === 'licenses' && <LicensesScreen onBack={() => setScreen(screen.back)} />}
       {screen.name === 'settings' && <SettingsScreen key={screen.page ?? ''} initialPage={screen.page}
+        initialKeymapQuery={screen.keymapQuery}
         backLabel={screen.back.name === 'projects' ? vi.settings.back : tr('← Quay lại')}
         onBack={() => setScreen(screen.back)}
         onOpenLicenses={() => setScreen({ name: 'licenses', back: screen })} />}
       <EngineStatusBar status={status} onRestart={() => void window.nexgraph.engine.restart()} />
       {!window.nexgraph?.host && <CommandPaletteHost />}
+      <ShortcutCheatsheetModal
+        open={cheatsheetOpen}
+        onClose={() => setCheatsheetOpen(false)}
+        onEditShortcut={(commandId) => {
+          setCheatsheetOpen(false)
+          openSettings('keymap', commandId)
+        }}
+      />
       <ConfirmDialogHost />
     </div>
     </WorkspaceTabsProvider>

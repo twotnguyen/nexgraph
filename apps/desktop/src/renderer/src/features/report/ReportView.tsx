@@ -1,8 +1,10 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { GraphReport, HealthBreakdownAxis, HealthScore } from '@nexgraph/contracts/graph-types'
 import type { DocDriftReport } from '@nexgraph/contracts/m4-review'
 import { vi, tr } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
@@ -263,7 +265,28 @@ export function ReportView({
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const [showAllCommunities, setShowAllCommunities] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const locale = useLocale()
+
+  const REPORT_SUB_VIEWS = ['overview', 'drift'] as const
+
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, Boolean(selectedAxis), () => setSelectedAxis(null))
+
+  useViewShortcuts(rootRef, {
+    scopeLabel: 'Báo cáo',
+    onSubtabPrev: () => {
+      const idx = REPORT_SUB_VIEWS.indexOf(subView)
+      setSubView(REPORT_SUB_VIEWS[(idx - 1 + REPORT_SUB_VIEWS.length) % REPORT_SUB_VIEWS.length])
+    },
+    onSubtabNext: () => {
+      const idx = REPORT_SUB_VIEWS.indexOf(subView)
+      setSubView(REPORT_SUB_VIEWS[(idx + 1) % REPORT_SUB_VIEWS.length])
+    },
+    onSubtabIndex: (index) => {
+      const target = REPORT_SUB_VIEWS[index - 1]
+      if (target) setSubView(target)
+    }
+  })
 
   useEffect(() => {
     void projectId
@@ -367,7 +390,7 @@ export function ReportView({
   const maxDegree = Math.max(1, ...(report?.god_nodes ?? []).map((g) => g.degree))
   const driftCount = docDrift?.items.length ?? 0
   return (
-    <div className="report-view">
+    <div className="report-view" ref={rootRef} tabIndex={-1}>
       <style>{REPORT_VIEW_M4_CSS}</style>
       <header className="report-head">
         <h2>{vi.report.title}</h2>

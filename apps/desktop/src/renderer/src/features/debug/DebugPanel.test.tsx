@@ -541,3 +541,73 @@ it('G044: console tự làm mới khi có output, toolbar wrap khi dock hẹp v�
   await waitFor(() => expect(screen.getByText(/Không đọc được biến con từ adapter/)).toBeInTheDocument())
   act(() => emit({ type: 'state', state: 'terminated' }))
 })
+
+it('Wave 2B: đồng bộ debugStatus, nối focus_console/send_snapshot/open_traceback/add_watch và shortcutHint', async () => {
+  const { getActiveContext, runCommand, setBinding } = await import('../../shared/lib/commands')
+  const { setActiveEditor } = await import('../editor/activeEditor')
+  vi.stubGlobal('nexgraph', {
+    debug: {
+      adapterStatus: async () => ({ node: true, python: true }),
+      configs: async () => [],
+      onEvent,
+      modules: async () => [],
+      loadedSources: async () => [],
+      stackTrace: async () => [{ id: 11, name: 'run', file: 'app.js', line: 3, column: 1 }],
+      scopes: async () => [{ name: 'Locals', variablesReference: 701, expensive: false }],
+      variables: async () => [{ name: 'userId', value: '42', type: 'number', variablesReference: 0 }],
+      evaluate: async () => ({ result: '42', variablesReference: 0 })
+    }
+  })
+  setDebugProject('w2b-debug-test')
+  const onSendDebugSnapshot = vi.fn()
+  render(<DebugPanel projectId="w2b-debug-test" target="app.js" onOpenFile={() => {}} onSendDebugSnapshot={onSendDebugSnapshot} />)
+
+  expect(getActiveContext().debugStatus).toBe('idle')
+  // debug.send_snapshot chỉ bật khi phiên gỡ lỗi đang tạm dừng (stopped)
+  expect(runCommand('debug.send_snapshot')).toBe(false)
+  act(() => emit({ type: 'state', state: 'stopped', threadId: 1 }))
+  await waitFor(() => expect(getActiveContext().debugStatus).toBe('stopped'))
+  expect(await screen.findByText('userId')).toBeInTheDocument()
+
+  // debug.focus_console và custom event focus vào ô eval Debug Console
+  const evalInput = screen.getByRole('textbox', { name: 'Tính biểu thức' })
+  act(() => { expect(runCommand('debug.focus_console')).toBe(true) })
+  await waitFor(() => expect(document.activeElement).toBe(evalInput))
+
+  // debug.open_traceback mở khu vực Traceback
+  const tbToggle = screen.getByRole('button', { name: 'Điều tra Traceback' })
+  expect(tbToggle).toHaveAttribute('aria-expanded', 'false')
+  act(() => { window.dispatchEvent(new CustomEvent('nexgraph:debug-open-traceback')) })
+  expect(tbToggle).toHaveAttribute('aria-expanded', 'true')
+
+  // debug.send_snapshot gửi snapshot sau khi chọn biến
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Chọn biến userId cho snapshot' }))
+  act(() => { expect(runCommand('debug.send_snapshot')).toBe(true) })
+  await waitFor(() => expect(onSendDebugSnapshot).toHaveBeenCalledTimes(1))
+
+  // debug.add_watch lấy vùng chọn editor hiện tại thêm vào Watch
+  setActiveEditor({
+    file: 'app.js',
+    handle: {
+      getValue: () => 'order.total',
+      getSelection: () => ({ text: 'order.total', start: 1, end: 1 }),
+      setValue: () => {},
+      onChange: () => {},
+      revealLines: () => {},
+      setReadOnly: () => {},
+      dispose: () => {}
+    },
+    text: () => 'order.total'
+  })
+  act(() => { expect(runCommand('debug.add_watch')).toBe(true) })
+  await waitFor(() => expect(screen.getByText('order.total')).toBeInTheDocument())
+
+  // shortcutHint ẩn ngoặc khi gỡ phím tắt
+  act(() => setBinding('debug.step_over', ''))
+  expect(screen.getByRole('button', { name: 'Bước qua' }).title).toBe('Bước qua')
+
+  setBinding('debug.step_over', null)
+  setActiveEditor(null)
+  act(() => emit({ type: 'state', state: 'terminated' }))
+  await waitFor(() => expect(getActiveContext().debugStatus).toBe('idle'))
+})

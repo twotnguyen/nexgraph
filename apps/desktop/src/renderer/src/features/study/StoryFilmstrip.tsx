@@ -381,6 +381,21 @@ export function StoryFilmstrip({
       ) {
         return
       }
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault()
+          event.stopPropagation()
+          goToScene(0)
+          return
+        }
+        if (event.key === 'ArrowRight') {
+          event.preventDefault()
+          event.stopPropagation()
+          goToScene(orderedScenes.length - 1)
+          return
+        }
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
         event.preventDefault()
         goToScene(safeIndex + 1)

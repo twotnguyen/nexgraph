@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import { ESCAPE_PRIORITY, pushEscapeLayer } from '../../shared/lib/escapeStack'
 import { ConsentDialog } from './ConsentDialog'
 
 describe('ConsentDialog', () => {
@@ -27,5 +29,54 @@ describe('ConsentDialog', () => {
     render(<ConsentDialog project="demo" model="m1" target={{ runtime: 'nex', provider: 'acme', baseUrl: 'https://acme.example/v1' }}
       onOk={() => {}} onCancel={() => {}} />)
     expect(screen.getByRole('dialog').textContent).toContain('https://acme.example/v1')
+  })
+
+  it('a11y: đóng bằng Escape qua useEscapeLayer LIFO, giữ focus trap Tab/Shift+Tab và trả focus khi đóng', async () => {
+    const opener = document.createElement('button')
+    opener.textContent = 'Mở hộp thoại'
+    document.body.appendChild(opener)
+    opener.focus()
+
+    const onCancel = vi.fn()
+    const onOk = vi.fn()
+    const view = render(
+      <ConsentDialog
+        project="demo"
+        model="gpt-5"
+        target={{ runtime: 'nex', provider: 'openai', baseUrl: 'nex-account:openai' }}
+        onOk={onOk}
+        onCancel={onCancel}
+      />
+    )
+
+    const cancelBtn = screen.getByRole('button', { name: 'Hủy' })
+    const okBtn = screen.getByRole('button', { name: 'Đồng ý và gửi' })
+    expect(cancelBtn).toHaveFocus()
+
+    // Focus trap vòng tròn: Shift+Tab từ nút đầu nhảy xuống nút cuối; Tab từ nút cuối quay lại nút đầu.
+    await userEvent.tab({ shift: true })
+    expect(okBtn).toHaveFocus()
+    await userEvent.tab()
+    expect(cancelBtn).toHaveFocus()
+    await userEvent.tab()
+    expect(okBtn).toHaveFocus()
+
+    // LIFO Escape stack: khi có lớp MENU (ưu tiên cao hơn DIALOG) đang mở phía trên, Esc lần 1 chỉ đóng MENU.
+    const closeMenu = vi.fn()
+    const removeMenu = pushEscapeLayer(ESCAPE_PRIORITY.MENU, () => {
+      closeMenu()
+      removeMenu()
+    })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(closeMenu).toHaveBeenCalledOnce()
+    expect(onCancel).not.toHaveBeenCalled()
+
+    // Esc lần 2 đóng ConsentDialog.
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledOnce()
+
+    view.unmount()
+    expect(opener).toHaveFocus()
+    opener.remove()
   })
 })

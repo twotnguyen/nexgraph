@@ -4,10 +4,13 @@ import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewEvi
 import { Background, Controls, getNodesBounds, getViewportForBounds, ReactFlow, useReactFlow, useStore } from '@xyflow/react'
 import { Fragment, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { formatKey, useCommand } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber, getLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { breakablePath, ConfidenceBadge, CrossLinkMenu, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
 import { ComponentTreeRows } from './ComponentTreeRows'
@@ -18,6 +21,14 @@ import { apiCallKey, apiCallLabel, collectTreemapItems, computeTreemapTiles, cou
 import './screens-view.css'
 
 type ScreensLocalSubView = ScreensSubView | 'design_tokens'
+const SCREENS_SUB_VIEWS: readonly ScreensLocalSubView[] = ['storyboard', 'components', 'state', 'journeys', 'design_tokens']
+
+interface StoryboardViewportApi {
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomReset: () => void
+  fitView: () => void
+}
 
 type BundleWithOptionalTokens = ScreensBundleData & {
   design_tokens?: DesignTokensPayload | null
@@ -50,14 +61,16 @@ const STORYBOARD_FIT_OPTIONS = { padding: 0.12, minZoom: 0.2, maxZoom: 1.25 } as
 
 function StoryboardFitSync({
   containerRef,
-  resetKey
+  resetKey,
+  onViewportReady
 }: {
   containerRef: RefObject<HTMLDivElement | null>
   resetKey: string
+  onViewportReady?: (api: StoryboardViewportApi | null) => void
 }) {
   const storeWidth = useStore((s) => s.width)
   const storeHeight = useStore((s) => s.height)
-  const { fitView, getNodes, setViewport } = useReactFlow()
+  const { fitView, getNodes, setViewport, zoomIn, zoomOut, zoomTo } = useReactFlow()
 
   const applyFit = useCallback(() => {
     const nodes = getNodes()
@@ -81,6 +94,17 @@ function StoryboardFitSync({
     }
     void fitView({ ...STORYBOARD_FIT_OPTIONS, duration: 0 })
   }, [containerRef, fitView, getNodes, setViewport, storeHeight, storeWidth])
+
+  useEffect(() => {
+    if (!onViewportReady) return
+    onViewportReady({
+      zoomIn: () => { void zoomIn({ duration: 150 }) },
+      zoomOut: () => { void zoomOut({ duration: 150 }) },
+      zoomReset: () => { void zoomTo(1, { duration: 150 }) },
+      fitView: () => applyFit()
+    })
+    return () => onViewportReady(null)
+  }, [applyFit, onViewportReady, zoomIn, zoomOut, zoomTo])
 
   useEffect(() => {
     void resetKey
@@ -282,7 +306,14 @@ export function ScreensView({
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
+  const [maximized, setMaximized] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const flowCanvasRef = useRef<HTMLDivElement | null>(null)
+  const viewportApiRef = useRef<StoryboardViewportApi | null>(null)
+  const handleViewportReady = useCallback((api: StoryboardViewportApi | null) => {
+    viewportApiRef.current = api
+  }, [])
   const tokensLoadedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
@@ -856,6 +887,58 @@ export function ScreensView({
     }
   }, [bundle, journeys.length, navEdges.length, onPinReport, projectId, screens, stores.length, totalComponents, totalLoc])
 
+  const canZoomStoryboard = !loading && !error && !isEmpty && subView === 'storyboard' && filteredScreens.length > 0
+  const activeScreen = useMemo(
+    () => filteredScreens.find((s) => s.id === effectiveScreenId) ?? null,
+    [filteredScreens, effectiveScreenId]
+  )
+
+  useCommand('canvas.zoom_in', () => viewportApiRef.current?.zoomIn(), canZoomStoryboard)
+  useCommand('canvas.zoom_out', () => viewportApiRef.current?.zoomOut(), canZoomStoryboard)
+  useCommand('canvas.zoom_reset', () => viewportApiRef.current?.zoomReset(), canZoomStoryboard)
+  useCommand('canvas.fit_to_view', () => viewportApiRef.current?.fitView(), canZoomStoryboard)
+
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, maximized, () => setMaximized(false))
+
+  useViewShortcuts(rootRef, {
+    enabled: !loading && !error,
+    scopeLabel: 'Màn hình & Giao diện',
+    onFullscreen: () => setMaximized((v) => !v),
+    onZoomIn: canZoomStoryboard ? () => viewportApiRef.current?.zoomIn() : undefined,
+    onZoomOut: canZoomStoryboard ? () => viewportApiRef.current?.zoomOut() : undefined,
+    onZoomReset: canZoomStoryboard ? () => viewportApiRef.current?.zoomReset() : undefined,
+    onFit: canZoomStoryboard ? () => viewportApiRef.current?.fitView() : undefined,
+    onLocalSearch: () => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    },
+    onSubtabPrev: () => {
+      const idx = SCREENS_SUB_VIEWS.indexOf(subView)
+      setSubView(SCREENS_SUB_VIEWS[(idx - 1 + SCREENS_SUB_VIEWS.length) % SCREENS_SUB_VIEWS.length])
+    },
+    onSubtabNext: () => {
+      const idx = SCREENS_SUB_VIEWS.indexOf(subView)
+      setSubView(SCREENS_SUB_VIEWS[(idx + 1) % SCREENS_SUB_VIEWS.length])
+    },
+    onSubtabIndex: (index) => {
+      const target = SCREENS_SUB_VIEWS[index - 1]
+      if (target) setSubView(target)
+    },
+    onOpenCode: () => {
+      if (subView === 'storyboard' && activeScreen?.file) {
+        onOpenCode(activeScreen.file, activeScreen.line ?? 1)
+      } else if (subView === 'components' && selectedComp?.file) {
+        onOpenCode(selectedComp.file, selectedComp.line ?? 1)
+      }
+    },
+    onCustomKey: {
+      p: () => setWireframeMode((v) => !v)
+    },
+    localShortcuts: [
+      { key: 'p', title: tr('Bật/tắt chế độ Khung dây (Wireframe)') }
+    ]
+  })
+
   if (loading) {
     return (
       <ViewShell viewId="screens" title={tr('Màn hình & Giao diện')}>
@@ -945,6 +1028,7 @@ export function ScreensView({
 
       {!isEmpty && (
         <input
+          ref={searchInputRef}
           type="search"
           className="screens-search"
           aria-label={tr('Tìm màn hình, route, component hoặc state')}
@@ -957,6 +1041,12 @@ export function ScreensView({
   )
 
   return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      data-shortcut-scope={canZoomStoryboard ? 'canvas' : undefined}
+      className={`screens-shell-wrap${maximized ? ' is-maximized' : ''}`}
+    >
     <ViewShell
       viewId="screens"
       title={tr('Màn hình & Giao diện')}
@@ -1030,9 +1120,19 @@ export function ScreensView({
                           type="button"
                           className="screens-pill"
                           aria-pressed={wireframeMode}
+                          title={`${tr('Khung dây')} (${formatKey('p')})`}
                           onClick={() => setWireframeMode((v) => !v)}
                         >
                           {tr('Khung dây')}
+                        </button>
+                        <button
+                          type="button"
+                          className="screens-pill"
+                          aria-pressed={maximized}
+                          title={`${tr('Toàn khung')} (${formatKey('f')})`}
+                          onClick={() => setMaximized((v) => !v)}
+                        >
+                          {maximized ? tr('Thu nhỏ') : tr('Toàn khung')}
                         </button>
                       </div>
                     </header>
@@ -1062,7 +1162,8 @@ export function ScreensView({
                         <Controls showInteractive={false} />
                         <StoryboardFitSync
                           containerRef={flowCanvasRef}
-                          resetKey={`${projectId}:${filteredScreens.length}:${filteredEdges.length}`}
+                          resetKey={`${projectId}:${filteredScreens.length}:${filteredEdges.length}:${maximized ? 1 : 0}`}
+                          onViewportReady={handleViewportReady}
                         />
                       </ReactFlow>
                     </div>
@@ -1823,5 +1924,6 @@ export function ScreensView({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

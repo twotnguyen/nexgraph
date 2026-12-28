@@ -24,8 +24,10 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
 import { SequenceDiagram } from '../../shared/ui/sequence/SequenceDiagram'
@@ -47,6 +49,7 @@ import {
 import './api-view.css'
 
 export type ApiSubView = 'catalog' | 'sequence' | 'matrix' | 'channels' | 'observed'
+const API_SUB_VIEWS: readonly ApiSubView[] = ['catalog', 'sequence', 'matrix', 'channels', 'observed']
 
 export type ApiRouteItemWithContract = ApiRouteItem & {
   contract?: RouteContractDetail | null
@@ -458,6 +461,8 @@ export function ApiView({
 
   const [selectedRouteKey, setSelectedRouteKey] = useState<string | null>(null)
   const [contractOpen, setContractOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [loadedContract, setLoadedContract] = useState<RouteContractDetail | null>(null)
   const [contractError, setContractError] = useState<Message | null>(null)
   const [sequenceFull, setSequenceFull] = useState(false)
@@ -891,6 +896,61 @@ export function ApiView({
     [onCrossLink, onOpenTab]
   )
 
+  const canOpenSequence = Boolean(catalog && catalog.routes.length > 0)
+  const navigableSubViews = useMemo(
+    () => API_SUB_VIEWS.filter((sv) => sv !== 'sequence' || canOpenSequence),
+    [canOpenSequence]
+  )
+  const hasStaticForSearch = Boolean(
+    catalog && (catalog.routes.length > 0 || catalog.unmatched_client_calls.length > 0)
+  )
+
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, contractOpen, () => setContractOpen(false))
+
+  useViewShortcuts(rootRef, {
+    enabled: !loading && !error,
+    scopeLabel: 'API',
+    onLocalSearch: () => {
+      if (!hasStaticForSearch) return
+      if (subView !== 'catalog') {
+        setSubView('catalog')
+        window.setTimeout(() => {
+          searchInputRef.current?.focus()
+          searchInputRef.current?.select()
+        }, 0)
+        return
+      }
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    },
+    onSubtabPrev: () => {
+      const idx = navigableSubViews.indexOf(subView)
+      const prev = navigableSubViews[(idx - 1 + navigableSubViews.length) % navigableSubViews.length]
+      if (prev) setSubView(prev)
+    },
+    onSubtabNext: () => {
+      const idx = navigableSubViews.indexOf(subView)
+      const next = navigableSubViews[(idx + 1) % navigableSubViews.length]
+      if (next) setSubView(next)
+    },
+    onSubtabIndex: (index) => {
+      const target = API_SUB_VIEWS[index - 1]
+      if (!target) return
+      if (target === 'sequence' && !canOpenSequence) return
+      setSubView(target)
+    },
+    onToggleAnomaly: () => {
+      if (routesWithDriftsCount <= 0) return
+      if (subView !== 'catalog') setSubView('catalog')
+      setOnlyDriftFilter((v) => !v)
+    },
+    onToggleInspector: () => {
+      if (!selectedRoute) return
+      if (subView !== 'catalog') setSubView('catalog')
+      setContractOpen((v) => !v)
+    }
+  })
+
   if (loading) {
     return (
       <ViewShell viewId="api" title={tr('API')}>
@@ -1019,6 +1079,7 @@ export function ApiView({
             </select>
           )}
           <input
+            ref={searchInputRef}
             type="search"
             className="api-search"
             aria-label={tr('Tìm endpoint, handler, DTO hoặc bảng')}
@@ -1050,6 +1111,11 @@ export function ApiView({
   )
 
   return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minWidth: 0, minHeight: 0, flex: 1 }}
+    >
     <ViewShell
       viewId="api"
       title={tr('API')}
@@ -1804,5 +1870,6 @@ export function ApiView({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

@@ -3,6 +3,7 @@ import type { GitMergeDriverStatus, ProjectSummary } from '@nexgraph/contracts/g
 import { Icon } from '../../shared/ui/icons'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msgText, type Message } from '../../shared/lib/messages'
 
 type Status = 'no_git' | 'off' | 'on' | 'outdated' | 'outside_repo'
@@ -42,14 +43,9 @@ export function HookCard({ project }: { project: ProjectSummary }) {
     void load()
     return () => { loadSeqRef.current++ }
   }, [load])
-  useEffect(() => {
-    if (preview == null) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !hookBusy && !mergeBusy) setPreview(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [preview, hookBusy, mergeBusy])
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, preview != null, () => {
+    if (!hookBusy && !mergeBusy) setPreview(null)
+  })
 
   const openDialog = async () => {
     setError(null)

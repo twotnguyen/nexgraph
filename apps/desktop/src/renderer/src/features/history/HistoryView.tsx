@@ -30,6 +30,7 @@ import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate, formatNumber, getLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
 import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
@@ -124,6 +125,7 @@ export interface HistoryViewProps {
 }
 
 const HISTORY_EXPORT_FORMATS: readonly ViewExportFormat[] = ['markdown', 'csv', 'svg', 'png']
+const HISTORY_SUBVIEWS: readonly HistorySubView[] = ['timeline', 'hotspots', 'bus_factor', 'coupling', 'rewind', 'compare', 'memory', 'lessons']
 
 const SUPPORTED_GIT_ITEMS = ['Git >= 2.20', '.git/', 'git log -z', 'anh_chup_kien_truc']
 
@@ -453,6 +455,8 @@ export function HistoryView({
   onCrossLink,
   onReindex
 }: HistoryViewProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const [fetchedData, setFetchedData] = useState<GitHistoryData | null>(injectedData ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
@@ -1330,6 +1334,40 @@ export function HistoryView({
     [onCrossLink, onOpenTab]
   )
 
+  useViewShortcuts(containerRef, {
+    scopeLabel: 'HistoryView',
+    onSubtabPrev: () => {
+      setSubView((cur) => {
+        const idx = HISTORY_SUBVIEWS.indexOf(cur)
+        return HISTORY_SUBVIEWS[(idx - 1 + HISTORY_SUBVIEWS.length) % HISTORY_SUBVIEWS.length] ?? 'timeline'
+      })
+    },
+    onSubtabNext: () => {
+      setSubView((cur) => {
+        const idx = HISTORY_SUBVIEWS.indexOf(cur)
+        return HISTORY_SUBVIEWS[(idx + 1) % HISTORY_SUBVIEWS.length] ?? 'timeline'
+      })
+    },
+    onSubtabIndex: (index) => {
+      const target = HISTORY_SUBVIEWS[index - 1]
+      if (target) setSubView(target)
+    },
+    onPagePrev: () => {
+      if (subView === 'rewind' && rewindSteps.length > 0) {
+        setRewindIndex((i) => Math.max(0, Math.min(rewindSteps.length - 1, i) - 1))
+      }
+    },
+    onPageNext: () => {
+      if (subView === 'rewind' && rewindSteps.length > 0) {
+        setRewindIndex((i) => Math.min(rewindSteps.length - 1, Math.max(0, i) + 1))
+      }
+    },
+    onLocalSearch: () => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    }
+  })
+
   if (loading && !historyData) {
     return (
       <ViewShell viewId="history" title={tr('Lịch sử Git')}>
@@ -1470,6 +1508,7 @@ export function HistoryView({
             </select>
           )}
           <input
+            ref={searchInputRef}
             type="search"
             className="history-search"
             aria-label={tr('Tìm commit, tác giả hoặc đường dẫn tệp')}
@@ -1483,6 +1522,7 @@ export function HistoryView({
   )
 
   return (
+    <div ref={containerRef} style={{ display: 'contents' }}>
     <ViewShell
       viewId="history"
       title={tr('Lịch sử Git')}
@@ -2844,5 +2884,6 @@ export function HistoryView({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

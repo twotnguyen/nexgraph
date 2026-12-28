@@ -4,7 +4,9 @@ import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
-import { IS_MAC, runCommand } from '../../shared/lib/commands'
+import { eventToStroke, IS_MAC, isMacPlatform, runCommand } from '../../shared/lib/commands'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
+import { registerActiveLocalShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import {
   coveragePercentLabel,
   normalizeParseErrors,
@@ -57,6 +59,24 @@ const entryPath = (node?: TreeNode | null) => node?.file && (node.kind === 'file
 type Editing = { kind: 'file' | 'directory' | 'rename'; parent: string; node?: TreeNode; value: string }
 type TreeMenu = { node: TreeNode | null; x: number; y: number }
 
+const TREE_LOCAL_SHORTCUTS: readonly LocalShortcutMeta[] = [
+  { key: 'a', title: 'Tệp mới', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'shift+a', title: 'Thư mục mới', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'f2', title: 'Đổi tên', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'mod+d', title: 'Nhân bản', category: 'Cây tệp', scope: 'TreeView' },
+  { key: { win: 'delete', mac: 'mod+backspace' }, title: 'Chuyển vào Thùng rác', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'mod+alt+r', title: 'Hiện trong Explorer / Finder', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'mod+alt+c', title: 'Sao chép đường dẫn tuyệt đối', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'mod+alt+shift+c', title: 'Sao chép đường dẫn tương đối', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'mod+shift+arrowleft', title: 'Thu gọn tất cả thư mục', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'r', title: 'Làm mới cây tệp', category: 'Cây tệp', scope: 'TreeView' },
+  { key: '/', title: 'Lọc cây tệp', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'mod+f', title: 'Lọc cây tệp', category: 'Cây tệp', scope: 'TreeView' },
+  { key: { win: 'home', mac: 'mod+arrowup' }, title: 'Về mục đầu cây', category: 'Cây tệp', scope: 'TreeView' },
+  { key: { win: 'end', mac: 'mod+arrowdown' }, title: 'Tới mục cuối cây', category: 'Cây tệp', scope: 'TreeView' },
+  { key: 'shift+f10', title: 'Mở menu ngữ cảnh', category: 'Cây tệp', scope: 'TreeView' }
+]
+
 
 export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compact = false, activeFile, revision, dirtyFiles, onRename, onTrash, onPreviewFile, onPinFile, onCloseFile }: Props) {
   const fs = window.nexgraph.fs
@@ -75,6 +95,10 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   const [clipboard, setClipboard] = useState<Clipboard | undefined>(() => clipboards.get(projectId))
   const refs = useRef(new Map<string, HTMLDivElement>())
   const tree = useRef<HTMLDivElement>(null)
+  const filterInputRef = useRef<HTMLInputElement>(null)
+  const activeFileRef = useRef(activeFile)
+  activeFileRef.current = activeFile
+  const pendingRevealIdRef = useRef<string | null>(null)
   const requests = useRef(new Set<string>())
   const visibleExpanded = useRef([ROOT])
   const refreshedExpanded = useRef<string[] | null>(null)
@@ -224,9 +248,43 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   }, [activeFile, load])
   useEffect(() => {
     void loaded
+    if (pendingRevealIdRef.current) {
+      const target = refs.current.get(pendingRevealIdRef.current)
+      if (target) {
+        target.scrollIntoView?.({ block: 'nearest' })
+        target.focus()
+        pendingRevealIdRef.current = null
+        return
+      }
+    }
     if (!activeFile) return
     refs.current.get(`${activeFile.replace(/\\/g, '/')}#file`)?.scrollIntoView?.({ block: 'nearest' })
   }, [activeFile, loaded])
+  useEffect(() => {
+    const onRevealActive = (event: Event) => {
+      const detail = (event as CustomEvent<{ path?: string; file?: string } | string | null>).detail
+      const raw = typeof detail === 'string' ? detail : (detail?.path ?? detail?.file ?? activeFileRef.current)
+      if (!raw) return
+      const normalized = raw.replace(/\\/g, '/')
+      const parts = normalized.split('/').slice(0, -1)
+      const ids = parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}#directory`)
+      const targetId = `${normalized}#file`
+      setTreeFilter('')
+      setExpanded((current) => new Set([...current, ROOT, ...ids]))
+      for (const id of ids) load(id)
+      pendingRevealIdRef.current = targetId
+      setFocused(targetId)
+      const existing = refs.current.get(targetId)
+      if (existing) {
+        existing.scrollIntoView?.({ block: 'nearest' })
+        existing.focus()
+        pendingRevealIdRef.current = null
+      }
+    }
+    window.addEventListener('nexgraph:reveal-active-file', onRevealActive)
+    return () => window.removeEventListener('nexgraph:reveal-active-file', onRevealActive)
+  }, [load])
+  useEffect(() => registerActiveLocalShortcuts(TREE_LOCAL_SHORTCUTS), [])
   useEffect(() => () => clearTimeout(tooltipTimer.current), [])
 
   const normalizedFilter = treeFilter.trim().toLowerCase()
@@ -319,12 +377,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     setTreeFilter('')
   }, [projectId])
 
-  useEffect(() => {
-    if (!menu) return
-    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setMenu(null) }
-    document.addEventListener('keydown', escape)
-    return () => document.removeEventListener('keydown', escape)
-  }, [menu])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, !!menu, () => setMenu(null))
 
   const updateClipboard = (next?: Clipboard) => {
     if (next) clipboards.set(projectId, next)
@@ -469,37 +522,82 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     })
   }
 
+  const focusFilterInput = () => {
+    filterInputRef.current?.focus()
+    filterInputRef.current?.select()
+  }
+  const collapseAll = () => {
+    setExpanded(new Set([ROOT]))
+    setFocused(null)
+  }
+
   const onKey = (e: KeyboardEvent, row: Row) => {
     const i = items.findIndex((r) => r.node.id === row.node.id)
     const node = row.node
     const path = entryPath(node)
     const canOpen = CONTAINERS.includes(node.kind)
     const isOpen = expanded.has(node.id)
-    const mod = e.metaKey || e.ctrlKey
-    const key = e.key.toLowerCase()
+    const stroke = eventToStroke(e.nativeEvent)
+    if (!stroke) return
+    const mac = isMacPlatform()
     let handled = true
-    if (canEdit && path && mod && e.altKey && key === 'r') reveal(node)
-    else if (canEdit && path && mod && e.altKey && key === 'c') copyPath(node, e.shiftKey)
-    else if (canEdit && path && mod && key === 'd') duplicate(node)
-    else if (canEdit && path && mod && (key === 'c' || key === 'x')) updateClipboard({ path, kind: node.kind as Clipboard['kind'], cut: key === 'x' })
-    else if (canEdit && mod && key === 'v') paste(node)
-    else if (canEdit && path && e.key === 'F2') beginRename(node)
-    else if (canEdit && path && (e.key === 'Backspace' || e.key === 'Delete')) trash(node)
-    else if (canEdit && e.shiftKey && e.key === 'F10') {
+    if (canEdit && path && stroke === 'mod+alt+r') reveal(node)
+    else if (canEdit && path && stroke === 'mod+alt+c') copyPath(node, false)
+    else if (canEdit && path && stroke === 'mod+alt+shift+c') copyPath(node, true)
+    else if (canEdit && path && stroke === 'mod+d') duplicate(node)
+    else if (canEdit && path && (stroke === 'mod+c' || stroke === 'mod+x')) updateClipboard({ path, kind: node.kind as Clipboard['kind'], cut: stroke === 'mod+x' })
+    else if (canEdit && stroke === 'mod+v') paste(node)
+    else if (canEdit && stroke === 'a') beginCreate('file', node)
+    else if (canEdit && stroke === 'shift+a') beginCreate('directory', node)
+    else if (canEdit && path && stroke === 'f2') beginRename(node)
+    else if (canEdit && path && (stroke === 'backspace' || stroke === 'delete' || (mac && stroke === 'mod+backspace'))) trash(node)
+    else if (canEdit && stroke === 'shift+f10') {
       const rect = e.currentTarget.getBoundingClientRect()
       setMenu({ node: path ? node : null, x: rect.left, y: rect.bottom })
     }
-    else if (e.key === 'ArrowDown' && i < items.length - 1) setFocused(items[i + 1].node.id)
-    else if (e.key === 'ArrowUp' && i > 0) setFocused(items[i - 1].node.id)
-    else if (e.key === 'ArrowRight' && canOpen && !isOpen) toggle(node.id, true)
-    else if (e.key === 'ArrowRight' && isOpen && items[i + 1]?.parent === node.id) setFocused(items[i + 1].node.id)
-    else if (e.key === 'ArrowLeft' && isOpen) toggle(node.id, false)
-    else if (e.key === 'ArrowLeft' && row.parent) setFocused(row.parent)
-    else if (e.key === 'Home') setFocused(items[0]?.node.id ?? null)
-    else if (e.key === 'End') setFocused(items.at(-1)?.node.id ?? null)
-    else if (e.key === 'Enter' || e.key === ' ') open(node)
+    else if (stroke === 'mod+shift+arrowleft') collapseAll()
+    else if (stroke === 'r') reload.current()
+    else if ((stroke === 'mod+f' || stroke === '/') && filterInputRef.current) focusFilterInput()
+    else if (stroke === 'arrowdown' && i < items.length - 1) setFocused(items[i + 1].node.id)
+    else if (stroke === 'arrowup' && i > 0) setFocused(items[i - 1].node.id)
+    else if (stroke === 'arrowright' && canOpen && !isOpen) toggle(node.id, true)
+    else if (stroke === 'arrowright' && isOpen && items[i + 1]?.parent === node.id) setFocused(items[i + 1].node.id)
+    else if (stroke === 'arrowleft' && isOpen) toggle(node.id, false)
+    else if (stroke === 'arrowleft' && row.parent) setFocused(row.parent)
+    else if (stroke === 'home' || (mac && stroke === 'mod+arrowup')) setFocused(items[0]?.node.id ?? null)
+    else if (stroke === 'end' || (mac && stroke === 'mod+arrowdown')) setFocused(items.at(-1)?.node.id ?? null)
+    else if (stroke === 'enter' || stroke === 'space') open(node)
     else handled = false
     if (handled) { e.preventDefault(); e.stopPropagation() }
+  }
+
+  const onTreeContainerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const stroke = eventToStroke(event.nativeEvent)
+    if (!stroke) return
+    const target = event.target instanceof Element ? event.target : null
+    const inInput = Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'))
+    if (stroke === 'mod+f' && filterInputRef.current) {
+      event.preventDefault()
+      event.stopPropagation()
+      focusFilterInput()
+      return
+    }
+    if (inInput) return
+    if (stroke === '/' && filterInputRef.current) {
+      event.preventDefault()
+      event.stopPropagation()
+      focusFilterInput()
+      return
+    }
+    if (event.target !== tree.current) return
+    let handled = true
+    if (canEdit && stroke === 'mod+v') paste(null)
+    else if (canEdit && stroke === 'a') beginCreate('file', null)
+    else if (canEdit && stroke === 'shift+a') beginCreate('directory', null)
+    else if (stroke === 'mod+shift+arrowleft') collapseAll()
+    else if (stroke === 'r') reload.current()
+    else handled = false
+    if (handled) { event.preventDefault(); event.stopPropagation() }
   }
 
   const tabStop = items.some(({ node }) => node.id === focused) ? focused : items[0]?.node.id
@@ -573,6 +671,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
 
   return (
     <div className={`tree-view${compact ? ' tree-compact' : ''}`}
+      onKeyDown={onTreeContainerKeyDown}
       onContextMenu={(event) => { if (canEdit) { event.preventDefault(); setMenu({ node: null, x: event.clientX, y: event.clientY }) } }}>
       {compact && (
         <>
@@ -596,6 +695,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
           </div>
           <div className="tree-filter-bar">
             <input
+              ref={filterInputRef}
               type="search"
               className="tree-filter-input"
               aria-label={tr('Lọc cây tệp')}
@@ -724,11 +824,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
               : tr('Chưa có tệp trong phạm vi chỉ mục.')}
         </p>
       )}
-      <div ref={tree} role="tree" aria-label={vi.tree.label} tabIndex={items.length ? undefined : 0}
-        onKeyDown={(event) => {
-          if (!canEdit || event.target !== event.currentTarget) return
-          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v') { event.preventDefault(); paste(null) }
-        }}>
+      <div ref={tree} role="tree" aria-label={vi.tree.label} tabIndex={items.length ? undefined : 0}>
         {newEditor('.', 0)}
         {rows.map((r) => {
           if (!('node' in r)) return <p key={`more:${r.more}`} className="muted small tree-more" style={{ paddingInlineStart: r.level * 16 }}>

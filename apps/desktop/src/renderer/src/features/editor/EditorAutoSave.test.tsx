@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installNexgraph } from '../../test-utils'
+import { installKeymap } from '../../shared/lib/commands'
 import { setEditorPrefs } from '../../shared/lib/editorPrefs'
 
 const format = vi.hoisted(() => vi.fn<(text: string) => Promise<string>>())
@@ -31,11 +32,15 @@ vi.mock('./monaco', () => ({
 import { EditorTab } from './EditorTab'
 import { CollabTab } from '../collab/CollabUi'
 
+let uninstallKeymap: (() => void) | null = null
 beforeEach(() => {
   format.mockReset()
   format.mockImplementation(async (text) => text)
+  uninstallKeymap = installKeymap()
 })
 afterEach(() => {
+  uninstallKeymap?.()
+  uninstallKeymap = null
   cleanup()
   vi.useRealTimers()
   setEditorPrefs({ autoSave: 'off', autoSaveDelay: 1000, formatOnSave: false })

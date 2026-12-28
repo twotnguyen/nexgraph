@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { GraphNode, SearchHit } from '@nexgraph/contracts/graph-types'
+import { setPlatformOverrideForTest } from '../../shared/lib/commands'
 import { installNexgraph } from '../../test-utils'
 import { SearchPanel } from './SearchPanel'
 
@@ -15,7 +16,7 @@ const hit = (id: string, score = 1, over: Partial<GraphNode> = {}): SearchHit =>
 
 // shouldAdvanceTime: để findBy*/waitFor của Testing Library (dùng setTimeout) không bị treo dưới đồng hồ giả
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
-afterEach(() => vi.useRealTimers())
+afterEach(() => { vi.useRealTimers(); setPlatformOverrideForTest(null) })
 
 const setup = (
   search: NexGraphApi['graph']['search'] = vi.fn(
@@ -421,5 +422,58 @@ describe('SearchPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Tìm theo mẫu AST' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Pattern ast-grep không hợp lệ')
     expect(screen.getByText('pay(10)')).toBeInTheDocument()
+  })
+
+  it('Wave 2B: Alt+M / Ctrl+Alt+M đổi vòng keyword → semantic → hybrid và Alt+[ / Alt+] chuyển trang lát cắt', async () => {
+    const explore = vi.fn()
+      .mockResolvedValueOnce({
+        items: [hit('lib/a.dart::Page1#method')],
+        next_cursor: 'cur-2',
+        has_more: true,
+        skipped_count: 0
+      })
+      .mockResolvedValueOnce({
+        items: [hit('lib/a.dart::Page2#method')],
+        next_cursor: null,
+        has_more: false,
+        skipped_count: 0
+      })
+    installNexgraph({
+      graph: { search: vi.fn(async () => [hit('lib/a.dart::Auth#method')]) },
+      semanticSearch: {
+        status: vi.fn(async () => ({ available: true, model: 'test', download: null, index: { state: 'ready', count: 10, revision: '1', index_fingerprint: 'fp1' } })),
+        onChanged: () => () => {},
+        explore
+      } as never
+    })
+    render(<SearchPanel projectId="p1" onOpen={vi.fn()} />)
+    const input = screen.getByLabelText('Tìm trong đồ thị')
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Ngữ nghĩa' })).toBeEnabled())
+
+    // Windows: Alt+M đổi vòng keyword -> semantic -> hybrid -> keyword
+    setPlatformOverrideForTest(false)
+    fireEvent.keyDown(input, { key: 'm', code: 'KeyM', altKey: true })
+    expect(screen.getByRole('radio', { name: 'Ngữ nghĩa' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.keyDown(input, { key: 'm', code: 'KeyM', altKey: true })
+    expect(screen.getByRole('radio', { name: 'Kết hợp' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.keyDown(input, { key: 'm', code: 'KeyM', altKey: true })
+    expect(screen.getByRole('radio', { name: 'Từ khoá' })).toHaveAttribute('aria-checked', 'true')
+
+    // macOS: Ctrl+Alt+M đổi vòng chế độ
+    setPlatformOverrideForTest(true)
+    fireEvent.keyDown(input, { key: 'µ', code: 'KeyM', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('radio', { name: 'Ngữ nghĩa' })).toHaveAttribute('aria-checked', 'true')
+
+    // Khoá lát cắt và chuyển trang bằng Alt+] / Alt+[
+    setPlatformOverrideForTest(false)
+    fireEvent.change(input, { target: { value: 'auth' } })
+    fireEvent.click(screen.getByRole('button', { name: /Khoá lát cắt/ }))
+    expect(await screen.findByText('Page1')).toBeInTheDocument()
+
+    fireEvent.keyDown(input, { key: ']', code: 'BracketRight', altKey: true })
+    expect(await screen.findByText('Page2')).toBeInTheDocument()
+
+    fireEvent.keyDown(input, { key: '[', code: 'BracketLeft', altKey: true })
+    expect(await screen.findByText('Page1')).toBeInTheDocument()
   })
 })

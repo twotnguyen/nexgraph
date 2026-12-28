@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AdvisorReport, UpgradePriority, UpgradeStatus, UpgradeTier } from '@nexgraph/contracts/advisor-types'
 import {
   consentTargetForSettings,
@@ -7,9 +7,11 @@ import {
   type AiConsentTarget
 } from '@nexgraph/contracts/agent-types'
 import { tr } from '../../i18n/strings'
+import { eventToStroke } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate, useLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { useViewShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
 import { ConsentDialog } from '../chat/ConsentDialog'
@@ -62,6 +64,7 @@ export function UpgradeAdvisorView({
   const [tierFilter, setTierFilter] = useState<TierFilter>('all')
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [searchQuery, setSearchQuery] = useState('')
 
   const [analyzing, setAnalyzing] = useState(false)
   const [analyzeError, setAnalyzeError] = useState<Message | null>(null)
@@ -69,6 +72,8 @@ export function UpgradeAdvisorView({
   const [pendingConsent, setPendingConsent] = useState<{ target: AiConsentTarget; model: string } | null>(null)
   const [updatingId, setUpdatingId] = useState<string | null>(null)
 
+  const containerRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
   const activeProjectRef = useRef(projectId)
   const analyzeSeqRef = useRef(0)
@@ -85,6 +90,7 @@ export function UpgradeAdvisorView({
     analyzeSeqRef.current += 1
     statusSeqRef.current += 1
     setScope('all')
+    setSearchQuery('')
     setPendingConsent(null)
     setAnalyzeError(null)
     setNeedsAiSetup(false)
@@ -195,8 +201,49 @@ export function UpgradeAdvisorView({
     }
   }
 
-  const handleCancelAnalyze = () => {
+  const handleCancelAnalyze = useCallback(() => {
     void window.nexgraph.advisor.cancel(projectId).catch(() => {})
+  }, [projectId])
+
+  const toggleDeepAnalyze = useCallback(() => {
+    if (pendingConsent) return
+    if (analyzing) handleCancelAnalyze()
+    else void runAiAnalyze()
+  }, [analyzing, handleCancelAnalyze, pendingConsent, runAiAnalyze])
+
+  const advisorLocalShortcuts = useMemo<LocalShortcutMeta[]>(() => {
+    void locale
+    return [
+      { key: 'mod+alt+enter', title: tr('Chạy / Huỷ Phân tích sâu AI (Nex)') },
+      { key: 'enter', title: tr('Mở bằng chứng của thẻ đang chọn') },
+      { key: 'p', title: tr('Lập kế hoạch với Nex (trên thẻ đang chọn)') },
+      { key: 'e', title: tr('Nhờ Nex thực hiện (trên thẻ đang chọn)') },
+      { key: 'd', title: tr('Đánh dấu gợi ý đã xong (trên thẻ đang chọn)') },
+      { key: 'x', title: tr('Bỏ qua gợi ý (trên thẻ đang chọn)') }
+    ]
+  }, [locale])
+
+  useViewShortcuts(containerRef, {
+    enabled: Boolean(report && !loadError && !pendingConsent),
+    scopeLabel: tr('Cố vấn nâng cấp'),
+    onLocalSearch: () => searchInputRef.current?.focus(),
+    onCustomKey: (stroke) => {
+      if (stroke === 'mod+alt+enter') {
+        toggleDeepAnalyze()
+        return true
+      }
+      return false
+    },
+    localShortcuts: advisorLocalShortcuts
+  })
+
+  const handleViewKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || pendingConsent) return
+    if (eventToStroke(event) === 'mod+alt+enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      toggleDeepAnalyze()
+    }
   }
 
   const handleSetStatus = async (suggestionId: string, status: UpgradeStatus) => {
@@ -231,13 +278,25 @@ export function UpgradeAdvisorView({
 
   const filtered = useMemo(() => {
     const list = report?.suggestions ?? []
+    const needle = searchQuery.trim().toLowerCase()
     return list.filter((s) => {
       if (tierFilter !== 'all' && s.tier !== tierFilter) return false
       if (priorityFilter !== 'all' && s.priority !== priorityFilter) return false
       if (statusFilter !== 'all' && s.status !== statusFilter) return false
+      if (needle) {
+        const hay = [
+          s.title,
+          s.problem,
+          s.recommendation,
+          s.expected_impact,
+          s.category,
+          ...s.evidence.map((ev) => `${ev.label} ${ev.file ?? ''}`)
+        ]
+        if (!hay.some((part) => part.toLowerCase().includes(needle))) return false
+      }
       return true
     })
-  }, [report, tierFilter, priorityFilter, statusFilter])
+  }, [report, tierFilter, priorityFilter, statusFilter, searchQuery])
 
   const byTier = useMemo(() => {
     const tiers: UpgradeTier[] = [1, 2, 3]
@@ -254,10 +313,10 @@ export function UpgradeAdvisorView({
   }
   if (!report) return null
 
-  const hasActiveFilter = tierFilter !== 'all' || priorityFilter !== 'all' || statusFilter !== 'all'
+  const hasActiveFilter = tierFilter !== 'all' || priorityFilter !== 'all' || statusFilter !== 'all' || searchQuery.trim() !== ''
 
   return (
-    <div className="advisor-view">
+    <div ref={containerRef} className="advisor-view" onKeyDown={handleViewKeyDown}>
       <header className="adv-header">
         <div className="adv-header-left">
           <div className="adv-title-row">
@@ -342,6 +401,15 @@ export function UpgradeAdvisorView({
       <HealthScoreBar health={report.health} />
 
       <div className="adv-filter-bar" role="toolbar" aria-label={tr('Bộ lọc gợi ý nâng cấp')}>
+        <input
+          ref={searchInputRef}
+          type="search"
+          className="adv-search-input"
+          aria-label={tr('Lọc gợi ý nâng cấp')}
+          placeholder={tr('Lọc gợi ý…')}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
         <div className="adv-filter-group" role="group" aria-label={tr('Lọc theo cấp độ')}>
           <button type="button" className="adv-filter-pill" aria-pressed={tierFilter === 'all'} onClick={() => setTierFilter('all')}>
             {tr('Tất cả cấp ({count})', { count: counts.all })}
@@ -415,6 +483,7 @@ export function UpgradeAdvisorView({
                     setTierFilter('all')
                     setPriorityFilter('all')
                     setStatusFilter('all')
+                    setSearchQuery('')
                   }}
                 >
                   {tr('Đặt lại bộ lọc')}

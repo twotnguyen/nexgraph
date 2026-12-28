@@ -15,6 +15,7 @@ import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { breakablePath } from '../../shared/ui/ViewShell'
 import { SemanticDialog } from '../overview/SemanticDialog'
@@ -768,7 +769,17 @@ function conflictToMatrixCells(conflicts: readonly PrConflict[]): PrConflictMatr
     })
 }
 
+const PRS_LOCAL_SHORTCUTS: readonly LocalShortcutMeta[] = [
+  { key: 'j', title: 'Hunk tiếp theo trong PR tour', category: 'Pull request', scope: 'PrsView' },
+  { key: 'k', title: 'Hunk trước đó trong PR tour', category: 'Pull request', scope: 'PrsView' },
+  { key: 'r', title: 'Đánh dấu đã đọc / chưa đọc hunk hiện tại', category: 'Pull request', scope: 'PrsView' }
+]
+
 export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenCode }: PrsViewProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const filterInputRef = useRef<HTMLInputElement>(null)
+  const visibleTourHunksRef = useRef<PrDiffTourHunk[]>([])
+  const [activeHunkDigest, setActiveHunkDigest] = useState<string | null>(null)
   const [list, setList] = useState<(PrList & { availability?: PrAvailability }) | null>(null)
   const [triageData, setTriageData] = useState<PrTriageResult | null>(null)
   const [triageError, setTriageError] = useState<Message | null>(null)
@@ -1005,6 +1016,52 @@ export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenC
     [picked, triageData?.items]
   )
 
+  useEffect(() => {
+    void projectId
+    void picked
+    visibleTourHunksRef.current = []
+    setActiveHunkDigest(null)
+  }, [projectId, picked])
+
+  const getActiveTourHunks = useCallback((): PrDiffTourHunk[] => {
+    if (visibleTourHunksRef.current.length > 0) return visibleTourHunksRef.current
+    if (!tour?.hunks?.length) return []
+    return [...tour.hunks].sort((a, b) => a.order - b.order)
+  }, [tour])
+
+  const stepTourHunk = useCallback((dir: 1 | -1) => {
+    const hunks = getActiveTourHunks()
+    if (hunks.length === 0) return
+    const currentIdx = activeHunkDigest ? hunks.findIndex((h) => h.hunk_digest === activeHunkDigest) : 0
+    const safeIdx = currentIdx < 0 ? 0 : currentIdx
+    const nextIdx = (safeIdx + dir + hunks.length) % hunks.length
+    const next = hunks[nextIdx]
+    if (next) setActiveHunkDigest(next.hunk_digest)
+  }, [activeHunkDigest, getActiveTourHunks])
+
+  const toggleActiveTourHunkRead = useCallback(() => {
+    const hunks = getActiveTourHunks()
+    if (hunks.length === 0) return
+    const target = (activeHunkDigest ? hunks.find((h) => h.hunk_digest === activeHunkDigest) : null) ?? hunks[0]
+    if (!target) return
+    setActiveHunkDigest(target.hunk_digest)
+    void handleToggleHunkRead(target, !target.read)
+  }, [activeHunkDigest, getActiveTourHunks, handleToggleHunkRead])
+
+  useViewShortcuts(containerRef, {
+    scopeLabel: 'PrsView',
+    onLocalSearch: () => {
+      filterInputRef.current?.focus()
+      filterInputRef.current?.select()
+    },
+    onCustomKey: {
+      j: () => stepTourHunk(1),
+      k: () => stepTourHunk(-1),
+      r: () => toggleActiveTourHunkRead()
+    },
+    localShortcuts: PRS_LOCAL_SHORTCUTS
+  })
+
   if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
   if (!list && !availabilityError) return <CanvasState kind="loading" message={vi.prs.loading} />
   if (availabilityError && (!list || list.prs.length === 0)) {
@@ -1036,7 +1093,7 @@ export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenC
   )
 
   return (
-    <div className="report-view prs-view-root">
+    <div ref={containerRef} className="report-view prs-view-root">
       <style>{PRS_VIEW_CSS}</style>
       <header className="report-head">
         <h2>{vi.prs.title}</h2>
@@ -1078,7 +1135,7 @@ export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenC
         </label>
         <label className="prs-filter-item">
           <span>{tr('Nhánh gốc')}</span>
-          <input type="text" aria-label={tr('Lọc theo nhánh gốc')} placeholder={list.default_branch || 'main'}
+          <input ref={filterInputRef} type="text" aria-label={tr('Lọc theo nhánh gốc')} placeholder={list.default_branch || 'main'}
             value={baseDraft} onChange={(e) => setBaseDraft(e.target.value)} />
         </label>
         <button type="submit">{tr('Áp dụng')}</button>
@@ -1223,6 +1280,9 @@ export function PrsView({ projectId, onOpenNode, onOpenHunk, onOpenDiff, onOpenC
           onRetry={() => setTourRetry((n) => n + 1)}
           onDismissActionError={() => setMarkError(null)}
           onToggleRead={handleToggleHunkRead}
+          activeHunkDigest={activeHunkDigest}
+          onActiveHunkChange={setActiveHunkDigest}
+          onVisibleHunksChange={(nextHunks) => { visibleTourHunksRef.current = nextHunks }}
           onOpenHunk={onOpenHunk}
           onOpenDiff={onOpenDiff}
           onOpenCode={onOpenCode}

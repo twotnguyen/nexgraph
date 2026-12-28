@@ -8,11 +8,12 @@ import { WORKBENCH_PANELS, getWorkbenchPanel, type WorkbenchPanelContext } from 
 import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
 import { notify } from '../../shared/ui/NotificationCenter'
+import { setActiveContext, type ActiveFileKind } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgId, msgText, type Message } from '../../shared/lib/messages'
 import { tr, vi } from '../../i18n/strings'
 import type { CrossLinkEntity, CrossLinkTarget } from '@nexgraph/contracts/view-shell'
-import type { MainTab, Tab, WorkspaceProps } from './workspace/types'
+import { classifyFileKind, MAIN_TABS, type MainTab, type Tab, type WorkspaceProps } from './workspace/types'
 import { useWorkspaceProject } from './workspace/useWorkspaceProject'
 import { useWorkspaceEditorTabs } from './workspace/useWorkspaceEditorTabs'
 import { useWorkspaceGraph } from './workspace/useWorkspaceGraph'
@@ -173,6 +174,55 @@ export function WorkspaceScreen({
     void window.nexgraph.project.open(path).then(onOpenProject, (e: unknown) => setFeedback(errorMsg(e)))
   })?.())
 
+  // Đồng bộ ngữ cảnh hiện hành cho bộ phân phối phím tắt (Contextual Zoom, MD/CSV/SVG, Diff, Split, Debug F11).
+  useEffect(() => {
+    if (hidden) {
+      setActiveContext({ activeView: null, activeFileKind: null, splitOpen: false, canPinReport: false })
+      return
+    }
+    const currentTab = editorTabs.tab
+    let activeView: string | null = null
+    let activeFileKind: ActiveFileKind = null
+    let canPinReport = false
+    if (MAIN_TABS.includes(currentTab as MainTab) || currentTab === 'prs') {
+      activeView = currentTab
+      canPinReport = currentTab !== 'report'
+    } else if (currentTab.startsWith('file:') || currentTab.startsWith('preview:')) {
+      activeFileKind = classifyFileKind(editorTabs.activeFile ?? editorTabs.previewFile)
+    } else if (currentTab.startsWith('diff:')) {
+      activeView = 'diff'
+    } else if (currentTab.startsWith('multi:') || currentTab === 'collab') {
+      activeFileKind = 'code'
+    }
+    setActiveContext({
+      activeView,
+      activeFileKind,
+      splitOpen: editorTabs.sideShown,
+      debugStatus: dockAndTasks.debugState.status === 'starting' ? 'running' : dockAndTasks.debugState.status,
+      canPinReport
+    })
+  }, [
+    hidden,
+    editorTabs.tab,
+    editorTabs.activeFile,
+    editorTabs.previewFile,
+    editorTabs.sideShown,
+    dockAndTasks.debugState.status
+  ])
+
+  useEffect(() => () => {
+    setActiveContext({ activeView: null, activeFileKind: null, splitOpen: false, canPinReport: false })
+  }, [])
+
+  const tabId = (name: Tab) => `${id}-${encodeURIComponent(name)}`
+  const viewId = `${id}-view`
+  const toolsId = `${id}-tools`
+  const chatId = `${id}-chat`
+  const featureTabsForStep: Tab[] = [
+    ...mainTabPrefs.visibleMainTabs,
+    ...(projectState.prsAvailable ? (['prs'] as const) : [])
+  ]
+
   useWorkspaceCommands({
     projectId: project.project_id,
     hosted,
@@ -201,18 +251,33 @@ export function WorkspaceScreen({
     togglePinned: editorTabs.togglePinned,
     toggleLocked: editorTabs.toggleLocked,
     cycleFiles: editorTabs.cycleFiles,
+    stepTab: (step) => editorTabs.stepTab(
+      step,
+      featureTabsForStep,
+      dockAndTasks.collab.role === 'guest' ? dockAndTasks.collab.file : null
+    ),
+    closeAllDocumentTabs: editorTabs.closeAllDocumentTabs,
+    closeOtherDocumentTabs: editorTabs.closeOtherDocumentTabs,
     activateFile: editorTabs.activateFile,
     reopenClosedTab: editorTabs.reopenClosedTab,
     splitTo: editorTabs.splitTo,
+    openDiff: editorTabs.openDiff,
     guardLeave: editorTabs.guardLeave,
     onBack,
     onOpenSettings,
     openWorkspaceSettings,
     onOpenProjects,
     openWorktree: openWorktree || undefined,
+    chatId,
     chatDock: dockAndTasks.chatDock,
+    chatOpen: dockAndTasks.chatOpen,
+    chatPlacement,
+    setChatPlacement: (placement) => setChatPlacement(project.project_id, placement),
     leftChat: dockAndTasks.leftChat,
     setChatOpen: dockAndTasks.setChatOpen,
+    askNex: dockAndTasks.askNex,
+    askNexAboutView: dockAndTasks.askNexAboutView,
+    graphContext: graph.graphContext,
     panel: dockAndTasks.panel,
     setPanel: dockAndTasks.setPanel,
     previousPanel: dockAndTasks.previousPanel,
@@ -273,10 +338,6 @@ export function WorkspaceScreen({
     setFeedback
   })
 
-  const tabId = (name: Tab) => `${id}-${encodeURIComponent(name)}`
-  const viewId = `${id}-view`
-  const toolsId = `${id}-tools`
-  const chatId = `${id}-chat`
   const activePanel = dockAndTasks.panel ? getWorkbenchPanel(dockAndTasks.panel) : undefined
 
   const panelCtx: WorkbenchPanelContext = {

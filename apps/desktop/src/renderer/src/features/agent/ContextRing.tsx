@@ -4,8 +4,9 @@ import type {
   ContextBudgetBreakdown,
   ContextLayerKey
 } from '@nexgraph/contracts/agent-types'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msgText } from '../../shared/lib/messages'
 import './ContextRing.css'
@@ -196,7 +197,8 @@ export function ContextRing({
   breakdownLoading = false,
   breakdownError = null,
   usageLoading = false,
-  usageError = null
+  usageError = null,
+  toggleRef
 }: {
   context: AgentContextUsage | null | undefined
   usageDetails?: AgentSessionUsageDetails | null
@@ -209,6 +211,7 @@ export function ContextRing({
   breakdownError?: Message | null
   usageLoading?: boolean
   usageError?: Message | null
+  toggleRef?: MutableRefObject<(() => void) | null>
 }) {
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'budget' | 'usage'>('budget')
@@ -247,6 +250,8 @@ export function ContextRing({
     return () => window.removeEventListener('resize', updatePopoverPosition)
   }, [open, updatePopoverPosition])
 
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, open, () => setOpen(false))
+
   const normalizedContext = useMemo(() => normalizeContextTotal(context), [context])
   const excludedSet = useMemo(() => new Set(excludedIds), [excludedIds])
   const rawBreakdown = normalizedContext?.breakdown ?? context?.breakdown
@@ -266,9 +271,31 @@ export function ContextRing({
   )
 
   const fraction = contextFraction(normalizedContext)
+  const hasUsageSupport = Boolean(usageDetails || onRequestUsageDetails || usageLoading || usageError)
+  const canOpenPopover = Boolean(normalizedContext && fraction !== null && (breakdown || onRequestBreakdown || hasUsageSupport))
+
+  const togglePopover = useCallback(() => {
+    if (!canOpenPopover) return
+    setOpen((prev) => {
+      const next = !prev
+      if (next) {
+        if (!breakdown) onRequestBreakdown?.()
+        onRequestUsageDetails?.()
+      }
+      return next
+    })
+  }, [canOpenPopover, breakdown, onRequestBreakdown, onRequestUsageDetails])
+
+  useEffect(() => {
+    if (!toggleRef) return
+    toggleRef.current = togglePopover
+    return () => {
+      if (toggleRef.current === togglePopover) toggleRef.current = null
+    }
+  }, [toggleRef, togglePopover])
+
   if (!normalizedContext || fraction === null) return null
   const tip = contextTooltip(normalizedContext)
-  const hasUsageSupport = Boolean(usageDetails || onRequestUsageDetails || usageLoading || usageError)
   const activeTab = !breakdown && !onRequestBreakdown && hasUsageSupport ? 'usage' : tab
 
   const ring = (
@@ -302,14 +329,7 @@ export function ContextRing({
         className="agent-context-details-btn"
         aria-expanded={open}
         aria-label={tr('Phân rã ngân sách ngữ cảnh')}
-        onClick={() => {
-          const next = !open
-          setOpen(next)
-          if (next) {
-            if (!breakdown) onRequestBreakdown?.()
-            onRequestUsageDetails?.()
-          }
-        }}
+        onClick={togglePopover}
       >
         {open ? tr('Ẩn nguồn') : tr('Nguồn')}
       </button>

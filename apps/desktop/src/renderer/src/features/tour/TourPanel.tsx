@@ -13,7 +13,9 @@ import { useLocale } from '../../shared/lib/locale'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import { TopoOrderPanel } from '../../shared/ui/TopoOrderPanel'
 import { errorMsg } from '../../shared/lib/errorText'
+import { eventToStroke, formatKey, isMacPlatform, resolveKeyContext, resolvePlatformKey } from '../../shared/lib/commands'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { registerActiveLocalShortcuts } from '../../shared/lib/viewShortcuts'
 
 export type {
   SaveTrailPayload,
@@ -202,6 +204,8 @@ export function TourPanel({
   const [trailNotice, setTrailNotice] = useState<Message | null>(null)
   const [trailBusy, setTrailBusy] = useState(false)
   const started = useRef<string | null>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const navActionsRef = useRef<{ prev: () => void; next: () => void }>({ prev: () => {}, next: () => {} })
   const locale = useLocale()
   const handlersRef = useRef({ onOpenFlow, onOpenNode, onOpenArch, onOpenCode })
   handlersRef.current = { onOpenFlow, onOpenNode, onOpenArch, onOpenCode }
@@ -274,6 +278,39 @@ export function TourPanel({
     }).catch((e) => alive && setError(errorMsg(e)))
     return () => { alive = false }
   }, [projectId, revision, retry, locale, go])
+
+  useEffect(() => {
+    return registerActiveLocalShortcuts([
+      { key: { win: 'alt+[', mac: 'ctrl+alt+[' }, title: tr('Bước Tour trước'), category: tr('Tour dự án'), scope: 'TourPanel' },
+      { key: { win: 'alt+]', mac: 'ctrl+alt+]' }, title: tr('Bước Tour tiếp theo'), category: tr('Tour dự án'), scope: 'TourPanel' }
+    ])
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const target = event.target instanceof Element ? event.target : null
+      if (!target || !panelRef.current?.contains(target)) return
+      if (target.closest('[data-keymap-recorder]')) return
+      const ctx = resolveKeyContext(event.target)
+      if (ctx.dialogOpen) return
+      const stroke = eventToStroke(event)
+      if (!stroke) return
+      const prevStroke = isMacPlatform() ? 'ctrl+alt+[' : 'alt+['
+      const nextStroke = isMacPlatform() ? 'ctrl+alt+]' : 'alt+]'
+      if (stroke === prevStroke) {
+        event.preventDefault()
+        event.stopPropagation()
+        navActionsRef.current.prev()
+      } else if (stroke === nextStroke) {
+        event.preventDefault()
+        event.stopPropagation()
+        navActionsRef.current.next()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, false)
+    return () => window.removeEventListener('keydown', onKeyDown, false)
+  }, [])
 
   if (error) return <div className="panel-error"><p role="alert" className="error">{msgText(error)}</p>
     <button type="button" onClick={() => setRetry((n) => n + 1)}>{tr('Thử lại')}</button></div>
@@ -406,6 +443,15 @@ export function TourPanel({
       }
     }
     go(displayedSteps, targetIndex)
+  }
+
+  navActionsRef.current = {
+    prev: () => {
+      if (current > 0) goDisplayedStep(current - 1)
+    },
+    next: () => {
+      goDisplayedStep(last ? 0 : current + 1)
+    }
   }
 
   const handleSaveCurrentTrail = async () => {
@@ -663,8 +709,11 @@ export function TourPanel({
     }
   }
 
+  const prevStepHint = formatKey(resolvePlatformKey({ win: 'alt+[', mac: 'ctrl+alt+[' }))
+  const nextStepHint = formatKey(resolvePlatformKey({ win: 'alt+]', mac: 'ctrl+alt+]' }))
+
   return (
-    <div className="tour-panel">
+    <div ref={panelRef} tabIndex={-1} className="tour-panel">
       <div className="tour-head">
         <h3>{activeTrail ? `${activeTrail.title} · ${displayedSteps.length}` : vi.tour.title(projectName, displayedSteps.length)}</h3>
         <span className="tour-counter tabular-num">{current + 1} / {displayedSteps.length}</span>
@@ -861,8 +910,8 @@ export function TourPanel({
         </div>
       )}
       <div className="row">
-        <button type="button" disabled={current === 0} onClick={() => goDisplayedStep(current - 1)}>{vi.tour.prev}</button>
-        <button type="button" className="primary" onClick={() => goDisplayedStep(last ? 0 : current + 1)}>{last ? vi.tour.restart : vi.tour.next}</button>
+        <button type="button" disabled={current === 0} title={`${vi.tour.prev} (${prevStepHint})`} onClick={() => goDisplayedStep(current - 1)}>{vi.tour.prev}</button>
+        <button type="button" className="primary" title={`${last ? vi.tour.restart : vi.tour.next} (${nextStepHint})`} onClick={() => goDisplayedStep(last ? 0 : current + 1)}>{last ? vi.tour.restart : vi.tour.next}</button>
       </div>
       {topoBlock}
     </div>

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { StudyNavigationState, StudyPlanData } from '@nexgraph/contracts/m4-views'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useRef, useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setPlatformOverrideForTest } from '../../shared/lib/commands'
 import {
   StudyView,
   buildStudyCsv,
@@ -12,6 +13,10 @@ import {
   buildStudySvg,
   formatGlossarySummary
 } from './StudyView'
+
+afterEach(() => {
+  setPlatformOverrideForTest(null)
+})
 
 function sampleStudy(): StudyPlanData {
   return {
@@ -1096,5 +1101,132 @@ describe('StudyView', () => {
     const formattedTruncated = formatGlossarySummary(truncated)
     expect(formattedTruncated).toBe('React Router · Đường dẫn: /guide/active-tour')
     expect(formattedTruncated).not.toContain('{')
+  })
+
+  it('phím tắt StudyView & StoryFilmstrip: [ / ], Ctrl+Alt+1..6, / & Mod+F, Alt+[/] (Win) & ⌃⌥[/] (Mac), Ctrl+Enter lưu điều tra, Quiz/Challenge 1-4 & H, Story ⌘←/⌘→', async () => {
+    setPlatformOverrideForTest(false)
+    const onSaveInvestigation = vi.fn(async (_pid: string, input) => ({
+      id: 'inv-saved',
+      project_id: 'p1',
+      title: input.title,
+      status: input.status,
+      version: 1,
+      updated_at: Date.now(),
+      hypothesis: input.hypothesis ?? '',
+      questions: input.questions ?? [],
+      evidence: input.evidence ?? [],
+      old_content: input.old_content ?? '',
+      new_content: input.new_content ?? '',
+      revisions: []
+    }))
+
+    const fullStudy = {
+      ...sampleStudy(),
+      feature_lessons: [
+        {
+          id: 'lesson-auth',
+          feature_id: 'auth',
+          title: 'Luồng xác thực',
+          goal: 'learn' as const,
+          steps: [
+            { step: 1, file: 'src/auth/controller.ts', line_start: 1, line_end: 20, purpose: 'Điểm vào đăng nhập', label: 'AuthController' },
+            { step: 2, file: 'src/auth/service.ts', line_start: 10, line_end: 40, purpose: 'Kiểm tra mật khẩu', label: 'AuthService' }
+          ]
+        }
+      ],
+      challenges: [
+        {
+          id: 'ch-1',
+          evidence_kind: 'route' as const,
+          title: 'Săn route đặt hàng',
+          prompt: 'Đâu là handler POST /orders?',
+          tooltip: 'Thử thách route',
+          aria_label: 'Săn route đặt hàng',
+          evidence_clue: 'POST /orders',
+          hints: [
+            { level: 1, text: 'Gợi ý 1: xem tầng controller' },
+            { level: 2, text: 'Gợi ý 2: tìm thư mục orders' },
+            { level: 3, text: 'Gợi ý 3: OrdersController.create' }
+          ],
+          choices: [
+            { node_id: 'n1', blind_label: 'Ứng viên A', clue: 'src/a.ts' },
+            { node_id: 'n2', blind_label: 'Ứng viên B', clue: 'src/orders.ts' }
+          ],
+          answer_node_id: 'n2'
+        }
+      ]
+    }
+
+    render(
+      <StudyView
+        projectId="p1"
+        data={fullStudy}
+        investigations={[]}
+        onSaveInvestigation={onSaveInvestigation}
+        onOpenCode={vi.fn()}
+      />
+    )
+
+    // 1. Tab stages (Quiz): bấm phím 2 chọn đáp án B ('OrderRepo' -> Chính xác!).
+    fireEvent.keyDown(document.body, { key: '2', code: 'Digit2' })
+    expect(screen.getByText('Chính xác!')).toBeInTheDocument()
+
+    // 2. Chuyển 6 thẻ bằng ] / [ và Ctrl+Alt+1..6.
+    fireEvent.keyDown(document.body, { key: ']', code: 'BracketRight' })
+    expect(screen.getByRole('tab', { name: /Bài học chức năng/ })).toHaveAttribute('aria-selected', 'true')
+
+    // 3. Tab Bài học (H01): Alt+] bước sau, Alt+[ bước trước (Windows); ⌃⌥] / ⌃⌥[ trên macOS.
+    expect(screen.getByText('· 1/2')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: ']', code: 'BracketRight', altKey: true })
+    expect(screen.getByText('· 2/2')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: '[', code: 'BracketLeft', altKey: true })
+    expect(screen.getByText('· 1/2')).toBeInTheDocument()
+
+    setPlatformOverrideForTest(true)
+    fireEvent.keyDown(document.body, { key: '‘', code: 'BracketRight', ctrlKey: true, altKey: true })
+    expect(screen.getByText('· 2/2')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: '“', code: 'BracketLeft', ctrlKey: true, altKey: true })
+    expect(screen.getByText('· 1/2')).toBeInTheDocument()
+    setPlatformOverrideForTest(false)
+
+    // 4. Ctrl+Alt+3 -> Thử thách (H04): phím 2 chọn ứng viên 2, phím H mở gợi ý mức 2 rồi mức 3.
+    fireEvent.keyDown(document.body, { key: '3', code: 'Digit3', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('tab', { name: /Thử thách/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(document.body, { key: '2', code: 'Digit2' })
+    expect(screen.getByRole('radio', { name: 'Ứng viên B' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText('Gợi ý 2: tìm thư mục orders')).not.toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'h', code: 'KeyH' })
+    expect(screen.getByText('Gợi ý 2: tìm thư mục orders')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'h', code: 'KeyH' })
+    expect(screen.getByText('Gợi ý 3: OrdersController.create')).toBeInTheDocument()
+
+    // 5. / chuyển sang Bảng thuật ngữ và focus ô tìm thuật ngữ.
+    fireEvent.keyDown(document.body, { key: '/', code: 'Slash' })
+    expect(screen.getByRole('tab', { name: /Bảng thuật ngữ/ })).toHaveAttribute('aria-selected', 'true')
+    const glossaryInput = screen.getByRole('searchbox', { name: 'Tìm thuật ngữ trong dự án' })
+    expect(glossaryInput).toHaveFocus()
+
+    // 6. Ctrl+Alt+5 -> Sổ điều tra (H09): gõ tiêu đề và bấm Ctrl+Enter ngay trong ô input để lưu.
+    fireEvent.keyDown(glossaryInput, { key: '5', code: 'Digit5', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('tab', { name: /Điều tra/ })).toHaveAttribute('aria-selected', 'true')
+    const titleInput = screen.getByRole('textbox', { name: 'Tiêu đề điều tra' })
+    await userEvent.type(titleInput, 'Kiểm tra luồng lưu đơn')
+    fireEvent.keyDown(titleInput, { key: 'Enter', code: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(onSaveInvestigation).toHaveBeenCalledWith('p1', expect.objectContaining({ title: 'Kiểm tra luồng lưu đơn' })))
+
+    // 7. Ctrl+Alt+6 -> Câu chuyện (StoryFilmstrip): ⌘→ nhảy cảnh cuối (3/3), ⌘← nhảy cảnh đầu (1/3).
+    fireEvent.keyDown(document.body, { key: '6', code: 'Digit6', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('tab', { name: /Câu chuyện/ })).toHaveAttribute('aria-selected', 'true')
+    const filmstrip = screen.getByRole('region', { name: /Filmstrip kể chuyện/ })
+    expect(within(filmstrip).getByText('· 1/3')).toBeInTheDocument()
+    fireEvent.keyDown(filmstrip, { key: 'ArrowRight', code: 'ArrowRight', metaKey: true })
+    expect(within(filmstrip).getByText('· 3/3')).toBeInTheDocument()
+    fireEvent.keyDown(filmstrip, { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true })
+    expect(within(filmstrip).getByText('· 1/3')).toBeInTheDocument()
+    fireEvent.keyDown(filmstrip, { key: 'ArrowRight', code: 'ArrowRight' })
+    expect(within(filmstrip).getByText('· 2/3')).toBeInTheDocument()
+    // [ quay về tab trước đó (Điều tra).
+    fireEvent.keyDown(document.body, { key: '[', code: 'BracketLeft' })
+    expect(screen.getByRole('tab', { name: /Điều tra/ })).toHaveAttribute('aria-selected', 'true')
   })
 })

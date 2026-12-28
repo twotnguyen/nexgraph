@@ -1,7 +1,11 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { AiConsentTarget } from '@nexgraph/contracts/agent-types'
 import { tr, vi } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
+
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 const isFreeOpencodeTarget = (target: AiConsentTarget): boolean =>
   Boolean(target.freeTier) || target.baseUrl === 'nex-free:opencode' || (target.provider === 'opencode' && target.accountId === 'opencode-free')
@@ -10,6 +14,9 @@ export function ConsentDialog({ project, target, model, onOk, onCancel }: {
   project: string; target: AiConsentTarget; model: string; onOk: () => void; onCancel: () => void
 }) {
   const freeTier = isFreeOpencodeTarget(target)
+  const dialogRef = useRef<HTMLDivElement>(null)
+
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, true, onCancel)
 
   // GUI-08: gắn cờ trên body để che phủ và vô hiệu hoá tương tác `<webview>` phía sau hộp thoại đồng ý AI.
   useEffect(() => {
@@ -17,9 +24,37 @@ export function ConsentDialog({ project, target, model, onOk, onCancel }: {
     return () => { delete document.body.dataset.modalOpen }
   }, [])
 
+  // A11y: chuyển tiêu điểm vào hộp thoại khi mở, giữ vòng Focus Trap Tab/Shift+Tab và trả tiêu điểm khi đóng.
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !dialogRef.current) return
+      const focusables = [...dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)]
+      if (focusables.length === 0) return
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey) {
+        if (active === first || !dialogRef.current.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !dialogRef.current.contains(active)) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      if (prev?.isConnected) prev.focus()
+    }
+  }, [])
+
   const modal = (
     <div className="modal-backdrop modal-backdrop--elevated">
-      <div role="dialog" aria-modal="true" aria-label={vi.chat.consentTitle} className="modal">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={vi.chat.consentTitle} className="modal">
         <h2>{vi.chat.consentTitle}</h2>
         {freeTier ? (
           <>

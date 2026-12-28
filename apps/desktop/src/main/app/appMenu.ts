@@ -22,10 +22,133 @@ export type MenuBuildOptions = {
   checkUpdates?: () => void
   /** macOS: tự đảo toàn màn hình thay cho `role: 'togglefullscreen'` (tránh Electron #52821 nhân đôi 🌐F + ⌃⌘F). */
   toggleFullScreen?: (win?: unknown) => void
+  /** Bản dev: tải lại cửa sổ hiện tại bằng phím riêng thay cho `role: 'reload'` (`Mod+R`). */
+  reloadWindow?: (win?: unknown) => void
+  /** Bản đồ `{ [commandId]: keyString }` do renderer đồng bộ để hiển thị accelerator (không tranh bắt phím). */
+  accelerators?: Record<string, string>
 }
 
 /** Nhãn menu đang dùng; renderer gửi qua IPC `app-menu:set-locale` khi người dùng đổi ngôn ngữ. */
 export { getMenuLocale }
+
+const MAX_ACCELERATOR_ENTRIES = 512
+const MAX_ACCELERATOR_KEY_LEN = 64
+
+const NAMED_ACCELERATOR_KEYS: Record<string, string> = {
+  arrowup: 'Up',
+  arrowdown: 'Down',
+  arrowleft: 'Left',
+  arrowright: 'Right',
+  up: 'Up',
+  down: 'Down',
+  left: 'Left',
+  right: 'Right',
+  enter: 'Enter',
+  return: 'Enter',
+  escape: 'Escape',
+  esc: 'Escape',
+  space: 'Space',
+  tab: 'Tab',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  del: 'Delete',
+  insert: 'Insert',
+  home: 'Home',
+  end: 'End',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+  '+': 'Plus',
+  plus: 'Plus'
+}
+
+const SYMBOL_ACCELERATOR_KEYS = new Set(['`', '-', '=', '[', ']', '\\', ';', "'", ',', '.', '/'])
+
+/**
+ * Chuyển chuỗi phím chuẩn NexGraph (1 bước, vd `mod+shift+p` → `CommandOrControl+Shift+P`)
+ * sang cú pháp Electron Accelerator. Bỏ qua hợp âm 2 bước vì menu native chỉ hỗ trợ 1 bước.
+ */
+export function nexKeyToElectronAccelerator(key: string | undefined, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (typeof key !== 'string') return undefined
+  const trimmed = key.trim().toLowerCase()
+  if (!trimmed || trimmed.length > MAX_ACCELERATOR_KEY_LEN) return undefined
+  if (/\s/.test(trimmed)) return undefined
+
+  let rawMods: string[]
+  let rawKey: string
+  if (trimmed === '+') {
+    rawMods = []
+    rawKey = '+'
+  } else if (trimmed.endsWith('++')) {
+    rawMods = trimmed.slice(0, -2).split('+')
+    rawKey = '+'
+  } else {
+    const parts = trimmed.split('+')
+    if (parts.some((p) => !p)) return undefined
+    rawMods = parts.slice(0, -1)
+    rawKey = parts[parts.length - 1]
+  }
+
+  let hasMod = false
+  let hasCtrl = false
+  let hasAlt = false
+  let hasShift = false
+  let hasMeta = false
+  for (const mod of rawMods) {
+    if (mod === 'mod') hasMod = true
+    else if (mod === 'ctrl' || mod === 'control') hasCtrl = true
+    else if (mod === 'alt' || mod === 'option') hasAlt = true
+    else if (mod === 'shift') hasShift = true
+    else if (mod === 'meta' || mod === 'cmd' || mod === 'command') hasMeta = true
+    else return undefined
+  }
+
+  let electronKey: string | undefined
+  if (/^[a-z]$/.test(rawKey)) electronKey = rawKey.toUpperCase()
+  else if (/^[0-9]$/.test(rawKey)) electronKey = rawKey
+  else if (/^f([1-9]|1\d|2[0-4])$/.test(rawKey)) electronKey = rawKey.toUpperCase()
+  else if (Object.hasOwn(NAMED_ACCELERATOR_KEYS, rawKey)) electronKey = NAMED_ACCELERATOR_KEYS[rawKey]
+  else if (SYMBOL_ACCELERATOR_KEYS.has(rawKey)) electronKey = rawKey
+  else return undefined
+
+  const isFunctionKey = /^F([1-9]|1\d|2[0-4])$/.test(electronKey)
+  const mods: string[] = []
+  if (hasCtrl && hasMod) {
+    if (platform === 'darwin') {
+      mods.push('Control')
+      if (hasAlt) mods.push('Alt')
+      if (hasShift) mods.push('Shift')
+      mods.push('Command')
+    } else {
+      mods.push('Control')
+      if (hasAlt) mods.push('Alt')
+      if (hasShift) mods.push('Shift')
+    }
+  } else {
+    if (hasMod) mods.push('CommandOrControl')
+    if (hasCtrl) mods.push('Control')
+    if (hasAlt) mods.push('Alt')
+    if (hasShift) mods.push('Shift')
+    if (hasMeta && !hasMod) mods.push(platform === 'darwin' ? 'Command' : 'Super')
+  }
+
+  // Không gắn phím đơn không modifier (trừ F1–F24) vào menu native.
+  if (mods.length === 0 && !isFunctionKey) return undefined
+  return [...mods, electronKey].join('+')
+}
+
+/** Xác thực payload bản đồ phím tắt từ renderer trước khi đưa vào menu native. */
+export function sanitizeMenuAccelerators(input: unknown): Record<string, string> | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const entries = Object.entries(input as Record<string, unknown>)
+  if (entries.length > MAX_ACCELERATOR_ENTRIES) return null
+  const clean: Record<string, string> = {}
+  for (const [id, value] of entries) {
+    if (!id || id.length > 128 || id === '__proto__' || id === 'constructor' || id === 'prototype') return null
+    if (typeof value !== 'string' || value.length > MAX_ACCELERATOR_KEY_LEN) return null
+    clean[id] = value
+  }
+  return clean
+}
 
 function isFullScreenTarget(win: unknown): win is Pick<BrowserWindow, 'isDestroyed' | 'isFullScreen' | 'setFullScreen'> {
   return Boolean(
@@ -43,12 +166,28 @@ function toggleFullScreenWindow(win: unknown, getWindow: () => BrowserWindow | n
   candidate.setFullScreen(!candidate.isFullScreen())
 }
 
-export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName, checkUpdates, toggleFullScreen }: MenuBuildOptions): MenuItemConstructorOptions[] {
+function reloadTargetWindow(win: unknown, getWindow: () => BrowserWindow | null): void {
+  const candidate = (win && typeof win === 'object' && 'webContents' in win)
+    ? (win as BrowserWindow)
+    : (BrowserWindow.getFocusedWindow() ?? getWindow())
+  if (!candidate) return
+  if (typeof candidate.isDestroyed === 'function' && candidate.isDestroyed()) return
+  candidate.webContents?.reload?.()
+}
+
+export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName, checkUpdates, toggleFullScreen, reloadWindow, accelerators }: MenuBuildOptions): MenuItemConstructorOptions[] {
   const t = menuLabels[lang]
   const name = appName ?? 'NexGraph'
-  const command = (label: string, id: string, extra: MenuItemConstructorOptions = {}): MenuItemConstructorOptions => ({
-    label, click: () => send(id), ...extra
-  })
+  const command = (label: string, id: string, extra: MenuItemConstructorOptions = {}): MenuItemConstructorOptions => {
+    const accelerator = accelerators ? nexKeyToElectronAccelerator(accelerators[id], platform) : undefined
+    return {
+      label,
+      click: () => send(id),
+      // Chỉ hiển thị phím tắt trên menu native, không đăng ký bắt phím để tránh tranh pha capture với Renderer.
+      ...(accelerator ? { accelerator, registerAccelerator: false } : {}),
+      ...extra
+    }
+  }
   const separator = (): MenuItemConstructorOptions => ({ type: 'separator' })
 
   const template: MenuItemConstructorOptions[] = []
@@ -78,10 +217,11 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       command(t.file.openFile, 'file.open'),
       command(t.file.openFolder, 'folder.open'),
       separator(),
+      command(t.file.save, 'file.save'),
       command(t.file.saveAs, 'file.save_as'),
       command(t.file.saveAll, 'file.save_all'),
       command(t.file.share, 'collab.share'),
-      command(t.file.autoSave, 'app-menu:auto-save'),
+      command(t.file.autoSave, 'file.toggle_auto_save'),
       separator(),
       {
         label: t.file.preferences,
@@ -93,7 +233,7 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       },
       separator(),
       command(t.file.revertFile, 'file.revert'),
-      command(t.file.closeEditor, 'editor.close_f4'),
+      command(t.file.closeEditor, 'tab.close'),
       command(t.file.closeFolder, 'folder.close'),
       command(t.file.closeWindow, 'window.close')
     ]
@@ -169,6 +309,8 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       command(t.view.history, 'view.history'),
       command(t.view.study, 'view.study'),
       command(t.view.upgrades, 'view.upgrades'),
+      command(t.view.pages, 'view.pages'),
+      command(t.view.prs, 'view.prs'),
       separator(),
       command(t.view.toggleLeftPanel, 'dock.left'),
       command(t.view.toggleRightPanel, 'dock.right'),
@@ -177,27 +319,49 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       command(t.view.zoomPane, 'view.zoom_pane'),
       command(t.view.centeredLayout, 'view.centered_layout'),
       separator(),
-      { role: 'resetZoom', label: t.view.actualSize },
-      { role: 'zoomIn', label: t.view.zoomIn },
-      { role: 'zoomOut', label: t.view.zoomOut },
-      // P2-02 (Electron #52821): trên macOS, `role: 'togglefullscreen'` gắn `@selector(toggleFullScreenMode:)`
-      // khiến AppKit nhân bản thêm mục thứ hai (🌐F cạnh ⌃⌘F) rồi Electron mở ẩn cả hai.
-      // Dùng mục lệnh trực tiếp với accelerator chuẩn `Control+Command+F` trên macOS để chỉ còn duy nhất 1 mục.
+      // Contextual Zoom: bỏ role zoomIn/zoomOut/resetZoom của Electron để không chặn cứng Mod+=/-/0 trước Editor/Image/Canvas/Terminal.
+      command(t.view.actualSize, 'app.zoom_reset'),
+      command(t.view.zoomIn, 'app.zoom_in'),
+      command(t.view.zoomOut, 'app.zoom_out'),
+      // P2-02 (Electron #52821): trên macOS giữ mục toàn màn hình với Control+Command+F (tránh role togglefullscreen nhân đôi 🌐F).
+      // Trên Windows/Linux KHÔNG dùng `role: 'togglefullscreen'` (chiếm cứng F11 trước `debug.step_into`), chuyển sang lệnh `window.toggle_fullscreen`.
       platform === 'darwin'
-        ? {
-            label: t.view.fullScreen,
-            accelerator: 'Control+Command+F',
-            click: (_item, win) => {
-              if (toggleFullScreen) {
-                toggleFullScreen(win)
-                return
+        ? (() => {
+            const hasOverride = Boolean(accelerators && Object.hasOwn(accelerators, 'window.toggle_fullscreen'))
+            const syncedAcc = hasOverride ? nexKeyToElectronAccelerator(accelerators?.['window.toggle_fullscreen'], platform) : 'Control+Command+F'
+            const isDefaultMac = !hasOverride || syncedAcc === 'Control+Command+F'
+            return {
+              label: t.view.fullScreen,
+              ...(syncedAcc ? { accelerator: syncedAcc, ...(isDefaultMac ? {} : { registerAccelerator: false }) } : {}),
+              click: (_item: unknown, win: unknown) => {
+                if (toggleFullScreen) {
+                  toggleFullScreen(win)
+                  return
+                }
+                toggleFullScreenWindow(win, () => null)
               }
-              toggleFullScreenWindow(win, () => null)
             }
-          }
-        : { role: 'togglefullscreen', label: t.view.fullScreen },
+          })()
+        : command(t.view.fullScreen, 'window.toggle_fullscreen'),
       // Như dev-hooks #37: chỉ bản chạy từ mã nguồn mới có Tải lại / DevTools.
-      ...(isPackaged ? [] : [separator(), { role: 'reload' as const, label: t.view.reload }, { role: 'toggleDevTools' as const, label: t.view.toggleDevTools }])
+      // Dùng phím riêng thay cho `role: 'reload'` (`Mod+R`) để không đè `task.rerun` (JetBrains) và `editor.document_symbols` (Sublime).
+      ...(isPackaged
+        ? []
+        : [
+            separator(),
+            {
+              label: t.view.reload,
+              accelerator: platform === 'darwin' ? 'Control+Option+Command+R' : 'Control+Alt+Shift+F5',
+              click: (_item: unknown, win: unknown) => {
+                if (reloadWindow) {
+                  reloadWindow(win)
+                  return
+                }
+                reloadTargetWindow(win, () => null)
+              }
+            },
+            { role: 'toggleDevTools' as const, label: t.view.toggleDevTools }
+          ])
     ]
   })
 
@@ -218,6 +382,7 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       // macOS đặt mục này ở menu ứng dụng (quy ước của hệ điều hành); Windows ở Trợ giúp.
       ...(checkUpdates && platform !== 'darwin' ? [{ label: t.help.checkUpdates, click: checkUpdates }] : []),
       separator(),
+      command(t.help.shortcuts, 'help.shortcuts'),
       command(t.help.licenses, 'licenses.open')
     ]
   })
@@ -231,14 +396,38 @@ function send(id: string, getWindow: () => BrowserWindow | null): void {
 }
 
 let checkUpdatesHandler: (() => void) | undefined
+let currentAccelerators: Record<string, string> = {}
+let currentGetWindow: (() => BrowserWindow | null) | null = null
+
 /** index.ts đăng ký trình kiểm cập nhật trước khi dựng menu lần đầu. */
 export function setCheckUpdatesHandler(handler: () => void): void {
   checkUpdatesHandler = handler
 }
 
-/** Dựng lại thanh menu (gọi lúc khởi động và mỗi lần đổi ngôn ngữ UI). */
+/** Ghi nhớ bản đồ phím tắt để mọi lần dựng lại menu (kể cả đổi ngôn ngữ) giữ nguyên accelerator. */
+export function setAppMenuAccelerators(accelerators: Record<string, string>): void {
+  const clean = sanitizeMenuAccelerators(accelerators)
+  if (clean) currentAccelerators = clean
+}
+
+/** Cập nhật bản đồ phím tắt động vào menu native (chỉ gắn `accelerator` 1 bước kèm `registerAccelerator: false`). */
+export function updateAppMenuAccelerators(
+  accelerators: Record<string, string>,
+  getWindow?: () => BrowserWindow | null
+): void {
+  const clean = sanitizeMenuAccelerators(accelerators)
+  if (!clean) return
+  currentAccelerators = clean
+  if (getWindow) currentGetWindow = getWindow
+  if (typeof Menu?.buildFromTemplate === 'function' && typeof Menu?.setApplicationMenu === 'function') {
+    installAppMenu(currentGetWindow ?? (() => null), getMenuLocale())
+  }
+}
+
+/** Dựng lại thanh menu (gọi lúc khởi động, mỗi lần đổi ngôn ngữ UI hoặc đồng bộ phím tắt). */
 export function installAppMenu(getWindow: () => BrowserWindow | null, nextLocale: MenuLocale = getMenuLocale()): void {
   setMenuLocale(nextLocale)
+  currentGetWindow = getWindow
   if (process.platform === 'darwin') {
     // Tắt chèn tự động "Enter Full Screen" của AppKit trên macOS khi menu View tự quản lý mục toàn màn hình.
     try { electron.systemPreferences?.registerDefaults?.({ NSFullScreenMenuItemEverywhere: false }) } catch { /* bỏ qua trên mock */ }
@@ -250,7 +439,9 @@ export function installAppMenu(getWindow: () => BrowserWindow | null, nextLocale
     appName: app.getName(),
     send: (id) => send(id, getWindow),
     checkUpdates: checkUpdatesHandler,
-    toggleFullScreen: (win) => toggleFullScreenWindow(win, getWindow)
+    toggleFullScreen: (win) => toggleFullScreenWindow(win, getWindow),
+    reloadWindow: (win) => reloadTargetWindow(win, getWindow),
+    accelerators: currentAccelerators
   })))
 }
 

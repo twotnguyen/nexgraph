@@ -336,3 +336,27 @@ it('Mẫu AST báo đang tìm, lỗi và rỗng', async () => {
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Không có kết quả'))
   expect(astSearch).toHaveBeenLastCalledWith('p1', 'bar($$$)', { limit: 200 })
 })
+
+it('Wave 2B: lắng nghe nexgraph:open-project-replace, nối Ctrl+Alt+Enter (Replace All) và Ctrl+Alt+Shift+T (Mẫu AST)', async () => {
+  const searchText = vi.fn().mockResolvedValue({ truncated: false, files: [{ file: 'src/a.ts', matches: [hit(2)] }] })
+  const replaceText = vi.fn().mockResolvedValue({ files: 1, replacements: 1, skipped: [] })
+  Object.assign(window, { nexgraph: { fs: { searchText, replaceText } } })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  render(<ProjectSearch projectId="p1" onOpen={vi.fn()} dirtyFiles={new Set()} />)
+
+  const searchInput = screen.getByRole('textbox', { name: 'Tìm trong tệp' })
+  fireEvent.change(searchInput, { target: { value: 'twice' } })
+  await screen.findByText('1 kết quả trong 1 tệp')
+
+  act(() => { window.dispatchEvent(new CustomEvent('nexgraph:open-project-replace')) })
+  const replaceInput = await screen.findByRole('textbox', { name: 'Thay bằng' })
+  expect(document.activeElement).toBe(replaceInput)
+
+  fireEvent.change(replaceInput, { target: { value: 'thrice' } })
+  fireEvent.keyDown(replaceInput, { key: 'Enter', code: 'Enter', ctrlKey: true, altKey: true })
+  await waitFor(() => expect(replaceText).toHaveBeenCalledWith('p1', { query: 'twice' }, 'thrice', ['src/a.ts']))
+
+  fireEvent.keyDown(replaceInput, { key: 'T', code: 'KeyT', ctrlKey: true, altKey: true, shiftKey: true })
+  expect(screen.getByRole('textbox', { name: 'Mẫu AST' })).toBeInTheDocument()
+  confirm.mockRestore()
+})

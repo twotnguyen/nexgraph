@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setPlatformOverrideForTest } from '../../shared/lib/commands'
 import { ApprovalCard } from './ApprovalCard'
 import { HunkRollbackPreview } from './HunkRollbackPreview'
 import { WorkbenchSettings, type ToolPolicyMetadataView } from './WorkbenchControls'
@@ -10,6 +11,10 @@ import type { HunkRollbackPreview as HunkRollbackPreviewType, HunkRollbackResult
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(() => ({ dispose: vi.fn() })) }))
 vi.mock('../editor/monaco', () => ({ languageFor: () => 'typescript', createDiffEditor: mocks.create }))
+
+afterEach(() => {
+  setPlatformOverrideForTest(null)
+})
 
 describe('ApprovalCard', () => {
   it('lệnh hiển thị executable, từng argument, cwd và timeout; duyệt/từ chối giữ API', async () => {
@@ -137,6 +142,41 @@ describe('ApprovalCard', () => {
     expect(screen.getByText(/Đã từ chối/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Mở lại để xét' }))
     expect(reopen).toHaveBeenCalledOnce()
+  })
+
+  it('phím tắt thẻ duyệt: Alt+D/Alt+R (Win) và ⌃⌥D/⌃⌥R (Mac) mở diff & bật focus ô góp ý khi !inputFocus', () => {
+    const inspect = vi.fn()
+    const request = { id: 'f-kb', tool: 'edit' as const, path: 'src/app.ts', before: 'a', after: 'b' }
+
+    // Windows: Alt+D mở diff, Alt+R bật & focus textarea góp ý; khi đang ở textarea thì không mở diff.
+    setPlatformOverrideForTest(false)
+    const view = render(<ApprovalCard request={request} onDecide={vi.fn()} onInspect={inspect} />)
+    const card = screen.getByRole('group', { name: 'Sửa tệp src/app.ts' })
+    card.focus()
+    fireEvent.keyDown(card, { key: 'd', code: 'KeyD', altKey: true })
+    expect(inspect).toHaveBeenCalledTimes(1)
+    expect(inspect).toHaveBeenLastCalledWith(request)
+
+    fireEvent.keyDown(card, { key: 'r', code: 'KeyR', altKey: true })
+    const feedbackBox = screen.getByRole('textbox', { name: 'Góp ý khi từ chối' })
+    expect(feedbackBox).toHaveFocus()
+
+    // Đang ở textarea góp ý (inputFocus = true) -> Alt+D không gọi onInspect.
+    fireEvent.keyDown(feedbackBox, { key: 'd', code: 'KeyD', altKey: true })
+    expect(inspect).toHaveBeenCalledTimes(1)
+    view.unmount()
+
+    // macOS: ⌃⌥D (ctrl+alt+d) mở diff và ⌃⌥R (ctrl+alt+r) bật & focus ô góp ý; Alt+D đơn lẻ không kích hoạt.
+    setPlatformOverrideForTest(true)
+    render(<ApprovalCard request={request} onDecide={vi.fn()} onInspect={inspect} />)
+    const macCard = screen.getByRole('group', { name: 'Sửa tệp src/app.ts' })
+    macCard.focus()
+    fireEvent.keyDown(macCard, { key: '∂', code: 'KeyD', altKey: true })
+    expect(inspect).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(macCard, { key: '∂', code: 'KeyD', ctrlKey: true, altKey: true })
+    expect(inspect).toHaveBeenCalledTimes(2)
+    fireEvent.keyDown(macCard, { key: '®', code: 'KeyR', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('textbox', { name: 'Góp ý khi từ chối' })).toHaveFocus()
   })
 })
 

@@ -15,7 +15,9 @@ import { KeymapEditor } from '../../features/settings/KeymapEditor'
 import { ProfileEditor } from '../../features/settings/ProfileEditor'
 import { RuntimeDiagnosticsPanel } from '../../features/settings/RuntimeDiagnosticsPanel'
 import { tr, vi } from '../../i18n/strings'
-import { formatKey } from '../../shared/lib/commands'
+import { eventToStroke, shortcutHint, useKeybindings } from '../../shared/lib/commands'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
+import { registerActiveLocalShortcuts } from '../../shared/lib/viewShortcuts'
 import { setBlame, setEditorPrefs, setVimMode, useBlame, useEditorPrefs, useVimMode } from '../../shared/lib/editorPrefs'
 import { errorMsg } from '../../shared/lib/errorText'
 import { CHAT_WIDTH, setChatDock, setChatWidth, setExplorerOpen, setStatusBar, setStatusItemHidden, setTerminalHeight, TERMINAL_HEIGHT, useChatDock, useChatWidth, useExplorerOpen, useHiddenStatusItems, useStatusBar, useTerminalHeight } from '../../shared/lib/layoutPrefs'
@@ -99,7 +101,7 @@ function NumberSetting({ id, value, min, max, onChange }: { id: string; value: n
 }
 
 /** Màn Tài khoản AI: key theo nhà cung cấp → nhà cung cấp tuỳ chỉnh → OAuth gói đăng ký → chọn model → kiểm tra kết nối. */
-export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel = vi.settings.back }: { onBack: () => void; initialPage?: string; onOpenLicenses?: () => void; backLabel?: string }) {
+export function SettingsScreen({ onBack, initialPage, initialKeymapQuery, onOpenLicenses, backLabel = vi.settings.back }: { onBack: () => void; initialPage?: string; initialKeymapQuery?: string; onOpenLicenses?: () => void; backLabel?: string }) {
   const [providers, setProviders] = useState<ProviderInfo[]>([])
   const [providersLoaded, setProvidersLoaded] = useState(false)
   const [models, setModels] = useState<ModelInfo[]>([])
@@ -135,6 +137,29 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const notifyPrefs = useNotifyPrefs()
   const [query, setQuery] = useState('')
   const [activePage, setActivePage] = useState('appearance')
+  const [isRecordingKeymap, setIsRecordingKeymap] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  useKeybindings()
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, !isRecordingKeymap && !connecting, onBack)
+  useEffect(() => registerActiveLocalShortcuts([
+    { key: 'escape', title: 'Đóng cài đặt', scope: 'Settings' },
+    { key: 'mod+f', title: 'Tìm cài đặt', scope: 'Settings' }
+  ]), [])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || connecting) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('[data-keymap-recorder]')) return
+      if (eventToStroke(event) === 'mod+f') {
+        event.preventDefault()
+        event.stopPropagation()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [connecting])
   const blameOn = useBlame()
   const chatDock = useChatDock()
   const chatWidth = useChatWidth()
@@ -384,6 +409,12 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
     }
   }, [])
   useEffect(() => { if (initialPage) goTo(initialPage) }, [initialPage, goTo])
+  useEffect(() => {
+    if (initialKeymapQuery !== undefined) {
+      setQuery('')
+      goTo('keymap')
+    }
+  }, [initialKeymapQuery, goTo])
   // Đánh dấu trang đang đọc theo vị trí cuộn, như thanh trái của Wu.
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     if (Date.now() - jumped.current < 400) return
@@ -397,7 +428,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       <nav className="settings-nav" aria-label={tr('Mục cài đặt')}>
         <button type="button" className="settings-back" onClick={onBack}>{backLabel}</button>
         <label className="settings-search"><Icon name="search" size={14} />
-          <input type="search" aria-label={tr('Tìm cài đặt')} placeholder={tr('Tìm cài đặt…')} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input ref={searchInputRef} type="search" aria-label={tr('Tìm cài đặt')} placeholder={tr('Tìm cài đặt…')} value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         {pages.map((page) => <button key={page.id} type="button" className="settings-nav-item" aria-current={activePage === page.id ? 'true' : undefined} onClick={() => goTo(page.id)}>
           <Icon name={page.icon} size={15} /><span>{page.label}</span>
@@ -424,7 +455,14 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {shows('theme') && <section className="settings-section" aria-labelledby="settings-theme-title">
         <h2 id="settings-theme-title">{tr('Chủ đề màu')}</h2>
         <div className="settings-row">
-          <div><label htmlFor="settings-theme">{tr('Chủ đề màu')}</label><p>{tr('Màu của toàn bộ app và editor. Cũng mở được bằng {themeKey} hoặc từ bảng lệnh ({paletteKey}).', { themeKey: formatKey('mod+k mod+t'), paletteKey: formatKey('mod+shift+p') })}</p></div>
+          <div><label htmlFor="settings-theme">{tr('Chủ đề màu')}</label><p>{(() => {
+            const themeKey = shortcutHint('theme_selector.toggle')
+            const paletteKey = shortcutHint('command_palette.toggle')
+            if (themeKey && paletteKey) return tr('Màu của toàn bộ app và editor. Cũng mở được bằng {themeKey} hoặc từ bảng lệnh ({paletteKey}).', { themeKey, paletteKey })
+            if (themeKey) return tr('Màu của toàn bộ app và editor. Cũng mở được bằng {themeKey}.', { themeKey })
+            if (paletteKey) return tr('Màu của toàn bộ app và editor. Cũng mở được từ bảng lệnh ({paletteKey}).', { paletteKey })
+            return tr('Màu của toàn bộ app và editor.')
+          })()}</p></div>
           <select id="settings-theme" value={themeId} onChange={(e) => setTheme(e.target.value)}>
             {THEMES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
@@ -439,7 +477,14 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {shows('editor') && <section className="settings-section" aria-labelledby="settings-editor-title">
         <h2 id="settings-editor-title">{tr('Trình soạn thảo')}</h2>
         <div className="settings-row">
-          <div><label htmlFor="settings-font-size">{tr('Cỡ chữ editor')}</label><p>{tr('Cỡ chữ cho nội dung tệp (8–32). {zoomIn} / {zoomOut} thu phóng tạm thời, {reset} đặt lại.', { zoomIn: formatKey('mod+='), zoomOut: formatKey('mod+-'), reset: formatKey('mod+0') })}</p></div>
+          <div><label htmlFor="settings-font-size">{tr('Cỡ chữ editor')}</label><p>{(() => {
+            const zoomIn = shortcutHint('editor.font.zoom_in')
+            const zoomOut = shortcutHint('editor.font.zoom_out')
+            const reset = shortcutHint('editor.font.zoom_reset')
+            return zoomIn && zoomOut && reset
+              ? tr('Cỡ chữ cho nội dung tệp (8–32). {zoomIn} / {zoomOut} thu phóng tạm thời, {reset} đặt lại.', { zoomIn, zoomOut, reset })
+              : tr('Cỡ chữ cho nội dung tệp (8–32).')
+          })()}</p></div>
           <NumberSetting id="settings-font-size" value={editorPrefs.fontSize} min={8} max={32} onChange={(fontSize) => setEditorPrefs({ fontSize })} />
         </div>
         <div className="settings-row">
@@ -518,15 +563,25 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
 
       {pages.some((p) => p.id === 'keymap') && <h1 id="settings-keymap" data-settings-page="keymap" className="settings-page-title">{tr('Phím tắt')}</h1>}
       {shows('keymap') && <section className="settings-section" aria-label={tr('Phím tắt')}>
-        <p className="muted">{tr('Bấm Đổi hoặc bấm đúp một dòng rồi nhấn tổ hợp mới; hợp âm hai bước như {chord} cũng được. Một phím chỉ thuộc một lệnh.', { chord: formatKey('mod+k mod+t') })}</p>
-        <KeymapEditor />
+        <p className="muted">{(() => {
+          const chord = shortcutHint('theme_selector.toggle') || shortcutHint('keymap.open')
+          return chord
+            ? tr('Bấm Đổi hoặc bấm đúp một dòng rồi nhấn tổ hợp mới; hợp âm hai bước như {chord} cũng được. Một phím chỉ thuộc một lệnh.', { chord })
+            : tr('Bấm Đổi hoặc bấm đúp một dòng rồi nhấn tổ hợp mới; hỗ trợ hợp âm hai bước. Một phím chỉ thuộc một lệnh.')
+        })()}</p>
+        <KeymapEditor initialQuery={initialKeymapQuery} onRecordingChange={setIsRecordingKeymap} />
       </section>}
 
       {pages.some((p) => p.id === 'panels') && <h1 id="settings-panels" data-settings-page="panels" className="settings-page-title">{tr('Bảng')}</h1>}
       {shows('chat') && <section className="settings-section" aria-labelledby="settings-chat-title">
         <h2 id="settings-chat-title">{tr('Khung chat AI')}</h2>
         <div className="settings-row">
-          <div><label htmlFor="settings-chat-dock">{tr('Vị trí')}</label><p>{tr('Bên trái dùng chung chỗ với cây tệp; bên phải đứng cạnh cây tệp. Ẩn/hiện bằng {key}.', { key: formatKey('mod+l') })}</p></div>
+          <div><label htmlFor="settings-chat-dock">{tr('Vị trí')}</label><p>{(() => {
+            const key = shortcutHint('agent.toggle')
+            return key
+              ? tr('Bên trái dùng chung chỗ với cây tệp; bên phải đứng cạnh cây tệp. Ẩn/hiện bằng {key}.', { key })
+              : tr('Bên trái dùng chung chỗ với cây tệp; bên phải đứng cạnh cây tệp.')
+          })()}</p></div>
           <select id="settings-chat-dock" value={chatDock} onChange={(e) => setChatDock(e.target.value === 'right' ? 'right' : 'left')}>
             <option value="left">{tr('Bên trái (gọn)')}</option>
             <option value="right">{tr('Bên phải')}</option>
@@ -690,7 +745,12 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
       {pages.some((p) => p.id === 'extensions') && <h1 id="settings-extensions" data-settings-page="extensions" className="settings-page-title">Extension</h1>}
       {shows('extensions') && <section className="settings-section" aria-labelledby="settings-extensions-title">
         <h2 id="settings-extensions-title">{tr('Extension đã cài')}</h2>
-        <p className="muted">{tr('Extension là một thư mục có')} <code>extension.json</code>{tr(', đóng góp theme (bảng màu) và lệnh (chèn văn bản hoặc chạy chuỗi lệnh có sẵn) cho bảng lệnh {key}. Extension không chạy mã trong app. Mẫu ở', { key: formatKey('mod+shift+p') })} <code>nexgraph/examples/extension-sample</code>.</p>
+        <p className="muted">{tr('Extension là một thư mục có')} <code>extension.json</code>{(() => {
+          const key = shortcutHint('command_palette.toggle')
+          return key
+            ? tr(', đóng góp theme (bảng màu) và lệnh (chèn văn bản hoặc chạy chuỗi lệnh có sẵn) cho bảng lệnh {key}. Extension không chạy mã trong app. Mẫu ở', { key })
+            : tr(', đóng góp theme (bảng màu) và lệnh (chèn văn bản hoặc chạy chuỗi lệnh có sẵn) cho bảng lệnh. Extension không chạy mã trong app. Mẫu ở')
+        })()} <code>nexgraph/examples/extension-sample</code>.</p>
         <ExtensionList />
       </section>}
 

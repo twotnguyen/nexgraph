@@ -15,6 +15,10 @@ describe('workbenchPanels', () => {
     expect(getWorkbenchPanel('git')?.render).toBeTypeOf('function')
   })
 
+  it('panel outline tách riêng sang lệnh outline.toggle thay vì editor.document_symbols', () => {
+    expect(getWorkbenchPanel('outline')?.command).toBe('outline.toggle')
+  })
+
   it('thêm một entry chỉ cần sửa mảng', () => {
     const fake: WorkbenchPanel = {
       id: 'fake', title: () => 'Fake', icon: null, command: 'command_palette.toggle', group: 'explore', render: () => null

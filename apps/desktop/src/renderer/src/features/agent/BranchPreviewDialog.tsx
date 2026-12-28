@@ -1,6 +1,7 @@
 import type { AgentMode, BranchPreviewResult, ForkPolicyMode } from '@nexgraph/contracts/agent-types'
 import { useEffect, useId, useRef } from 'react'
 import { tr } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 
 function formatBranchModeLabel(mode: AgentMode | null | undefined): string {
   if (mode === 'plan') return tr('Kế hoạch')
@@ -57,16 +58,15 @@ export function BranchPreviewDialog({
   const dialogRef = useRef<HTMLDivElement>(null)
   const disabled = loading || busy
 
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, Boolean(open && preview), () => {
+    if (!disabled) onClose()
+  })
+
   useEffect(() => {
-    if (!open) return
+    if (!open || !preview) return
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
     dialogRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        if (!disabled) onClose()
-        return
-      }
       if (event.key === 'Tab' && dialogRef.current) {
         const focusables = [...dialogRef.current.querySelectorAll<HTMLElement>(
           'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
@@ -88,7 +88,7 @@ export function BranchPreviewDialog({
       window.removeEventListener('keydown', onKeyDown)
       if (prev?.isConnected) prev.focus()
     }
-  }, [open, disabled, onClose])
+  }, [open, preview])
 
   if (!open || !preview) return null
 

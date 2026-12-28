@@ -2,9 +2,12 @@ import type { ArchEvidence, ProjectMap } from '@nexgraph/contracts/graph-types'
 import type { AtlasEdgeEvidence, AtlasGraphPayload, AtlasNodeMetric } from '@nexgraph/contracts/m5-extensions'
 import { type CSSProperties, type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { useCommand } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import {
   applyAtlasFilters,
   buildAtlasPayloadFromMap,
@@ -17,8 +20,22 @@ import {
   projectAtlas3DPoint,
   resolveAtlasScene
 } from './atlasLayout'
-import { Atlas3DCanvas } from './Atlas3DCanvas'
+import { Atlas3DCanvas, type Atlas3DCameraHandle } from './Atlas3DCanvas'
 import { PALETTE } from './mapStyle'
+
+export interface AtlasCanvasHandle {
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomReset: () => void
+  fitView: () => void
+  resetView: () => void
+  focusSearch: () => void
+  getMode: () => '2d' | '3d' | 'list'
+  setMode: (mode: '2d' | '3d' | 'list') => void
+  prevScene: () => void
+  nextScene: () => void
+  toggleInspector: () => void
+}
 
 export interface AtlasCanvasProps {
   projectId?: string
@@ -32,6 +49,12 @@ export interface AtlasCanvasProps {
   webglAvailable?: boolean
   /** Ghi đè trạng thái prefers-reduced-motion (hữu ích cho kiểm thử giảm chuyển động). */
   reducedMotion?: boolean
+  /** Chế độ hiển thị yêu cầu ban đầu từ MapView (khi xoay vòng phím V). */
+  initialMode?: '2d' | '3d' | 'list'
+  /** Tắt hook phím tắt độc lập khi đã được MapView điều phối. */
+  managedShortcuts?: boolean
+  /** Đăng ký API điều khiển cho MapView (zoom/fit/search/scenes/mode). */
+  onControlsReady?: (api: AtlasCanvasHandle | null) => void
   onSelectNode?: (nodeId: string | null) => void
   onOpenNode?: (nodeId: string) => void
   onOpenCode?: (file: string, line: number) => void
@@ -96,6 +119,9 @@ export function AtlasCanvas({
   selectedNodeId: selectedNodeIdProp,
   webglAvailable: webglProp,
   reducedMotion: reducedMotionProp,
+  initialMode,
+  managedShortcuts = false,
+  onControlsReady,
   onSelectNode,
   onOpenNode,
   onOpenCode,
@@ -191,7 +217,15 @@ export function AtlasCanvas({
   }, [payloadProp, fetchedPayload, mapData, effectiveWebgl, effectiveReducedMotion])
 
   const fallbackActive = !effectiveWebgl || effectiveReducedMotion
-  const [userModeOverride, setUserModeOverride] = useState<'2d' | '3d' | 'list' | null>(null)
+  const [userModeOverride, setUserModeOverride] = useState<'2d' | '3d' | 'list' | null>(initialMode ?? null)
+  const rootRef = useRef<HTMLElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const camera3DRef = useRef<Atlas3DCameraHandle | null>(null)
+  const [showInspector, setShowInspector] = useState(true)
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => {
+    if (initialMode) setUserModeOverride(initialMode)
+  }, [initialMode])
   useEffect(() => {
     if (!effectiveWebgl) {
       setUserModeOverride(null)
@@ -767,6 +801,101 @@ export function AtlasCanvas({
     setActiveSceneIndex(null)
   }, [])
 
+  const handleZoomIn = useCallback(() => {
+    if (activeMode === '3d') camera3DRef.current?.zoomIn()
+    else setZoomScale((z) => Math.min(2, Number((z + 0.2).toFixed(2))))
+  }, [activeMode])
+  const handleZoomOut = useCallback(() => {
+    if (activeMode === '3d') camera3DRef.current?.zoomOut()
+    else setZoomScale((z) => Math.max(0.6, Number((z - 0.2).toFixed(2))))
+  }, [activeMode])
+  const handleZoomReset = useCallback(() => {
+    if (activeMode === '3d') camera3DRef.current?.zoomReset()
+    else setZoomScale(1)
+  }, [activeMode])
+  const handleFitView = useCallback(() => {
+    if (activeMode === '3d') camera3DRef.current?.fitView()
+    else setZoomScale(1)
+  }, [activeMode])
+  const handleResetView = useCallback(() => {
+    if (activeMode === '3d') camera3DRef.current?.resetView()
+    else setZoomScale(1)
+  }, [activeMode])
+  const handleFocusSearch = useCallback(() => {
+    searchInputRef.current?.focus()
+    searchInputRef.current?.select()
+  }, [])
+  const handlePrevScene = useCallback(() => {
+    if (scenes.length === 0) return
+    if (activeSceneIndex !== null && activeSceneIndex > 0) stepToScene(activeSceneIndex - 1)
+  }, [scenes.length, activeSceneIndex, stepToScene])
+  const handleNextScene = useCallback(() => {
+    if (scenes.length === 0) return
+    if (activeSceneIndex === null) stepToScene(0)
+    else if (activeSceneIndex < scenes.length - 1) stepToScene(activeSceneIndex + 1)
+  }, [scenes.length, activeSceneIndex, stepToScene])
+  const handleToggleInspector = useCallback(() => setShowInspector((v) => !v), [])
+
+  const activeModeRef = useRef(activeMode)
+  activeModeRef.current = activeMode
+
+  useEffect(() => {
+    if (!onControlsReady) return
+    onControlsReady({
+      zoomIn: handleZoomIn,
+      zoomOut: handleZoomOut,
+      zoomReset: handleZoomReset,
+      fitView: handleFitView,
+      resetView: handleResetView,
+      focusSearch: handleFocusSearch,
+      getMode: () => activeModeRef.current,
+      setMode: (mode) => setUserModeOverride(mode),
+      prevScene: handlePrevScene,
+      nextScene: handleNextScene,
+      toggleInspector: handleToggleInspector
+    })
+    return () => onControlsReady(null)
+  }, [onControlsReady, handleZoomIn, handleZoomOut, handleZoomReset, handleFitView, handleResetView, handleFocusSearch, handlePrevScene, handleNextScene, handleToggleInspector])
+
+  useCommand('canvas.zoom_in', handleZoomIn, !managedShortcuts)
+  useCommand('canvas.zoom_out', handleZoomOut, !managedShortcuts)
+  useCommand('canvas.zoom_reset', handleZoomReset, !managedShortcuts)
+  useCommand('canvas.fit_to_view', handleFitView, !managedShortcuts)
+
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, !managedShortcuts && maximized, () => setMaximized(false))
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, Boolean(selectedEdgeKey || activeSelectedId), () => {
+    if (selectedEdgeKey) {
+      setSelectedEdgeKey(null)
+      return
+    }
+    selectNode(null)
+  })
+
+  useViewShortcuts(rootRef, {
+    enabled: !managedShortcuts,
+    scopeLabel: 'AtlasCanvas',
+    onFullscreen: () => setMaximized((v) => !v),
+    onZoomIn: handleZoomIn,
+    onZoomOut: handleZoomOut,
+    onZoomReset: handleZoomReset,
+    onFit: handleFitView,
+    onResetView: handleResetView,
+    onLocalSearch: handleFocusSearch,
+    onToggleInspector: handleToggleInspector,
+    onPagePrev: scenes.length > 0 ? handlePrevScene : undefined,
+    onPageNext: scenes.length > 0 ? handleNextScene : undefined,
+    onCustomKey: {
+      v: () => {
+        const order: Array<'2d' | '3d' | 'list'> = ['2d', '3d', 'list']
+        const next = order[(order.indexOf(activeModeRef.current) + 1) % order.length]
+        setUserModeOverride(next)
+      }
+    },
+    localShortcuts: [
+      { key: 'v', title: tr('Đổi chế độ Atlas 2D / 3D / Danh sách'), scope: 'AtlasCanvas' }
+    ]
+  })
+
   const evidenceSummary = useMemo(() => {
     let withEv = 0
     let missingEv = 0
@@ -819,12 +948,15 @@ export function AtlasCanvas({
 
   return (
     <section
-      className="atlas-view"
+      ref={rootRef}
+      tabIndex={-1}
+      data-shortcut-scope="canvas"
+      className={`atlas-view atlas-canvas${!managedShortcuts && maximized ? ' is-maximized' : ''}`}
       aria-label={tr('Atlas 2D kiến trúc')}
       data-mode={activeMode}
       data-reduced-motion={effectiveReducedMotion ? 'true' : 'false'}
       data-webgl-available={effectiveWebgl ? 'true' : 'false'}
-      style={rootStyle}
+      style={!managedShortcuts && maximized ? { ...rootStyle, position: 'fixed', inset: 0, zIndex: 60 } : rootStyle}
     >
       {/* Thanh điều khiển Atlas 2D / 3D / Danh sách & Xuất Video WebM sạch giấy phép */}
       <header style={headerBarStyle}>
@@ -942,6 +1074,7 @@ export function AtlasCanvas({
             {tr('Tìm nút')}
           </label>
           <input
+            ref={searchInputRef}
             id={searchInputId}
             type="search"
             value={searchQuery}
@@ -1368,6 +1501,7 @@ export function AtlasCanvas({
               onSelectNode={selectNode}
               onSelectEdge={handleSelectEdge}
               edgeKeyOf={edgeKeyOf}
+              onCameraApiReady={(api) => { camera3DRef.current = api }}
             />
           ) : (
             /* Chế độ fallback: danh sách tương tác accessible không hoạt cảnh */
@@ -1470,6 +1604,7 @@ export function AtlasCanvas({
         </div>
 
         {/* Cột thanh tra nút & bằng chứng cạnh import */}
+        {showInspector && (
         <aside aria-label={tr('Chi tiết nút & bằng chứng cạnh')} style={inspectorPaneStyle}>
           {selectedNode ? (
             <section style={cardStyle} aria-label={tr('Thông tin nút đã chọn')}>
@@ -1664,6 +1799,7 @@ export function AtlasCanvas({
             )}
           </section>
         </aside>
+        )}
       </div>
     </section>
   )

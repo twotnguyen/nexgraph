@@ -10,14 +10,21 @@ describe('CommandPalette recorder', () => {
   let unregister: (() => void)[]
   let exported = vi.fn()
   let settings = vi.fn()
+  let revert = vi.fn()
 
   beforeEach(() => {
     localStorage.clear()
     setBinding('graph.export', null)
     setBinding('settings.open', null)
+    setBinding('file.revert', null)
     exported = vi.fn()
     settings = vi.fn()
-    unregister = [registerHandler('graph.export', exported), registerHandler('settings.open', settings)]
+    revert = vi.fn()
+    unregister = [
+      registerHandler('graph.export', exported),
+      registerHandler('settings.open', settings),
+      registerHandler('file.revert', revert)
+    ]
     uninstall = installKeymap()
     render(<CommandPaletteHost />)
     act(() => { runCommand('command_palette.toggle') })
@@ -28,13 +35,14 @@ describe('CommandPalette recorder', () => {
     for (const remove of unregister) remove()
     setBinding('graph.export', null)
     setBinding('settings.open', null)
+    setBinding('file.revert', null)
     vi.useRealTimers()
   })
 
   it('reflects the selected command and records a two-stroke binding without running it', () => {
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
-    fireEvent.mouseMove(must(screen.getAllByRole('option').find((row) => row.dataset.commandId === 'graph.export')))
-    expect(screen.getByRole('button', { name: /Thêm phím tắt/ })).toBeInTheDocument()
+    fireEvent.mouseMove(must(screen.getAllByRole('option').find((row) => row.dataset.commandId === 'file.revert')))
+    expect(screen.getByRole('button', { name: /Thêm phím tắt/ })).toBeEnabled()
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', ctrlKey: true })
     const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })
     expect(recorder).toHaveFocus()
@@ -42,11 +50,11 @@ describe('CommandPalette recorder', () => {
     fireEvent.keyDown(recorder, { key: 'k', code: 'KeyK', ctrlKey: true })
     fireEvent.keyDown(recorder, { key: 'e', code: 'KeyE', ctrlKey: true })
     fireEvent.keyDown(recorder, { key: 'Enter', code: 'Enter' })
-    expect(bindingFor('graph.export')).toBe('mod+k mod+e')
-    expect(JSON.parse(localStorage.getItem('nexgraph.keybindings') ?? 'null')['graph.export']).toBe('mod+k mod+e')
-    expect(screen.getByRole('button', { name: /Đổi phím tắt.*(⌘↩|Ctrl\+Enter)/ })).toBeInTheDocument()
+    expect(bindingFor('file.revert')).toBe('mod+k mod+e')
+    expect(JSON.parse(localStorage.getItem('nexgraph.keybindings') ?? 'null')['file.revert']).toBe('mod+k mod+e')
+    expect(screen.getByRole('button', { name: /Đổi phím tắt.*(⌘↩|Ctrl\+Enter)/ })).toBeEnabled()
     expect(input).toHaveFocus()
-    expect(exported).not.toHaveBeenCalled()
+    expect(revert).not.toHaveBeenCalled()
   })
 
   it('updates the footer for mouse selection and opens the recorder with Command+Enter', () => {
@@ -55,9 +63,9 @@ describe('CommandPalette recorder', () => {
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
     const rows = screen.getAllByRole('option')
     fireEvent.mouseMove(must(rows.find((row) => row.dataset.commandId === 'graph.export')))
-    expect(screen.getByRole('button', { name: /Đổi phím tắt/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Đổi phím tắt/ })).toBeEnabled()
     fireEvent.mouseMove(must(rows.find((row) => row.dataset.commandId === 'settings.open')))
-    expect(screen.getByRole('button', { name: /Thêm phím tắt/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Thêm phím tắt/ })).toBeEnabled()
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', metaKey: true })
     expect(screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })).toHaveFocus()
     expect(exported).not.toHaveBeenCalled()
@@ -82,11 +90,11 @@ describe('CommandPalette recorder', () => {
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
     const rows = screen.getAllByRole('option')
     fireEvent.mouseMove(must(rows.find((row) => row.dataset.commandId === 'graph.export')))
-    fireEvent.click(screen.getByRole('button', { name: /Thêm phím tắt/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Đổi phím tắt/ }))
     const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })
     fireEvent.keyDown(recorder, { key: 'j', code: 'KeyJ', ctrlKey: true })
     fireEvent.keyDown(recorder, { key: 'Escape', code: 'Escape' })
-    expect(bindingFor('graph.export')).toBe('')
+    expect(bindingFor('graph.export')).toBe('mod+k e')
     expect(screen.queryByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })).toBeNull()
     expect(input).toHaveFocus()
     vi.useFakeTimers()
@@ -115,7 +123,9 @@ describe('CommandPalette chrome', () => {
       expect(row.textContent).not.toMatch(/undefined/)
     }
     const exportRow = must(rows.find((row) => row.dataset.commandId === 'graph.export'))
-    expect(exportRow.querySelector('kbd')).toHaveTextContent('—')
+    expect(exportRow.querySelector('kbd')).toHaveTextContent(formatKey(bindingFor('graph.export')))
+    const revertRow = must(rows.find((row) => row.dataset.commandId === 'file.revert'))
+    expect(revertRow.querySelector('kbd')).toHaveTextContent('—')
     const settingsRow = must(rows.find((row) => row.dataset.commandId === 'settings.open'))
     expect(settingsRow.querySelector('kbd')).toHaveTextContent(formatKey(bindingFor('settings.open')))
   })
@@ -123,32 +133,31 @@ describe('CommandPalette chrome', () => {
   it('offers add, change and run footer actions backed by real handlers', () => {
     vi.useFakeTimers()
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
-    const exportRow = must(screen.getAllByRole('option').find((row) => row.dataset.commandId === 'graph.export'))
-    fireEvent.mouseMove(exportRow)
+    const revertRow = must(screen.getAllByRole('option').find((row) => row.dataset.commandId === 'file.revert'))
+    fireEvent.mouseMove(revertRow)
     fireEvent.click(screen.getByRole('button', { name: /Thêm phím tắt/ }))
     const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })
     fireEvent.keyDown(recorder, { key: 'j', code: 'KeyJ', ctrlKey: true })
     fireEvent.keyDown(recorder, { key: 'Enter', code: 'Enter' })
-    expect(bindingFor('graph.export')).toBe('mod+j')
+    expect(bindingFor('file.revert')).toBe('mod+j')
     fireEvent.click(screen.getByRole('button', { name: /Đổi phím tắt/ }))
     expect(screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })).toHaveFocus()
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' }), { key: 'Escape' })
     fireEvent.click(screen.getByRole('button', { name: /Chạy/ }))
     act(() => vi.runAllTimers())
-    expect(exported).toHaveBeenCalledOnce()
+    expect(revert).toHaveBeenCalledOnce()
     expect(input).not.toBeInTheDocument()
   })
 
-  it('opens filtered to indent when the indentation selector command runs', () => {
+  it('does not register a fake editor.indentation_selector fallback when no EditorTab is mounted', () => {
+    expect(screen.getAllByRole('option').some((row) => row.dataset.commandId === 'editor.indentation_selector')).toBe(false)
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Bảng lệnh' }), { key: 'Escape' })
     expect(screen.queryByRole('combobox', { name: 'Bảng lệnh' })).toBeNull()
-    act(() => { runCommand('editor.indentation_selector') })
-    const input = screen.getByRole('combobox', { name: 'Bảng lệnh' }) as HTMLInputElement
-    expect(input.value).toBe('indent')
-    expect(screen.getAllByRole('option').some((row) => row.dataset.commandId === 'editor.indentation_selector')).toBe(true)
+    expect(runCommand('editor.indentation_selector')).toBe(false)
+    expect(screen.queryByRole('combobox', { name: 'Bảng lệnh' })).toBeNull()
   })
 
-  it('opens graph-prioritized Command Palette via command_palette.graph and Ctrl/Cmd+K fallback', () => {
+  it('opens graph-prioritized Command Palette via command_palette.graph (Mod+K Mod+K) without dead single Mod+K fallback', () => {
     const reindex = vi.fn()
     const recluster = vi.fn()
     const ask = vi.fn()
@@ -160,11 +169,15 @@ describe('CommandPalette chrome', () => {
       registerHandler('graph.verify', verify)
     ]
     try {
-      // Đóng bảng hiện tại trước khi thử mở bảng lệnh đồ thị.
       fireEvent.keyDown(screen.getByRole('combobox', { name: 'Bảng lệnh' }), { key: 'Escape' })
       expect(screen.queryByRole('combobox', { name: 'Bảng lệnh' })).toBeNull()
 
-      act(() => { runCommand('command_palette.graph') })
+      // Một lần Ctrl+K đơn không tự mở bảng lệnh (đã gỡ dead code bubble fallback).
+      fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true })
+      expect(screen.queryByRole('combobox', { name: 'Bảng lệnh' })).toBeNull()
+
+      // Nhấn tiếp Ctrl+K lần 2 (hợp âm Ctrl+K Ctrl+K) -> mở bảng lệnh ưu tiên đồ thị.
+      fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true })
       const rows = screen.getAllByRole('option')
       const ids = rows.map((row) => row.dataset.commandId)
       expect(ids).not.toContain('command_palette.toggle')
@@ -173,19 +186,9 @@ describe('CommandPalette chrome', () => {
       expect(ids).toContain('graph.recluster')
       expect(ids).toContain('graph.ask')
       expect(ids).toContain('graph.verify')
-      // Các lệnh đồ thị đứng trước các lệnh chung như settings.open.
       expect(ids.indexOf('graph.reindex')).toBeLessThan(ids.indexOf('settings.open'))
-
-      // Đóng và kiểm tra sự kiện Ctrl+K dự phòng ở window (không bị ngăn mặc định).
-      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Bảng lệnh' }), { key: 'Escape' })
-      uninstall()
-      fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true })
-      expect(screen.getByRole('combobox', { name: 'Bảng lệnh' })).toBeInTheDocument()
-      const kIds = screen.getAllByRole('option').map((row) => row.dataset.commandId)
-      expect(kIds.indexOf('graph.ask')).toBeLessThan(kIds.indexOf('settings.open'))
     } finally {
       for (const remove of extra) remove()
-      uninstall = installKeymap()
     }
   })
 })

@@ -122,8 +122,19 @@ export function canOpenPageSource(file: string | null | undefined): boolean {
 /** Kênh IPC giữa preload của trang, main và renderer của app (một chỗ để không lệch tên). */
 export const GRAPH_PAGE_NODE_CHANNEL = 'graph-pages:node'
 export const GRAPH_PAGE_NODE_SELECTED = 'graph-pages:node-selected'
+export const GRAPH_PAGE_SHORTCUT_CHANNEL = 'graph-pages:shortcut'
 export const GRAPH_PAGE_THEME_CHANNEL = 'nxpage:theme'
 export const GRAPH_PAGE_LOCALE_CHANNEL = 'nxpage:locale'
+
+/** Phím tắt điều hướng toàn cục được main chuyển tiếp từ `<webview>` (`nxpage://`) về cửa sổ chủ. */
+export interface GraphPageShortcutEvent {
+  key: string
+  code: string
+  ctrlKey: boolean
+  metaKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+}
 
 export type LocalWikiGoal = 'learn' | 'debug' | 'modify'
 

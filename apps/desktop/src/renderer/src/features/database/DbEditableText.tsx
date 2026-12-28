@@ -1,6 +1,7 @@
 import { useRef, useState, type KeyboardEvent } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msgText, type Message } from '../../shared/lib/messages'
 
 export interface DbEditableTextProps {
@@ -49,13 +50,10 @@ export function DbEditableText({ userValue, fromCode, label, onSave }: DbEditabl
       setSaving(false)
     }
   }
+  useEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, draft !== null, close)
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Escape') {
-      // Esc của ô đang sửa chỉ huỷ việc sửa, không thoát toàn khung hay đóng bảng thông tin.
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-    } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void commit()
     }

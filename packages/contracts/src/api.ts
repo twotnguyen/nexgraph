@@ -72,7 +72,7 @@ import type {
   AstSearchOptions, AstSearchResult, ModelRoutingView, NarrativeOptions, NarrativeResult, NarrativeTarget,
   ProjectAiSettings, SemanticEstimate, SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderOptions, TopoOrderResult
 } from './graph-types'
-import type { DiagramValidateInput, DiagramValidateResult, GraphPagesStatus, GraphPageSelection, LocalWikiData, PinDiagramRequest, PinDiagramResult } from './graph-pages'
+import type { DiagramValidateInput, DiagramValidateResult, GraphPagesStatus, GraphPageSelection, GraphPageShortcutEvent, LocalWikiData, PinDiagramRequest, PinDiagramResult } from './graph-pages'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from './view-shell'
 import type {
   DbAccessFlowDetail,
@@ -268,6 +268,8 @@ export type ExtensionInfo = { id: string; name: string; version: string; descrip
 export type HostCommand = { name: string; arg?: unknown }
 /** Lệnh do menu hệ thống (File/Edit/View) gửi sang renderer. */
 export type AppMenuAction = { id: string }
+/** Thao tác thu phóng toàn cửa sổ (Contextual App Zoom). */
+export type WindowZoomAction = 'in' | 'out' | 'reset'
 
 /** API mà preload phơi ra renderer qua `window.nexgraph`. Lỗi từ engine là đối tượng `{ name, code, message }` (không phải Error: contextBridge làm mất thuộc tính của Error). */
 /** Lỗi refresh nền do watcher gửi sang renderer; main đã gộp lỗi lặp. */
@@ -311,13 +313,17 @@ export interface NexGraphApi {
   file?: {
     pickOpen(projectId?: string): Promise<{ path: string; relative?: string } | null>
   }
-  /** Tạo cửa sổ NexGraph mới (menu File → New Window). */
+  /** Tạo cửa sổ NexGraph mới (menu File → New Window) và điều khiển cửa sổ hiện tại. */
   window?: {
     openNew(): Promise<void>
     /** Windows/Linux: thanh trên cùng của app thay thanh tiêu đề native (nút ☰ + vùng kéo + chừa chỗ nút cửa sổ). macOS: false. */
     customTitlebar?: boolean
     /** Đổi màu nút thu nhỏ/phóng to/đóng theo theme (chỉ có tác dụng khi `customTitlebar`). Màu hex hoặc rgb(). */
     setTitlebarColors?(colors: { color: string; symbolColor: string }): Promise<void>
+    /** Bật/tắt chế độ toàn màn hình của cửa sổ hiện tại (trả về trạng thái mới). */
+    toggleFullscreen?(): Promise<boolean>
+    /** Thu phóng mức zoom cửa sổ hiện tại theo bước 0.5 hoặc đặt lại về 0 (trả về mức zoom mới). */
+    zoom?(action: WindowZoomAction): Promise<number>
   }
   /** Menu hệ thống File/Edit/View do main dựng; renderer đăng ký để chạy lệnh. */
   menu?: {
@@ -326,6 +332,8 @@ export interface NexGraphApi {
     setLocale(locale: 'vi' | 'en'): Promise<void>
     /** Mở menu ứng dụng dạng popup tại toạ độ trong cửa sổ (nút ☰ khi `window.customTitlebar`). */
     popup?(at: { x: number; y: number }): Promise<void>
+    /** Đồng bộ phím tắt 1 bước hiện hành sang menu native (chỉ hiển thị, không tranh bắt phím). */
+    syncAccelerators?(accelerators: Record<string, string>): Promise<void>
   }
   /** Màn Giấy phép mã nguồn mở: đọc `THIRD_PARTY_LICENSES.md` đã đóng gói (Resources) hoặc ở gốc repo khi dev. */
   licenses?: {
@@ -797,6 +805,8 @@ export interface NexGraphApi {
     story?(projectId: string, opts?: { parent?: string; focus?: string; lang?: 'vi' | 'en' }): Promise<StoryFilmstripData>
     /** Nút được chọn trong trang nhúng; trả về hàm huỷ đăng ký. */
     onNodeSelected(cb: (selection: GraphPageSelection) => void): () => void
+    /** Phím tắt điều hướng toàn cục chuyển tiếp từ `<webview>` (`nxpage://`) về cửa sổ chủ; trả về hàm huỷ đăng ký. */
+    onShortcut?(cb: (shortcut: GraphPageShortcutEvent) => void): () => void
   }
   /** Tuỳ chọn thẻ không gian làm việc lưu trong `app.db` (M0). */
   workspace?: {

@@ -1,6 +1,6 @@
 import type { GraphNode, MemoryItem, MemoryKind, MemoryQuery, MemoryRecall, SearchHit } from '@nexgraph/contracts/graph-types'
 import type { AnchorAnnotation } from '@nexgraph/contracts/m3-analysis'
-import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate } from '../../shared/lib/locale'
@@ -97,6 +97,18 @@ export function NodeMemory({
   const [knownAtDraft, setKnownAtDraft] = useState('')
   const [appliedAsOf, setAppliedAsOf] = useState<number | null>(null)
   const [appliedKnownAt, setAppliedKnownAt] = useState<number | null>(null)
+  const noteInputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    const onFocusMemory = () => {
+      setTab('active')
+      requestAnimationFrame(() => {
+        noteInputRef.current?.focus()
+      })
+    }
+    window.addEventListener('nexgraph:graph-focus-memory', onFocusMemory)
+    return () => window.removeEventListener('nexgraph:graph-focus-memory', onFocusMemory)
+  }, [])
 
   const includeHistory = tab === 'history'
 
@@ -514,7 +526,7 @@ export function NodeMemory({
                 </div>
               )}
             </div>
-            <textarea aria-label={vi.memory.textLabel} placeholder={tr('Ghi chú kiến trúc, quyết định hoặc lưu ý cho nút này…')} rows={2} maxLength={4000} disabled={submitting} value={text} onChange={(e) => setText(e.target.value)} />
+            <textarea ref={noteInputRef} aria-label={vi.memory.textLabel} placeholder={tr('Ghi chú kiến trúc, quyết định hoặc lưu ý cho nút này…')} rows={2} maxLength={4000} disabled={submitting} value={text} onChange={(e) => setText(e.target.value)} />
             <button type="submit" disabled={submitting || !text.trim()}>{superseding ? tr('Lưu bản thay thế') : vi.memory.add}</button>
           </form>
           {note && <p role="status" className="small">{msgText(note)}</p>}

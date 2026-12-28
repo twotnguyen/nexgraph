@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import type { ArchPattern } from '@nexgraph/contracts/graph-types'
 import { Icon } from '../../shared/ui/icons'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useLocale } from '../../shared/lib/locale'
 import { tr, vi } from '../../i18n/strings'
 import { buildArchAskPrompt, confidenceLabel, hasVisiblePattern, layerColor } from './archPatternModel'
@@ -19,24 +20,21 @@ export function ArchPatternBadge({ pattern, onOpenArch, onAskNex }: ArchPatternB
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
 
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, open, () => setOpen(false))
+
   useEffect(() => {
     if (!open) return
     window.dispatchEvent(new CustomEvent('nexgraph:overlay-open', { detail: overlayId }))
     const onOverlayOpen = (event: Event): void => {
       if ((event as CustomEvent<string>).detail !== overlayId) setOpen(false)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false)
-    }
     const onPointerDown = (e: MouseEvent): void => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false)
     }
     window.addEventListener('nexgraph:overlay-open', onOverlayOpen)
-    document.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onPointerDown)
     return () => {
       window.removeEventListener('nexgraph:overlay-open', onOverlayOpen)
-      document.removeEventListener('keydown', onKey)
       document.removeEventListener('mousedown', onPointerDown)
     }
   }, [open, overlayId])

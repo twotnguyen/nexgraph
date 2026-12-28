@@ -1,11 +1,13 @@
-import { app, dialog, Menu } from 'electron'
+import { app, BrowserWindow, dialog, Menu } from 'electron'
 import type { UpdateState } from '@nexgraph/contracts/update-types'
 import { realpathSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
 import { isMenuLocale, pickFileTitle } from './app-menu-labels'
 import { getMenuLocale, setMenuLocale } from './app-menu-locale'
+import { sanitizeMenuAccelerators, setAppMenuAccelerators, updateAppMenuAccelerators } from './appMenu'
 import { readCurrentLicenses } from './licenses'
 import { applyTitlebarColors, parseTitlebarColors, popupAppMenu } from './titlebar'
+import { applyWindowZoom, isWindowZoomAction, toggleWindowFullscreen } from './windows'
 import type { IpcContext } from '../platform/ipc-context'
 import { UserError } from '../platform/user-error'
 
@@ -28,7 +30,7 @@ const fallbackUpdateState = (): UpdateState => ({
 
 /** Kênh của khung ứng dụng: chọn thư mục/tệp, cửa sổ mới, menu native, giấy phép, phiên bản, cập nhật. */
 export function registerAppIpc(ctx: IpcContext, updateLifecycle?: UpdateLifecycle): void {
-  const { on, onTrusted, getWindow, openWindow, rebuildMenu, rootOf } = ctx
+  const { on, onFrom, onTrusted, getWindow, openWindow, rebuildMenu, rootOf } = ctx
   on('project:pick-folder', async () => {
     const win = getWindow()
     const opts = { properties: ['openDirectory' as const], title: 'Chọn thư mục mã nguồn' }
@@ -45,12 +47,37 @@ export function registerAppIpc(ctx: IpcContext, updateLifecycle?: UpdateLifecycl
     setMenuLocale(value)
     rebuildMenu?.(value)
   })
+  // Đồng bộ bảng phím tắt hiện hành từ renderer sang menu native (chỉ hiển thị accelerator, không tranh bắt phím).
+  onTrusted('app-menu:sync-accelerators', async (value?: unknown) => {
+    const parsed = sanitizeMenuAccelerators(value)
+    if (!parsed) throw new UserError('bad_param', 'Bảng phím tắt menu không hợp lệ.')
+    if (rebuildMenu) {
+      setAppMenuAccelerators(parsed)
+      rebuildMenu(getMenuLocale())
+    } else {
+      updateAppMenuAccelerators(parsed, getWindow)
+    }
+  })
   // Windows/Linux: thanh tiêu đề của app thay thanh native — menu mở từ nút ☰, nút cửa sổ đổi màu theo theme.
   onTrusted('app-menu:popup', async (at?: unknown) => { popupAppMenu(getWindow(), Menu.getApplicationMenu(), at) })
   onTrusted('window:titlebar-colors', async (value?: unknown) => {
     const colors = parseTitlebarColors(value)
     if (!colors) throw new UserError('bad_color', 'Màu thanh tiêu đề không hợp lệ.')
     applyTitlebarColors(getWindow(), colors, process.platform)
+  })
+  onFrom('window:toggle-fullscreen', async (sender) => {
+    const fromSender = BrowserWindow.fromWebContents(sender)
+    const win = (fromSender && typeof fromSender.isFullScreen === 'function' && typeof fromSender.setFullScreen === 'function')
+      ? fromSender
+      : getWindow()
+    return toggleWindowFullscreen(win)
+  })
+  onFrom('window:zoom', async (sender, action?: unknown) => {
+    if (!isWindowZoomAction(action)) throw new UserError('bad_param', 'Thao tác thu phóng cửa sổ không hợp lệ.')
+    const target = (typeof sender.getZoomLevel === 'function' && typeof sender.setZoomLevel === 'function')
+      ? sender
+      : getWindow()?.webContents
+    return applyWindowZoom(target, action)
   })
   // Màn Giấy phép mã nguồn mở + mục Giới thiệu: chỉ đọc tệp đi kèm, không nhận đường dẫn từ renderer.
   onTrusted('licenses:read', () => readCurrentLicenses())

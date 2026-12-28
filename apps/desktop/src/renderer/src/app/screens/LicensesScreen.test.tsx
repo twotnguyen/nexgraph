@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installNexgraph } from '../../test-utils'
@@ -154,5 +154,17 @@ describe('màn Giấy phép mã nguồn mở (LIC-2)', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Could not read the open source license file included with the app.')
     expect(alert.textContent).not.toMatch(/[ăâđêôơư]/i)
+  })
+
+  it('Ctrl+F focus ô tìm và Esc đóng màn Giấy phép qua useEscapeLayer', async () => {
+    installNexgraph({ licenses: { read: vi.fn(async () => ({ text: TEXT, path: '/x/THIRD_PARTY_LICENSES.md' })) } })
+    const onBack = vi.fn()
+    render(<LicensesScreen onBack={onBack} />)
+    const search = await screen.findByRole('searchbox', { name: 'Tìm trong giấy phép' })
+    fireEvent.keyDown(window, { key: 'f', code: 'KeyF', ctrlKey: true })
+    expect(search).toHaveFocus()
+
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+    expect(onBack).toHaveBeenCalledOnce()
   })
 })

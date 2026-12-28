@@ -35,6 +35,8 @@ export interface PatternCompareViewProps {
   data?: PatternCompareData | null
   /** Bộ nạp tuỳ chọn; mặc định gọi `window.nexgraph.arch.patternCompare(projectId)`. */
   loadPatternCompare?: (projectId: string) => Promise<PatternCompareData>
+  /** Tín hiệu bật/tắt lọc chỉ vi phạm khi nhấn phím X từ ArchitectureCanvas. */
+  toggleViolationsSignal?: number
   onOpenCode: (file: string, line?: number, endLine?: number) => void
   onOpenTab?: (tabId: string) => void
   onLayerSelect?: (layerId: string | null) => void
@@ -225,6 +227,7 @@ export function PatternCompareView({
   revision = 0,
   data: injectedData,
   loadPatternCompare,
+  toggleViolationsSignal,
   onOpenCode,
   onOpenTab,
   onLayerSelect,
@@ -243,6 +246,13 @@ export function PatternCompareView({
 
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
   const [violationsOnly, setViolationsOnly] = useState(false)
+  const prevToggleSigRef = useRef(toggleViolationsSignal)
+  useEffect(() => {
+    if (toggleViolationsSignal !== undefined && toggleViolationsSignal !== prevToggleSigRef.current) {
+      prevToggleSigRef.current = toggleViolationsSignal
+      setViolationsOnly((v) => !v)
+    }
+  }, [toggleViolationsSignal])
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)

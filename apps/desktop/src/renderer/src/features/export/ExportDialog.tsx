@@ -9,6 +9,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber, getLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
@@ -214,17 +215,14 @@ export function ExportDialog({
     setError(null)
   }, [scopeKey])
 
-  // Modal đúng nghĩa: đưa focus vào trong, giữ Tab trong hộp thoại, Escape đóng và trả focus về nút đã mở.
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, !capturing, requestClose)
+
+  // Modal đúng nghĩa: đưa focus vào trong, giữ Tab trong hộp thoại, Escape đóng qua escapeStack và trả focus về nút đã mở.
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const focusables = (): HTMLElement[] => Array.from(dialog.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])
     dialog.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        requestClose()
-        return
-      }
       if (e.key !== 'Tab') return
       const controls = focusables()
       if (controls.length === 0) {
@@ -250,7 +248,7 @@ export function ExportDialog({
       document.removeEventListener('keydown', onKey)
       if (previous?.isConnected) previous.focus()
     }
-  }, [requestClose])
+  }, [])
 
   const exporterBridge = (
     typeof window !== 'undefined' ? window.nexgraph?.exporter : undefined

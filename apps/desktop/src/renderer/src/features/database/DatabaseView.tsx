@@ -16,14 +16,17 @@ import type {
 } from '@nexgraph/contracts/db-types'
 import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { useCommand } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
-import { DbCanvasProvider } from './DbCanvasControls'
+import { DbCanvasProvider, type DbViewportApi } from './DbCanvasControls'
 import { DbCopyButton, useCopyFeedback } from './DbCopyButton'
 import { DbDiagBadgeProvider } from './DbDiagBadge'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
@@ -146,11 +149,6 @@ function matchesSearch(table: DbTable, rawQuery: string): boolean {
   return table.columns.some(
     (col) => col.name.toLowerCase().includes(q) || col.data_type.toLowerCase().includes(q)
   )
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]') !== null
 }
 
 /**
@@ -372,6 +370,12 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
   }, [projectId, reindexing])
 
   const rootRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const viewportApiRef = useRef<DbViewportApi | null>(null)
+  const registerViewportApi = useCallback((api: DbViewportApi | null) => {
+    viewportApiRef.current = api
+  }, [])
+  const [crudTransposeSig, setCrudTransposeSig] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
   const [announcement, setAnnouncement] = useState<Message | null>(null)
   const changeFullscreen = useCallback((next: boolean) => {
@@ -379,33 +383,30 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     setAnnouncement(next ? msg('Đã bật toàn khung. Nhấn Esc để thoát.') : msg('Đã thoát toàn khung.'))
   }, [])
 
-  // Phím tắt của thẻ: F bật/tắt toàn khung (không bắt khi đang gõ chữ hay tiêu điểm ở ngoài thẻ), Esc thoát toàn khung
-  // trước rồi mới đóng bảng thông tin. Menu đang mở tự xử lý Esc của nó (`useMenu`).
   const ready = !loading && !error && schema?.status !== 'needs_reindex' && schema?.status !== 'empty' && (schema?.tables.length ?? 0) > 0
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
-      if (event.key === 'Escape') {
-        if (fullscreen) changeFullscreen(false)
-        else if (inspectorOpen) {
-          setInspectorOpen(false)
-          setSelectedTableId(null)
-          setSelectedRelationId(null)
-        }
-        return
-      }
-      if (event.key.toLowerCase() !== 'f' || event.shiftKey || event.repeat || !ready) return
-      const target = event.target
-      const inView = target === document.body || (target instanceof globalThis.Node && rootRef.current?.contains(target))
-      if (!inView || isTypingTarget(target)) return
-      event.preventDefault()
-      changeFullscreen(!fullscreen)
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [fullscreen, inspectorOpen, ready, changeFullscreen])
+  const activeModeForShortcuts = DB_MODES.find((m) => m.id === mode)
+  const isCanvasModeForShortcuts = activeModeForShortcuts?.canvas ?? true
+  const searchableForShortcuts = mode !== 'stats' && !(mode === 'dfd' && dfdLevel === 0)
 
-  const togglePaperMode = () => {
+  const handleZoomIn = useCallback(() => { viewportApiRef.current?.zoomIn() }, [])
+  const handleZoomOut = useCallback(() => { viewportApiRef.current?.zoomOut() }, [])
+  const handleZoomReset = useCallback(() => { viewportApiRef.current?.zoomReset() }, [])
+  const handleFitView = useCallback(() => { setFitSeq((n) => n + 1) }, [])
+
+  useCommand('canvas.zoom_in', handleZoomIn, ready && isCanvasModeForShortcuts)
+  useCommand('canvas.zoom_out', handleZoomOut, ready && isCanvasModeForShortcuts)
+  useCommand('canvas.zoom_reset', handleZoomReset, ready && isCanvasModeForShortcuts)
+  useCommand('canvas.fit_to_view', handleFitView, ready && isCanvasModeForShortcuts)
+
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, fullscreen, () => changeFullscreen(false))
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, inspectorOpen, () => {
+    setInspectorOpen(false)
+    setSelectedTableId(null)
+    setSelectedRelationId(null)
+  })
+  useEscapeLayer(ESCAPE_PRIORITY.OVERLAY, e04Open, () => setE04Open(false))
+
+  const togglePaperMode = useCallback(() => {
     setPaperMode((prev) => {
       const next = !prev
       try {
@@ -415,7 +416,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
       }
       return next
     })
-  }
+  }, [])
 
   const dismissOutdated = () => {
     setDismissedFor(projectId)
@@ -554,6 +555,68 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     },
     [projectId]
   )
+
+  useViewShortcuts(rootRef, {
+    enabled: ready,
+    scopeLabel: 'DatabaseView',
+    onFullscreen: () => changeFullscreen(!fullscreen),
+    onZoomIn: isCanvasModeForShortcuts ? handleZoomIn : undefined,
+    onZoomOut: isCanvasModeForShortcuts ? handleZoomOut : undefined,
+    onZoomReset: isCanvasModeForShortcuts ? handleZoomReset : undefined,
+    onFit: isCanvasModeForShortcuts ? handleFitView : undefined,
+    onResetView: isCanvasModeForShortcuts ? handleFitView : undefined,
+    onLocalSearch: searchableForShortcuts
+      ? () => {
+          searchInputRef.current?.focus()
+          searchInputRef.current?.select()
+        }
+      : undefined,
+    onSubtabPrev: () => {
+      const idx = DB_MODES.findIndex((m) => m.id === mode)
+      const prev = DB_MODES[(idx - 1 + DB_MODES.length) % DB_MODES.length]
+      if (prev) handleSelectMode(prev.id)
+    },
+    onSubtabNext: () => {
+      const idx = DB_MODES.findIndex((m) => m.id === mode)
+      const next = DB_MODES[(idx + 1) % DB_MODES.length]
+      if (next) handleSelectMode(next.id)
+    },
+    onSubtabIndex: (num) => {
+      const target = DB_MODES[num - 1]
+      if (target) handleSelectMode(target.id)
+    },
+    onToggleInspector: () => {
+      if (inspectorOpen && !inspectorCollapsed) {
+        setInspectorOpen(false)
+      } else {
+        setInspectorOpen(true)
+        setInspectorCollapsed(false)
+        if (!selectedTableId && filteredTables[0]) {
+          setSelectedTableId(filteredTables[0].id)
+        }
+      }
+    },
+    onToggleDiffDiag: () => {
+      if (inspectorOpen && !inspectorCollapsed && inspectorTab === 'diagnostics') {
+        setInspectorOpen(false)
+      } else {
+        setInspectorOpen(true)
+        setInspectorCollapsed(false)
+        setInspectorTab('diagnostics')
+      }
+    },
+    onToggleAnomaly: () => {
+      if (mode === 'crud') setCrudTransposeSig((n) => n + 1)
+    },
+    onCustomKey: {
+      p: () => {
+        if (isCanvasModeForShortcuts) togglePaperMode()
+      }
+    },
+    localShortcuts: [
+      { key: 'p', title: tr('Bật/tắt Nền giấy (Diagram Paper)'), scope: 'DatabaseView' }
+    ]
+  })
 
   // Từ góc nhìn khác nhảy sang ERD vật lý với đúng bảng đó đang được chọn (Inspector mở sẵn).
   const handleOpenPhysical = useCallback(
@@ -943,6 +1006,8 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
   return (
     <div
       ref={rootRef}
+      tabIndex={-1}
+      data-shortcut-scope="canvas"
       className={`db-view${paperMode ? ' db-paper-mode' : ''}${fullscreen ? ' is-fullscreen' : ''}${capturing ? ' is-capturing' : ''}`}
       data-paper-mode={paperMode ? 'true' : undefined}
       style={{ '--db-obscured': `${obscuredRight}px` } as CSSProperties}
@@ -959,6 +1024,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
                 <Icon name="search" size={13} />
               </span>
               <input
+                ref={searchInputRef}
                 type="search"
                 className="db-search-input"
                 aria-label={tr('Tìm bảng hoặc cột')}
@@ -1556,7 +1622,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
         <DbEnumsProvider value={enumValues}>
         <DbDiagBadgeProvider value={diagBadges}>
         <DbQueryProvider value={searchable ? normalizedQuery : ''}>
-        <DbCanvasProvider value={{ projectId, mode, viewKey: `${revision}:${reloadSeq}:${schemaFilter ?? ''}:${normalizedQuery}`, insetRight: paperMode ? 0 : obscuredRight, registerCapture }}>
+        <DbCanvasProvider value={{ projectId, mode, viewKey: `${revision}:${reloadSeq}:${schemaFilter ?? ''}:${normalizedQuery}`, insetRight: paperMode ? 0 : obscuredRight, registerCapture, registerViewportApi }}>
         {mode === 'physical' && (
           <PhysicalErdMode
             tables={filteredTables}
@@ -1658,6 +1724,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   onResetFilters={handleResetFilters}
                   initialCell={readDbSession(projectId).crudCell}
                   onCellChange={handleCrudCellChange}
+                  transposeSignal={crudTransposeSig}
                 />
               )}
               {mode === 'flows' && (

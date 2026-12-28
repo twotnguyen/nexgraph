@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ImportCycles } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import './CyclesPopover.css'
@@ -164,14 +165,7 @@ export function CyclesPopover({ data, active, onPick, projectId, onOpenCode, onO
     onSimulationChange?.([])
   }, [projectId, data, onSimulationChange])
 
-  useEffect(() => {
-    if (!onClose) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, Boolean(onClose), () => onClose?.())
 
   const toggleSimEdge = useCallback(
     (edge: CycleEdgeDetail) => {

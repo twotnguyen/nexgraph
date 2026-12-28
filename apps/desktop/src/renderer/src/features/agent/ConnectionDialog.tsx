@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom'
 import { tr } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
@@ -34,8 +35,8 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
     dialog.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
     return () => { if (previous?.isConnected) previous.focus() }
   }, [])
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, true, onClose)
   const keyboard = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return }
     if (event.key !== 'Tab') return
     const controls = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]') ?? [])
     const first = controls[0], last = controls.at(-1)

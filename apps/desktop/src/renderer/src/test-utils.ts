@@ -1,6 +1,7 @@
 import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
 import type { AgentContextItem, AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
+import type { GraphPageShortcutEvent } from '@nexgraph/contracts/graph-pages'
 import type { AgentFormRequest } from '@nexgraph/contracts/m5-extensions'
 import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type {
@@ -227,6 +228,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
   const formHandlers = new Set<(pid: string, req: AgentFormRequest | null, error?: string | null) => void>()
   const watchHandlers = new Set<(failure: { projectId: string; message: string }) => void>()
   const watchRecoveredHandlers = new Set<(projectId: string) => void>()
+  const graphPageShortcutHandlers = new Set<(shortcut: GraphPageShortcutEvent) => void>()
   const api = {
     engine: { status: vi.fn(async () => ({ state: 'ready' as const, engineVersion: '0.1.0', vendorCommit: 'x' })),
       restart: vi.fn(async () => {}),
@@ -241,6 +243,21 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       ...over.project
     },
     licenses: { read: vi.fn(async () => ({ text: '# Phần mềm bên thứ ba\n', path: '/x/THIRD_PARTY_LICENSES.md' })), ...over.licenses },
+    window: {
+      openNew: vi.fn(async () => {}),
+      customTitlebar: false,
+      setTitlebarColors: vi.fn(async () => {}),
+      toggleFullscreen: vi.fn(async () => true),
+      zoom: vi.fn(async () => 0),
+      ...over.window
+    },
+    menu: {
+      onAction: vi.fn(() => () => {}),
+      setLocale: vi.fn(async () => {}),
+      popup: vi.fn(async () => {}),
+      syncAccelerators: vi.fn(async () => {}),
+      ...over.menu
+    },
     app: { version: vi.fn(async () => '0.0.0-test'), ...over.app },
     update: {
       getState: vi.fn(async (): Promise<UpdateState> => ({
@@ -744,6 +761,10 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         total_scenes: 0
       })),
       onNodeSelected: vi.fn(() => () => {}),
+      onShortcut: vi.fn((cb: (shortcut: GraphPageShortcutEvent) => void) => {
+        graphPageShortcutHandlers.add(cb)
+        return () => graphPageShortcutHandlers.delete(cb)
+      }),
       ...over.graphPages
     },
     workspace: {
@@ -1930,7 +1951,8 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
   return { api, emit: (e: EngineEvent) => handlers.forEach((h) => h(e)), emitAgent: (pid: string, e: AgentEvent) => agentHandlers.forEach((h) => h(pid, e)),
     emitFormEvent: (pid: string, req: AgentFormRequest | null, error?: string | null) => formHandlers.forEach((h) => h(pid, req, error ?? null)),
     emitWatchError: (failure: { projectId: string; message: string }) => watchHandlers.forEach((handler) => handler(failure)),
-    emitWatchRecovered: (projectId: string) => watchRecoveredHandlers.forEach((handler) => handler(projectId)) }
+    emitWatchRecovered: (projectId: string) => watchRecoveredHandlers.forEach((handler) => handler(projectId)),
+    emitGraphPageShortcut: (shortcut: GraphPageShortcutEvent) => graphPageShortcutHandlers.forEach((handler) => handler(shortcut)) }
 }
 
 export const progress = (state: JobState, done: number, total: number, extra: Partial<Job> = {}): Extract<EngineEvent, { type: 'job_progress' }> =>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import type { ViewAskContext } from '../../shared/ui/ViewShell'
 import {
@@ -221,6 +222,7 @@ export function TableViewer({
   const [filterValue, setFilterValue] = useState('')
 
   const host = useRef<HTMLDivElement>(null)
+  const filterInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     setText(null)
@@ -361,6 +363,19 @@ export function TableViewer({
   const hasPrev = offset > 0
   const hasNext = Boolean(page && page.next_page_cursor !== null)
 
+  useViewShortcuts(host, {
+    enabled: active && hasHeader && !loadError,
+    scopeLabel: 'TableViewer',
+    onLocalSearch: () => {
+      if (!activeFilterColDisabled) {
+        filterInputRef.current?.focus()
+        filterInputRef.current?.select()
+      }
+    },
+    onPagePrev: hasPrev ? () => setOffset((prev) => Math.max(0, prev - effectiveLimit)) : undefined,
+    onPageNext: hasNext ? () => setOffset((prev) => prev + (page?.rows.length ?? effectiveLimit)) : undefined
+  })
+
   return (
     <div
       ref={host}
@@ -421,6 +436,7 @@ export function TableViewer({
               })}
             </select>
             <input
+              ref={filterInputRef}
               type="search"
               className="tv-control"
               aria-label={tr('Giá trị lọc')}

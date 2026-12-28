@@ -23,10 +23,13 @@ import type {
 } from '@nexgraph/contracts/m3-analysis'
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { formatKey } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import './graph-pages.css'
 
 type Mode = 'graph' | 'tree' | 'callflow' | 'wiki' | 'nex'
@@ -656,6 +659,7 @@ export function GraphPagesView({
   const frameRef = useRef<FrameElement | null>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const [selection, setSelection] = useState<GraphPageSelection | null>(null)
+  const [maximized, setMaximized] = useState(false)
   const [frameError, setFrameError] = useState<Message | null>(null)
   const [frameLoading, setFrameLoading] = useState(false)
   const [studioBusy, setStudioBusy] = useState(false)
@@ -922,24 +926,73 @@ export function GraphPagesView({
     })
   }, [projectId])
 
-  useEffect(() => {
-    if (!selection) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setSelection(null)
-      const target = previousFocusRef.current ?? rootRef.current?.querySelector<HTMLElement>('.graph-pages-mode.active')
-      previousFocusRef.current = null
-      target?.focus?.()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [selection])
+  const closeSelection = useCallback(() => {
+    setSelection(null)
+    const target = previousFocusRef.current ?? rootRef.current?.querySelector<HTMLElement>('.graph-pages-mode.active')
+    previousFocusRef.current = null
+    target?.focus?.()
+  }, [])
+
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, maximized, () => setMaximized(false))
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, Boolean(selection), closeSelection)
 
   const selectionCanOpen =
     canOpenPageSource(selection?.sourceFile) && typeof selection?.id === 'string' && selection.id.trim().length > 0
+
+  const availablePageModes = useMemo<Mode[]>(() => {
+    const list: Mode[] = modes.map((m) => m.id)
+    if (hasAnyWiki) list.push('wiki')
+    if (nexFiles.length > 0) list.push('nex')
+    return list
+  }, [hasAnyWiki, modes, nexFiles.length])
+
+  useViewShortcuts(rootRef, {
+    scopeLabel: 'Sơ đồ & Trang',
+    onFullscreen: () => setMaximized((v) => !v),
+    onSubtabPrev: () => {
+      if (availablePageModes.length <= 1) return
+      const curIdx = availablePageModes.indexOf(page)
+      const prev = availablePageModes[(curIdx - 1 + availablePageModes.length) % availablePageModes.length]
+      if (prev) {
+        setStudioTab('none')
+        setPage(prev)
+      }
+    },
+    onSubtabNext: () => {
+      if (availablePageModes.length <= 1) return
+      const curIdx = availablePageModes.indexOf(page)
+      const next = availablePageModes[(curIdx + 1) % availablePageModes.length]
+      if (next) {
+        setStudioTab('none')
+        setPage(next)
+      }
+    },
+    onSubtabIndex: (index) => {
+      const target = availablePageModes[index - 1]
+      if (target) {
+        setStudioTab('none')
+        setPage(target)
+      }
+    },
+    onCameraBack: community
+      ? () => {
+          setCommunity(null)
+          setSelection(null)
+        }
+      : undefined,
+    onOpenCode:
+      selection && selectionCanOpen && selection.sourceFile && onOpenCode
+        ? () => onOpenCode(selection.sourceFile as string, selection.sourceLine ?? 1)
+        : undefined,
+    onCustomKey: {
+      'shift+p': () => setStudioTab((cur) => (cur === 'plan' ? 'none' : 'plan')),
+      'shift+d': () => setStudioTab((cur) => (cur === 'diff' ? 'none' : 'diff'))
+    },
+    localShortcuts: [
+      { key: 'shift+p', title: tr('Kế hoạch sơ đồ (@diagram.plan)') },
+      { key: 'shift+d', title: tr('Đối sánh sơ đồ') }
+    ]
+  })
 
   const effectiveIr = planSuggestion?.ir ?? initialDiagramIr ?? null
   const activeDirectEditMode = editModeForKind(effectiveIr?.kind ?? planKind)
@@ -1196,7 +1249,7 @@ export function GraphPagesView({
     )
   }
   return (
-    <div className="graph-pages" ref={rootRef}>
+    <div className={`graph-pages${maximized ? ' is-maximized' : ''}`} ref={rootRef} tabIndex={-1}>
       <div className="graph-pages-modes">
         <div role="tablist" aria-label={vi.workspace.pagesModes} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
           {modes.map((item) => {
@@ -1225,6 +1278,7 @@ export function GraphPagesView({
           type="button"
           className={`graph-pages-mode${studioTab === 'plan' ? ' active' : ''}`}
           aria-pressed={studioTab === 'plan'}
+          title={`${tr('Kế hoạch sơ đồ')} (${formatKey('shift+p')})`}
           onClick={() => setStudioTab((cur) => (cur === 'plan' ? 'none' : 'plan'))}
         >
           {tr('Kế hoạch sơ đồ')}
@@ -1233,9 +1287,19 @@ export function GraphPagesView({
           type="button"
           className={`graph-pages-mode${studioTab === 'diff' ? ' active' : ''}`}
           aria-pressed={studioTab === 'diff'}
+          title={`${tr('Đối sánh sơ đồ')} (${formatKey('shift+d')})`}
           onClick={() => setStudioTab((cur) => (cur === 'diff' ? 'none' : 'diff'))}
         >
           {tr('Đối sánh sơ đồ')}
+        </button>
+        <button
+          type="button"
+          className={`graph-pages-mode${maximized ? ' active' : ''}`}
+          aria-pressed={maximized}
+          title={`${tr('Toàn khung')} (${formatKey('f')})`}
+          onClick={() => setMaximized((v) => !v)}
+        >
+          {maximized ? tr('Thu nhỏ') : tr('Toàn khung')}
         </button>
         <span className="graph-pages-scope-note muted"
           title={tr('Sơ đồ chỉ gồm nút mã nguồn và tài liệu tham gia phân tích (không gồm kho mã và thư mục), nên số nút có thể nhỏ hơn tổng CSDL ở Tổng quan.')}>

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { TextSearchQuery, TextSearchResult } from '@nexgraph/contracts/api'
 import type { AstSearchResult } from '@nexgraph/contracts/graph-types'
-import { useCommand } from '../../shared/lib/commands'
+import { eventToStroke, useCommand } from '../../shared/lib/commands'
+import { registerActiveLocalShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
@@ -20,6 +21,11 @@ interface Props {
   focusRequest?: number
 }
 
+
+const PROJECT_SEARCH_LOCAL_SHORTCUTS: readonly LocalShortcutMeta[] = [
+  { key: 'mod+alt+enter', title: 'Thay thế tất cả trong kết quả tìm', category: 'Tìm kiếm', scope: 'ProjectSearch' },
+  { key: 'mod+alt+shift+t', title: 'Bật/tắt chế độ mẫu AST', category: 'Tìm kiếm', scope: 'ProjectSearch' }
+]
 
 /** Tìm và thay trong cả dự án kiểu project search của Wu: ô tìm có nút Aa / từ nguyên / regex, ô thay, lọc tệp, kết quả nhóm theo tệp. */
 export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: Props) {
@@ -40,6 +46,8 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
   const [astBusy, setAstBusy] = useState(false)
   const astSeq = useRef(0)
   const input = useRef<HTMLInputElement>(null)
+  const replaceInputRef = useRef<HTMLInputElement>(null)
+  const [replaceFocusSeq, setReplaceFocusSeq] = useState(0)
   const debounced = useDebounced(query, 250)
   const api = window.nexgraph.fs
 
@@ -56,6 +64,21 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
   }, [projectId])
 
   useEffect(() => { void focusRequest; input.current?.focus(); input.current?.select() }, [focusRequest])
+  useEffect(() => {
+    const onOpenReplace = () => {
+      setAstMode(false)
+      setShowReplace(true)
+      setReplaceFocusSeq((n) => n + 1)
+    }
+    window.addEventListener('nexgraph:open-project-replace', onOpenReplace)
+    return () => window.removeEventListener('nexgraph:open-project-replace', onOpenReplace)
+  }, [])
+  useEffect(() => {
+    if (replaceFocusSeq === 0 || astMode || !showReplace) return
+    replaceInputRef.current?.focus()
+    replaceInputRef.current?.select()
+  }, [replaceFocusSeq, astMode, showReplace])
+  useEffect(() => registerActiveLocalShortcuts(PROJECT_SEARCH_LOCAL_SHORTCUTS), [])
 
   useEffect(() => {
     void runs
@@ -195,11 +218,28 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
     }
   }
   const allCollapsed = !!result?.files.length && result.files.every((f) => collapsed.has(f.file))
+  const onPanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const stroke = eventToStroke(event.nativeEvent)
+    if (!stroke) return
+    if (stroke === 'mod+alt+enter') {
+      if (!astMode && total > 0 && !busy) {
+        event.preventDefault()
+        event.stopPropagation()
+        void replaceAll()
+      }
+      return
+    }
+    if (stroke === 'mod+alt+shift+t') {
+      event.preventDefault()
+      event.stopPropagation()
+      setAstMode((v) => !v)
+    }
+  }
   const astSummary = msgText(astError) || (astBusy ? tr('Đang tìm…') : astResult ? (astResult.matches.length ? tr('{count} kết quả{more}', { count: astResult.matches.length, more: astResult.truncated ? ` — ${tr('còn nữa')}` : '' }) : tr('Không có kết quả')) : '')
   const summary = astMode ? astSummary : msgText(error) || msgText(status) || (busy ? tr('Đang tìm…') : result ? (total ? tr('{count} kết quả trong {files} tệp{truncated}', { count: total, files: result.files.length, truncated: result.truncated ? ` — ${tr('Đạt giới hạn')}` : '' }) : tr('Không có kết quả')) : '')
 
   return (
-    <div className="project-search">
+    <div className="project-search" onKeyDown={onPanelKeyDown}>
       <div className="ps-row">
         {!astMode && (
           <button type="button" className="ps-toggle ps-expand" aria-label={showReplace ? tr('Ẩn ô thay') : tr('Hiện ô thay')} aria-expanded={showReplace} onClick={() => setShowReplace((v) => !v)}>
@@ -226,7 +266,7 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
       {!astMode && showReplace && (
         <div className="ps-row ps-indent">
           <div className="ps-field">
-            <input aria-label={tr('Thay bằng')} placeholder={tr('Thay bằng…')} value={replacement} onChange={(e) => setReplacement(e.target.value)} />
+            <input ref={replaceInputRef} aria-label={tr('Thay bằng')} placeholder={tr('Thay bằng…')} value={replacement} onChange={(e) => setReplacement(e.target.value)} />
             <button type="button" className="ps-toggle" aria-label={tr('Thay tất cả')} title={tr('Thay tất cả')} disabled={!total || busy} onClick={() => void replaceAll()}>
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M4 7h12m-3-3 3 3-3 3M20 17H8m3-3-3 3 3 3" />

@@ -11,10 +11,17 @@ import { BranchPicker } from './BranchPicker'
 import { GitHistory } from './GitHistory'
 import { StashSection } from './StashSection'
 import { tr } from '../../i18n/strings'
-import { formatKey } from '../../shared/lib/commands'
+import { formatKey, useCommand } from '../../shared/lib/commands'
+import { getActiveEditor } from '../editor/activeEditor'
 import './git-panel.css'
 
 const statusLabels = (): Record<string, string> => ({ M: tr('Đã sửa'), A: tr('Thêm mới'), D: tr('Đã xoá'), R: tr('Đổi tên'), C: tr('Sao chép'), U: tr('Xung đột'), '?': tr('Chưa theo dõi') })
+
+function extractGitEventFile(event: Event): string | undefined {
+  const detail = (event as CustomEvent<{ file?: string; path?: string } | string | null>).detail
+  if (typeof detail === 'string') return detail || undefined
+  return detail?.file ?? detail?.path ?? undefined
+}
 
 type GitRow = { change: GitFileChange; staged: boolean; conflict: boolean }
 
@@ -180,6 +187,73 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
   const remote = (op: 'fetch' | 'pull' | 'push') => {
     if (api) void act(() => api.remote(projectId, op), msg('Git {op} thành công', { op }))
   }
+
+  const openFileDiff = (explicitFile?: string) => {
+    if (!api) return
+    const targetFile = explicitFile ?? getActiveEditor()?.file
+    const conflictsList = status?.conflicts ?? []
+    const stagedList = status?.staged ?? []
+    const unstagedList = status?.unstaged ?? []
+    if (targetFile) {
+      const normalized = targetFile.replace(/\\/g, '/')
+      const conflictHit = conflictsList.find((item) => item.path.replace(/\\/g, '/') === normalized)
+      if (conflictHit) { onOpenFile(conflictHit.path); return }
+      const stagedHit = stagedList.find((item) => item.path.replace(/\\/g, '/') === normalized)
+      if (stagedHit) { onOpenDiff(stagedHit.path, true); return }
+      const unstagedHit = unstagedList.find((item) => item.path.replace(/\\/g, '/') === normalized)
+      onOpenDiff(unstagedHit ? unstagedHit.path : targetFile, false)
+      return
+    }
+    if (stagedList[0]) { onOpenDiff(stagedList[0].path, true); return }
+    if (unstagedList[0]) { onOpenDiff(unstagedList[0].path, false); return }
+    if (conflictsList[0]) onOpenFile(conflictsList[0].path)
+  }
+  const stageTargetFile = (explicitFile?: string) => {
+    const targetFile = explicitFile ?? getActiveEditor()?.file ?? status?.unstaged[0]?.path
+    if (targetFile) void stage([targetFile])
+  }
+  const unstageTargetFile = (explicitFile?: string) => {
+    const targetFile = explicitFile ?? getActiveEditor()?.file ?? status?.staged[0]?.path
+    if (targetFile) void unstage([targetFile])
+  }
+
+  const gitActionsRef = useRef({
+    branchSwitch: () => {},
+    openFileDiff: (_file?: string) => {},
+    stageFile: (_file?: string) => {},
+    unstageFile: (_file?: string) => {},
+    worktree: () => {}
+  })
+  gitActionsRef.current = {
+    branchSwitch: () => { if (api) setShowBranches(true) },
+    openFileDiff,
+    stageFile: stageTargetFile,
+    unstageFile: unstageTargetFile,
+    worktree: () => { onOpenWorktrees?.() }
+  }
+
+  useCommand('git.branch_switch', () => gitActionsRef.current.branchSwitch(), !!api)
+  useCommand('git.open_file_diff', () => gitActionsRef.current.openFileDiff(), !!api)
+  useCommand('git.stage_file', () => gitActionsRef.current.stageFile(), !!api)
+  useCommand('git.unstage_file', () => gitActionsRef.current.unstageFile(), !!api)
+  useCommand('git.worktree', () => gitActionsRef.current.worktree(), !!api && !!onOpenWorktrees)
+
+  useEffect(() => {
+    const onBranchSwitch = () => gitActionsRef.current.branchSwitch()
+    const onOpenFileDiff = (event: Event) => gitActionsRef.current.openFileDiff(extractGitEventFile(event))
+    const onStageFile = (event: Event) => gitActionsRef.current.stageFile(extractGitEventFile(event))
+    const onUnstageFile = (event: Event) => gitActionsRef.current.unstageFile(extractGitEventFile(event))
+    window.addEventListener('nexgraph:git-branch-switch', onBranchSwitch)
+    window.addEventListener('nexgraph:git-open-file-diff', onOpenFileDiff)
+    window.addEventListener('nexgraph:git-stage-file', onStageFile)
+    window.addEventListener('nexgraph:git-unstage-file', onUnstageFile)
+    return () => {
+      window.removeEventListener('nexgraph:git-branch-switch', onBranchSwitch)
+      window.removeEventListener('nexgraph:git-open-file-diff', onOpenFileDiff)
+      window.removeEventListener('nexgraph:git-stage-file', onStageFile)
+      window.removeEventListener('nexgraph:git-unstage-file', onUnstageFile)
+    }
+  }, [])
 
   if (!api) return <p className="git-empty muted">{tr('Git không dùng được ở chế độ này.')}</p>
   if (status && !status.repo) return <p className="git-empty muted">{tr('Thư mục dự án không nằm trong kho Git.')}</p>

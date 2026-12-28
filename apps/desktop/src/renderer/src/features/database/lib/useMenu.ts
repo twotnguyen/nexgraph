@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../shared/lib/escapeStack'
 
 const ITEM_SELECTOR = '[role^="menuitem"]:not(:disabled)'
 
@@ -11,6 +12,11 @@ export function useMenu() {
   const wrapRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, open, () => {
+    setOpen(false)
+    triggerRef.current?.focus()
+  })
+
   useEffect(() => {
     if (!open) return
     const menu = wrapRef.current?.querySelector<HTMLElement>('[role=menu]')
@@ -19,19 +25,9 @@ export function useMenu() {
     const onMouseDown = (event: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) setOpen(false)
     }
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      setOpen(false)
-      triggerRef.current?.focus()
-    }
     document.addEventListener('mousedown', onMouseDown)
-    // Pha bắt: chạy trước các phím tắt Esc của thẻ (thoát toàn khung, đóng bảng thông tin).
-    document.addEventListener('keydown', onKeyDown, true)
     return () => {
       document.removeEventListener('mousedown', onMouseDown)
-      document.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open])
 

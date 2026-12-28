@@ -74,4 +74,17 @@ describe('FileView CSV/TSV', () => {
     expect(onLoadError).toHaveBeenCalledWith('data.csv', 'Không đọc được tệp')
     state.text = 'a,b\n"1,5",2'
   })
+
+  it('lệnh svg.toggle_source chỉ hoạt động trên thẻ .svg đang hiện và chuyển giữa xem trước / mã nguồn', () => {
+    const view = render(<FileView {...props} file="icon.svg" active={false} />)
+    expect(runCommand('svg.toggle_source')).toBe(false)
+    view.rerender(<FileView {...props} file="icon.svg" active />)
+    expect(screen.queryByTestId('editor')).toBeNull()
+    act(() => { expect(runCommand('svg.toggle_source')).toBe(true) })
+    expect(screen.getByTestId('editor')).toHaveAttribute('data-active', 'true')
+    act(() => { expect(runCommand('svg.toggle_source')).toBe(true) })
+    expect(screen.getByTestId('editor')).toHaveAttribute('data-active', 'false')
+    view.rerender(<FileView {...props} file="icon.svg" active={false} />)
+    expect(runCommand('svg.toggle_source')).toBe(false)
+  })
 })

@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { EditorHandle } from '../editor/monaco'
 import { useCommand } from '../../shared/lib/commands'
-import { classifyDebugScope, isProtectedDebugPath, setBreakpoint, toDebugVariableSlice, toggleBreakpoint, useDebugState } from './debugState'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
+import { addWatch, classifyDebugScope, isProtectedDebugPath, setBreakpoint, toDebugVariableSlice, toggleBreakpoint, useDebugState } from './debugState'
 import { BreakpointForm } from './BreakpointForm'
 
 type Edit = { line: number; node: HTMLElement; focus: 'condition' | 'logMessage' }
@@ -14,19 +15,18 @@ export function EditorDebug({ file, editor, active, cursor }: { file: string; ed
   const [edit, setEdit] = useState<Edit | null>(null)
   const editAt = (line: number, focus: Edit['focus']) => { setMenu(null); setEdit({ line, focus, node: document.createElement('div') }) }
   useCommand('debug.toggle_breakpoint', () => toggleBreakpoint(file, cursor), active && !!editor)
-  useCommand('debug.edit_breakpoint', () => editAt(cursor, 'logMessage'), active && !!editor)
+  useCommand('debug.edit_breakpoint', () => editAt(cursor, 'condition'), active && !!editor)
+  useCommand('debug.add_watch', () => {
+    const expr = editor?.getSelection?.()?.text?.trim() || editor?.getWordAtCursor?.()?.trim() || ''
+    if (expr) addWatch(expr)
+  }, active && !!editor)
   useEffect(() => active ? editor?.onGutterContext?.((line, x, y) => setMenu({ line, x, y })) : undefined, [active, editor])
   useEffect(() => { if (!active) { setMenu(null); setEdit(null) } }, [active])
   useEffect(() => {
     if (!edit || !editor?.addInlineZone) return
     return editor.addInlineZone(edit.line, edit.node)
   }, [editor, edit])
-  useEffect(() => {
-    if (!menu) return
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenu(null) }
-    document.addEventListener('keydown', escape)
-    return () => document.removeEventListener('keydown', escape)
-  }, [menu])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, !!menu, () => setMenu(null))
 
   const stoppedHere =
     active &&

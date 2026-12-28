@@ -4,7 +4,19 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TerminalEvent } from '@nexgraph/contracts/api'
 import { TerminalPanel } from './TerminalPanel'
+import { installKeymap, runCommand, setBinding, setPlatformOverrideForTest } from '../../shared/lib/commands'
 import { setTerminalHeight } from '../../shared/lib/layoutPrefs'
+
+const xtermState = vi.hoisted(() => ({
+  instances: [] as Array<{
+    options: { fontSize: number; theme: object }
+    selection: string
+    cleared: number
+    clearSelectionCount: number
+    pasted: string[]
+    customKeyHandler: ((e: KeyboardEvent) => boolean) | null
+  }>
+}))
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
@@ -12,15 +24,27 @@ vi.mock('@xterm/xterm', () => ({
     rows = 24
     options = { fontSize: 12, theme: {} }
     host: HTMLElement | null = null
+    selection = ''
+    cleared = 0
+    clearSelectionCount = 0
+    pasted: string[] = []
+    customKeyHandler: ((e: KeyboardEvent) => boolean) | null = null
+    constructor(opts?: { fontSize?: number }) {
+      if (opts?.fontSize) this.options.fontSize = opts.fontSize
+      xtermState.instances.push(this)
+    }
     loadAddon() {}
     open(host: HTMLElement) { this.host = host }
     write(data: string) { if (this.host) this.host.textContent += data }
+    paste(data: string) { this.pasted.push(data) }
     onData() { return { dispose() {} } }
     onResize() { return { dispose() {} } }
     registerLinkProvider() { return { dispose() {} } }
+    attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean) { this.customKeyHandler = fn }
     focus() {}
-    clear() {}
-    getSelection() { return '' }
+    clear() { this.cleared++ }
+    getSelection() { return this.selection }
+    clearSelection() { this.clearSelectionCount++; this.selection = '' }
     dispose() {}
   }
 }))
@@ -28,7 +52,7 @@ vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
 vi.mock('@xterm/addon-search', () => ({ SearchAddon: class { findNext() {} findPrevious() {} clearDecorations() {} } }))
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }))
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); xtermState.instances.length = 0; setPlatformOverrideForTest(null); setBinding('terminal.new', null) })
 
 it('giữ đầu ra và mã lỗi khi task kết thúc trước khi create trả về, kể cả trong StrictMode', async () => {
   const listeners = new Set<(event: TerminalEvent) => void>()
@@ -197,19 +221,84 @@ it('hướng chia đặt axis đúng và reset horizontal khi còn một termina
 
 it('phím Shift+Escape phóng to rồi thu nhỏ lại sạch (không kẹt stale closure)', () => {
   setupTerminalApi()
-  const onZoomChange = vi.fn()
-  render(<TerminalPanel {...baseProps} projectId="p-zoom" onZoomChange={onZoomChange} />)
-  const panel = screen.getByLabelText('Terminal')
-  const tab = screen.getAllByRole('tab')[0]
+  const uninstall = installKeymap()
+  try {
+    const onZoomChange = vi.fn()
+    render(<TerminalPanel {...baseProps} projectId="p-zoom" onZoomChange={onZoomChange} />)
+    const panel = screen.getByLabelText('Terminal')
+    const tab = screen.getAllByRole('tab')[0]
 
-  expect(panel).not.toHaveAttribute('data-maximized')
-  fireEvent.keyDown(tab, { key: 'Escape', shiftKey: true })
-  expect(panel).toHaveAttribute('data-maximized', 'true')
-  expect(onZoomChange).toHaveBeenLastCalledWith(true)
+    expect(panel).not.toHaveAttribute('data-maximized')
+    fireEvent.keyDown(tab, { key: 'Escape', code: 'Escape', shiftKey: true })
+    expect(panel).toHaveAttribute('data-maximized', 'true')
+    expect(onZoomChange).toHaveBeenLastCalledWith(true)
 
-  fireEvent.keyDown(tab, { key: 'Escape', shiftKey: true })
-  expect(panel).not.toHaveAttribute('data-maximized')
-  expect(onZoomChange).toHaveBeenLastCalledWith(false)
+    fireEvent.keyDown(tab, { key: 'Escape', code: 'Escape', shiftKey: true })
+    expect(panel).not.toHaveAttribute('data-maximized')
+    expect(onZoomChange).toHaveBeenLastCalledWith(false)
+  } finally {
+    uninstall()
+  }
+})
+
+it('Wave 2B: nối toàn bộ lệnh terminal.* vào useCommand, zoom fontSize, smart Ctrl+C Windows và shortcutHint', async () => {
+  setupTerminalApi()
+  const writeText = vi.fn(async () => {})
+  const readText = vi.fn(async () => 'echo hi')
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText, readText }, configurable: true })
+  const onSplitTerminal = vi.fn()
+  const onCloseAll = vi.fn()
+  render(<TerminalPanel {...baseProps} projectId="p-w2b" onSplitTerminal={onSplitTerminal} onCloseAll={onCloseAll} />)
+
+  const firstTerm = xtermState.instances[0]
+  const baseFont = firstTerm.options.fontSize
+
+  act(() => { expect(runCommand('terminal.zoom_in')).toBe(true) })
+  expect(firstTerm.options.fontSize).toBe(baseFont + 1)
+  act(() => { expect(runCommand('terminal.zoom_out')).toBe(true) })
+  expect(firstTerm.options.fontSize).toBe(baseFont)
+  act(() => { expect(runCommand('terminal.zoom_in')).toBe(true) })
+  act(() => { expect(runCommand('terminal.zoom_reset')).toBe(true) })
+  expect(firstTerm.options.fontSize).toBe(baseFont)
+
+  firstTerm.selection = 'copied text'
+  act(() => { expect(runCommand('terminal.copy')).toBe(true) })
+  expect(writeText).toHaveBeenCalledWith('copied text')
+
+  // Smart Ctrl+C trên Windows: có vùng chọn -> copy & trả false (chặn SIGINT); không chọn -> trả true (gửi SIGINT).
+  setPlatformOverrideForTest(false)
+  writeText.mockClear()
+  firstTerm.selection = 'win selection'
+  const copyEvent = new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true, cancelable: true })
+  expect(firstTerm.customKeyHandler?.(copyEvent)).toBe(false)
+  expect(writeText).toHaveBeenCalledWith('win selection')
+  expect(firstTerm.selection).toBe('')
+  const sigintEvent = new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true, cancelable: true })
+  expect(firstTerm.customKeyHandler?.(sigintEvent)).toBe(true)
+
+  act(() => { expect(runCommand('terminal.paste')).toBe(true) })
+  await waitFor(() => expect(firstTerm.pasted).toContain('echo hi'))
+
+  act(() => { expect(runCommand('terminal.clear')).toBe(true) })
+  expect(firstTerm.cleared).toBe(1)
+
+  act(() => { expect(runCommand('terminal.find')).toBe(true) })
+  expect(screen.getByRole('search', { name: 'Tìm trong terminal' })).toBeInTheDocument()
+
+  act(() => { expect(runCommand('terminal.split_right')).toBe(true) })
+  expect(onSplitTerminal).toHaveBeenCalledWith('right')
+  expect(screen.getAllByRole('tab')).toHaveLength(2)
+
+  act(() => { expect(runCommand('terminal.prev_tab')).toBe(true) })
+  expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true')
+  act(() => { expect(runCommand('terminal.next_tab')).toBe(true) })
+  expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true')
+
+  act(() => { expect(runCommand('terminal.close_tab')).toBe(true) })
+  expect(screen.getAllByRole('tab')).toHaveLength(1)
+
+  act(() => setBinding('terminal.new', ''))
+  expect(screen.getByRole('button', { name: 'Terminal mới' }).title).toBe('Terminal mới')
 })
 
 it('VQA5A-P2-06: thanh Tìm trong terminal nằm phía trên terminal-body chứ không nằm đè bên trong xterm', () => {

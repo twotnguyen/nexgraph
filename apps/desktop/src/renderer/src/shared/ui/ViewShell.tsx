@@ -20,6 +20,8 @@ import {
   type ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
 import { tr } from '../../i18n/strings'
+import { shortcutHint, useCommand } from '../lib/commands'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack'
 import { Icon, type IconName } from './icons'
 import './view-shell.css'
 
@@ -201,6 +203,8 @@ function PortalMenu({
     updatePosition()
   }, [open, updatePosition])
 
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, open, () => close(true))
+
   useEffect(() => {
     if (!open) return
     const onOutside = (event: PointerEvent) => {
@@ -209,20 +213,12 @@ function PortalMenu({
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return
       close(false)
     }
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        close(true)
-      }
-    }
     const onReposition = () => updatePosition()
     document.addEventListener('pointerdown', onOutside)
-    document.addEventListener('keydown', onEscape)
     window.addEventListener('resize', onReposition)
     window.addEventListener('scroll', onReposition, true)
     return () => {
       document.removeEventListener('pointerdown', onOutside)
-      document.removeEventListener('keydown', onEscape)
       window.removeEventListener('resize', onReposition)
       window.removeEventListener('scroll', onReposition, true)
     }
@@ -436,6 +432,17 @@ export function ViewActionBar({
     ...(entityIds ? { entityIds } : {})
   })
 
+  useCommand(
+    'view.pin_to_report',
+    () => {
+      if (busyAction !== 'pin') onPinReport?.()
+    },
+    Boolean(onPinReport)
+  )
+
+  const pinHint = shortcutHint('view.pin_to_report')
+  const pinLabel = pinned ? tr('Đã ghim vào Báo cáo') : tr('Ghim vào Báo cáo')
+
   const exportItems: PortalMenuItem[] = (exportFormats ?? []).map((format) => ({
     id: format,
     label: EXPORT_FORMAT_LABELS[format] ?? format.toUpperCase(),
@@ -491,10 +498,11 @@ export function ViewActionBar({
           className="view-shell-btn"
           disabled={busyAction === 'pin'}
           aria-pressed={pinned}
+          title={pinHint ? `${pinLabel} (${pinHint})` : undefined}
           onClick={onPinReport}
         >
           <Icon name="bookmark" size={14} />
-          <span>{pinned ? tr('Đã ghim vào Báo cáo') : tr('Ghim vào Báo cáo')}</span>
+          <span>{pinLabel}</span>
         </button>
       )}
       {onCrossLink && (

@@ -5,6 +5,7 @@ import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import { installNexgraph } from '../../../test-utils'
 import { setLocale } from '../../../shared/lib/locale'
 import { msgText } from '../../../shared/lib/messages'
+import { ESCAPE_PRIORITY, pushEscapeLayer } from '../../../shared/lib/escapeStack'
 import { useWorkspaceGraph } from './useWorkspaceGraph'
 
 const makeNode = (id: string): GraphNode => ({
@@ -89,5 +90,42 @@ describe('useWorkspaceGraph G014 B04', () => {
     expect(result.current.overlay?.nodes.map((n) => n.id)).toEqual(['A', 'B', 'C', 'D'])
     expect(result.current.overlay?.edges.map((e) => e.id)).toEqual([1, 2, 3, 4])
     expect(msgText(result.current.notice)).toBe('Tìm thấy 2 đường đi · 4 cạnh · tin cậy: trích từ mã')
+  })
+
+  it('useEscapeLayer(OVERLAY) huỷ pathFrom/overlay nhưng nhường lớp DIALOG cao hơn trước', () => {
+    installNexgraph()
+    const { result } = renderHook(() =>
+      useWorkspaceGraph({
+        projectId: 'p1',
+        hidden: false,
+        tab: 'graph',
+        setTab: vi.fn(),
+        setPanel: vi.fn(),
+        nextOpenSeq: vi.fn(() => 1),
+        setFeedback: vi.fn()
+      })
+    )
+
+    act(() => {
+      result.current.setPathFrom(makeNode('A'))
+    })
+    expect(result.current.pathFrom?.id).toBe('A')
+
+    const onDialogClose = vi.fn()
+    const popDialog = pushEscapeLayer(ESCAPE_PRIORITY.DIALOG, () => {
+      onDialogClose()
+      popDialog()
+    })
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(onDialogClose).toHaveBeenCalledOnce()
+    expect(result.current.pathFrom?.id).toBe('A')
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(result.current.pathFrom).toBeNull()
   })
 })

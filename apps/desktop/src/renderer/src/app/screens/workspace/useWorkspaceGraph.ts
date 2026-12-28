@@ -8,6 +8,7 @@ import type { HighlightKind } from '../../../features/graph/kindStyle'
 import type { FlowReturnAnchor } from '../../../features/flows/FlowStepPanel'
 import { useChanges } from '../../../features/changes/useChanges'
 import { notify } from '../../../shared/ui/NotificationCenter'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../shared/lib/escapeStack'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msg, msgId, msgText, type Message } from '../../../shared/lib/messages'
 import { askNotice, pathFound, pathNoLink } from '../../../shared/lib/pathNotice'
@@ -103,6 +104,7 @@ export function useWorkspaceGraph({
   const [notice, setNoticeText] = useState<Message | null>(null)
   const [restoreViewport, setRestoreViewport] = useState<(Viewport & { seq: number }) | null>(null)
   const [hasPendingHighlight, setHasPendingHighlight] = useState(false)
+  const [hasHighlightSnapshot, setHasHighlightSnapshot] = useState(false)
   const viewportApiRef = useRef<GraphViewportHandle | null>(null)
   const setViewportApi = useCallback((api: GraphViewportHandle | null) => { viewportApiRef.current = api }, [])
   const restoreSeqRef = useRef(0)
@@ -156,6 +158,7 @@ export function useWorkspaceGraph({
           focusNodeId: focusRef.current,
           selectedNode: selectedRef.current
         }
+        setHasHighlightSnapshot(true)
       }
     }
     window.addEventListener('nexgraph:begin-highlight', onBegin)
@@ -181,6 +184,7 @@ export function useWorkspaceGraph({
     setNotice(null)
     const snap = highlightSnapshotRef.current
     highlightSnapshotRef.current = null
+    setHasHighlightSnapshot(false)
     if (snap) {
       setFocus(snap.focusNodeId)
       setSelected(snap.selectedNode)
@@ -190,32 +194,39 @@ export function useWorkspaceGraph({
     }
   }, [projectId, setNotice])
 
-  useEffect(() => {
-    if (hidden) return
-    if (!pathFrom && !overlay && !hasPendingHighlight && !highlightSnapshotRef.current) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      const target = e.target instanceof Element ? e.target : null
-      if (target?.closest('.agent-completions, [role="dialog"], [role="menu"]')) return
+  // Chế độ chọn đích (`pathFrom`) hoặc yêu cầu tô luồng đang chạy ưu tiên huỷ trước NodeInspector (40),
+  // nhưng vẫn nhường các lớp cao hơn (Fullscreen 50 / Lightbox 60 / Dialog 70 / Menu 80).
+  useEscapeLayer(
+    ESCAPE_PRIORITY.INSPECTOR + 1,
+    !hidden && Boolean(pathFrom || hasPendingHighlight),
+    () => {
       if (pathFrom) {
-        e.preventDefault()
         setPathFrom(null)
         return
       }
-      if (overlay || hasPendingHighlight || highlightSnapshotRef.current) {
-        e.preventDefault()
+      if (hasPendingHighlight) {
         cancelHighlightAndRestore()
       }
     }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [pathFrom, overlay, hasPendingHighlight, hidden, cancelHighlightAndRestore])
+  )
+
+  // Lớp phủ đồ thị đã ổn định (`overlay` / `highlightSnapshot`) dùng mức OVERLAY (30) để Inspector đóng trước.
+  useEscapeLayer(
+    ESCAPE_PRIORITY.OVERLAY,
+    !hidden && !pathFrom && !hasPendingHighlight && Boolean(overlay || hasHighlightSnapshot),
+    () => {
+      if (overlay || highlightSnapshotRef.current) {
+        cancelHighlightAndRestore()
+      }
+    }
+  )
 
   const resetGraphState = useCallback(() => {
     graphRequest.current++
     nodeRequest.current++
     impactRequest.current++
     highlightSnapshotRef.current = null
+    setHasHighlightSnapshot(false)
     activeChatHighlightTokenRef.current = null
     cancelledChatHighlightTokensRef.current.clear()
     setHasPendingHighlight(false)
@@ -232,6 +243,7 @@ export function useWorkspaceGraph({
   const clearOverlay = useCallback(() => {
     graphRequest.current++
     highlightSnapshotRef.current = null
+    setHasHighlightSnapshot(false)
     setHasPendingHighlight(false)
     setOverlay(null)
     setNotice(null)
@@ -335,6 +347,7 @@ export function useWorkspaceGraph({
         focusNodeId: focusRef.current,
         selectedNode: selectedRef.current
       }
+      setHasHighlightSnapshot(true)
     }
     setRestoreViewport(null)
     graphRequest.current++

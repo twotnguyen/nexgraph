@@ -1,5 +1,6 @@
 import type { Changes, GraphEdge, GraphNode, IndexOptions, NodeImpact, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import type { HostCommand } from '@nexgraph/contracts/api'
+import type { ActiveFileKind } from '../../../shared/lib/commands'
 import { vi } from '../../../i18n/strings'
 
 export type Tab =
@@ -68,6 +69,21 @@ export interface OpenFile {
 
 export const baseName = (p: string): string => p.split(/[/\\]/).pop() ?? p
 export const isMarkdownFile = (file: string) => /\.(?:md|markdown|mdown|mkd)$/i.test(file)
+const CSV_FILE_RE = /\.(?:csv|tsv)$/i
+const SVG_FILE_RE = /\.svg$/i
+const RASTER_IMAGE_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif)$/i
+const SQLITE_FILE_RE = /\.(?:sqlite|sqlite3|db)$/i
+
+/** Phân loại tệp đang mở cho bộ phân phối phím tắt ngữ cảnh (`setActiveContext`). */
+export function classifyFileKind(file: string | undefined): ActiveFileKind {
+  if (!file) return null
+  if (isMarkdownFile(file)) return 'markdown'
+  if (CSV_FILE_RE.test(file)) return 'csv'
+  if (SVG_FILE_RE.test(file)) return 'svg'
+  if (RASTER_IMAGE_FILE_RE.test(file)) return 'image'
+  if (SQLITE_FILE_RE.test(file)) return 'sqlite'
+  return 'code'
+}
 
 /** Khoá câu cảnh báo refresh nền; ở cấp module để lúc lỗi và lúc khôi phục dùng đúng một khoá (M3). */
 export const WATCH_ERROR_KEY = 'Cập nhật đồ thị sau khi tệp thay đổi bị lỗi: {error}. Đồ thị có thể cũ hơn mã nguồn.'

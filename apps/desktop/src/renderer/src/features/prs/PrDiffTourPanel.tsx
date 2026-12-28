@@ -1,5 +1,5 @@
 import type { PrDiffTourHunk, PrDiffTourResult, PrHunkKind, PrReviewGoal } from '@nexgraph/contracts/m4-review'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -18,6 +18,9 @@ export interface PrDiffTourPanelProps {
   onRetry?: () => void
   onDismissActionError?: () => void
   onToggleRead?: (hunk: PrDiffTourHunk, nextRead: boolean) => void | Promise<void>
+  activeHunkDigest?: string | null
+  onActiveHunkChange?: (digest: string) => void
+  onVisibleHunksChange?: (hunks: PrDiffTourHunk[]) => void
   onOpenHunk?: (hunk: PrDiffTourHunk) => void
   onOpenDiff?: (filePath: string, line?: number, hunk?: PrDiffTourHunk) => void
   onOpenCode?: (filePath: string, line?: number) => void
@@ -232,6 +235,11 @@ const PR_TOUR_CSS = `
   background: color-mix(in srgb, var(--success-soft) 28%, var(--color-surface));
 }
 
+.pr-tour-card.is-active {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
 .pr-tour-card-head {
   display: flex;
   flex-wrap: wrap;
@@ -426,6 +434,9 @@ export function PrDiffTourPanel({
   onRetry,
   onDismissActionError,
   onToggleRead,
+  activeHunkDigest = null,
+  onActiveHunkChange,
+  onVisibleHunksChange,
   onOpenHunk,
   onOpenDiff,
   onOpenCode
@@ -434,6 +445,9 @@ export function PrDiffTourPanel({
   const [kindFilter, setKindFilter] = useState<KindFilter>('all')
   const [showFormat, setShowFormat] = useState(false)
   const [showLockfile, setShowLockfile] = useState(false)
+  const cardRefs = useRef(new Map<string, HTMLLIElement>())
+  const onVisibleHunksChangeRef = useRef(onVisibleHunksChange)
+  onVisibleHunksChangeRef.current = onVisibleHunksChange
 
   useEffect(() => {
     void projectId
@@ -485,6 +499,15 @@ export function PrDiffTourPanel({
       return true
     })
   }, [orderedHunks, kindFilter, showFormat, showLockfile])
+
+  useEffect(() => {
+    onVisibleHunksChangeRef.current?.(visibleHunks)
+  }, [visibleHunks])
+
+  useEffect(() => {
+    if (!activeHunkDigest) return
+    cardRefs.current.get(activeHunkDigest)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeHunkDigest])
 
   const readCount = tour ? tour.read_count : 0
   const totalCount = tour ? tour.total_count : 0
@@ -638,11 +661,18 @@ export function PrDiffTourPanel({
             const canOpenDiff = Boolean(onOpenHunk || onOpenDiff)
             const canOpenCode = Boolean(onOpenCode)
             const isBusy = busyDigest === hunk.hunk_digest
+            const isActive = activeHunkDigest === hunk.hunk_digest
             return (
               <li
                 key={hunk.hunk_id || `${hunk.file_path}:${hunk.hunk_digest}`}
-                className={`pr-tour-card${hunk.read ? ' is-read' : ''}`}
+                ref={(el) => {
+                  if (el) cardRefs.current.set(hunk.hunk_digest, el)
+                  else cardRefs.current.delete(hunk.hunk_digest)
+                }}
+                className={`pr-tour-card${hunk.read ? ' is-read' : ''}${isActive ? ' is-active' : ''}`}
                 data-hunk-kind={hunk.kind}
+                data-active-hunk={isActive ? 'true' : undefined}
+                onClick={() => onActiveHunkChange?.(hunk.hunk_digest)}
               >
                 <div className="pr-tour-card-head">
                   <div className="pr-tour-card-ident">

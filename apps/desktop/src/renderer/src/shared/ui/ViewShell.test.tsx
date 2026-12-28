@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { CrossLinkEntity, ViewEvidenceItem, ViewSummaryData } from '@nexgraph/contracts/view-shell'
+import { runCommand } from '../lib/commands'
+import { ESCAPE_PRIORITY, pushEscapeLayer } from '../lib/escapeStack'
 import {
   ConfidenceBadge,
   CrossLinkMenu,
@@ -296,5 +298,43 @@ describe('ViewShell & 6 subcomponents', () => {
     expect(screen.queryByTestId('main-content')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Không có route' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /Bằng chứng mã nguồn/ })).not.toBeInTheDocument()
+  })
+
+  it('wires view.pin_to_report command and dismisses export menu via escapeStack LIFO', async () => {
+    const user = userEvent.setup()
+    const onPinReport = vi.fn()
+    const onLowerEscape = vi.fn()
+    const popLower = pushEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, onLowerEscape)
+    try {
+      render(
+        <ViewShell
+          viewId="api"
+          summary={sampleSummary}
+          exportFormats={['markdown', 'csv']}
+          onExport={vi.fn()}
+          onPinReport={onPinReport}
+        >
+          <div>Body</div>
+        </ViewShell>
+      )
+
+      act(() => {
+        expect(runCommand('view.pin_to_report')).toBe(true)
+      })
+      expect(onPinReport).toHaveBeenCalledTimes(1)
+
+      const exportBtn = screen.getByRole('button', { name: /Xuất/ })
+      await user.click(exportBtn)
+      expect(screen.getByRole('menu')).toBeInTheDocument()
+
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+      expect(onLowerEscape).not.toHaveBeenCalled()
+
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+      expect(onLowerEscape).toHaveBeenCalledTimes(1)
+    } finally {
+      popLower()
+    }
   })
 })

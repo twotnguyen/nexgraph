@@ -21,7 +21,13 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { buildAppMenu, setAppMenuLocale, type MenuBuildOptions } from '../src/main/app/appMenu'
+import {
+  buildAppMenu,
+  nexKeyToElectronAccelerator,
+  setAppMenuLocale,
+  updateAppMenuAccelerators,
+  type MenuBuildOptions
+} from '../src/main/app/appMenu'
 
 type Item = MenuItemConstructorOptions & { submenu?: Item[] }
 const build = (patch: Partial<MenuBuildOptions> = {}): Item[] => buildAppMenu({
@@ -42,7 +48,14 @@ const withPlatform = (platform: NodeJS.Platform, run: () => void): void => {
 }
 
 describe('template menu hệ thống', () => {
-  beforeEach(() => { h.built.length = 0; h.appMenu = null; h.isPackaged = false })
+  beforeEach(() => {
+    h.built.length = 0
+    h.appMenu = null
+    h.isPackaged = false
+    updateAppMenuAccelerators({})
+    h.built.length = 0
+    h.appMenu = null
+  })
 
   it('macOS: menu đầu tiên là menu ứng dụng có About/Hide/Quit', () => {
     const template = build()
@@ -57,17 +70,55 @@ describe('template menu hệ thống', () => {
     expect((menu(build(), 'Sửa').submenu ?? []).some((item) => item.label === 'Tìm và mở tệp…')).toBe(true)
   })
 
-  it('bản dev có Tải lại/DevTools, bản đóng gói thì không', () => {
-    const dev = roles(menu(build({ isPackaged: false }), 'Xem'))
-    expect(dev).toEqual(expect.arrayContaining(['reload', 'toggleDevTools', 'resetZoom', 'zoomIn', 'zoomOut']))
-    // macOS không dùng role `togglefullscreen` (tránh bug Electron #52821 nhân đôi mục 🌐F + ⌃⌘F).
-    expect(dev).not.toContain('togglefullscreen')
-    const packaged = roles(menu(build({ isPackaged: true }), 'Xem'))
-    expect(packaged).not.toContain('reload')
-    expect(packaged).not.toContain('toggleDevTools')
-    expect(packaged).toEqual(expect.arrayContaining(['resetZoom', 'zoomIn', 'zoomOut']))
-    // Windows/Linux vẫn dùng role chuẩn `togglefullscreen` (F11).
-    expect(roles(menu(build({ platform: 'win32', isPackaged: true }), 'Xem'))).toContain('togglefullscreen')
+  it('bản dev có Tải lại (phím riêng, không role reload)/DevTools, bản đóng gói thì không, và không dùng role zoom/togglefullscreen', () => {
+    const devMacView = menu(build({ isPackaged: false, platform: 'darwin' }), 'Xem')
+    const devMacRoles = roles(devMacView)
+    expect(devMacRoles).toContain('toggleDevTools')
+    expect(devMacRoles).not.toContain('reload')
+    expect(devMacRoles).not.toContain('resetZoom')
+    expect(devMacRoles).not.toContain('zoomIn')
+    expect(devMacRoles).not.toContain('zoomOut')
+    expect(devMacRoles).not.toContain('togglefullscreen')
+
+    const macReload = (devMacView.submenu ?? []).find((item) => item.label === 'Tải lại')
+    expect(macReload?.role).toBeUndefined()
+    expect(macReload?.accelerator).toBe('Control+Option+Command+R')
+
+    const reloadWindow = vi.fn()
+    const devWinView = menu(build({ isPackaged: false, platform: 'win32', reloadWindow }), 'Xem')
+    const winReload = (devWinView.submenu ?? []).find((item) => item.label === 'Tải lại')
+    expect(winReload?.role).toBeUndefined()
+    expect(winReload?.accelerator).toBe('Control+Alt+Shift+F5')
+    winReload?.click?.({} as never, { id: 1 } as never, undefined as never)
+    expect(reloadWindow).toHaveBeenCalledWith({ id: 1 })
+
+    const packagedMacView = menu(build({ isPackaged: true, platform: 'darwin' }), 'Xem')
+    expect(roles(packagedMacView)).not.toContain('toggleDevTools')
+    expect((packagedMacView.submenu ?? []).some((item) => item.label === 'Tải lại')).toBe(false)
+
+    // Windows/Linux KHÔNG dùng role `togglefullscreen` (tránh chiếm F11 trước `debug.step_into`).
+    const packagedWinRoles = roles(menu(build({ platform: 'win32', isPackaged: true }), 'Xem'))
+    expect(packagedWinRoles).not.toContain('togglefullscreen')
+    expect(packagedWinRoles).not.toContain('resetZoom')
+    expect(packagedWinRoles).not.toContain('zoomIn')
+    expect(packagedWinRoles).not.toContain('zoomOut')
+  })
+
+  it('Contextual Zoom dùng lệnh app.zoom_reset / app.zoom_in / app.zoom_out thay cho role Electron', () => {
+    const send = vi.fn()
+    const viewItems = menu(build({ locale: 'vi', platform: 'win32', send }), 'Xem').submenu ?? []
+    const actual = viewItems.find((item) => item.label === 'Kích thước thực')
+    const zoomIn = viewItems.find((item) => item.label === 'Phóng to')
+    const zoomOut = viewItems.find((item) => item.label === 'Thu nhỏ')
+    expect(actual?.role).toBeUndefined()
+    expect(zoomIn?.role).toBeUndefined()
+    expect(zoomOut?.role).toBeUndefined()
+    actual?.click?.({} as never, undefined as never, undefined as never)
+    zoomIn?.click?.({} as never, undefined as never, undefined as never)
+    zoomOut?.click?.({} as never, undefined as never, undefined as never)
+    expect(send).toHaveBeenNthCalledWith(1, 'app.zoom_reset')
+    expect(send).toHaveBeenNthCalledWith(2, 'app.zoom_in')
+    expect(send).toHaveBeenNthCalledWith(3, 'app.zoom_out')
   })
 
   it('P2-02: menu Xem gỡ view.tree, thêm Cơ sở dữ liệu & Nâng cấp, đồng bộ nhãn với Command Palette', () => {
@@ -79,7 +130,7 @@ describe('template menu hệ thống', () => {
     expect(viLabels).not.toContain('Phóng to khung')
     expect(viLabels).not.toContain('Bố cục căn giữa')
     expect(viLabels).toEqual(expect.arrayContaining([
-      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Màn hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Lịch sử', 'Học dự án', 'Nâng cấp',
+      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Màn hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Lịch sử', 'Học dự án', 'Nâng cấp', 'Sơ đồ', 'Pull request',
       'Phóng to cửa sổ đang chọn', 'Bố cục giữa'
     ]))
 
@@ -93,6 +144,8 @@ describe('template menu hệ thống', () => {
     const historyItem = viView.find((item) => item.label === 'Lịch sử')
     const studyItem = viView.find((item) => item.label === 'Học dự án')
     const upgradesItem = viView.find((item) => item.label === 'Nâng cấp')
+    const pagesItem = viView.find((item) => item.label === 'Sơ đồ')
+    const prsItem = viView.find((item) => item.label === 'Pull request')
     expect(overviewItem?.click).toBeTypeOf('function')
     expect(c4Item?.click).toBeTypeOf('function')
     expect(apiItem?.click).toBeTypeOf('function')
@@ -103,6 +156,8 @@ describe('template menu hệ thống', () => {
     expect(historyItem?.click).toBeTypeOf('function')
     expect(studyItem?.click).toBeTypeOf('function')
     expect(upgradesItem?.click).toBeTypeOf('function')
+    expect(pagesItem?.click).toBeTypeOf('function')
+    expect(prsItem?.click).toBeTypeOf('function')
     overviewItem?.click?.({} as never, undefined as never, undefined as never)
     c4Item?.click?.({} as never, undefined as never, undefined as never)
     apiItem?.click?.({} as never, undefined as never, undefined as never)
@@ -113,6 +168,8 @@ describe('template menu hệ thống', () => {
     historyItem?.click?.({} as never, undefined as never, undefined as never)
     studyItem?.click?.({} as never, undefined as never, undefined as never)
     upgradesItem?.click?.({} as never, undefined as never, undefined as never)
+    pagesItem?.click?.({} as never, undefined as never, undefined as never)
+    prsItem?.click?.({} as never, undefined as never, undefined as never)
     expect(send).toHaveBeenNthCalledWith(1, 'view.overview')
     expect(send).toHaveBeenNthCalledWith(2, 'view.c4')
     expect(send).toHaveBeenNthCalledWith(3, 'view.api')
@@ -123,13 +180,15 @@ describe('template menu hệ thống', () => {
     expect(send).toHaveBeenNthCalledWith(8, 'view.history')
     expect(send).toHaveBeenNthCalledWith(9, 'view.study')
     expect(send).toHaveBeenNthCalledWith(10, 'view.upgrades')
+    expect(send).toHaveBeenNthCalledWith(11, 'view.pages')
+    expect(send).toHaveBeenNthCalledWith(12, 'view.prs')
 
     const enView = menu(build({ locale: 'en' }), 'View').submenu ?? []
     const enLabels = enView.map((item) => item.label).filter((label): label is string => Boolean(label))
     expect(enLabels).not.toContain('Tree')
     expect(enLabels).not.toContain('Zoom Pane')
     expect(enLabels).toEqual(expect.arrayContaining([
-      'Overview', 'Architecture', 'C4 Architecture', 'API', 'Tech Stack', 'Infrastructure & Config', 'Screens', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'History', 'Study', 'Upgrades',
+      'Overview', 'Architecture', 'C4 Architecture', 'API', 'Tech Stack', 'Infrastructure & Config', 'Screens', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'History', 'Study', 'Upgrades', 'Diagrams', 'Pull Requests',
       'Zoom Selected Pane', 'Centered Layout'
     ]))
   })
@@ -152,10 +211,13 @@ describe('template menu hệ thống', () => {
     macFs[0].click?.({} as never, fakeWin as never, undefined as never)
     expect(fakeWin.setFullScreen).toHaveBeenLastCalledWith(false)
 
-    const winView = menu(build({ platform: 'win32', locale: 'en' }), 'View').submenu ?? []
+    const sendWin = vi.fn()
+    const winView = menu(build({ platform: 'win32', locale: 'en', send: sendWin }), 'View').submenu ?? []
     const winFs = winView.filter((item) => item.label === 'Toggle Full Screen' || item.role === 'togglefullscreen')
     expect(winFs).toHaveLength(1)
-    expect(winFs[0].role).toBe('togglefullscreen')
+    expect(winFs[0].role).toBeUndefined()
+    winFs[0].click?.({} as never, undefined as never, undefined as never)
+    expect(sendWin).toHaveBeenCalledWith('window.toggle_fullscreen')
   })
 
   it('Windows/Linux: không có menu ứng dụng, vẫn có menu cửa sổ và Help', () => {
@@ -180,16 +242,34 @@ describe('template menu hệ thống', () => {
     const newWindow = (file.submenu ?? []).find((item) => item.label === 'Cửa sổ mới')!
     newWindow.click!({} as never, undefined as never, undefined as never)
     expect(send).toHaveBeenCalledWith('window.new')
+
+    // Menu File mới: file.save, file.toggle_auto_save (thay app-menu:auto-save), tab.close (thay editor.close_f4).
+    const saveItem = (file.submenu ?? []).find((item) => item.label === 'Lưu')!
+    const autoSaveItem = (file.submenu ?? []).find((item) => item.label === 'Tự lưu')!
+    const closeEditorItem = (file.submenu ?? []).find((item) => item.label === 'Đóng editor')!
+    saveItem.click!({} as never, undefined as never, undefined as never)
+    autoSaveItem.click!({} as never, undefined as never, undefined as never)
+    closeEditorItem.click!({} as never, undefined as never, undefined as never)
+    expect(send).toHaveBeenCalledWith('file.save')
+    expect(send).toHaveBeenCalledWith('file.toggle_auto_save')
+    expect(send).toHaveBeenCalledWith('tab.close')
+    expect(send).not.toHaveBeenCalledWith('app-menu:auto-save')
+    expect(send).not.toHaveBeenCalledWith('editor.close_f4')
   })
 
-  it('Help có mục Giấy phép mã nguồn mở gửi licenses.open (LIC-2)', () => {
+  it('Help có mục Phím tắt (help.shortcuts) và Giấy phép mã nguồn mở (licenses.open)', () => {
     const send = vi.fn()
     const help = menu(build({ send }), 'Trợ giúp')
+    const shortcuts = (help.submenu ?? []).find((entry) => entry.label === 'Phím tắt')
     const item = (help.submenu ?? []).find((entry) => entry.label === 'Giấy phép mã nguồn mở')
+    expect(shortcuts).toBeTruthy()
     expect(item).toBeTruthy()
+    shortcuts!.click!({} as never, undefined as never, undefined as never)
     item!.click!({} as never, undefined as never, undefined as never)
-    expect(send).toHaveBeenCalledWith('licenses.open')
+    expect(send).toHaveBeenNthCalledWith(1, 'help.shortcuts')
+    expect(send).toHaveBeenNthCalledWith(2, 'licenses.open')
     const english = menu(build({ locale: 'en' }), 'Help')
+    expect((english.submenu ?? []).some((entry) => entry.label === 'Keyboard Shortcuts')).toBe(true)
     expect((english.submenu ?? []).some((entry) => entry.label === 'Open Source Licenses')).toBe(true)
   })
 
@@ -244,6 +324,69 @@ describe('template menu hệ thống', () => {
       expect(h.built).toHaveLength(4)
       expect(labels()[0]).toBe('Tệp')
       expect(menu(current(), 'Tệp').submenu?.length).toBeGreaterThan(0)
+    })
+  })
+
+  it('nexKeyToElectronAccelerator chuyển phím 1 bước chuẩn xác và bỏ qua hợp âm 2 bước', () => {
+    expect(nexKeyToElectronAccelerator('mod+shift+p', 'win32')).toBe('CommandOrControl+Shift+P')
+    expect(nexKeyToElectronAccelerator('mod+s', 'darwin')).toBe('CommandOrControl+S')
+    expect(nexKeyToElectronAccelerator('ctrl+mod+f', 'darwin')).toBe('Control+Command+F')
+    expect(nexKeyToElectronAccelerator('ctrl+mod+f', 'win32')).toBe('Control+F')
+    expect(nexKeyToElectronAccelerator('ctrl+shift+g', 'darwin')).toBe('Control+Shift+G')
+    expect(nexKeyToElectronAccelerator('alt+arrowleft', 'win32')).toBe('Alt+Left')
+    expect(nexKeyToElectronAccelerator('alt+pagedown', 'win32')).toBe('Alt+PageDown')
+    expect(nexKeyToElectronAccelerator('mod+=', 'win32')).toBe('CommandOrControl+=')
+    expect(nexKeyToElectronAccelerator('mod+,', 'darwin')).toBe('CommandOrControl+,')
+    expect(nexKeyToElectronAccelerator('f11', 'win32')).toBe('F11')
+    expect(nexKeyToElectronAccelerator('shift+f12', 'win32')).toBe('Shift+F12')
+    // Hợp âm 2 bước, chuỗi rỗng và phím đơn không phải F-key bị bỏ qua.
+    expect(nexKeyToElectronAccelerator('mod+k 1', 'win32')).toBeUndefined()
+    expect(nexKeyToElectronAccelerator('mod+k mod+s', 'darwin')).toBeUndefined()
+    expect(nexKeyToElectronAccelerator('mod+k /', 'win32')).toBeUndefined()
+    expect(nexKeyToElectronAccelerator('', 'win32')).toBeUndefined()
+    expect(nexKeyToElectronAccelerator('f', 'win32')).toBeUndefined()
+  })
+
+  it('updateAppMenuAccelerators gắn accelerator kèm registerAccelerator: false và giữ nguyên qua đổi ngôn ngữ', () => {
+    const getWindow = () => null
+    const current = (): Item[] => (h.appMenu as { template: Item[] }).template
+
+    withPlatform('win32', () => {
+      updateAppMenuAccelerators({
+        'file.save': 'mod+s',
+        'tab.close': 'mod+w',
+        'window.toggle_fullscreen': 'f11',
+        'app.zoom_in': 'mod+=',
+        'help.shortcuts': 'mod+k /',
+        'view.pages': 'mod+k 0'
+      }, getWindow)
+      const fileItems = menu(current(), 'Tệp').submenu ?? []
+      const saveItem = fileItems.find((item) => item.label === 'Lưu')
+      const closeItem = fileItems.find((item) => item.label === 'Đóng editor')
+      expect(saveItem?.accelerator).toBe('CommandOrControl+S')
+      expect(saveItem?.registerAccelerator).toBe(false)
+      expect(closeItem?.accelerator).toBe('CommandOrControl+W')
+      expect(closeItem?.registerAccelerator).toBe(false)
+
+      const viewItems = menu(current(), 'Xem').submenu ?? []
+      const fsItem = viewItems.find((item) => item.label === 'Bật/tắt toàn màn hình')
+      const zoomInItem = viewItems.find((item) => item.label === 'Phóng to')
+      const pagesItem = viewItems.find((item) => item.label === 'Sơ đồ')
+      expect(fsItem?.accelerator).toBe('F11')
+      expect(fsItem?.registerAccelerator).toBe(false)
+      expect(zoomInItem?.accelerator).toBe('CommandOrControl+=')
+      expect(zoomInItem?.registerAccelerator).toBe(false)
+      // Chord 2 bước không gắn accelerator vào menu native.
+      expect(pagesItem?.accelerator).toBeUndefined()
+
+      const helpItems = menu(current(), 'Trợ giúp').submenu ?? []
+      expect(helpItems.find((item) => item.label === 'Phím tắt')?.accelerator).toBeUndefined()
+
+      // Đổi ngôn ngữ vẫn giữ nguyên accelerators đã đồng bộ.
+      expect(setAppMenuLocale('en', getWindow)).toBe(true)
+      const enSave = (menu(current(), 'File').submenu ?? []).find((item) => item.label === 'Save')
+      expect(enSave?.accelerator).toBe('CommandOrControl+S')
+      expect(enSave?.registerAccelerator).toBe(false)
     })
   })
 })

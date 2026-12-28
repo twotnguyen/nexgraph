@@ -867,6 +867,50 @@ describe('chế độ xem trang đồ thị', () => {
     await user.click(within(diffRegion).getByRole('button', { name: 'Đối sánh với mã' }))
     expect(within(diffRegion).getByRole('alert')).toHaveTextContent('JSON Excalidraw không hợp lệ')
   })
+
+  it('Wave 2C: phím Shift+P, Shift+D, F, [ / ] và Escape theo tầng (FULLSCREEN -> INSPECTOR)', () => {
+    const { container } = render(<GraphPagesView projectId="pid-1" status={status()} revision={0} />)
+    const root = container.querySelector('.graph-pages') as HTMLElement
+    expect(root).not.toBeNull()
+
+    // ] chuyển từ Đồ thị -> Cây
+    fireEvent.keyDown(root, { key: ']', code: 'BracketRight' })
+    expect(screen.getByRole('tab', { name: 'Cây' })).toHaveAttribute('aria-selected', 'true')
+
+    // Shift+P bật Kế hoạch sơ đồ, Shift+D chuyển sang Đối sánh sơ đồ
+    fireEvent.keyDown(root, { key: 'P', code: 'KeyP', shiftKey: true })
+    expect(screen.getByRole('region', { name: 'Lập kế hoạch và sửa sơ đồ (I02)' })).toBeInTheDocument()
+    fireEvent.keyDown(root, { key: 'D', code: 'KeyD', shiftKey: true })
+    expect(screen.getByRole('region', { name: 'Đối sánh sơ đồ với mã (I03)' })).toBeInTheDocument()
+    fireEvent.keyDown(root, { key: 'D', code: 'KeyD', shiftKey: true })
+
+    // Bật toàn khung (F) + mở panel nút đã chọn -> Esc lần 1 thoát toàn khung, Esc lần 2 đóng panel nút
+    act(() => {
+      listeners.forEach((cb) =>
+        cb({
+          projectId: 'pid-1',
+          id: 'a.ts::run#function',
+          label: 'run()',
+          sourceFile: 'src/a.ts',
+          sourceLine: 12,
+          sourceLocation: 'src/a.ts:12',
+          via: 'showInfo',
+          community: null,
+          memberCount: null
+        })
+      )
+    })
+    fireEvent.keyDown(root, { key: 'f', code: 'KeyF' })
+    expect(root).toHaveClass('is-maximized')
+    expect(screen.getByRole('status', { name: 'Nút đã chọn' })).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+    expect(root).not.toHaveClass('is-maximized')
+    expect(screen.getByRole('status', { name: 'Nút đã chọn' })).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+    expect(screen.queryByRole('status', { name: 'Nút đã chọn' })).toBeNull()
+  })
 })
 
 function fireEventEscape(target: Document): void {

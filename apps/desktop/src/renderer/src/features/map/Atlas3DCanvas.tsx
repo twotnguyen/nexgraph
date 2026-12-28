@@ -10,6 +10,7 @@ import {
   useState
 } from 'react'
 import { tr } from '../../i18n/strings'
+import { registerActiveLocalShortcuts } from '../../shared/lib/viewShortcuts'
 import {
   type Atlas3DGeometry,
   type AtlasNode3DLayout,
@@ -17,6 +18,14 @@ import {
   projectAtlas3DPoint
 } from './atlasLayout'
 import { PALETTE } from './mapStyle'
+
+export interface Atlas3DCameraHandle {
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomReset: () => void
+  fitView: () => void
+  resetView: () => void
+}
 
 export interface Atlas3DCanvasProps {
   geometry: Atlas3DGeometry
@@ -31,6 +40,8 @@ export interface Atlas3DCanvasProps {
   edgeKeyOf: (edge: AtlasEdgeEvidence) => string
   /** Callback đăng ký phần tử canvas để tính năng xuất video WebM ghi hình trực tiếp từ góc nhìn 3D. */
   onCanvasReady?: (canvas: HTMLCanvasElement | null) => void
+  /** Callback đăng ký điều khiển camera 3D cho phím tắt Zoom/Fit/Reset dùng chung. */
+  onCameraApiReady?: (api: Atlas3DCameraHandle | null) => void
   /** Khi đang quay video WebM: cho phép điều khiển góc quay từ bên ngoài theo tiến độ cảnh. */
   externalCamera?: { yaw: number; pitch: number; zoom: number } | null
 }
@@ -76,6 +87,7 @@ export function Atlas3DCanvas({
   onSelectEdge,
   edgeKeyOf,
   onCanvasReady,
+  onCameraApiReady,
   externalCamera = null
 }: Atlas3DCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -114,6 +126,31 @@ export function Atlas3DCanvas({
       onCanvasReady?.(null)
     }
   }, [onCanvasReady])
+
+  useEffect(() => {
+    if (!onCameraApiReady) return
+    onCameraApiReady({
+      zoomIn: () => setZoom((z) => Number(Math.min(2.2, z + 0.15).toFixed(2))),
+      zoomOut: () => setZoom((z) => Number(Math.max(0.55, z - 0.15).toFixed(2))),
+      zoomReset: () => setZoom(1),
+      fitView: () => setZoom(1),
+      resetView: () => {
+        setYaw(0.45)
+        setPitch(0.32)
+        setZoom(1)
+      }
+    })
+    return () => onCameraApiReady(null)
+  }, [onCameraApiReady])
+
+  useEffect(() => {
+    return registerActiveLocalShortcuts([
+      { key: 'arrowleft', title: tr('Xoay camera 3D sang trái'), category: 'Atlas3DCanvas', scope: 'Atlas3DCanvas' },
+      { key: 'arrowright', title: tr('Xoay camera 3D sang phải'), category: 'Atlas3DCanvas', scope: 'Atlas3DCanvas' },
+      { key: 'arrowup', title: tr('Xoay camera 3D lên'), category: 'Atlas3DCanvas', scope: 'Atlas3DCanvas' },
+      { key: 'arrowdown', title: tr('Xoay camera 3D xuống'), category: 'Atlas3DCanvas', scope: 'Atlas3DCanvas' }
+    ])
+  }, [])
 
   useEffect(() => {
     const el = canvasStageRef.current
@@ -460,24 +497,35 @@ export function Atlas3DCanvas({
     if (externalCamera) return
     if (e.key === 'ArrowLeft') {
       e.preventDefault()
+      e.stopPropagation()
       setYaw((v) => Number((v - 0.18).toFixed(3)))
     } else if (e.key === 'ArrowRight') {
       e.preventDefault()
+      e.stopPropagation()
       setYaw((v) => Number((v + 0.18).toFixed(3)))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
+      e.stopPropagation()
       setPitch((v) => Number(Math.max(-1.15, v - 0.14).toFixed(3)))
     } else if (e.key === 'ArrowDown') {
       e.preventDefault()
+      e.stopPropagation()
       setPitch((v) => Number(Math.min(1.15, v + 0.14).toFixed(3)))
-    } else if (e.key === '+' || e.key === '=') {
+    } else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault()
+      e.stopPropagation()
       setZoom((z) => Number(Math.min(2.2, z + 0.15).toFixed(2)))
-    } else if (e.key === '-') {
+    } else if (e.key === '-' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault()
+      e.stopPropagation()
       setZoom((z) => Number(Math.max(0.55, z - 0.15).toFixed(2)))
-    } else if (e.key === 'r' || e.key === 'R') {
+    } else if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault()
+      e.stopPropagation()
+      setZoom(1)
+    } else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      e.stopPropagation()
       setYaw(0.45)
       setPitch(0.32)
       setZoom(1)

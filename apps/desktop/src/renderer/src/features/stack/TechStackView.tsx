@@ -24,8 +24,10 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
 import { ReleaseManifestPanel } from './ReleaseManifestPanel'
@@ -548,6 +550,8 @@ export function TechStackView({
 
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
 
@@ -991,6 +995,36 @@ export function TechStackView({
     [onCrossLink, onOpenTab]
   )
 
+  const STACK_MODES: readonly StackDisplayMode[] = ['all', 'table', 'radar', 'release']
+
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, Boolean(selectedDepId), () => setSelectedDepId(null))
+
+  useViewShortcuts(rootRef, {
+    enabled: !loading && !error,
+    scopeLabel: 'Tech Stack',
+    onLocalSearch: () => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    },
+    onSubtabPrev: () => {
+      const idx = STACK_MODES.indexOf(displayMode)
+      setDisplayMode(STACK_MODES[(idx - 1 + STACK_MODES.length) % STACK_MODES.length])
+    },
+    onSubtabNext: () => {
+      const idx = STACK_MODES.indexOf(displayMode)
+      setDisplayMode(STACK_MODES[(idx + 1) % STACK_MODES.length])
+    },
+    onSubtabIndex: (index) => {
+      const target = STACK_MODES[index - 1]
+      if (target) setDisplayMode(target)
+    },
+    onToggleAnomaly: () => setUnusedOnly((v) => !v),
+    onToggleInspector: () => {
+      if (selectedDepId) setSelectedDepId(null)
+      else if (filteredDeps.length > 0) setSelectedDepId(filteredDeps[0].id)
+    }
+  })
+
   if (loading) {
     return (
       <ViewShell viewId="stack" title={tr('Tech stack & Phụ thuộc')}>
@@ -1100,6 +1134,7 @@ export function TechStackView({
 
       {hasStackData && (
         <input
+          ref={searchInputRef}
           type="search"
           className="stack-search"
           aria-label={tr('Tìm thư viện, giấy phép hoặc manifest')}
@@ -1112,6 +1147,11 @@ export function TechStackView({
   )
 
   return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minWidth: 0, minHeight: 0, flex: 1 }}
+    >
     <ViewShell
       viewId="stack"
       title={tr('Tech stack & Phụ thuộc')}
@@ -1674,5 +1714,6 @@ export function TechStackView({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

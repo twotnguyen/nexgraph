@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { availableCommands, bindingFor, eventToStroke, formatKey, runCommand, setBinding, useCommand, useKeybindings, type CommandDef } from '../../shared/lib/commands'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { availableCommands, bindingFor, eventToStroke, formatKey, runCommand, setBinding, useCommand, useKeybindings, validateBinding, type CommandDef } from '../../shared/lib/commands'
 import { localizeCommand } from '../../shared/lib/commandLabels'
 import { fuzzyFilter } from '../../shared/lib/fuzzy'
 import { useLocale } from '../../shared/lib/locale'
@@ -25,23 +25,34 @@ const commandLabel = (command: CommandDef) => {
   return `${category}: ${title}`
 }
 
-function Recorder({ onDone }: { onDone: (key: string | undefined, restoreFocus?: boolean) => void }) {
+function Recorder({ commandId, onDone }: { commandId: string; onDone: (key: string | undefined, restoreFocus?: boolean) => void }) {
   const [strokes, setStrokes] = useState<string[]>([])
   const elRef = useRef<HTMLSpanElement>(null)
   useEffect(() => { elRef.current?.focus() }, [])
+  const candidate = strokes.join(' ')
+  const validation = useMemo(() => (candidate ? validateBinding(commandId, candidate) : null), [commandId, candidate])
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     event.preventDefault()
     event.stopPropagation()
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
     if (plain && event.key === 'Escape') return onDone(undefined)
-    if (plain && event.key === 'Enter') return onDone(strokes.length ? strokes.join(' ') : undefined)
+    if (plain && event.key === 'Enter') {
+      if (!candidate) return onDone(undefined)
+      if (!validateBinding(commandId, candidate).ok) return
+      return onDone(candidate)
+    }
     if (plain && event.key === 'Backspace') return setStrokes([])
     const stroke = eventToStroke(event.nativeEvent)
     if (stroke) setStrokes((current) => [...current, stroke].slice(-2))
   }
-  return <span className="picker-recorder" data-keymap-recorder tabIndex={0} role="textbox" aria-label={tr('Nhấn tổ hợp phím mới')}
-    ref={elRef} onKeyDown={onKeyDown} onBlur={() => onDone(undefined, false)}>
-    {strokes.length ? formatKey(strokes.join(' ')) : tr('Nhấn phím… (Enter lưu, Esc huỷ)')}
+  const errorMessage = validation && !validation.ok ? tr(validation.error ?? 'Tổ hợp phím không hợp lệ.') : null
+  return <span className="picker-recorder-wrap">
+    <span className="picker-recorder" data-keymap-recorder tabIndex={0} role="textbox" aria-invalid={errorMessage ? 'true' : undefined}
+      aria-label={tr('Nhấn tổ hợp phím mới')}
+      ref={elRef} onKeyDown={onKeyDown} onBlur={() => onDone(undefined, false)}>
+      {candidate ? formatKey(candidate) : tr('Nhấn phím… (Enter lưu, Esc huỷ)')}
+    </span>
+    {errorMessage && <span className="picker-error" role="alert">{errorMessage}</span>}
   </span>
 }
 
@@ -49,13 +60,11 @@ function Recorder({ onDone }: { onDone: (key: string | undefined, restoreFocus?:
 export function CommandPaletteHost() {
   useLocale()
   const [items, setItems] = useState<CommandDef[] | null>(null)
-  const [initialQuery, setInitialQuery] = useState('')
   const [recording, setRecording] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   useKeybindings()
-  const openPalette = useCallback((query: string, graphFirst = false) => {
+  const openPalette = useCallback((graphFirst = false) => {
     setRecording(null)
-    setInitialQuery(query)
     setItems((open) => {
       if (open) return null
       const hits = readHits()
@@ -70,25 +79,8 @@ export function CommandPaletteHost() {
         })
     })
   }, [])
-  useCommand('command_palette.toggle', () => openPalette(''))
-  useCommand('command_palette.graph', () => openPalette('', true))
-  useCommand('editor.indentation_selector', () => openPalette('indent'))
-
-  // Dự phòng Cmd/Ctrl+K (pha bubble, sau bộ phân phối hợp âm): mở nhanh bảng lệnh đồ thị khi không bị hợp âm hay terminal dùng.
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      const target = event.target instanceof Element ? event.target : null
-      if (target?.closest('[data-keymap-recorder], .terminal-panel')) return
-      if (target?.closest('input, textarea, select, [contenteditable=true]') && !target.closest('.monaco-editor')) return
-      if (eventToStroke(event) === 'mod+k') {
-        event.preventDefault()
-        openPalette('', true)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [openPalette])
+  useCommand('command_palette.toggle', () => openPalette(false))
+  useCommand('command_palette.graph', () => openPalette(true))
 
   const filterCommands = useCallback((list: readonly CommandDef[], query: string) => {
     const primary = fuzzyFilter(list, query, commandLabel)
@@ -104,12 +96,11 @@ export function CommandPaletteHost() {
   return (
     <Picker label={tr('Bảng lệnh')} placeholder={tr('Chạy lệnh…')} className="command-palette" items={items} itemKey={commandKey} itemText={commandLabel}
       filter={filterCommands}
-      initialQuery={initialQuery}
       empty={tr('Không có lệnh khớp')} onCancel={close} inputRef={inputRef}
       onActive={(command) => setRecording((current) => current && current !== command.id ? null : current)}
       onSecondary={(command) => setRecording(command.id)}
       footer={(command, pick) => !command ? null : recording === command.id
-        ? <Recorder onDone={(key, restoreFocus = true) => {
+        ? <Recorder commandId={command.id} onDone={(key, restoreFocus = true) => {
           setRecording(null)
           if (key !== undefined) setBinding(command.id, key)
           if (restoreFocus) inputRef.current?.focus()

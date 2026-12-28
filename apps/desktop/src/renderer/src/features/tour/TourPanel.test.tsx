@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphNode, TourStep } from '@nexgraph/contracts/graph-types'
@@ -464,5 +464,25 @@ describe('TourPanel', () => {
     await waitFor(() => expect(onLoadTrails1).toHaveBeenCalledWith('p2', { rebind: true }))
     rerenderView.rerender(<TourPanel projectId="p2" projectName="demo" revision={0} {...h} onLoadTrails={onLoadTrails2} />)
     expect(onLoadTrails2).not.toHaveBeenCalled()
+  })
+
+  it('Wave 2C: phím Alt+[/] chuyển bước Tour khi focus ở trong TourPanel và bỏ qua khi focus ngoài', async () => {
+    const h = setup(vi.fn(async () => ({ steps })))
+    expect(await screen.findByText('Tham quan demo · 3 bước')).toBeInTheDocument()
+    const panel = document.querySelector('.tour-panel') as HTMLElement
+    expect(panel).not.toBeNull()
+
+    // Focus ngoài panel -> không chuyển bước
+    fireEvent.keyDown(document.body, { key: ']', code: 'BracketRight', altKey: true })
+    expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Điểm khởi động')
+
+    // Focus bên trong TourPanel -> Alt+] tiến tới bước 2, Alt+[ quay lại bước 1
+    panel.focus()
+    fireEvent.keyDown(panel, { key: ']', code: 'BracketRight', altKey: true })
+    expect(h.onOpenArch).toHaveBeenCalledWith('com:3')
+    expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Cụm lõi')
+
+    fireEvent.keyDown(panel, { key: '[', code: 'BracketLeft', altKey: true })
+    expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Điểm khởi động')
   })
 })

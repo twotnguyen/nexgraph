@@ -854,6 +854,49 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(h.rebuildMenu).toHaveBeenCalledWith('en')
   })
 
+  it('app-menu:sync-accelerators xác thực map phím tắt và dựng lại menu', async () => {
+    h.rebuildMenu.mockClear()
+    expect(await invokeAs(appEvent, 'app-menu:sync-accelerators', null)).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'app-menu:sync-accelerators', ['mod+s'])).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'app-menu:sync-accelerators', { 'file.save': 123 })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(h.rebuildMenu).not.toHaveBeenCalled()
+    expect(await invokeAs(appEvent, 'app-menu:sync-accelerators', { 'file.save': 'mod+s', 'view.pages': 'mod+k 0' })).toMatchObject({ ok: true })
+    expect(h.rebuildMenu).toHaveBeenCalledTimes(1)
+  })
+
+  it('window:toggle-fullscreen và window:zoom điều khiển cửa sổ an toàn theo tham số hợp lệ', async () => {
+    expect(await invokeAs(appEvent, 'window:zoom', 'huge')).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'window:zoom', null)).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    const previous = h.window
+    let full = false
+    let zoom = 0
+    const win = {
+      isDestroyed: () => false,
+      isFullScreen: () => full,
+      setFullScreen: vi.fn((next: boolean) => { full = next }),
+      webContents: {
+        isDestroyed: () => false,
+        getZoomLevel: () => zoom,
+        setZoomLevel: vi.fn((next: number) => { zoom = next })
+      }
+    }
+    h.window = win
+    try {
+      expect(await invokeAs(appEvent, 'window:toggle-fullscreen')).toMatchObject({ ok: true, data: true })
+      expect(win.setFullScreen).toHaveBeenLastCalledWith(true)
+      expect(await invokeAs(appEvent, 'window:toggle-fullscreen')).toMatchObject({ ok: true, data: false })
+      expect(win.setFullScreen).toHaveBeenLastCalledWith(false)
+
+      expect(await invokeAs(appEvent, 'window:zoom', 'in')).toMatchObject({ ok: true, data: 0.5 })
+      expect(await invokeAs(appEvent, 'window:zoom', 'in')).toMatchObject({ ok: true, data: 1 })
+      expect(await invokeAs(appEvent, 'window:zoom', 'out')).toMatchObject({ ok: true, data: 0.5 })
+      expect(await invokeAs(appEvent, 'window:zoom', 'reset')).toMatchObject({ ok: true, data: 0 })
+    } finally {
+      h.window = previous
+    }
+  })
+
   it('window:titlebar-colors chỉ nhận mã màu đơn giản', async () => {
     expect(await invokeAs(appEvent, 'window:titlebar-colors', { color: 'url(x)', symbolColor: '#fff' })).toMatchObject({ ok: false, error: { code: 'bad_color' } })
     expect(await invokeAs(appEvent, 'window:titlebar-colors', null)).toMatchObject({ ok: false, error: { code: 'bad_color' } })

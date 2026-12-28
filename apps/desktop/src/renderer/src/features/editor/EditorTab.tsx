@@ -10,13 +10,13 @@ import { Icon } from '../../shared/ui/icons'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { StatusBarItems } from '../../shared/ui/EngineStatusBar'
 import { EditorDebug } from '../debug/EditorDebug'
-import { getEditorPrefs, observeEditorPrefs, useBlame, useEditorPrefs, useVimMode } from '../../shared/lib/editorPrefs'
+import { getEditorPrefs, observeEditorPrefs, useBlame, useEditorPrefs, useVimMode, zoomEditorFont } from '../../shared/lib/editorPrefs'
 import { toggleBreakpoint, useDebugState } from '../debug/debugState'
 import { leaveSession, useCollab } from '../collab/collab'
 import { getActiveEditor, setActiveEditor, useActiveEditor } from './activeEditor'
 import { useDiagnostics } from './diagnostics'
-import { bindingFor, formatKey, runCommand, useCommand } from '../../shared/lib/commands'
-import { registerFileSaver } from './fileSaveRegistry'
+import { registerMonacoChordPassthrough, runCommand, setActiveContext, shortcutHint, useCommand, useKeybindings } from '../../shared/lib/commands'
+import { getFileSaver, registerFileSaver } from './fileSaveRegistry'
 import { listBookmarks, nextBookmark, subscribeBookmarks, toggleBookmark } from './bookmarks'
 import './editor-tab.css'
 import { enclosingTrailAt } from './syntaxSelection'
@@ -72,6 +72,20 @@ const LANGUAGE_NAMES: Record<string, string> = {
 }
 const FUNCTION_KINDS = new Set([6, 9, 12])
 const EOL_OPTIONS = [{ id: '\n', name: 'LF' }, { id: '\r\n', name: 'CRLF' }] as const
+const INDENTATION_OPTIONS = [
+  { id: 'spaces:2', name: 'Spaces: 2', insertSpaces: true, tabSize: 2 },
+  { id: 'spaces:4', name: 'Spaces: 4', insertSpaces: true, tabSize: 4 },
+  { id: 'tabs:2', name: 'Tabs: 2', insertSpaces: false, tabSize: 2 },
+  { id: 'tabs:4', name: 'Tabs: 4', insertSpaces: false, tabSize: 4 }
+] as const
+const MONACO_CHORD_ACTIONS: Record<string, string> = {
+  'mod+0': 'editor.foldAll',
+  'mod+j': 'editor.unfoldAll',
+  'mod+c': 'editor.action.addCommentLine',
+  'mod+u': 'editor.action.removeCommentLine',
+  'mod+f': 'editor.action.formatSelection',
+  'mod+i': 'editor.action.showHover'
+}
 const languageOptions = () => [{ id: 'plaintext', name: tr('Văn bản thuần') }, ...Object.entries(LANGUAGE_NAMES).map(([id, name]) => ({ id, name }))]
 
 const symbolLabel = (symbol: LspDocumentSymbol): string =>
@@ -139,8 +153,10 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   const blameOn = useBlame()
   const { blameDelay, blameSummary, breadcrumbs, tabSize } = useEditorPrefs()
   const [blame, setBlameLines] = useState<Map<number, GitBlameLine> | null>(null)
+  useKeybindings()
   const diagnostics = useDiagnostics(projectId)
-  const [picker, setPicker] = useState<'eol' | 'language' | null>(null)
+  const [picker, setPicker] = useState<'eol' | 'language' | 'indentation' | null>(null)
+  const [indentation, setIndentation] = useState<{ insertSpaces: boolean; tabSize: number } | null>(null)
   const [notice, setNotice] = useState<{ text: Message; seq: number } | null>(null)
   const showNotice = (text: Message) => setNotice((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))
   useEffect(() => {
@@ -175,11 +191,42 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
     else if (editor.current?.revealPosition) editor.current.revealPosition(target.line, 1)
     else editor.current?.revealLines(target.line, target.line)
   }, [cursor.line, projectId, file])
+  const triggerEditorAction = useCallback((actionId: string) => {
+    const ed = editor.current
+    if (!ed) return
+    if (ed.trigger) ed.trigger('keyboard', actionId, null)
+    else if (ed.runAction) void ed.runAction(actionId).catch(() => {})
+  }, [])
   useCommand('editor.toggle_bookmark', toggleAtCursor, active && ready)
   useCommand('editor.next_bookmark', () => stepBookmark(1), active && ready)
   useCommand('editor.previous_bookmark', () => stepBookmark(-1), active && ready)
   useCommand('editor.select_line_ending', () => { if (active && ready) setPicker('eol') }, active && ready)
   useCommand('editor.select_language', () => { if (active && ready) setPicker('language') }, active && ready)
+  useCommand('editor.indentation_selector', () => { if (active && ready) setPicker('indentation') }, active && ready)
+  useCommand('editor.definition', () => triggerEditorAction('editor.action.revealDefinition'), active && ready)
+  useCommand('editor.peek_definition', () => triggerEditorAction('editor.action.peekDefinition'), active && ready)
+  useCommand('editor.fold', () => triggerEditorAction('editor.fold'), active && ready)
+  useCommand('editor.unfold', () => triggerEditorAction('editor.unfold'), active && ready)
+  useCommand('editor.font.zoom_in', () => zoomEditorFont(1), active && ready)
+  useCommand('editor.font.zoom_out', () => zoomEditorFont(-1), active && ready)
+  useCommand('editor.font.zoom_reset', () => zoomEditorFont('reset'), active && ready)
+  useEffect(() => {
+    if (!active || !ready) return
+    return registerMonacoChordPassthrough((step2) => {
+      const actionId = MONACO_CHORD_ACTIONS[step2]
+      const ed = editor.current
+      if (!actionId || !ed) return false
+      if (ed.trigger) {
+        ed.trigger('keyboard', actionId, null)
+        return true
+      }
+      if (ed.runAction) {
+        void ed.runAction(actionId).catch(() => {})
+        return true
+      }
+      return false
+    })
+  }, [active, ready])
 
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
@@ -222,6 +269,7 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
     setReady(false)
     contextCallback.current?.(file, null)
     setFormat(null)
+    setIndentation(null)
     setSaveState('idle')
     setError(null)
     loadErrorCallback.current?.(file, null)
@@ -541,6 +589,11 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   useEffect(() => {
     editor.current?.setVim?.(ready && vim ? vimNode : null)
   }, [ready, vim, vimNode])
+  useEffect(() => {
+    if (!active) return
+    if (!vim) setActiveContext({ vimMode: false, vimInsert: false })
+    else if (ready) setActiveContext({ vimMode: true })
+  }, [active, ready, vim])
 
   // Inline blame kiểu Wu: lấy lại sau mỗi lần lưu xong; chỉ hiện khi bộ đệm khớp đĩa để số dòng đúng.
   useEffect(() => {
@@ -621,26 +674,21 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   sharingRef.current = sharingThis
   useEffect(() => () => { if (sharingRef.current) leaveSession() }, [])
 
-  // Nghe cả tài liệu để Ctrl+S hoạt động khi tiêu điểm vừa rời khỏi Monaco. Tiêu điểm trong khung chia đôi thì lưu tệp của khung đó; không thì thẻ đang hiện.
-  const activeRef = useRef(active)
-  activeRef.current = active
+  // Lưu qua lệnh tập trung `file.save` (hỗ trợ cả Win Ctrl+S lẫn macOS ⌘S mà không chặn Ctrl+S trên macOS).
+  // Nếu tiêu điểm nằm trong khung chia đôi (mirror) của tệp khác thì chuyển tiếp sang saver của tệp đó.
   const wasActive = useRef(active)
   useEffect(() => {
     if (wasActive.current && !active) actions.current?.blur()
     wasActive.current = active
   }, [active])
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return
-      const mirror = document.activeElement?.closest('[data-mirror-file]')?.getAttribute('data-mirror-file')
-      if (mirror ? mirror === file : activeRef.current) {
-        e.preventDefault()
-        if (!e.repeat) actions.current?.save()
-      }
+  useCommand('file.save', () => {
+    const mirror = document.activeElement?.closest('[data-mirror-file]')?.getAttribute('data-mirror-file')
+    if (mirror && mirror !== file) {
+      void getFileSaver(projectId, mirror)?.save()
+      return
     }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [file])
+    void actions.current?.save()
+  }, active)
 
   const readOnlyNote = readOnly === 'too_large' ? vi.editor.readOnlyTooLarge : readOnly === 'not_text' ? vi.editor.readOnlyNotText : readOnly ? vi.editor.readOnly : null
   const saveLabel = saveState === 'saving' ? tr('Đang lưu…') : modified ? tr('Chưa lưu') : saveState === 'saved' ? tr('Đã lưu') : null
@@ -650,6 +698,9 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   const bookmarked = bookmarkLines.includes(bookmarkLine)
   const crumbPosition = editor.current?.getPosition?.() ?? cursor
   const trail = breadcrumbs && ready ? symbolTrail(symbols.symbols, crumbPosition.line, crumbPosition.column) : []
+  const saveHint = shortcutHint('file.save')
+  const splitHint = shortcutHint('editor.split_right')
+  const currentIndent = indentation ?? editor.current?.getIndentation?.() ?? { insertSpaces: true, tabSize }
 
   return (
     <div className="code-viewer editor-tab" style={active ? undefined : { display: 'none' }}>
@@ -679,8 +730,8 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
             <Icon name="bookmark" size={15} />
           </button>
           <button type="button" className="ws-icon-button" disabled={!ready || locked === true || !!readOnly || !modified || !!conflict} onClick={() => actions.current?.save()}
-            aria-label={tr('Lưu')} title={tr('Lưu (Ctrl/Cmd+S)')}><Icon name="save" size={15} /></button>
-          {onSplit && <button type="button" className="ws-icon-button" disabled={!ready} aria-label={tr('Chia đôi sang phải')} title={tr('Chia đôi sang phải ({key})', { key: formatKey(bindingFor('editor.split_right') || 'mod+\\') })} onClick={onSplit}><Icon name="panelRight" size={15} /></button>}
+            aria-label={tr('Lưu')} title={saveHint ? `${tr('Lưu')} (${saveHint})` : tr('Lưu')}><Icon name="save" size={15} /></button>
+          {onSplit && <button type="button" className="ws-icon-button" disabled={!ready} aria-label={tr('Chia đôi sang phải')} title={splitHint ? tr('Chia đôi sang phải ({key})', { key: splitHint }) : tr('Chia đôi sang phải')} onClick={onSplit}><Icon name="panelRight" size={15} /></button>}
           <button type="button" className="ws-icon-button" aria-label={vi.editor.close} title={vi.editor.close} onClick={onClose}><Icon name="close" size={15} /></button>
         </span>
       </header>
@@ -714,7 +765,7 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
           <button type="button" data-status-id="language" className="status-item" title={tr('Ngôn ngữ')} onClick={() => setPicker('language')}>{format.language === 'plaintext' ? tr('Văn bản thuần') : LANGUAGE_NAMES[format.language] ?? format.language}</button>
           <button type="button" data-status-id="eol" className="status-item" title={tr('Kiểu xuống dòng')} onClick={() => setPicker('eol')}>{format.eol === '\r\n' ? 'CRLF' : 'LF'}</button>
           <button type="button" data-status-id="encoding" className="status-item" title={tr('Bảng mã')} onClick={() => showNotice(msg('Không đổi được bảng mã: engine chỉ lưu UTF-8 và giữ nguyên BOM theo tệp trên đĩa.'))}>{format.bom ? 'UTF-8 BOM' : 'UTF-8'}</button>
-          <button type="button" data-status-id="indentation" className="status-item">{tr('Thụt lề: {n}', { n: tabSize })}</button>
+          <button type="button" data-status-id="indentation" className="status-item" title={tr('Chọn kiểu thụt lề (indent)')} onClick={() => setPicker('indentation')}>{indentation ? `${indentation.insertSpaces ? 'Spaces' : 'Tabs'}: ${indentation.tabSize}` : tr('Thụt lề: {n}', { n: tabSize })}</button>
           {vim && <span data-status-id="vim" className="status-item vim-status" title={tr('Chế độ Vim')} ref={setVimNode} />}
         </StatusBarItems>
       )}
@@ -736,6 +787,15 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
         onPick={(item) => {
           editor.current?.setLanguage?.(item.id)
           setFormat((old) => old ? { ...old, language: item.id } : old)
+          setPicker(null)
+        }} renderItem={(item) => <span>{item.name}</span>} />}
+      {picker === 'indentation' && <Picker label={tr('Chọn kiểu thụt lề (indent)')} placeholder={tr('Chọn kiểu thụt lề…')} items={INDENTATION_OPTIONS}
+        itemKey={(item) => item.id} itemText={(item) => item.name}
+        initialKey={`${currentIndent.insertSpaces ? 'spaces' : 'tabs'}:${currentIndent.tabSize}`}
+        empty={tr('Không có tuỳ chọn')} onCancel={() => setPicker(null)}
+        onPick={(item) => {
+          editor.current?.setIndentation?.({ insertSpaces: item.insertSpaces, tabSize: item.tabSize })
+          setIndentation({ insertSpaces: item.insertSpaces, tabSize: item.tabSize })
           setPicker(null)
         }} renderItem={(item) => <span>{item.name}</span>} />}
       {saveAsOpen && createPortal(<Picker label={tr('Lưu thành…')} placeholder={tr('Đường dẫn tệp mới')} items={[] as string[]}

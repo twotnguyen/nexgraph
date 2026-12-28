@@ -4,6 +4,7 @@ import type { DetectedAgent } from '@nexgraph/contracts/runtime-agents'
 import type { ProjectSummary } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
 
@@ -143,16 +144,7 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
     return () => { alive = false; window.removeEventListener('focus', reload) }
   }, [agent, project.project_id, removing, strict, hasStrict, scope, includeReferences])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, true, onClose)
 
   const pick = (next: AgentId) => { setAgent(next); setRemoving(false); setDone(null) }
   const run = async () => {

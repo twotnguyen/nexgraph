@@ -15,6 +15,7 @@ import type { MultiBufferRequest } from '../../../features/editor/multiBuffer'
 import { leaveSession, type CollabState } from '../../../features/collab/collab'
 import { Icon, VIEW_TONE } from '../../../shared/ui/icons'
 import { FileTypeIcon } from '../../../shared/ui/FileTypeIcon'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../shared/lib/escapeStack'
 import { msgText } from '../../../shared/lib/messages'
 import { tr, vi } from '../../../i18n/strings'
 import { baseName, diffKey, MAIN_TABS, tabLabels, type DiffTab, type MainTab, type OpenFile, type Tab } from './types'
@@ -154,6 +155,11 @@ export function WorkspaceTabBar({
     updateOverflowPosition()
   }, [overflowOpen, updateOverflowPosition])
 
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, overflowOpen, () => {
+    setOverflowOpen(false)
+    overflowBtnRef.current?.focus()
+  })
+
   useEffect(() => {
     if (!overflowOpen) return
     const onOutside = (event: PointerEvent) => {
@@ -162,20 +168,11 @@ export function WorkspaceTabBar({
       if (overflowBtnRef.current?.contains(target) || overflowMenuRef.current?.contains(target)) return
       setOverflowOpen(false)
     }
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        setOverflowOpen(false)
-        overflowBtnRef.current?.focus()
-      }
-    }
     document.addEventListener('pointerdown', onOutside)
-    document.addEventListener('keydown', onEscape)
     window.addEventListener('resize', updateOverflowPosition)
     window.addEventListener('scroll', updateOverflowPosition, true)
     return () => {
       document.removeEventListener('pointerdown', onOutside)
-      document.removeEventListener('keydown', onEscape)
       window.removeEventListener('resize', updateOverflowPosition)
       window.removeEventListener('scroll', updateOverflowPosition, true)
     }

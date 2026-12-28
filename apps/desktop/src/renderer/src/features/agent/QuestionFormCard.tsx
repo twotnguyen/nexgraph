@@ -1,8 +1,9 @@
-import { useCallback, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { AgentMode } from '@nexgraph/contracts/agent-types'
 import type { AgentFormField, AgentFormFieldKind, AgentFormRequest } from '@nexgraph/contracts/m5-extensions'
 import { escapeDisplayIdentifier, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { tr } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 
 export type QuestionFormFieldKind = AgentFormFieldKind | 'single_choice' | 'multi_choice' | 'confirm'
@@ -671,13 +672,9 @@ export function QuestionFormCard({
     }
   }, [isLocked, onSkip, request.idempotency_key, request.request_id, request.session_id, request.turn_id, requestKey])
 
-  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'Escape' && !isLocked) {
-      event.preventDefault()
-      event.stopPropagation()
-      void handleSilentCancel()
-    }
-  }, [handleSilentCancel, isLocked])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, !isLocked, () => {
+    void handleSilentCancel()
+  })
 
   const activeAlert = validationError ? msgText(validationError) : (error ? scrubPromptWhitespace(error) : null)
   const completedSteps = planSteps.filter((s) => s.status === 'completed').length
@@ -690,7 +687,6 @@ export function QuestionFormCard({
       data-status={isSubmitting ? 'submitting' : request.status}
       data-mode={mode}
       data-approval-granting="false"
-      onKeyDown={handleKeyDown}
     >
       <style>{QUESTION_FORM_CARD_CSS}</style>
 

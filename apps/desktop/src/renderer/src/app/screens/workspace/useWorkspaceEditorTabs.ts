@@ -9,6 +9,7 @@ import { startDiagnostics } from '../../../features/editor/diagnostics'
 import { consumePendingMultiBuffer, getPendingMultiBuffer, subscribeMultiBuffer, type MultiBufferRequest } from '../../../features/editor/multiBuffer'
 import { isVirtualSource } from '../../../features/graph/virtualSource'
 import { confirmAction } from '../../../shared/ui/ConfirmDialog'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../shared/lib/escapeStack'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msg, type Message } from '../../../shared/lib/messages'
 import { tr, vi } from '../../../i18n/strings'
@@ -192,12 +193,7 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     return () => { window.removeEventListener('keyup', keyup); window.removeEventListener('blur', finishCycle) }
   }, [hidden])
 
-  useEffect(() => {
-    if (!tabMenu || hidden) return
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setTabMenu(null) }
-    document.addEventListener('keydown', escape)
-    return () => document.removeEventListener('keydown', escape)
-  }, [tabMenu, hidden])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, Boolean(tabMenu) && !hidden, () => setTabMenu(null))
 
   useEffect(() => {
     if (!hidden) return
@@ -458,6 +454,67 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     setTab(`file:${cycle.order[cycle.index]}`)
   }
 
+  /** Duyệt tuần tự theo thanh thẻ đang hiển thị (không theo MRU): ưu tiên hàng thẻ tài liệu khi đang ở thẻ tài liệu, hoặc hàng thẻ góc nhìn khi đang ở góc nhìn. */
+  const stepTab = (step: 1 | -1, featureTabs: readonly Tab[], collabGuestFile: string | null) => {
+    tabCycle.current = null
+    const visibleFiles = orderedFiles
+      .filter((f) => !(f.file === ephemeralPreview && previews.includes(f.file)))
+      .map((f): Tab => `file:${f.file}`)
+    const docTabs: Tab[] = [
+      ...visibleFiles,
+      ...previews.map((file): Tab => `preview:${file}`),
+      ...inspections.map((item): Tab => `task:${item.id}`),
+      ...(collabGuestFile ? (['collab'] as Tab[]) : []),
+      ...diffs.map((d): Tab => diffKey(d)),
+      ...multiBuffers.map((item): Tab => `multi:${item.id}`)
+    ]
+    const docIndex = docTabs.indexOf(tab)
+    if (docIndex >= 0 && docTabs.length > 0) {
+      setTab(docTabs[(docIndex + step + docTabs.length) % docTabs.length])
+      return
+    }
+    const featIndex = featureTabs.indexOf(tab)
+    if (featIndex >= 0 && featureTabs.length > 0) {
+      setTab(featureTabs[(featIndex + step + featureTabs.length) % featureTabs.length])
+      return
+    }
+    if (docTabs.length > 0) {
+      setTab(step > 0 ? docTabs[0] : docTabs[docTabs.length - 1])
+    } else if (featureTabs.length > 0) {
+      setTab(step > 0 ? featureTabs[0] : featureTabs[featureTabs.length - 1])
+    }
+  }
+
+  const closeAllDocumentTabs = () => {
+    const unpinnedFiles = orderedFiles.filter((item) => !pinned.has(item.file)).map((item) => item.file)
+    if (unpinnedFiles.length > 0) closeFiles(unpinnedFiles)
+    setPreviews((cur) => cur.filter((file) => pinned.has(file)))
+    setDiffs([])
+    setMultiBuffers([])
+    setInspections([])
+    if (
+      tab.startsWith('diff:') ||
+      tab.startsWith('multi:') ||
+      tab.startsWith('task:') ||
+      (previewFile && !pinned.has(previewFile))
+    ) {
+      const remainingPinned = orderedFiles.find((item) => pinned.has(item.file))
+      setTab(remainingPinned ? `file:${remainingPinned.file}` : lastMain)
+    }
+  }
+
+  const closeOtherDocumentTabs = () => {
+    const currentDocFile = activeFile ?? previewFile
+    const filesToClose = orderedFiles
+      .filter((item) => item.file !== currentDocFile && !pinned.has(item.file))
+      .map((item) => item.file)
+    if (filesToClose.length > 0) closeFiles(filesToClose)
+    setPreviews((cur) => cur.filter((file) => file === previewFile || pinned.has(file)))
+    setDiffs((cur) => cur.filter((item) => diffKey(item) === tab))
+    setMultiBuffers((cur) => cur.filter((item) => `multi:${item.id}` === tab))
+    setInspections((cur) => cur.filter((item) => `task:${item.id}` === tab))
+  }
+
   const activateFile = (index: number) => {
     tabCycle.current = null
     const item = index === 0 ? orderedFiles.at(-1) : orderedFiles[index - 1]
@@ -571,6 +628,9 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     inspect,
     closeInspect,
     cycleFiles,
+    stepTab,
+    closeAllDocumentTabs,
+    closeOtherDocumentTabs,
     activateFile,
     reopenClosedTab,
     splitTo,

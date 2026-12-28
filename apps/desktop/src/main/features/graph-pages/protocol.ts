@@ -3,6 +3,7 @@
 import * as electron from 'electron'
 import type { WebContents } from 'electron'
 import { fileURLToPath } from 'node:url'
+import { GRAPH_PAGE_SHORTCUT_CHANNEL, type GraphPageShortcutEvent } from '@nexgraph/contracts/graph-pages'
 import { handlePageRequest, handleWebRequest, isAllowedRequest, SVG_CSP, type PageServeOptions } from './pages'
 
 export { SVG_CSP }
@@ -136,7 +137,73 @@ export function bindGraphPageGuest(contents: {
   return binding
 }
 
-/** Trang nhúng không được điều hướng sang dự án khác/ra ngoài (kể cả subframe) và không mở cửa sổ. */
+export interface GraphPageBeforeInput {
+  type: string
+  key: string
+  code: string
+  isAutoRepeat?: boolean
+  control?: boolean
+  meta?: boolean
+  alt?: boolean
+  shift?: boolean
+}
+
+export interface GraphPageShortcutMatch {
+  focusHost: boolean
+  ignoreAutoRepeat: boolean
+}
+
+const FORWARDED_MOD_CODES = new Set(['KeyK', 'KeyP', 'KeyB', 'KeyJ', 'KeyL', 'KeyW', 'Comma'])
+const FORWARDED_MOD_KEYS = new Set(['k', 'p', 'b', 'j', 'l', 'w', ','])
+
+/**
+ * Nhận diện các phím điều hướng toàn cục cần chuyển tiếp từ `<webview>` (`nxpage://`) về cửa sổ chủ:
+ * Mod+Shift+P, Mod+K (chuyển focus để nhận bước 2 của chord), Mod+P/B/J/L/W/,,
+ * Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+F6 / Ctrl+Shift+F6 (+ Mod+F6 / Mod+Shift+F6 trên macOS),
+ * và F11 (Win/Linux) / Ctrl+Cmd+F (macOS).
+ */
+export function matchGraphPageShortcut(
+  input: GraphPageBeforeInput,
+  platform: NodeJS.Platform = process.platform
+): GraphPageShortcutMatch | null {
+  if (input.type !== 'keyDown') return null
+  const isMac = platform === 'darwin'
+  const ctrl = Boolean(input.control)
+  const meta = Boolean(input.meta)
+  const alt = Boolean(input.alt)
+  const shift = Boolean(input.shift)
+  const mod = isMac ? meta : ctrl
+  const otherMod = isMac ? ctrl : meta
+  const code = input.code ?? ''
+  const key = (input.key ?? '').toLowerCase()
+
+  // Mod+Shift+P (Command Palette)
+  if (mod && !otherMod && !alt && shift && (code === 'KeyP' || (!code && key === 'p'))) {
+    return { focusHost: true, ignoreAutoRepeat: true }
+  }
+  // Mod+K, Mod+P, Mod+B, Mod+J, Mod+L, Mod+W, Mod+,
+  if (mod && !otherMod && !alt && !shift && (FORWARDED_MOD_CODES.has(code) || (!code && FORWARDED_MOD_KEYS.has(key)))) {
+    return { focusHost: true, ignoreAutoRepeat: true }
+  }
+  // Ctrl+Tab / Ctrl+Shift+Tab (chuyển thẻ MRU)
+  if (ctrl && !meta && !alt && (code === 'Tab' || key === 'tab')) {
+    return { focusHost: true, ignoreAutoRepeat: false }
+  }
+  // Ctrl+F6 / Ctrl+Shift+F6 (và Mod+F6 / Mod+Shift+F6 trên macOS để rời khung nhúng)
+  if (((ctrl && !meta) || (isMac && meta && !ctrl)) && !alt && (code === 'F6' || key === 'f6')) {
+    return { focusHost: true, ignoreAutoRepeat: false }
+  }
+  // Toàn màn hình: F11 (Windows/Linux) hoặc Ctrl+Cmd+F (macOS)
+  if (!isMac && !ctrl && !meta && !alt && !shift && (code === 'F11' || key === 'f11')) {
+    return { focusHost: false, ignoreAutoRepeat: true }
+  }
+  if (isMac && ctrl && meta && !alt && !shift && (code === 'KeyF' || (!code && key === 'f'))) {
+    return { focusHost: false, ignoreAutoRepeat: true }
+  }
+  return null
+}
+
+/** Trang nhúng không được điều hướng sang dự án khác/ra ngoài (kể cả subframe), không mở cửa sổ và chuyển tiếp phím điều hướng toàn cục về chủ. */
 export function wireGraphPageContents(contents: WebContents, binding: GuestBinding): void {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', (event, url) => {
@@ -144,6 +211,25 @@ export function wireGraphPageContents(contents: WebContents, binding: GuestBindi
   })
   contents.on('will-frame-navigate', (details) => {
     if (!navigationAllowed(details.url, binding)) details.preventDefault()
+  })
+  contents.on('before-input-event', (event, input) => {
+    const matched = matchGraphPageShortcut(input, process.platform)
+    if (!matched) return
+    event.preventDefault()
+    if (matched.ignoreAutoRepeat && input.isAutoRepeat) return
+    const owner = contents.hostWebContents
+    if (!owner || (typeof owner.isDestroyed === 'function' && owner.isDestroyed())) return
+    if (typeof owner.id === 'number' && owner.id !== binding.ownerId) return
+    if (matched.focusHost) owner.focus?.()
+    const payload: GraphPageShortcutEvent = {
+      key: input.key,
+      code: input.code,
+      ctrlKey: Boolean(input.control),
+      metaKey: Boolean(input.meta),
+      altKey: Boolean(input.alt),
+      shiftKey: Boolean(input.shift)
+    }
+    owner.send(GRAPH_PAGE_SHORTCUT_CHANNEL, payload)
   })
   contents.on('destroyed', () => forgetGraphPageGuest(binding.guestId))
 }

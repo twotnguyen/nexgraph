@@ -2,8 +2,9 @@ import type { DebugConfigInfo, DebugVariable } from '@nexgraph/contracts/api'
 import type { DebugFrameGeneration, DebugSnapshotPayload } from '@nexgraph/contracts/m5-extensions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
-import { formatKey } from '../../shared/lib/commands'
+import { setActiveContext, shortcutHint, useCommand, useKeybindings } from '../../shared/lib/commands'
 import { Icon } from '../../shared/ui/icons'
+import { getActiveEditor } from '../editor/activeEditor'
 import {
   addWatch,
   attachDebugging,
@@ -26,6 +27,7 @@ import {
   setBreakpoint,
   setDebugError,
   setDebugProject,
+  setDebugSectionCollapsed,
   setDebugVariableError,
   startDebugging,
   stopDebugging,
@@ -194,6 +196,9 @@ export function DebugPanel({
     [api, projectId]
   )
   const output = useRef<HTMLPreElement>(null)
+  const consoleInputRef = useRef<HTMLInputElement>(null)
+  const [focusConsoleSeq, setFocusConsoleSeq] = useState(0)
+  useKeybindings()
   const kind = debugKindOf(target)
   const layout = useDebugLayout(kind ?? 'node')
   useEffect(() => {
@@ -267,12 +272,84 @@ export function DebugPanel({
     return buildDebugSnapshot()
   }, [debug.status, debug.frameGeneration, debug.scopes, debug.sharedVarNames])
 
-  if (!api) return <p className="dbg-empty muted">{tr('Gỡ lỗi không dùng được ở chế độ này.')}</p>
-  const { status } = debug
-  const isStopped = status === 'stopped' && debug.frameGeneration !== null
   const generationKey = debug.frameGeneration
     ? `${debug.frameGeneration.session_id}:${debug.frameGeneration.generation}:${debug.frameGeneration.thread_id}:${debug.frameGeneration.frame_id}`
     : 'none'
+
+  useEffect(() => {
+    setActiveContext({
+      debugStatus: debug.status === 'stopped' ? 'stopped' : debug.status === 'idle' ? 'idle' : 'running'
+    })
+  }, [debug.status])
+
+  const focusConsole = useCallback(() => {
+    if (layout.collapsed.console) setDebugSectionCollapsed(kind ?? 'node', 'console', false)
+    setFocusConsoleSeq((n) => n + 1)
+  }, [kind, layout.collapsed.console])
+
+  useEffect(() => {
+    if (focusConsoleSeq === 0 || layout.collapsed.console) return
+    consoleInputRef.current?.focus()
+  }, [focusConsoleSeq, layout.collapsed.console])
+
+  const handleSendSnapshot = useCallback(async () => {
+    const prepared = prepareDebugSnapshotForNex()
+    if (!prepared.ok) return
+    try {
+      await onSendDebugSnapshot?.(prepared.payload, prepared.prompt)
+      onAskNex?.(prepared.prompt, { mode: 'ask', snapshot: prepared.payload })
+      setSnapshotSent({
+        key: `${projectId}:${generationKey}`,
+        note: msg('Đã gửi @debug.snapshot ({names}) · gen #{gen}', {
+          names: prepared.payload.shared_names.join(', '),
+          gen: prepared.payload.generation.generation
+        })
+      })
+    } catch (e) {
+      setDebugError(errorMsg(e))
+    }
+  }, [projectId, generationKey, onSendDebugSnapshot, onAskNex])
+
+  const addSelectionToWatch = useCallback(() => {
+    const activeEd = getActiveEditor()
+    const expr = activeEd?.handle.getSelection?.()?.text?.trim() || activeEd?.handle.getWordAtCursor?.()?.trim() || ''
+    if (expr) addWatch(expr)
+  }, [])
+
+  const debugActionsRef = useRef({
+    focusConsole: () => {},
+    sendSnapshot: async () => {},
+    openTraceback: () => {}
+  })
+  debugActionsRef.current = {
+    focusConsole,
+    sendSnapshot: handleSendSnapshot,
+    openTraceback: () => setTracebackOpen(true)
+  }
+
+  useCommand('debug.focus_console', () => debugActionsRef.current.focusConsole(), !!api)
+  useCommand('debug.send_snapshot', () => { void debugActionsRef.current.sendSnapshot() }, !!api && debug.status === 'stopped')
+  useCommand('debug.open_traceback', () => debugActionsRef.current.openTraceback(), !!api)
+  useCommand('debug.add_watch', addSelectionToWatch, !!api)
+
+  useEffect(() => {
+    if (!api) return
+    const onFocusConsole = () => debugActionsRef.current.focusConsole()
+    const onSendSnapshot = () => { void debugActionsRef.current.sendSnapshot() }
+    const onOpenTraceback = () => debugActionsRef.current.openTraceback()
+    window.addEventListener('nexgraph:debug-focus-console', onFocusConsole)
+    window.addEventListener('nexgraph:debug-send-snapshot', onSendSnapshot)
+    window.addEventListener('nexgraph:debug-open-traceback', onOpenTraceback)
+    return () => {
+      window.removeEventListener('nexgraph:debug-focus-console', onFocusConsole)
+      window.removeEventListener('nexgraph:debug-send-snapshot', onSendSnapshot)
+      window.removeEventListener('nexgraph:debug-open-traceback', onOpenTraceback)
+    }
+  }, [api])
+
+  if (!api) return <p className="dbg-empty muted">{tr('Gỡ lỗi không dùng được ở chế độ này.')}</p>
+  const { status } = debug
+  const isStopped = status === 'stopped' && debug.frameGeneration !== null
   const chosen = debug.config
   const list = configs ?? []
   const selected = chosen ? list.find((item) => configKey(item) === configKey(chosen)) : undefined
@@ -319,23 +396,6 @@ export function DebugPanel({
       onOpenFile(await api.configFile(projectId), 1)
       void loadConfigs()
     } catch (e) { setConfigError(errorMsg(e)) }
-  }
-  const handleSendSnapshot = async () => {
-    const prepared = prepareDebugSnapshotForNex()
-    if (!prepared.ok) return
-    try {
-      await onSendDebugSnapshot?.(prepared.payload, prepared.prompt)
-      onAskNex?.(prepared.prompt, { mode: 'ask', snapshot: prepared.payload })
-      setSnapshotSent({
-        key: `${projectId}:${generationKey}`,
-        note: msg('Đã gửi @debug.snapshot ({names}) · gen #{gen}', {
-          names: prepared.payload.shared_names.join(', '),
-          gen: prepared.payload.generation.generation
-        })
-      })
-    } catch (e) {
-      setDebugError(errorMsg(e))
-    }
   }
   const snapshotSentNote = snapshotSent?.key === `${projectId}:${generationKey}` ? snapshotSent.note : null
   const attach = () => void attachDebugging(projectId, attachKind, attachHost.trim() || ATTACH_DEFAULT[attachKind].host, Number(attachPort.trim() || ATTACH_DEFAULT[attachKind].port))
@@ -430,7 +490,7 @@ export function DebugPanel({
         setExpression('')
         setDraft('')
       }}>
-        <input aria-label={tr('Tính biểu thức')} placeholder={tr('Tính biểu thức')} disabled={status !== 'stopped' || debug.frameId === null} value={expression}
+        <input ref={consoleInputRef} aria-label={tr('Tính biểu thức')} placeholder={tr('Tính biểu thức')} disabled={status !== 'stopped' || debug.frameId === null} value={expression}
           onChange={(event) => setExpression(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'ArrowUp' && history.length) {
@@ -449,19 +509,24 @@ export function DebugPanel({
     </> }
   ]
 
+  const tip = (label: string, id: string) => {
+    const key = shortcutHint(id)
+    return key ? `${label} (${key})` : label
+  }
+
   return (
     <div className="debug-panel">
       <div className="dbg-toolbar" role="toolbar" aria-label={tr('Điều khiển gỡ lỗi')} style={{ flexShrink: 0, minHeight: 'fit-content', flexWrap: 'wrap' }}>
         {status === 'idle' || status === 'starting'
-          ? <button type="button" className="dbg-btn dbg-run" disabled={(!chosen && (!kind || !target)) || status === 'starting' || !!needsAdapter} title={tr('Bắt đầu gỡ lỗi (F5)')} aria-label={tr('Bắt đầu gỡ lỗi')} onClick={() => void startDebugging(projectId, kind, target ?? null)}>▶</button>
+          ? <button type="button" className="dbg-btn dbg-run" disabled={(!chosen && (!kind || !target)) || status === 'starting' || !!needsAdapter} title={tip(tr('Bắt đầu gỡ lỗi'), 'debug.start')} aria-label={tr('Bắt đầu gỡ lỗi')} onClick={() => void startDebugging(projectId, kind, target ?? null)}>▶</button>
           : status === 'running'
-            ? <button type="button" className="dbg-btn" title={tr('Tạm dừng (F6)')} aria-label={tr('Tạm dừng')} onClick={pauseDebugging}>Ⅱ</button>
-            : <button type="button" className="dbg-btn" title={tr('Chạy tiếp (F5)')} aria-label={tr('Chạy tiếp')} onClick={() => debugStep('continue')}>▶</button>}
-        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tr('Bước qua (F10)')} aria-label={tr('Bước qua')} onClick={() => debugStep('next')}>↷</button>
-        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tr('Bước vào (F11)')} aria-label={tr('Bước vào')} onClick={() => debugStep('stepIn')}>↓</button>
-        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tr('Bước ra ({key})', { key: formatKey('shift+f11') })} aria-label={tr('Bước ra')} onClick={() => debugStep('stepOut')}>↑</button>
-        <button type="button" className="dbg-btn" disabled={status !== 'running' && status !== 'stopped'} title={tr('Chạy lại ({key})', { key: formatKey('mod+shift+f5') })} aria-label={tr('Chạy lại phiên')} onClick={restartDebugging}>↻</button>
-        <button type="button" className="dbg-btn dbg-stop" disabled={status === 'idle'} title={tr('Dừng ({key})', { key: formatKey('shift+f5') })} aria-label={tr('Dừng gỡ lỗi')} onClick={stopDebugging}>■</button>
+            ? <button type="button" className="dbg-btn" title={tip(tr('Tạm dừng'), 'debug.pause')} aria-label={tr('Tạm dừng')} onClick={pauseDebugging}>Ⅱ</button>
+            : <button type="button" className="dbg-btn" title={tip(tr('Chạy tiếp'), 'debug.start')} aria-label={tr('Chạy tiếp')} onClick={() => debugStep('continue')}>▶</button>}
+        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tip(tr('Bước qua'), 'debug.step_over')} aria-label={tr('Bước qua')} onClick={() => debugStep('next')}>↷</button>
+        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tip(tr('Bước vào'), 'debug.step_into')} aria-label={tr('Bước vào')} onClick={() => debugStep('stepIn')}>↓</button>
+        <button type="button" className="dbg-btn" disabled={status !== 'stopped'} title={tip(tr('Bước ra'), 'debug.step_out')} aria-label={tr('Bước ra')} onClick={() => debugStep('stepOut')}>↑</button>
+        <button type="button" className="dbg-btn" disabled={status !== 'running' && status !== 'stopped'} title={tip(tr('Chạy lại'), 'debug.restart')} aria-label={tr('Chạy lại phiên')} onClick={restartDebugging}>↻</button>
+        <button type="button" className="dbg-btn dbg-stop" disabled={status === 'idle'} title={tip(tr('Dừng'), 'debug.stop')} aria-label={tr('Dừng gỡ lỗi')} onClick={stopDebugging}>■</button>
         <span className="dbg-status muted" role="status">{status === 'idle' ? '' : status === 'starting' ? tr('Đang khởi động…') : status === 'running' ? tr('Đang chạy') : tr('Đang dừng')}</span>
       </div>
       <p className="dbg-target" style={{ flexShrink: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{selected

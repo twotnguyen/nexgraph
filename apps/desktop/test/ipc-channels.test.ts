@@ -8,6 +8,7 @@ import {
   GRAPH_PAGE_LOCALE_CHANNEL,
   GRAPH_PAGE_NODE_CHANNEL,
   GRAPH_PAGE_NODE_SELECTED,
+  GRAPH_PAGE_SHORTCUT_CHANNEL,
   GRAPH_PAGE_THEME_CHANNEL
 } from '@nexgraph/contracts/graph-pages'
 
@@ -118,6 +119,9 @@ describe('kênh IPC theo tính năng', () => {
     const missingEmitters = [...subscribed].filter((ch) => {
       if (ch === GRAPH_PAGE_NODE_SELECTED) {
         return !mainSources.includes('GRAPH_PAGE_NODE_SELECTED') && !mainSources.includes(`'${ch}'`) && !mainSources.includes(`"${ch}"`)
+      }
+      if (ch === GRAPH_PAGE_SHORTCUT_CHANNEL) {
+        return !mainSources.includes('GRAPH_PAGE_SHORTCUT_CHANNEL') && !mainSources.includes(`'${ch}'`) && !mainSources.includes(`"${ch}"`)
       }
       return !mainSources.includes(`'${ch}'`) && !mainSources.includes(`"${ch}"`)
     })

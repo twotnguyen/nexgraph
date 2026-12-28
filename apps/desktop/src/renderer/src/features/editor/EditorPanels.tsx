@@ -3,6 +3,7 @@ import type { FileOutlineSymbol, GraphNode, NodeImpact, TestsForResult } from '@
 import type { DiagnosticOrigin, DiagnosticSeverity, TaintSliceResult, UnifiedDiagnosticItem, UnifiedDiagnosticsResult } from '@nexgraph/contracts/m3-analysis'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { useCommand } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
 import { fuzzyMatch } from '../../shared/lib/fuzzy'
 import { type Message, msgText } from '../../shared/lib/messages'
@@ -448,6 +449,9 @@ export function EditorLineAffordance({
     if (editor.handle.revealPosition) editor.handle.revealPosition(target.startLine, 1)
     else editor.handle.revealLines(target.startLine, target.endLine)
   }
+
+  useCommand('git.next_change', () => jumpHunk(1), hunks.length > 0)
+  useCommand('git.prev_change', () => jumpHunk(-1), hunks.length > 0)
 
   const handleQuickImpact = () => {
     setOverlayOpen((prev) => !prev)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { AgentMode } from '@nexgraph/contracts/agent-types'
 import type {
   BatchQueryStep,
@@ -7,6 +7,7 @@ import type {
 } from '@nexgraph/contracts/m5-extensions'
 import { escapeDisplayIdentifier, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { tr } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { errorMsg } from '../../shared/lib/errorText'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
@@ -1177,13 +1178,9 @@ export function ToolCatalogPopover({
     }
   }, [onRunTemplate])
 
-  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'Escape' && onClose) {
-      event.preventDefault()
-      event.stopPropagation()
-      onClose()
-    }
-  }, [onClose])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, Boolean(open && onClose), () => {
+    onClose?.()
+  })
 
   if (!open) return null
 
@@ -1194,7 +1191,6 @@ export function ToolCatalogPopover({
       aria-label={tr('Danh mục công cụ @tools.catalog và Query Studio')}
       data-testid="tool-catalog-popover"
       data-mode={mode}
-      onKeyDown={handleKeyDown}
     >
       <style>{TOOL_CATALOG_POPOVER_CSS}</style>
 

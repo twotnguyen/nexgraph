@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import type { DbConceptualRelationship } from '@nexgraph/contracts/db-types'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { useDbAnnotations } from './lib/dbAnnotations'
 import { defaultRelationLabel, relationLabelKey } from './lib/relationLabels'
@@ -21,6 +22,7 @@ export function DbRelationLabelEditor({ relationship, fromLabel, toLabel, onClos
   const [draft, setDraft] = useState(stored ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Message | null>(null)
+  useEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, true, onClose)
 
   const commit = async (value: string) => {
     if (saving) return
@@ -44,13 +46,6 @@ export function DbRelationLabelEditor({ relationship, fromLabel, toLabel, onClos
       className="db-relation-editor"
       aria-label={tr('Nhãn quan hệ')}
       onSubmit={onSubmit}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
-        // Esc ở đây chỉ đóng ô nhãn, không thoát toàn khung.
-        event.preventDefault()
-        event.stopPropagation()
-        onClose()
-      }}
     >
       <label>
         <span>{tr('Nhãn quan hệ {from} → {to} ({via})', { from: fromLabel, to: toLabel, via: relationship.via })}</span>

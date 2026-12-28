@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { useDbAnnotations } from './lib/dbAnnotations'
 
@@ -19,6 +20,7 @@ export function DbDfdEditor({ target, actorNames, onClose }: { target: DbDfdTarg
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Message | null>(null)
   const assignActor = target.kind === 'process' && target.assignActor
+  useEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, true, onClose)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -40,13 +42,6 @@ export function DbDfdEditor({ target, actorNames, onClose }: { target: DbDfdTarg
       className="db-dfd-editor"
       aria-label={tr('Đặt tên trên sơ đồ luồng dữ liệu')}
       onSubmit={(event) => void submit(event)}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
-        // Esc ở đây chỉ đóng ô đặt tên, không thoát toàn khung.
-        event.preventDefault()
-        event.stopPropagation()
-        onClose()
-      }}
     >
       <label>
         <span>{target.kind === 'process' ? tr('Tên tiến trình') : tr('Tên tác nhân')}</span>

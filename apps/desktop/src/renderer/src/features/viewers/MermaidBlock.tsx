@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { eventToStroke } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { useTheme } from '../../shared/lib/useTheme'
+import { registerActiveLocalShortcuts } from '../../shared/lib/viewShortcuts'
 import { tr } from '../../i18n/strings'
 import { loadMermaid } from './mermaidLoader'
 
@@ -269,19 +272,46 @@ export function MermaidBlock({
     }
   }, [source, theme])
 
+  const closeLightbox = () => {
+    setLightboxOpen(false)
+    const restoreTarget = previousFocusRef.current ?? zoomButtonRef.current
+    previousFocusRef.current = null
+    restoreTarget?.focus?.()
+  }
+
+  useEscapeLayer(ESCAPE_PRIORITY.LIGHTBOX, lightboxOpen, closeLightbox)
+
   useEffect(() => {
     if (!lightboxOpen) return
+    const unregisterShortcuts = registerActiveLocalShortcuts([
+      { key: '=', title: tr('Phóng to sơ đồ trong Lightbox'), category: tr('Sơ đồ Mermaid'), scope: 'MermaidLightbox' },
+      { key: '-', title: tr('Thu nhỏ sơ đồ trong Lightbox'), category: tr('Sơ đồ Mermaid'), scope: 'MermaidLightbox' },
+      { key: '0', title: tr('Đặt lại 100% trong Lightbox'), category: tr('Sơ đồ Mermaid'), scope: 'MermaidLightbox' }
+    ])
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setLightboxOpen(false)
-      const restoreTarget = previousFocusRef.current ?? zoomButtonRef.current
-      previousFocusRef.current = null
-      restoreTarget?.focus?.()
+      if (event.defaultPrevented) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [data-keymap-recorder]')) return
+      const stroke = eventToStroke(event)
+      if (!stroke) return
+      if (stroke === '=' || stroke === 'shift+=' || stroke === 'mod+=' || stroke === 'mod+shift+=') {
+        event.preventDefault()
+        event.stopPropagation()
+        setLightboxZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))
+      } else if (stroke === '-' || stroke === 'mod+-') {
+        event.preventDefault()
+        event.stopPropagation()
+        setLightboxZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))
+      } else if (stroke === '0' || stroke === 'mod+0') {
+        event.preventDefault()
+        event.stopPropagation()
+        setLightboxZoom(1)
+      }
     }
-    document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, false)
     return () => {
-      document.removeEventListener('keydown', onKeyDown)
+      unregisterShortcuts()
+      window.removeEventListener('keydown', onKeyDown, false)
     }
   }, [lightboxOpen])
 
@@ -295,13 +325,6 @@ export function MermaidBlock({
     previousFocusRef.current = (document.activeElement as HTMLElement | null) ?? zoomButtonRef.current
     setLightboxZoom(1)
     setLightboxOpen(true)
-  }
-
-  const closeLightbox = () => {
-    setLightboxOpen(false)
-    const restoreTarget = previousFocusRef.current ?? zoomButtonRef.current
-    previousFocusRef.current = null
-    restoreTarget?.focus?.()
   }
 
   if (result.svg) {

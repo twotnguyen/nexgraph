@@ -11,6 +11,13 @@ import type { DbModeId } from './dbModes'
 import { readDbViewport, saveDbViewport } from './lib/dbSession'
 import { revealCenter } from './lib/revealNode'
 
+export interface DbViewportApi {
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomReset: () => void
+  fitView: () => void
+}
+
 export interface DbCanvasContextValue {
   projectId: string
   mode: DbModeId
@@ -23,6 +30,8 @@ export interface DbCanvasContextValue {
    * `null` khi khung vẽ bị gỡ.
    */
   registerCapture?: (fit: (() => Promise<() => void>) | null) => void
+  /** Khung vẽ đăng ký API thu phóng cho phím tắt Canvas Zoom dùng chung. */
+  registerViewportApi?: (api: DbViewportApi | null) => void
 }
 
 const DbCanvasContext = createContext<DbCanvasContextValue | null>(null)
@@ -83,6 +92,20 @@ function CaptureBridge({ register }: { register: NonNullable<DbCanvasContextValu
   return null
 }
 
+function ViewportApiBridge({ register }: { register: NonNullable<DbCanvasContextValue['registerViewportApi']> }) {
+  const flow = useReactFlow()
+  useEffect(() => {
+    register({
+      zoomIn: () => { void flow.zoomIn({ duration: 120 }) },
+      zoomOut: () => { void flow.zoomOut({ duration: 120 }) },
+      zoomReset: () => { void flow.zoomTo(1, { duration: 120 }) },
+      fitView: () => { void flow.fitView({ padding: 0.12, duration: 120 }) }
+    })
+    return () => register(null)
+  }, [flow, register])
+  return null
+}
+
 export function DbCanvasControls({ fitSeq, readableSeq, selectedId }: { fitSeq: number; readableSeq: number; selectedId: string | null }) {
   const context = useContext(DbCanvasContext)
   // Đọc một lần lúc gắn: những lần lưu sau đó là của chính khung vẽ này.
@@ -96,6 +119,7 @@ export function DbCanvasControls({ fitSeq, readableSeq, selectedId }: { fitSeq: 
       <RevealSelected selectedId={selectedId} insetRight={insetRight} />
       {context && <ViewportMemory projectId={context.projectId} mode={context.mode} viewKey={context.viewKey} />}
       {context?.registerCapture && <CaptureBridge register={context.registerCapture} />}
+      {context?.registerViewportApi && <ViewportApiBridge register={context.registerViewportApi} />}
     </>
   )
 }

@@ -31,6 +31,10 @@ export function FileView({ active = true, onAskNex, ...props }: FileViewProps) {
     return () => buffer.dispose()
   }, [svg, openedSource, props.projectId, props.file])
   useCommand('table.preview', () => setShowTable((shown) => !shown), active && delimited)
+  useCommand('svg.toggle_source', () => {
+    setOpenedSource(true)
+    setShowSource((shown) => !shown)
+  }, active && svg)
   if (sqlite) return (
     <SqliteExternalViewer
       projectId={props.projectId}

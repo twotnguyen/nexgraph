@@ -1,7 +1,9 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import type { AgentContextItem, AgentMode, ChatPlacement } from '@nexgraph/contracts/agent-types'
 import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { HostCommand } from '@nexgraph/contracts/api'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
+import type { ViewAskContext } from '../../../shared/ui/ViewShell'
 import { clearNotifications, notify, toggleNotifications } from '../../../shared/ui/NotificationCenter'
 import { debugKindOf } from '../../../features/debug/DebugPanel'
 import { clearAllBreakpoints, debugStep, pauseDebugging, restartDebugging, startDebugging, stopDebugging, type DebugStatus } from '../../../features/debug/debugState'
@@ -9,6 +11,7 @@ import { leaveSession, shareActiveFile, type CollabState } from '../../../featur
 import { getWorkbenchPanel } from '../../workbenchPanels'
 import { registerFileMenuActions } from '../../fileMenuActions'
 import { runCommand, useCommand } from '../../../shared/lib/commands'
+import { getEditorPrefs, setEditorPrefs } from '../../../shared/lib/editorPrefs'
 import { getFileSaver, revertFile, saveAllFiles } from '../../../features/editor/fileSaveRegistry'
 import { setChatDock } from '../../../shared/lib/layoutPrefs'
 import { getActiveEditor } from '../../../features/editor/activeEditor'
@@ -19,7 +22,7 @@ import { mergeExcerpts, requestMultiBuffer, type MultiBufferRequest } from '../.
 import { confirmAction } from '../../../shared/ui/ConfirmDialog'
 import { msg, type Message } from '../../../shared/lib/messages'
 import { tr } from '../../../i18n/strings'
-import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Panel, type SplitSide, type Tab, type TerminalState } from './types'
+import { diffKey, isMarkdownFile, MAIN_TABS, tabLabels, type DiffTab, type MainTab, type OpenFile, type Panel, type SplitSide, type Tab, type TerminalState } from './types'
 
 interface UseWorkspaceCommandsOptions {
   projectId: string
@@ -49,18 +52,29 @@ interface UseWorkspaceCommandsOptions {
   togglePinned: (file: string) => void
   toggleLocked: (file: string) => void
   cycleFiles: (step: number) => void
+  stepTab: (step: 1 | -1) => void
+  closeAllDocumentTabs: () => void
+  closeOtherDocumentTabs: () => void
   activateFile: (index: number) => void
   reopenClosedTab: () => void
   splitTo: (direction: SplitSide) => void
+  openDiff: (file: string, staged: boolean, rev?: string, from?: string) => void
   guardLeave: (go?: () => void) => (() => void) | undefined
   onBack?: () => void
   onOpenSettings?: (page?: string) => void
   openWorkspaceSettings?: (page?: string) => void
   onOpenProjects?: () => void
   openWorktree?: (path: string) => void
+  chatId: string
   chatDock: 'left' | 'right'
+  chatOpen: boolean
+  chatPlacement: ChatPlacement
+  setChatPlacement: (placement: ChatPlacement) => void
   leftChat: boolean
   setChatOpen: Dispatch<SetStateAction<boolean>>
+  askNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem; contexts?: AgentContextItem[] }) => void
+  askNexAboutView: (viewCtx: ViewAskContext, customPrompt?: string) => void
+  graphContext?: AgentContextItem
   panel: Panel | null
   setPanel: Dispatch<SetStateAction<Panel | null>>
   previousPanel: MutableRefObject<Panel>
@@ -109,6 +123,53 @@ function focusPart(step: number) {
   target?.focus()
 }
 
+function scheduleNextFrame(fn: () => void): void {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fn)
+  else setTimeout(fn, 0)
+}
+
+function isFocusInsideChat(chatId?: string): boolean {
+  const activeEl = document.activeElement instanceof Element ? document.activeElement : null
+  if (!activeEl) return false
+  const chatEl = chatId ? document.getElementById(chatId) : null
+  return Boolean(
+    chatEl?.contains(activeEl) ||
+    activeEl.closest('.agent-panel, .ws-chat-portal-inner, .ws-part-dock, [data-shortcut-scope="agent"]')
+  )
+}
+
+function focusAgentComposer(chatId?: string): void {
+  window.dispatchEvent(new CustomEvent('nexgraph:focus-agent-composer'))
+  if (!isFocusInsideChat(chatId)) {
+    const chatEl = chatId ? document.getElementById(chatId) : null
+    const textarea = chatEl?.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)')
+      ?? document.querySelector<HTMLTextAreaElement>('.ws-chat-portal-inner textarea:not(:disabled), .agent-panel textarea:not(:disabled)')
+    textarea?.focus()
+  }
+}
+
+function focusMainEditor(): void {
+  const isVisible = (el: HTMLElement): boolean => {
+    if (el.hidden || el.closest('[hidden]')) return false
+    const viewer = el.closest<HTMLElement>('.code-viewer')
+    if (viewer && viewer.style.display === 'none') return false
+    return el.style.display !== 'none'
+  }
+  const monacoInputs = Array.from(document.querySelectorAll<HTMLElement>('.workspace-shell .canvas-wrap .monaco-editor textarea, .monaco-editor textarea'))
+  const monacoTarget = monacoInputs.find(isVisible)
+  if (monacoTarget) {
+    monacoTarget.focus()
+    return
+  }
+  const fallbackEditors = Array.from(document.querySelectorAll<HTMLElement>('.workspace-shell .canvas-wrap textarea[aria-label="editor"]'))
+  const editorFallback = fallbackEditors.find(isVisible)
+  if (editorFallback) {
+    editorFallback.focus()
+    return
+  }
+  document.querySelector<HTMLElement>('.workspace-shell .canvas-wrap')?.focus()
+}
+
 /**
  * Đăng ký bảng lệnh, phím tắt, hành động menu Tệp và cầu lệnh từ host mở rộng cho Không gian làm việc.
  */
@@ -154,8 +215,103 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
     }
   }), [o.openCode])
 
+  const openPanelAndDispatch = (targetPanel: Panel, eventName: string, detail?: unknown) => {
+    if (o.leftChat) o.setChatOpen(false)
+    const alreadyOpen = o.panel === targetPanel && !o.leftChat
+    if (!alreadyOpen) o.setPanel(targetPanel)
+    const fire = () => window.dispatchEvent(new CustomEvent(eventName, detail !== undefined ? { detail } : undefined))
+    if (alreadyOpen) fire()
+    else scheduleNextFrame(fire)
+  }
+
   // Lệnh cho bảng lệnh và phím tắt (shared/lib/commands.ts); rời màn hình thì hỏi trước nếu còn tệp chưa lưu.
-  useCommand('agent.toggle', () => o.setChatOpen((v) => !v), !o.hosted)
+  useCommand('agent.toggle', () => {
+    if (!o.chatOpen) {
+      o.setChatOpen(true)
+      scheduleNextFrame(() => focusAgentComposer(o.chatId))
+      return
+    }
+    if (o.chatPlacement === 'center') {
+      o.setChatPlacement('dock')
+      o.setChatOpen(false)
+      return
+    }
+    if (isFocusInsideChat(o.chatId)) {
+      o.setChatOpen(false)
+    } else {
+      focusAgentComposer(o.chatId)
+    }
+  }, !o.hosted)
+  useCommand('agent.ask_selection', () => {
+    const editor = getActiveEditor()
+    const currentFile = o.activeFile ?? o.previewFile
+    if (editor && (!currentFile || editor.file === currentFile)) {
+      const sel = editor.handle.getSelection?.()
+      if (sel && sel.text.trim().length > 0) {
+        o.askNex(
+          tr('Giải thích đoạn mã {file}:{start}-{end}:\n```\n{text}\n```', {
+            file: editor.file,
+            start: sel.start,
+            end: sel.end,
+            text: sel.text
+          }),
+          {
+            mode: 'ask',
+            context: {
+              kind: 'file',
+              file: editor.file,
+              start: sel.start,
+              end: sel.end,
+              text: sel.text
+            }
+          }
+        )
+        scheduleNextFrame(() => focusAgentComposer(o.chatId))
+        return
+      }
+      const line = editor.handle.getPosition?.()?.line ?? 1
+      o.askNex(tr('Giải thích tệp {file} tại dòng {line}.', { file: editor.file, line }), {
+        mode: 'ask',
+        context: { kind: 'file', file: editor.file, start: line, end: line }
+      })
+      scheduleNextFrame(() => focusAgentComposer(o.chatId))
+      return
+    }
+    if (o.graphContext) {
+      const prompt = o.graphContext.kind === 'node'
+        ? tr('Giải thích nút "{label}" và các mối liên hệ của nó.', { label: o.graphContext.label ?? o.graphContext.nodeId })
+        : o.graphContext.kind === 'flow'
+          ? tr('Giải thích {label}.', { label: o.graphContext.label ?? tr('Luồng {id}', { id: o.graphContext.flowId }) })
+          : o.graphContext.kind === 'architecture'
+            ? tr('Giải thích kiến trúc "{label}".', { label: o.graphContext.label ?? o.graphContext.blockId })
+            : tr('Giải thích ngữ cảnh đang chọn.')
+      o.askNex(prompt, { mode: 'ask', context: o.graphContext })
+      scheduleNextFrame(() => focusAgentComposer(o.chatId))
+      return
+    }
+    if (currentFile) {
+      o.askNex(tr('Giải thích tệp {file}.', { file: currentFile }), {
+        mode: 'ask',
+        context: { kind: 'file', file: currentFile }
+      })
+      scheduleNextFrame(() => focusAgentComposer(o.chatId))
+      return
+    }
+    const labels = tabLabels()
+    if (MAIN_TABS.includes(o.tab as MainTab)) {
+      const viewId = o.tab as MainTab
+      o.askNexAboutView({ viewId, title: labels[viewId] ?? viewId, summary: '' })
+      scheduleNextFrame(() => focusAgentComposer(o.chatId))
+      return
+    }
+    if (o.tab === 'prs') {
+      o.askNexAboutView({ viewId: 'prs', title: 'Pull request', summary: '' })
+      scheduleNextFrame(() => focusAgentComposer(o.chatId))
+      return
+    }
+    o.setChatOpen(true)
+    scheduleNextFrame(() => focusAgentComposer(o.chatId))
+  }, !o.hosted)
   useCommand('file_finder.toggle', () => o.setFinder((v) => !v))
   useCommand('file.new', () => o.setFinder(true))
   useCommand('file.new_dialog', () => o.setFinder(true))
@@ -178,6 +334,24 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
     })
   }, !!o.activeFile)
   useCommand('folder.close', () => o.guardLeave(o.onOpenProjects)?.(), !!o.onOpenProjects)
+  useCommand('projects.open', () => o.guardLeave(o.onOpenProjects)?.(), !!o.onOpenProjects)
+  useCommand('file.toggle_auto_save', () => {
+    const on = getEditorPrefs().autoSave === 'off'
+    setEditorPrefs({ autoSave: on ? 'afterDelay' : 'off' })
+    notify(on ? tr('Đã bật tự lưu') : tr('Đã tắt tự lưu'))
+  }, !o.hosted)
+  useCommand('window.toggle_fullscreen', () => {
+    void window.nexgraph?.window?.toggleFullscreen?.().catch(() => {})
+  }, !o.hosted)
+  useCommand('app.zoom_in', () => {
+    void window.nexgraph?.window?.zoom?.('in').catch(() => {})
+  }, !o.hosted)
+  useCommand('app.zoom_out', () => {
+    void window.nexgraph?.window?.zoom?.('out').catch(() => {})
+  }, !o.hosted)
+  useCommand('app.zoom_reset', () => {
+    void window.nexgraph?.window?.zoom?.('reset').catch(() => {})
+  }, !o.hosted)
   useCommand('file.save_all', () => {
     void saveAllFiles(o.projectId, [...o.dirtyFiles]).then((failed) => {
       for (const file of failed) notify(tr('Không lưu được tệp {file}', { file }))
@@ -195,12 +369,52 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('navigation.forward', () => openHistoryLocation(navigationForward(o.projectId)))
 
   useCommand('explorer.toggle', () => o.togglePanel('explorer'))
+  useCommand('tree.reveal_active', () => {
+    openPanelAndDispatch('explorer', 'nexgraph:reveal-active-file', { path: o.activeFile ?? o.previewFile ?? null })
+  })
+  useCommand('outline.toggle', () => o.togglePanel('outline'))
   useCommand('graph_search.toggle', () => o.togglePanel('search'))
   useCommand('changes.toggle', () => o.togglePanel('changes'))
   useCommand('git_panel.toggle', () => o.togglePanel('git'))
+  useCommand('git.branch_switch', () => openPanelAndDispatch('git', 'nexgraph:git-branch-switch'), !!window.nexgraph.git)
+  useCommand('git.open_file_diff', () => {
+    const file = o.activeFile ?? o.previewFile
+    if (file) {
+      o.openDiff(file, false)
+      return
+    }
+    openPanelAndDispatch('git', 'nexgraph:git-open-file-diff')
+  }, !!window.nexgraph.git)
+  useCommand('git.stage_file', () => {
+    const file = o.activeFile ?? o.previewFile
+    const gitApi = window.nexgraph.git
+    if (file && gitApi?.stage) {
+      void gitApi.stage(o.projectId, [file]).then(() => {
+        window.dispatchEvent(new CustomEvent('nexgraph:git-changed', { detail: o.projectId }))
+        notify(tr('Đã stage tệp {file}', { file }))
+      }, (err: unknown) => notify(errorText(err)))
+      return
+    }
+    openPanelAndDispatch('git', 'nexgraph:git-stage-file', { path: file ?? null })
+  }, !!window.nexgraph.git)
+  useCommand('git.unstage_file', () => {
+    const file = o.activeFile ?? o.previewFile
+    const gitApi = window.nexgraph.git
+    if (file && gitApi?.unstage) {
+      void gitApi.unstage(o.projectId, [file]).then(() => {
+        window.dispatchEvent(new CustomEvent('nexgraph:git-changed', { detail: o.projectId }))
+        notify(tr('Đã unstage tệp {file}', { file }))
+      }, (err: unknown) => notify(errorText(err)))
+      return
+    }
+    openPanelAndDispatch('git', 'nexgraph:git-unstage-file', { path: file ?? null })
+  }, !!window.nexgraph.git)
   useCommand('git.worktree', () => o.setWorktrees(true), !!o.openWorktree && !!window.nexgraph.git)
 
   useCommand('debug.toggle', () => o.togglePanel('debug'))
+  useCommand('debug.focus_console', () => openPanelAndDispatch('debug', 'nexgraph:debug-focus-console'))
+  useCommand('debug.send_snapshot', () => openPanelAndDispatch('debug', 'nexgraph:debug-send-snapshot'), o.debugStatus === 'stopped')
+  useCommand('debug.open_traceback', () => openPanelAndDispatch('debug', 'nexgraph:debug-open-traceback'))
   useCommand('debug.start', () => {
     if (o.debugStatus === 'stopped') return debugStep('continue')
     const kind = debugKindOf(o.debugTarget)
@@ -256,7 +470,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.history', () => o.selectView('history'))
   useCommand('view.study', () => o.selectView('study'))
   useCommand('view.upgrades', () => o.selectView('upgrades'))
-  useCommand('view.prs', () => o.setTab('prs'), Boolean(o.prsAvailable))
+  useCommand('view.prs', () => { if (o.prsAvailable) o.setTab('prs') }, Boolean(o.prsAvailable))
   useCommand('graph.export', () => o.exportCurrent())
   useCommand('graph.reindex', () => o.onReindex?.(), !!o.onReindex)
   useCommand('graph.index_options', () => o.onOpenIndexOptions?.(), !!o.onOpenIndexOptions)
@@ -268,6 +482,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('project.overview', () => o.guardLeave(o.onBack)?.(), !!o.onBack)
   useCommand('settings.open', () => o.openWorkspaceSettings?.(), !!o.openWorkspaceSettings)
   useCommand('keymap.open', () => o.openWorkspaceSettings?.('keymap'), !!o.openWorkspaceSettings)
+  useCommand('extensions.open', () => o.openWorkspaceSettings?.('extensions'), !!o.openWorkspaceSettings)
 
   useCommand('tab.close', () => {
     const currentMulti = o.multiBuffers.find((item) => `multi:${item.id}` === o.tab)
@@ -286,6 +501,10 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   })
   useCommand('tab.next_mru', () => o.cycleFiles(1), !o.hosted)
   useCommand('tab.previous_mru', () => o.cycleFiles(-1), !o.hosted)
+  useCommand('tab.next', () => o.stepTab(1), !o.hosted)
+  useCommand('tab.previous', () => o.stepTab(-1), !o.hosted)
+  useCommand('tab.close_all', () => o.closeAllDocumentTabs(), !o.hosted)
+  useCommand('tab.close_others', () => o.closeOtherDocumentTabs(), !o.hosted)
   useCommand('tab.reopen', o.reopenClosedTab, !o.hosted)
   useCommand('tab.pin', () => { if (o.activeFile) o.togglePinned(o.activeFile) }, !o.hosted && !!o.activeFile)
   useCommand('editor.toggle_read_only', () => { if (o.activeFile) o.toggleLocked(o.activeFile) }, !!o.activeFile)
@@ -333,6 +552,10 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
     o.setPanel('find')
     o.setFindFocus((n) => n + 1)
   })
+  useCommand('project_search.replace', () => {
+    o.setFindFocus((n) => n + 1)
+    openPanelAndDispatch('find', 'nexgraph:open-project-replace')
+  })
   useCommand('notifications.toggle', toggleNotifications)
   useCommand('notification.clear', clearNotifications)
   useCommand('dock.right', () => {
@@ -344,6 +567,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.centered_layout', () => o.setCentered((value) => !value))
   useCommand('focus.next_part', () => focusPart(1))
   useCommand('focus.previous_part', () => focusPart(-1))
+  useCommand('focus.editor', focusMainEditor)
   useCommand('picker.reopen', () => {
     if (o.lastPicker.current === 'theme') o.openTheme()
     else if (o.lastPicker.current === 'task') o.setTaskPicker(true)

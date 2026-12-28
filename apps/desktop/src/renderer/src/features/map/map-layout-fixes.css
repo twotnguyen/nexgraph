@@ -1,3 +1,10 @@
+.map-view.is-maximized {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--bg);
+}
+
 /* Bố cục chống đè thanh trạng thái MapView ở độ rộng 1024px (LIVE-P0-04). */
 .map-view .map-status {
   max-width: calc(100% - 24px);

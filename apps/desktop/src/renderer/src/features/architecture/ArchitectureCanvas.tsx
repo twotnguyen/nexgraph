@@ -20,11 +20,14 @@ import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExp
 import { Background, Controls, type Edge, type Node, ReactFlow, useReactFlow, useStore, type Viewport } from '@xyflow/react'
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { useCommand } from '../../shared/lib/commands'
 import { buildFileDiffMap, DIFF_BADGE_COLORS, diffKindForBlockId, summarizeFileDiffMap } from '../../shared/lib/diffOverlay'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useLocale } from '../../shared/lib/locale'
 import { type Message, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { BOX_H, BOX_W, type DotData, dotEdge, dotEdgeTypes, dotNodeTypes } from '../../shared/ui/dotGraph'
@@ -341,18 +344,32 @@ interface ArchCameraSnapshot {
   edgeSetHash: string
 }
 
+interface ArchViewportApi {
+  getViewport: () => Viewport
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomReset: () => void
+  fitView: () => void
+}
+
 function ArchViewportBridge({
   onReady,
   restoreViewport
 }: {
-  onReady: (getVp: (() => Viewport) | null) => void
+  onReady: (api: ArchViewportApi | null) => void
   restoreViewport: (Viewport & { seq: number }) | null
 }) {
-  const { getViewport, setViewport } = useReactFlow()
+  const { getViewport, setViewport, zoomIn, zoomOut, zoomTo, fitView } = useReactFlow()
   useEffect(() => {
-    onReady(getViewport)
+    onReady({
+      getViewport,
+      zoomIn: () => { void zoomIn({ duration: 120 }) },
+      zoomOut: () => { void zoomOut({ duration: 120 }) },
+      zoomReset: () => { void zoomTo(1, { duration: 120 }) },
+      fitView: () => { void fitView({ padding: 0.12, duration: 120 }) }
+    })
     return () => onReady(null)
-  }, [getViewport, onReady])
+  }, [getViewport, zoomIn, zoomOut, zoomTo, fitView, onReady])
   useEffect(() => {
     if (!restoreViewport) return
     void setViewport({ x: restoreViewport.x, y: restoreViewport.y, zoom: restoreViewport.zoom })
@@ -416,24 +433,19 @@ export function ArchitectureCanvas({
   const [restoreViewport, setRestoreViewport] = useState<(Viewport & { seq: number }) | null>(null)
   const restoreSeqRef = useRef(0)
   const restoringFiltersRef = useRef(false)
-  const getViewportRef = useRef<(() => Viewport) | null>(null)
-  const handleViewportReady = useCallback((getter: (() => Viewport) | null) => {
-    getViewportRef.current = getter
+  const viewportApiRef = useRef<ArchViewportApi | null>(null)
+  const handleViewportReady = useCallback((api: ArchViewportApi | null) => {
+    viewportApiRef.current = api
   }, [])
+  const relationsSearchRef = useRef<HTMLInputElement>(null)
+  const [compareViolationsSig, setCompareViolationsSig] = useState(0)
   const [flows, setFlows] = useState<FlowSummary[]>([])
   const [view, setView] = useState<ArchView | null>(null)
   const [groups, setGroups] = useState<Record<string, Cluster>>({})
   const activeView = useRef<ArchView | null>(null)
   const canvas = useRef<HTMLDivElement>(null)
   const [maximized, setMaximized] = useState(false)
-  useEffect(() => {
-    if (!maximized) return
-    const exit = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) setMaximized(false)
-    }
-    window.addEventListener('keydown', exit)
-    return () => window.removeEventListener('keydown', exit)
-  }, [maximized])
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, maximized, () => setMaximized(false))
   const [narrow, setNarrow] = useState(false)
   const [panel, setPanel] = useState<boolean | null>(null)
   const [query, setQuery] = useState('')
@@ -698,7 +710,7 @@ export function ArchitectureCanvas({
   cameraStackRef.current = cameraStack
 
   const pushCameraSnapshot = useCallback((overrides?: Partial<ArchCameraSnapshot>) => {
-    const vp = getViewportRef.current?.() ?? { x: 0, y: 0, zoom: 1 }
+    const vp = viewportApiRef.current?.getViewport() ?? { x: 0, y: 0, zoom: 1 }
     const snap: ArchCameraSnapshot = {
       lens: archLens,
       crumbs: [...crumbs],
@@ -1200,8 +1212,99 @@ export function ArchitectureCanvas({
   const evidenceLinksCount = laid ? laid.view.links.filter((l) => l.count > 0).length : 0
   const totalLinksCount = laid ? laid.view.links.length : 0
 
+  const ARCH_MODES: readonly ('blocks' | 'compare' | 'coupling' | 'rules')[] = ['blocks', 'compare', 'coupling', 'rules']
+  const handleZoomIn = useCallback(() => { viewportApiRef.current?.zoomIn() }, [])
+  const handleZoomOut = useCallback(() => { viewportApiRef.current?.zoomOut() }, [])
+  const handleZoomReset = useCallback(() => { viewportApiRef.current?.zoomReset() }, [])
+  const handleFitView = useCallback(() => { viewportApiRef.current?.fitView() }, [])
+
+  useCommand('canvas.zoom_in', handleZoomIn, archMode === 'blocks' && Boolean(laid))
+  useCommand('canvas.zoom_out', handleZoomOut, archMode === 'blocks' && Boolean(laid))
+  useCommand('canvas.zoom_reset', handleZoomReset, archMode === 'blocks' && Boolean(laid))
+  useCommand('canvas.fit_to_view', handleFitView, archMode === 'blocks' && Boolean(laid))
+
+  const hasOpenInspector = archMode === 'blocks' && !evidence && (hyperedgesOn || topoMode || (showRelations && totalLinksCount > 0))
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, hasOpenInspector, () => {
+    if (hyperedgesOn) {
+      setHyperedgesOn(false)
+      return
+    }
+    if (topoMode) {
+      setTopoMode(false)
+      return
+    }
+    setPanel(false)
+  })
+
+  useViewShortcuts(canvas, {
+    scopeLabel: 'ArchitectureCanvas',
+    onFullscreen: () => setMaximized((v) => !v),
+    onZoomIn: archMode === 'blocks' ? handleZoomIn : undefined,
+    onZoomOut: archMode === 'blocks' ? handleZoomOut : undefined,
+    onZoomReset: archMode === 'blocks' ? handleZoomReset : undefined,
+    onFit: archMode === 'blocks' ? handleFitView : undefined,
+    onSubtabPrev: () => {
+      const idx = ARCH_MODES.indexOf(archMode)
+      setArchMode(ARCH_MODES[(idx - 1 + ARCH_MODES.length) % ARCH_MODES.length])
+    },
+    onSubtabNext: () => {
+      const idx = ARCH_MODES.indexOf(archMode)
+      setArchMode(ARCH_MODES[(idx + 1) % ARCH_MODES.length])
+    },
+    onSubtabIndex: (num) => {
+      const next = ARCH_MODES[num - 1]
+      if (next) setArchMode(next)
+    },
+    onToggleInspector: () => {
+      if (archMode !== 'blocks' || totalLinksCount === 0) return
+      const next = !evidence && !(showRelations && !hyperedgesOn)
+      setPanel(next)
+      setEvidence(null)
+      if (next) {
+        setHyperedgesOn(false)
+        setTopoMode(false)
+      }
+    },
+    onToggleDiffDiag: () => {
+      if (archMode === 'blocks' && diffSummary.total > 0 && !deltaMode) setDiffOverlayOn((v) => !v)
+    },
+    onToggleAnomaly: () => {
+      if (archMode === 'compare') setCompareViolationsSig((n) => n + 1)
+    },
+    onCameraBack: () => {
+      if (cameraStack.length > 0) handleCameraBack()
+      else if (crumbs.length > 1) setCrumbs((cs) => cs.slice(0, -1))
+    },
+    onResetView: () => {
+      setCrumbs([{ id: null }])
+      setCameraStack([])
+      setRestoreViewport(null)
+      setGroups({})
+      setActiveLayerId(null)
+      onLayerChange?.(null)
+      setActiveCapId(null)
+      viewportApiRef.current?.fitView()
+    },
+    onLocalSearch: () => {
+      if (archMode !== 'blocks' || totalLinksCount === 0) return
+      if (!showRelations || hyperedgesOn || evidence) {
+        setPanel(true)
+        setEvidence(null)
+        setHyperedgesOn(false)
+        setTopoMode(false)
+        requestAnimationFrame(() => {
+          relationsSearchRef.current?.focus()
+          relationsSearchRef.current?.select()
+        })
+      } else {
+        relationsSearchRef.current?.focus()
+        relationsSearchRef.current?.select()
+      }
+    }
+  })
+
   return (
-    <div ref={canvas} className="arch-canvas" data-maximized={maximized || undefined} aria-busy={loading && !error}>
+    <div ref={canvas} tabIndex={-1} data-shortcut-scope="canvas" className="arch-canvas" data-maximized={maximized || undefined} aria-busy={loading && !error}>
       {/* Mọi thanh điều khiển nằm trong dòng chảy phía trên khung vẽ để không đè lên nhau hay lên sơ đồ. */}
       <div className="arch-top">
         <div className="arch-top-row">
@@ -1502,6 +1605,7 @@ export function ArchitectureCanvas({
             projectId={projectId}
             projectName={projectName}
             revision={revision}
+            toggleViolationsSignal={compareViolationsSig}
             onOpenCode={(file, line) => onOpenCode?.(file, line ?? 1)}
             onOpenTab={onOpenTab}
             onLayerSelect={(layerId) => selectLayer(layerId)}
@@ -1645,7 +1749,7 @@ export function ArchitectureCanvas({
         {!evidence && showRelations && !hyperedgesOn && totalLinksCount > 0 && (
           <aside className="arch-relations">
             <div className="arch-search">
-              <input type="search" aria-label={tr('Tìm quan hệ')} placeholder={tr('Tìm quan hệ')} value={query} onChange={e => setQuery(e.target.value)} />
+              <input ref={relationsSearchRef} type="search" aria-label={tr('Tìm quan hệ')} placeholder={tr('Tìm quan hệ')} value={query} onChange={e => setQuery(e.target.value)} />
               <button type="button" className="arch-tool-btn" aria-label={tr('Sắp xếp theo tên')} aria-pressed={byName}
                 onClick={() => setByName(!byName)}>{byName ? 'A–Z' : '9–1'}</button>
             </div>

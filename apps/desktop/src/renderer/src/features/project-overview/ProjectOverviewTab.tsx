@@ -39,8 +39,10 @@ import type {
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon, type IconName } from '../../shared/ui/icons'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
@@ -1097,6 +1099,29 @@ export function ProjectOverviewTab({
     }
   }, [data, norm, extData, readingGoal, topoFallback, parseErrorFileSet, changedFileSet])
 
+  const rootRef = useRef<HTMLDivElement | null>(null)
+
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, Boolean(selectedCoverageGroup), () => setSelectedCoverageGroup(null))
+
+  useViewShortcuts(rootRef, {
+    enabled: !loading && !error,
+    scopeLabel: 'Tổng quan dự án',
+    onSubtabPrev: () => {
+      const idx = OVERVIEW_GOALS.findIndex((g) => g.id === readingGoal)
+      const prev = OVERVIEW_GOALS[(idx - 1 + OVERVIEW_GOALS.length) % OVERVIEW_GOALS.length]
+      if (prev) setReadingGoal(prev.id)
+    },
+    onSubtabNext: () => {
+      const idx = OVERVIEW_GOALS.findIndex((g) => g.id === readingGoal)
+      const next = OVERVIEW_GOALS[(idx + 1) % OVERVIEW_GOALS.length]
+      if (next) setReadingGoal(next.id)
+    },
+    onSubtabIndex: (index) => {
+      const target = OVERVIEW_GOALS[index - 1]
+      if (target) setReadingGoal(target.id)
+    }
+  })
+
   if (loading) {
     return (
       <ViewShell viewId="overview" title={tr('Tổng quan dự án')}>
@@ -1167,6 +1192,11 @@ export function ProjectOverviewTab({
   ) : undefined
 
   return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minWidth: 0, minHeight: 0, flex: 1 }}
+    >
     <ViewShell
       viewId="overview"
       title={tr('Tổng quan dự án')}
@@ -2047,5 +2077,6 @@ export function ProjectOverviewTab({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

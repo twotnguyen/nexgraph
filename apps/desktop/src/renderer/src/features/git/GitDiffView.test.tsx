@@ -450,4 +450,38 @@ describe('GitDiffView base', () => {
     expect(markBtn).toBeDisabled()
     expect(markHunkRead).not.toHaveBeenCalled()
   })
+
+  it('Wave 2B: nối git.next_change/prev_change, editor.focus_split_left/right và Ctrl+Alt+Shift+M bật/tắt Ảnh hưởng tại con trỏ', async () => {
+    const { runCommand } = await import('../../shared/lib/commands')
+    const diff = vi.fn(async () => ({ before: 'old\n', after: 'new\n' }))
+    const hunks = vi.fn(async () => [
+      { id: 'h1', header: '@@ -5,1 +5,1 @@', oldStart: 5, newStart: 5 },
+      { id: 'h2', header: '@@ -20,1 +22,1 @@', oldStart: 20, newStart: 22 }
+    ])
+    const history = vi.fn(async () => [])
+    Object.assign(window, { nexgraph: { git: { diff, hunks, history }, index: { onEvent: () => () => {} } } })
+    const { container } = render(<GitDiffView projectId="p1" file="src/a.ts" staged={false} onClose={() => {}} onOpenFile={() => {}} />)
+
+    await screen.findByRole('button', { name: '@@ -20,1 +22,1 @@' })
+    expect(screen.getByTestId('git-diff-cursor-coord').textContent).toContain('src/a.ts:5')
+
+    expect(runCommand('git.next_change')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('git-diff-cursor-coord').textContent).toContain('src/a.ts:22'))
+
+    expect(runCommand('editor.focus_split_left')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('git-diff-cursor-coord').textContent).toContain('bên trái'))
+    expect(screen.getByTestId('git-diff-cursor-coord').textContent).toContain('src/a.ts:20')
+
+    expect(runCommand('editor.focus_split_right')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('git-diff-cursor-coord').textContent).toContain('bên phải'))
+
+    expect(runCommand('git.prev_change')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('git-diff-cursor-coord').textContent).toContain('src/a.ts:5'))
+
+    const root = container.querySelector('.git-diff') as HTMLElement
+    fireEvent.keyDown(root, { key: 'M', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: true })
+    expect(await screen.findByRole('region', { name: 'Vùng ảnh hưởng tại con trỏ' })).toBeInTheDocument()
+    fireEvent.keyDown(root, { key: 'M', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: true })
+    expect(screen.queryByRole('region', { name: 'Vùng ảnh hưởng tại con trỏ' })).toBeNull()
+  })
 })

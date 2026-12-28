@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { FlowDetail, FlowList, GraphNode } from '@nexgraph/contracts/graph-types'
@@ -467,5 +467,45 @@ describe('FlowsView', () => {
     const canvas = await screen.findByTestId('canvas')
     expect(canvas).toHaveAttribute('data-first-edge-confidence', 'null')
     expect(canvas).toHaveAttribute('data-first-edge-origin', 'null')
+  })
+
+  it('Wave 2C: phím tắt toàn cục FlowsView hoạt động ngoài .player-bar (←/→/Home/End/,/./M/C///Enter)', async () => {
+    const onOpenCode = vi.fn()
+    const flowMock = vi.fn(async () => detail)
+    installNexgraph({
+      graph: {
+        flows: vi.fn(async () => list),
+        flow: flowMock,
+        code: vi.fn(async () => slice)
+      }
+    })
+    render(<FlowsView projectId="p1" onOpenCode={onOpenCode} onOpenNode={() => {}} />)
+    const canvas = await screen.findByTestId('canvas')
+    expect(canvas.dataset.current).toBe('app.py::login#function')
+
+    // ArrowRight / End / Home hoạt động khi focus trên canvas/toàn view
+    fireEvent.keyDown(canvas, { key: 'ArrowRight', code: 'ArrowRight' })
+    expect(screen.getByTestId('canvas').dataset.current).toBe('service.py::login_user#function')
+
+    fireEvent.keyDown(canvas, { key: 'End', code: 'End' })
+    expect(screen.getByTestId('canvas').dataset.current).toBe('repo.py::find_user#function')
+
+    fireEvent.keyDown(canvas, { key: 'Home', code: 'Home' })
+    expect(screen.getByTestId('canvas').dataset.current).toBe('app.py::login#function')
+
+    // M đổi giữa BFS và Thứ tự mã
+    fireEvent.keyDown(canvas, { key: 'm', code: 'KeyM' })
+    await waitFor(() =>
+      expect(flowMock).toHaveBeenLastCalledWith('p1', 7, expect.objectContaining({ view: 'code_order' }))
+    )
+    const reloadedCanvas = await screen.findByTestId('canvas')
+
+    // Enter mở mã bước đang chọn
+    fireEvent.keyDown(reloadedCanvas, { key: 'Enter', code: 'Enter' })
+    expect(onOpenCode).toHaveBeenCalledWith('app.py', 1, 10)
+
+    // / focus ô lọc danh sách luồng
+    fireEvent.keyDown(reloadedCanvas, { key: '/', code: 'Slash' })
+    expect(document.activeElement).toBeInstanceOf(HTMLInputElement)
   })
 })

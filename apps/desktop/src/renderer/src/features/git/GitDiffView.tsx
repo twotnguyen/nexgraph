@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { GitCommit, GitHunk } from '@nexgraph/contracts/api'
 import type { GraphNode, NodeImpact, TestsForResult } from '@nexgraph/contracts/graph-types'
 import type { PrDiffTourHunk } from '@nexgraph/contracts/m4-review'
 import { createDiffEditor, languageFor } from '../editor/monaco'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { Icon } from '../../shared/ui/icons'
+import { eventToStroke, useCommand } from '../../shared/lib/commands'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { errorMsg } from '../../shared/lib/errorText'
 import { tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { registerActiveLocalShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import {
   classifyDiffCursorTests,
   findSymbolLabelAtLine,
@@ -47,6 +50,10 @@ const PR_KIND_LABELS: Record<PrDiffTourHunk['kind'], string> = {
   format: 'Định dạng',
   lockfile: 'Lockfile'
 }
+
+const DIFF_LOCAL_SHORTCUTS: readonly LocalShortcutMeta[] = [
+  { key: 'mod+alt+shift+m', title: 'Bật/tắt lớp phủ Ảnh hưởng tại con trỏ', category: 'Git', scope: 'GitDiffView' }
+]
 
 const evidenceLabel = (kind: string): string => {
   if (kind === 'direct') return tr('Trực tiếp')
@@ -406,6 +413,32 @@ export function GitDiffView({
     }
   }
 
+  const stepHunk = (dir: 1 | -1) => {
+    if (hunks.length === 0) return
+    const currentIdx = activeHunkId ? hunks.findIndex((h) => h.id === activeHunkId) : -1
+    const nextIdx = currentIdx === -1
+      ? (dir > 0 ? 0 : hunks.length - 1)
+      : (currentIdx + dir + hunks.length) % hunks.length
+    const nextHunk = hunks[nextIdx]
+    if (nextHunk) selectHunk(nextHunk)
+  }
+
+  useCommand('git.next_change', () => stepHunk(1), hunks.length > 0)
+  useCommand('git.prev_change', () => stepHunk(-1), hunks.length > 0)
+  useCommand('editor.focus_split_left', () => switchSide('left'))
+  useCommand('editor.focus_split_right', () => switchSide('right'))
+  useEscapeLayer(ESCAPE_PRIORITY.OVERLAY, overlayOpen, () => setOverlayOpen(false))
+  useEffect(() => registerActiveLocalShortcuts(DIFF_LOCAL_SHORTCUTS), [])
+
+  const onDiffKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const stroke = eventToStroke(event.nativeEvent)
+    if (stroke === 'mod+alt+shift+m') {
+      event.preventDefault()
+      event.stopPropagation()
+      setOverlayOpen((prev) => !prev)
+    }
+  }
+
   const applyHunk = async (id: string) => {
     const api = window.nexgraph.git
     if (!api || busy) return
@@ -462,7 +495,7 @@ export function GitDiffView({
   const effectivePrRead = prReadLocal ?? prHunk?.read ?? false
 
   return (
-    <div className="code-viewer editor-tab git-diff" style={{ minWidth: 0, overflow: 'hidden' }}>
+    <div className="code-viewer editor-tab git-diff" tabIndex={-1} onKeyDown={onDiffKeyDown} style={{ minWidth: 0, overflow: 'hidden' }}>
       <header className="code-head" style={{ flexWrap: 'wrap', height: 'auto', paddingBlock: 4, gap: 6 }}>
         <span className="editor-path mono" title={file}><FileTypeIcon name={file} size={14} /> {file} <span className="muted">· {rev !== undefined ? `commit ${rev.slice(0, 7)}` : baseChoice !== undefined ? tr('so với {base}', { base: baseChoice.slice(0, 7) }) : staged ? tr('đã stage') : tr('chưa stage')}</span></span>
         <span className="ws-editor-actions" style={{ flexWrap: 'wrap', whiteSpace: 'normal', minWidth: 0, gap: 4 }}>

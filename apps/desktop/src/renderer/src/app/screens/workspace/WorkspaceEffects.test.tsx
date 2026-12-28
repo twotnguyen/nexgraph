@@ -35,8 +35,12 @@ vi.mock('../../../features/editor/monaco', () => ({
 }))
 
 import * as debugState from '../../../features/debug/debugState'
+import { getActiveContext, resetActiveContext, runCommand } from '../../../shared/lib/commands'
+import { getEditorPrefs, setEditorPrefs } from '../../../shared/lib/editorPrefs'
 import { openFileFromMenu } from '../../fileMenuActions'
 import { WorkspaceScreen } from '../WorkspaceScreen'
+import { classifyFileKind } from './types'
+import { resetWorkspaceOverlayStoreForTest, setChatPlacement, useChatPlacement } from './useWorkspaceDockAndTasks'
 
 const emptyReport = () => ({
   god_nodes: [],
@@ -62,6 +66,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  resetActiveContext()
+  resetWorkspaceOverlayStoreForTest()
 })
 
 describe('WorkspaceScreen useEffect dependency fixes', () => {
@@ -164,5 +170,173 @@ describe('WorkspaceScreen useEffect dependency fixes', () => {
     await waitFor(() => expect(read).toHaveBeenCalledWith('p2', 'src/menu.ts'))
 
     view.unmount()
+  })
+})
+
+describe('Wave 2A Workspace global wiring, context sync & sidebar bridges', () => {
+  it('classifyFileKind & setActiveContext đồng bộ chính xác theo view/file đang mở', async () => {
+    expect(classifyFileKind('README.md')).toBe('markdown')
+    expect(classifyFileKind('data.csv')).toBe('csv')
+    expect(classifyFileKind('data.tsv')).toBe('csv')
+    expect(classifyFileKind('logo.svg')).toBe('svg')
+    expect(classifyFileKind('pic.png')).toBe('image')
+    expect(classifyFileKind('app.sqlite')).toBe('sqlite')
+    expect(classifyFileKind('src/index.ts')).toBe('code')
+    expect(classifyFileKind(undefined)).toBeNull()
+
+    const read = vi.fn(async () => ({ text: '# hello\n', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'v1', readOnly: false }))
+    installNexgraph({ fs: { read }, graph: { report: vi.fn(async () => emptyReport()) } })
+    const view = render(<WorkspaceScreen project={project()} />)
+
+    await waitFor(() => expect(getActiveContext().activeView).toBe('overview'))
+    expect(getActiveContext().activeFileKind).toBeNull()
+
+    act(() => { runCommand('view.database') })
+    await waitFor(() => expect(getActiveContext().activeView).toBe('database'))
+
+    act(() => openFileFromMenu('/demo/README.md', 'README.md'))
+    await waitFor(() => expect(getActiveContext().activeFileKind).toBe('markdown'))
+    expect(getActiveContext().activeView).toBeNull()
+
+    act(() => openFileFromMenu('/demo/src/a.ts', 'src/a.ts'))
+    await waitFor(() => expect(getActiveContext().activeFileKind).toBe('code'))
+
+    view.unmount()
+    expect(getActiveContext().activeView).toBeNull()
+    expect(getActiveContext().activeFileKind).toBeNull()
+  })
+
+  it('nối đủ tab.next/previous/close_others/close_all, outline.toggle, fullscreen/zoom/auto-save & cầu sự kiện sidebar', async () => {
+    const read = vi.fn(async () => ({ text: 'export const a = 1\n', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'v1', readOnly: false }))
+    const toggleFullscreen = vi.fn(async () => true)
+    const zoom = vi.fn(async () => 0.5)
+    const stage = vi.fn(async () => {})
+    const unstage = vi.fn(async () => {})
+    installNexgraph({
+      fs: { read },
+      window: { toggleFullscreen, zoom },
+      git: { stage, unstage }
+    })
+    setEditorPrefs({ autoSave: 'off' })
+    const view = render(<WorkspaceScreen project={project()} />)
+
+    // Mở 3 thẻ tệp và kiểm duyệt tuần tự tab.next / tab.previous
+    act(() => {
+      openFileFromMenu('/demo/a.ts', 'a.ts')
+      openFileFromMenu('/demo/b.ts', 'b.ts')
+      openFileFromMenu('/demo/c.ts', 'c.ts')
+    })
+    expect(await screen.findByRole('tab', { name: 'c.ts', selected: true })).toBeInTheDocument()
+
+    act(() => { runCommand('tab.next') })
+    expect(screen.getByRole('tab', { name: 'a.ts', selected: true })).toBeInTheDocument()
+    act(() => { runCommand('tab.previous') })
+    expect(screen.getByRole('tab', { name: 'c.ts', selected: true })).toBeInTheDocument()
+
+    // git.stage_file / git.unstage_file xử lý trực tiếp trên activeFile
+    act(() => { runCommand('git.stage_file') })
+    await waitFor(() => expect(stage).toHaveBeenCalledWith('p1', ['c.ts']))
+    act(() => { runCommand('git.unstage_file') })
+    await waitFor(() => expect(unstage).toHaveBeenCalledWith('p1', ['c.ts']))
+
+    // tab.close_others giữ c.ts, đóng a.ts và b.ts; tab.close_all đóng nốt c.ts
+    act(() => { runCommand('tab.close_others') })
+    expect(screen.getByRole('tab', { name: 'c.ts', selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'a.ts' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'b.ts' })).toBeNull()
+
+    act(() => { runCommand('tab.close_all') })
+    expect(screen.queryByRole('tab', { name: 'c.ts' })).toBeNull()
+
+    // outline.toggle, fullscreen, zoom, auto-save
+    act(() => { runCommand('outline.toggle') })
+    expect(await screen.findByRole('heading', { level: 2, name: 'Ký hiệu tệp' })).toBeInTheDocument()
+
+    act(() => { runCommand('window.toggle_fullscreen') })
+    expect(toggleFullscreen).toHaveBeenCalledOnce()
+    act(() => { runCommand('app.zoom_in'); runCommand('app.zoom_out'); runCommand('app.zoom_reset') })
+    expect(zoom).toHaveBeenNthCalledWith(1, 'in')
+    expect(zoom).toHaveBeenNthCalledWith(2, 'out')
+    expect(zoom).toHaveBeenNthCalledWith(3, 'reset')
+
+    act(() => { runCommand('file.toggle_auto_save') })
+    expect(getEditorPrefs().autoSave).toBe('afterDelay')
+
+    // Cầu sự kiện sang các sidebar khi đang đóng -> mở panel + dispatch sự kiện qua rAF
+    const received: string[] = []
+    const events = [
+      'nexgraph:open-project-replace',
+      'nexgraph:reveal-active-file',
+      'nexgraph:git-branch-switch',
+      'nexgraph:debug-focus-console',
+      'nexgraph:debug-open-traceback'
+    ]
+    const listeners = events.map((name) => {
+      const fn = () => received.push(name)
+      window.addEventListener(name, fn)
+      return () => window.removeEventListener(name, fn)
+    })
+    try {
+      act(() => { runCommand('project_search.replace') })
+      await waitFor(() => expect(received).toContain('nexgraph:open-project-replace'))
+
+      act(() => { runCommand('tree.reveal_active') })
+      await waitFor(() => expect(received).toContain('nexgraph:reveal-active-file'))
+
+      act(() => { runCommand('git.branch_switch') })
+      await waitFor(() => expect(received).toContain('nexgraph:git-branch-switch'))
+
+      act(() => { runCommand('debug.focus_console') })
+      await waitFor(() => expect(received).toContain('nexgraph:debug-focus-console'))
+
+      act(() => { runCommand('debug.open_traceback') })
+      await waitFor(() => expect(received).toContain('nexgraph:debug-open-traceback'))
+    } finally {
+      for (const off of listeners) off()
+      view.unmount()
+    }
+  })
+
+  it('agent.toggle xử lý đúng 4 trạng thái (đóng→mở+focus, mở+ngoài→focus, mở+trong→đóng, center→dock+đóng) và focus.editor', async () => {
+    installNexgraph()
+    const focusEvents: number[] = []
+    const onFocusComposer = () => focusEvents.push(Date.now())
+    window.addEventListener('nexgraph:focus-agent-composer', onFocusComposer)
+    const view = render(<WorkspaceScreen project={project()} />)
+    try {
+      const toggleBtn = screen.getByRole('button', { name: 'Ẩn/hiện trợ lý AI' })
+      expect(toggleBtn).toHaveAttribute('aria-pressed', 'true')
+
+      // Đang mở nhưng focus ở ngoài chat -> phát sự kiện focus composer, không đóng
+      toggleBtn.focus()
+      act(() => { runCommand('agent.toggle') })
+      expect(focusEvents.length).toBeGreaterThanOrEqual(1)
+      expect(toggleBtn).toHaveAttribute('aria-pressed', 'true')
+
+      // Focus nằm trong chat -> agent.toggle đóng khung chat
+      const composer = await screen.findByPlaceholderText(/Hỏi về dự án/)
+      composer.focus()
+      act(() => { runCommand('agent.toggle') })
+      expect(toggleBtn).toHaveAttribute('aria-pressed', 'false')
+
+      // Đang đóng -> agent.toggle mở lại & phát sự kiện focus composer
+      const beforeReopen = focusEvents.length
+      act(() => { runCommand('agent.toggle') })
+      expect(toggleBtn).toHaveAttribute('aria-pressed', 'true')
+      await waitFor(() => expect(focusEvents.length).toBeGreaterThan(beforeReopen))
+
+      // Đang ở chế độ center -> thoát về dock & đóng
+      act(() => { setChatPlacement('p1', 'center') })
+      act(() => { runCommand('agent.toggle') })
+      expect(toggleBtn).toHaveAttribute('aria-pressed', 'false')
+      expect(useChatPlacement).toBeTypeOf('function')
+
+      // focus.editor trả focus về vùng làm việc chính / editor
+      act(() => { runCommand('focus.editor') })
+      expect(document.activeElement).toBe(document.querySelector('.workspace-shell .canvas-wrap'))
+    } finally {
+      window.removeEventListener('nexgraph:focus-agent-composer', onFocusComposer)
+      view.unmount()
+    }
   })
 })

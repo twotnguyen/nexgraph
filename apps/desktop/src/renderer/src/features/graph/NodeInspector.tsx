@@ -4,6 +4,7 @@ import { tr, vi } from '../../i18n/strings'
 import { kindLabel, kindStyle } from './kindStyle'
 import { NodeMemory } from './NodeMemory'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { isVirtualSource } from './virtualSource'
 import './graph-layout.css'
@@ -645,6 +646,24 @@ export function NodeInspector({
   const disambiguationCandidates = (candidates && candidates.length > 1)
     ? candidates
     : (effectiveProfile?.ambiguous && effectiveProfile.candidates && effectiveProfile.candidates.length > 1 ? effectiveProfile.candidates : null)
+
+  const canDismissInspector = Boolean(
+    (inlineEdge !== null) ||
+    (selectedEdge && (onCloseEdge || onClose)) ||
+    (onClose && (node || disambiguationCandidates))
+  )
+
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, canDismissInspector, () => {
+    if (inlineEdge) {
+      setInlineEdge(null)
+      return
+    }
+    if (selectedEdge && onCloseEdge) {
+      onCloseEdge()
+      return
+    }
+    onClose?.()
+  })
 
   if (!node && disambiguationCandidates) {
     const pickCandidate = onSelectCandidate ?? onOpenNode

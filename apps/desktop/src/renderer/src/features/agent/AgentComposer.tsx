@@ -1,8 +1,9 @@
 import type { AgentContextItem, AgentContextItemM5Extension, AgentContextPreviewResult, AgentMode, AgentSessionUsageDetails, ContextBudgetBreakdown, DeliveryQueueItem, DeliveryQueueKind, ModelInfo, PlaybookSymbolCandidate } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier, formatSnippetWithPathAnchor, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
-import { type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type Dispatch, type KeyboardEvent, type MutableRefObject, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { eventToStroke } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { rankFiles } from '../../shared/ui/FileFinder'
@@ -50,6 +51,12 @@ import {
 import type { AgentWorkbench } from './useAgentWorkbench'
 import { VoiceDraftButton } from './VoiceDraftButton'
 
+export interface AgentComposerShortcutActions {
+  toggleCatalog: () => void
+  toggleContextRing: () => void
+  toggleVoice: () => void
+}
+
 export interface AgentComposerProps {
   projectId: string
   cfg: AiSettings | null
@@ -94,6 +101,7 @@ export interface AgentComposerProps {
   savedOpen: boolean
   inputRef: RefObject<HTMLTextAreaElement | null>
   modelSelectRef: RefObject<HTMLSelectElement | null>
+  shortcutsRef?: MutableRefObject<AgentComposerShortcutActions | null>
   onTextChange: (text: string, cursor: number) => void
   onCursorChange: (cursor: number) => void
   onFileContextChange: (next?: FileContext) => void
@@ -176,6 +184,7 @@ export function AgentComposer({
   savedOpen,
   inputRef,
   modelSelectRef,
+  shortcutsRef,
   onTextChange,
   onCursorChange,
   onFileContextChange,
@@ -284,6 +293,8 @@ export function AgentComposer({
     typeof window.nexgraph.agent?.voiceStatus === 'function' ? 'checking' : 'ready'
   )
   const [voiceModelId, setVoiceModelId] = useState('small')
+  const voiceToggleRef = useRef<(() => void) | null>(null)
+  const contextRingToggleRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     void projectId
@@ -332,6 +343,18 @@ export function AgentComposer({
       return next
     })
   }, [mode, onError, projectId])
+
+  useEffect(() => {
+    if (!shortcutsRef) return
+    shortcutsRef.current = {
+      toggleCatalog: openOrToggleCatalog,
+      toggleContextRing: () => contextRingToggleRef.current?.(),
+      toggleVoice: () => voiceToggleRef.current?.()
+    }
+    return () => {
+      shortcutsRef.current = null
+    }
+  }, [shortcutsRef, openOrToggleCatalog])
 
   const insertDraftText = useCallback((inserted: string) => {
     const clean = inserted.trim()
@@ -635,6 +658,8 @@ export function AgentComposer({
 
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
+    const stroke = eventToStroke(event)
+    if (stroke === 'mod+alt+enter') return
     if (completion) {
       if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && completionCount) {
         event.preventDefault()
@@ -642,11 +667,30 @@ export function AgentComposer({
         return
       }
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setDismissedCompletion(tokenKey); return }
-      if ((event.key === 'Enter' || event.key === 'Tab') && completionCount && !event.shiftKey) {
+      if ((stroke === 'enter' || stroke === 'tab') && completionCount) {
         event.preventDefault(); acceptCompletion(selectedCompletion); return
       }
     }
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); handleSubmit() }
+    const hasDraftContent = Boolean(text.trim() || attachments.length > 0 || fileContext || images.length > 0)
+    if (busy && onSubmitWithKind && hasDraftContent && !editingQueue) {
+      if (stroke === 'mod+enter') {
+        if (steerSupported && !composerLocked && !stagingImages && !summaryGateLocked) {
+          event.preventDefault()
+          event.stopPropagation()
+          submitWithDirectives('steer')
+        }
+        return
+      }
+      if (stroke === 'alt+enter') {
+        if (!composerLocked && !stagingImages && !summaryGateLocked) {
+          event.preventDefault()
+          event.stopPropagation()
+          submitWithDirectives('side_question')
+        }
+        return
+      }
+    }
+    if (stroke === 'enter') { event.preventDefault(); handleSubmit() }
   }
 
   const addImages = async (files: File[]) => {
@@ -1015,6 +1059,7 @@ export function AgentComposer({
                 disabled={composerLocked}
                 modelStatus={voiceModelStatus}
                 modelId={voiceModelId}
+                toggleRef={voiceToggleRef}
                 onTranscribe={voiceTranscribe
                   ? async (params) => {
                       const res = await voiceTranscribe(projectId, {
@@ -1250,6 +1295,7 @@ export function AgentComposer({
           context={context && (simulatedBreakdown || context.breakdown) ? { ...context, breakdown: simulatedBreakdown ?? context.breakdown } : context}
           usageDetails={usageDetails}
           sessionTokenHints={sessionTokenHints}
+          toggleRef={contextRingToggleRef}
           breakdownLoading={simLoading}
           breakdownError={activeSimError}
           usageLoading={usageLoadingPid === projectId}

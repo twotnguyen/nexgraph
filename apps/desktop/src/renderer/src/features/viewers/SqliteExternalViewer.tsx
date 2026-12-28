@@ -8,6 +8,7 @@ import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { Icon } from '../../shared/ui/icons'
 import { breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
@@ -745,10 +746,26 @@ export function SqliteExternalViewer({
     })
   }
 
+  const rootRef = useRef<HTMLElement>(null)
+  const filterInputRef = useRef<HTMLInputElement>(null)
+
   const hasBridge = Boolean(onInspectTabular ?? resolveBridge()?.inspectTabular)
   const hasPrev = pageIndex > 0 || offset > 0
   const nextCursor = result?.next_page_cursor ?? result?.continuation ?? null
   const hasNext = Boolean(nextCursor) || Boolean(result && result.rows.length >= currentPageSize && result.match_count !== null && result.match_count !== undefined && offset + result.rows.length < result.match_count)
+
+  useViewShortcuts(rootRef, {
+    enabled: active,
+    scopeLabel: 'SqliteExternalViewer',
+    onLocalSearch: () => {
+      if (!sortFilterGloballyBlocked && readableColumns.length > 0) {
+        filterInputRef.current?.focus()
+        filterInputRef.current?.select()
+      }
+    },
+    onPagePrev: hasPrev && !loading ? handlePrevPage : undefined,
+    onPageNext: hasNext && !loading ? handleNextPage : undefined
+  })
 
   const pageSizeOptions = useMemo(() => {
     const set = new Set<number>(PAGE_SIZE_OPTIONS)
@@ -766,6 +783,8 @@ export function SqliteExternalViewer({
 
   return (
     <section
+      ref={rootRef}
+      tabIndex={-1}
       className={`code-viewer editor-tab sev-root${side ? ' editor-side' : ''}`}
       aria-label={tr('Trình xem SQLite ngoài chỉ đọc: {name}', { name: file })}
       style={active ? undefined : { display: 'none' }}
@@ -879,6 +898,7 @@ export function SqliteExternalViewer({
             )}
           </select>
           <input
+            ref={filterInputRef}
             type="search"
             className="sev-control"
             aria-label={tr('Giá trị lọc SQLite')}

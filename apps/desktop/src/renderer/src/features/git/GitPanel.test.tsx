@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setLocale } from '../../shared/lib/locale'
 import type { GitStatus, NexGraphApi } from '@nexgraph/contracts/api'
@@ -7,7 +7,7 @@ import { installNexgraph } from '../../test-utils'
 import { GitPanel } from './GitPanel'
 
 vi.mock('./GitHistory', () => ({ GitHistory: () => <div>Lịch sử commit</div> }))
-vi.mock('./BranchPicker', () => ({ BranchPicker: () => null }))
+vi.mock('./BranchPicker', () => ({ BranchPicker: () => <div role="dialog" aria-label="BranchPicker" /> }))
 vi.mock('./StashSection', () => ({ StashSection: () => null }))
 
 
@@ -323,4 +323,47 @@ it('tách riêng vùng thống kê .git-stats với tên tệp dài và bỏ .gi
   expect(rootRow.querySelector('.git-file .git-name')?.textContent).toBe('audit-conflict-demo.ts')
   expect(rootRow.querySelector('.git-file .git-dir')).toBeNull()
   expect(rootRow.querySelector('.git-stats .git-added')?.textContent).toBe('+7')
+})
+
+it('Wave 2B: nối useCommand và custom events cho branch_switch, open_file_diff, stage_file, unstage_file, worktree', async () => {
+  const { runCommand } = await import('../../shared/lib/commands')
+  const { setActiveEditor } = await import('../editor/activeEditor')
+  const onOpenWorktrees = vi.fn()
+  const onOpenDiff = vi.fn()
+  const onOpenFile = vi.fn()
+  const git = {
+    status: vi.fn(async () => ({ ...status, conflicts: [] })),
+    branches: vi.fn(async () => ({ current: 'main', local: [{ name: 'main', current: true }], remote: [] })),
+    stage: vi.fn(async () => {}),
+    unstage: vi.fn(async () => {}),
+    restore: vi.fn(async () => {}),
+    commit: vi.fn(async () => 'abc1234'),
+    remote: vi.fn(async () => ''),
+    suggestMessage: vi.fn(async () => '')
+  }
+  Object.assign(window, { nexgraph: { git, index: { onEvent: () => () => {} } } })
+  render(<GitPanel projectId="p1" onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} onOpenWorktrees={onOpenWorktrees} />)
+  await screen.findByText('staged.txt')
+
+  setActiveEditor({
+    file: 'new.txt',
+    handle: { getValue: () => '', setValue: () => {}, onChange: () => {}, revealLines: () => {}, setReadOnly: () => {}, dispose: () => {} },
+    text: () => ''
+  })
+
+  act(() => { expect(runCommand('git.open_file_diff')).toBe(true) })
+  expect(onOpenDiff).toHaveBeenCalledWith('new.txt', false)
+
+  act(() => { expect(runCommand('git.stage_file')).toBe(true) })
+  await waitFor(() => expect(git.stage).toHaveBeenCalledWith('p1', ['new.txt']))
+
+  act(() => { window.dispatchEvent(new CustomEvent('nexgraph:git-unstage-file', { detail: { file: 'staged.txt' } })) })
+  await waitFor(() => expect(git.unstage).toHaveBeenCalledWith('p1', ['staged.txt']))
+
+  act(() => { expect(runCommand('git.worktree')).toBe(true) })
+  expect(onOpenWorktrees).toHaveBeenCalledTimes(1)
+
+  act(() => { window.dispatchEvent(new CustomEvent('nexgraph:git-branch-switch')) })
+  expect(await screen.findByRole('dialog', { name: 'BranchPicker' })).toBeInTheDocument()
+  setActiveEditor(null)
 })

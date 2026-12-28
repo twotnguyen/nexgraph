@@ -20,14 +20,18 @@ import {
   type Node,
   type NodeProps,
   Position,
-  ReactFlow
+  ReactFlow,
+  useReactFlow
 } from '@xyflow/react'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
+import { useCommand } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { DotEdge, dotEdge, type Pt, roundedPath } from '../../shared/ui/dotGraph'
@@ -275,6 +279,27 @@ function C4RoutedEdge(props: EdgeProps) {
 
 const c4NodeTypes = { c4Box: C4BoxNode }
 const c4EdgeTypes = { dot: DotEdge, routed: C4RoutedEdge }
+
+interface C4ViewportApi {
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomReset: () => void
+  fitView: () => void
+}
+
+function C4ViewportBridge({ onReady }: { onReady: (api: C4ViewportApi | null) => void }) {
+  const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow()
+  useEffect(() => {
+    onReady({
+      zoomIn: () => { void zoomIn({ duration: 120 }) },
+      zoomOut: () => { void zoomOut({ duration: 120 }) },
+      zoomReset: () => { void zoomTo(1, { duration: 120 }) },
+      fitView: () => { void fitView({ padding: 0.14, duration: 120 }) }
+    })
+    return () => onReady(null)
+  }, [zoomIn, zoomOut, zoomTo, fitView, onReady])
+  return null
+}
 
 function safeC4Id(id: string): string {
   const cleaned = id.replace(/[^a-zA-Z0-9_]/g, '_')
@@ -625,12 +650,18 @@ export function C4View({
   const [layout, setLayout] = useState<{ pos: Record<string, Pt>; routes: Record<string, Pt[]> } | null>(null)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [showExternalsOnly, setShowExternalsOnly] = useState(false)
+  const [maximized, setMaximized] = useState(false)
   const [expandedProjRows, setExpandedProjRows] = useState<ReadonlySet<string>>(() => new Set())
   const [projFitTick, setProjFitTick] = useState(0)
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
   const [actionError, setActionError] = useState<Message | null>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const viewportApiRef = useRef<C4ViewportApi | null>(null)
+  const handleViewportReady = useCallback((api: C4ViewportApi | null) => {
+    viewportApiRef.current = api
+  }, [])
   const mountedRef = useRef(true)
   const projectIdRef = useRef(projectId)
   projectIdRef.current = projectId
@@ -996,6 +1027,55 @@ export function C4View({
     [onCrossLink, onOpenTab]
   )
 
+  const handleZoomIn = useCallback(() => { viewportApiRef.current?.zoomIn() }, [])
+  const handleZoomOut = useCallback(() => { viewportApiRef.current?.zoomOut() }, [])
+  const handleZoomReset = useCallback(() => { viewportApiRef.current?.zoomReset() }, [])
+  const handleFitView = useCallback(() => { viewportApiRef.current?.fitView() }, [])
+
+  const hasModel = Boolean(model && model.nodes.length > 0)
+  useCommand('canvas.zoom_in', handleZoomIn, hasModel)
+  useCommand('canvas.zoom_out', handleZoomOut, hasModel)
+  useCommand('canvas.zoom_reset', handleZoomReset, hasModel)
+  useCommand('canvas.fit_to_view', handleFitView, hasModel)
+
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, maximized, () => setMaximized(false))
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, Boolean(selectedNodeId), () => setSelectedNodeId(null))
+
+  useViewShortcuts(rootRef, {
+    scopeLabel: 'C4View',
+    onFullscreen: () => setMaximized((v) => !v),
+    onZoomIn: handleZoomIn,
+    onZoomOut: handleZoomOut,
+    onZoomReset: handleZoomReset,
+    onFit: handleFitView,
+    onResetView: handleFitView,
+    onSubtabPrev: () => {
+      const idx = C4_LEVELS.findIndex((lv) => lv.id === level)
+      const prev = C4_LEVELS[(idx - 1 + C4_LEVELS.length) % C4_LEVELS.length]
+      setSelectedNodeId(null)
+      setLevel(prev.id)
+    },
+    onSubtabNext: () => {
+      const idx = C4_LEVELS.findIndex((lv) => lv.id === level)
+      const next = C4_LEVELS[(idx + 1) % C4_LEVELS.length]
+      setSelectedNodeId(null)
+      setLevel(next.id)
+    },
+    onSubtabIndex: (num) => {
+      const target = C4_LEVELS[num - 1]
+      if (!target) return
+      setSelectedNodeId(null)
+      setLevel(target.id)
+    },
+    onToggleInspector: () => {
+      if (selectedNodeId) setSelectedNodeId(null)
+      else if (visibleNodes[0]) setSelectedNodeId(visibleNodes[0].id)
+    },
+    onOpenCode: () => {
+      if (selectedNode?.file) onOpenCode(selectedNode.file, selectedNode.line ?? 1)
+    }
+  })
+
   if (loading && !model) {
     return (
       <ViewShell viewId="c4" title={tr('Kiến trúc C4')}>
@@ -1073,6 +1153,13 @@ export function C4View({
   )
 
   return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      data-shortcut-scope="canvas"
+      className={`c4-shell-wrap${maximized ? ' is-maximized' : ''}`}
+      data-maximized={maximized || undefined}
+    >
     <ViewShell
       viewId="c4"
       title={tr('Kiến trúc C4')}
@@ -1151,6 +1238,7 @@ export function C4View({
                 >
                   <Background />
                   <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ C4')} />
+                  <C4ViewportBridge onReady={handleViewportReady} />
                   <AutoFit
                     padding={projection !== 'structure' ? 0.22 : 0.14}
                     resetKey={`${model.level}:${projection}:${visibleNodes.length}:${showExternalsOnly}:${projFitTick}`}
@@ -1420,5 +1508,6 @@ export function C4View({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

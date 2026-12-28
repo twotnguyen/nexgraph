@@ -96,7 +96,7 @@ const fake = vi.hoisted(() => {
     editors.push(editor)
     return editor
   })
-  return { models, collections, editors, providers, diagnosticListeners, diagnosticStops, setModelMarkers, createModel, createEditorMock, diffOptions: [] as EditorOptions[], disposable, installFontKeys: vi.fn() }
+  return { models, collections, editors, providers, diagnosticListeners, diagnosticStops, setModelMarkers, createModel, createEditorMock, diffOptions: [] as EditorOptions[], disposable }
 })
 
 const sideEffectModules = [
@@ -149,7 +149,7 @@ vi.doMock('monaco-editor/editor/editor.worker.js?worker', () => ({ default: clas
 vi.doMock('y-monaco', () => ({ MonacoBinding: class { destroy() {} } }))
 vi.doMock('../git/conflict-widgets', () => ({ attachConflictWidgets: () => () => {} }))
 vi.doMock('../../shared/lib/useTheme', () => ({ currentTheme: () => 'dark', observeTheme: () => () => {} }))
-vi.doMock('./monacoPrefs', () => ({ installFontKeys: fake.installFontKeys, monacoOptions: () => ({}) }))
+vi.doMock('./monacoPrefs', () => ({ monacoOptions: () => ({}) }))
 vi.doMock('./lspEdits', () => ({ applyProjectEdits: async () => {}, diagnosticMarker: () => ({}) }))
 vi.doMock('./diagnostics', () => ({
   getDiagnostics: () => [],
@@ -249,7 +249,6 @@ beforeEach(() => {
   fake.setModelMarkers.mockClear()
   fake.createModel.mockClear()
   fake.createEditorMock.mockClear()
-  fake.installFontKeys.mockClear()
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -274,11 +273,6 @@ describe('E3 editor handles', () => {
 
     handle.dispose()
     expect(bookmarks.clear).toHaveBeenCalledTimes(1)
-  })
-
-  it('registers font zoom keys in the main editor', () => {
-    createEditor(el(), opts('a.ts'))
-    expect(fake.installFontKeys).toHaveBeenCalledWith(fake.editors.at(-1))
   })
 
   it('selects and reveals a 1-based range without shifting coordinates', () => {

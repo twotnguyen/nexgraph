@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { GraphNode, PrDetail, PrList, PrListItem } from '@nexgraph/contracts/graph-types'
@@ -655,5 +655,63 @@ describe('PrsView', () => {
     expect(alert).toHaveTextContent('shallow clone')
     expect(deltaBar).not.toHaveTextContent('+0 khối · +0 cạnh')
     expect(within(deltaBar).getByRole('button', { name: 'Thử lại' })).toBeInTheDocument()
+  })
+
+  it('Wave 2B: phím J/K chuyển hunk, R đánh dấu đã đọc và / + Mod+F focus ô lọc (chặn khi đang gõ input)', async () => {
+    const twoHunkTour: PrDiffTourResult = {
+      ...sampleTour,
+      hunks: [
+        sampleTour.hunks[0],
+        {
+          ...sampleTour.hunks[0],
+          hunk_id: 'h-body-2',
+          file_path: 'src/auth/login.ts',
+          kind: 'body',
+          order: 2,
+          hunk_digest: 'd'.repeat(64),
+          read: false
+        }
+      ],
+      hidden_counts: { format: 0, lockfile: 0 },
+      total_count: 2
+    }
+    const markHunkRead = vi.fn(async (_pid: string, input: { read: boolean }) => ({ read: input.read, read_at: Date.now() }))
+    installNexgraph({
+      prs: {
+        list: vi.fn(async () => list),
+        detail: vi.fn(async () => detail),
+        diffTour: vi.fn(async () => twoHunkTour),
+        markHunkRead
+      } as never
+    })
+    render(<PrsView projectId="p1" onOpenNode={vi.fn()} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Xem review của PR #8' }))
+    await screen.findByText('src/auth/login.ts')
+
+    // Nhấn J để sang hunk 2, rồi R đánh dấu đã đọc hunk 2
+    fireEvent.keyDown(document.body, { key: 'j', code: 'KeyJ' })
+    fireEvent.keyDown(document.body, { key: 'r', code: 'KeyR' })
+    await waitFor(() => expect(markHunkRead).toHaveBeenCalledWith('p1', expect.objectContaining({
+      file_path: 'src/auth/login.ts',
+      hunk_digest: 'd'.repeat(64),
+      read: true
+    })))
+
+    // Nhấn K quay về hunk 1, rồi R đánh dấu đã đọc hunk 1
+    fireEvent.keyDown(document.body, { key: 'k', code: 'KeyK' })
+    fireEvent.keyDown(document.body, { key: 'r', code: 'KeyR' })
+    await waitFor(() => expect(markHunkRead).toHaveBeenCalledWith('p1', expect.objectContaining({
+      file_path: 'src/auth/pay.ts',
+      hunk_digest: DIGEST_SIG,
+      read: true
+    })))
+
+    // Nhấn / focus ô lọc nhánh gốc; khi focus trong input, nhấn R không gọi markHunkRead nữa
+    const filterInput = screen.getByRole('textbox', { name: 'Lọc theo nhánh gốc' })
+    fireEvent.keyDown(document.body, { key: '/', code: 'Slash' })
+    expect(document.activeElement).toBe(filterInput)
+    const callsBefore = markHunkRead.mock.calls.length
+    fireEvent.keyDown(filterInput, { key: 'r', code: 'KeyR' })
+    expect(markHunkRead).toHaveBeenCalledTimes(callsBefore)
   })
 })

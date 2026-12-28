@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { Icon } from '../../shared/ui/icons'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
@@ -122,19 +123,17 @@ export function SavedPrompts({
     }
   }, [open, tab, symbolQuery, onSearchSymbols])
 
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, open, () => {
+    onOpenChange(false)
+    root.current?.querySelector<HTMLElement>('.agent-saved-toggle')?.focus()
+  })
+
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) onOpenChange(false) }
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      onOpenChange(false)
-      root.current?.querySelector<HTMLElement>('.agent-saved-toggle')?.focus()
-    }
     document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape)
     return () => {
       document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', escape)
     }
   }, [open, onOpenChange])
 

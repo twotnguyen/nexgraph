@@ -944,4 +944,38 @@ describe('HistoryView', () => {
     })
     expect(screen.queryByRole('alert')).toBeNull()
   })
+
+  it('Wave 2B: useViewShortcuts hỗ trợ [/], Mod+Alt+1..8, Shift+←/→ (Rewind) và / + Mod+F (lọc)', () => {
+    render(<HistoryView projectId="p1" data={sampleHistory()} onOpenCode={vi.fn()} />)
+    expect(screen.getByRole('tab', { name: /Timeline Commit/ })).toHaveAttribute('aria-selected', 'true')
+
+    // ] chuyển subview kế tiếp (hotspots), [ quay lại (timeline)
+    fireEvent.keyDown(document.body, { key: ']', code: 'BracketRight' })
+    expect(screen.getByRole('tab', { name: /Heatmap Hotspot/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(document.body, { key: '[', code: 'BracketLeft' })
+    expect(screen.getByRole('tab', { name: /Timeline Commit/ })).toHaveAttribute('aria-selected', 'true')
+
+    // / và Mod+F focus ô lọc
+    const searchInput = screen.getByRole('searchbox')
+    fireEvent.keyDown(document.body, { key: '/', code: 'Slash' })
+    expect(document.activeElement).toBe(searchInput)
+    searchInput.blur()
+    fireEvent.keyDown(document.body, { key: 'f', code: 'KeyF', ctrlKey: true })
+    expect(document.activeElement).toBe(searchInput)
+
+    // Mod+Alt+5 nhảy thẳng vào Tua lại Kiến trúc (rewind), Shift+← / Shift+→ tua snapshot
+    fireEvent.keyDown(searchInput, { key: '5', code: 'Digit5', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('tab', { name: /Tua lại Kiến trúc/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('audit')).toBeInTheDocument()
+    searchInput.blur()
+
+    fireEvent.keyDown(document.body, { key: 'ArrowLeft', code: 'ArrowLeft', shiftKey: true })
+    expect(screen.getByText('billing')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'ArrowRight', code: 'ArrowRight', shiftKey: true })
+    expect(screen.getByText('audit')).toBeInTheDocument()
+
+    // Mod+Alt+8 nhảy thẳng Bài học (lessons)
+    fireEvent.keyDown(document.body, { key: '8', code: 'Digit8', ctrlKey: true, altKey: true })
+    expect(screen.getByRole('tab', { name: /Bài học/ })).toHaveAttribute('aria-selected', 'true')
+  })
 })

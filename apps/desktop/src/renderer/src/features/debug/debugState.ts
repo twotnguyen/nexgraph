@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 import type { DebugBreakpoint, DebugBreakpoints, DebugConfigInfo, DebugEvent, DebugFrame, DebugLoadedSource, DebugModule, DebugScope, DebugVariable, NexGraphApi } from '@nexgraph/contracts/api'
 import type { DebugFrameGeneration, DebugSnapshotPayload, DebugVariableSlice } from '@nexgraph/contracts/m5-extensions'
 import { errorMsg, errorText } from '../../shared/lib/errorText'
+import { setActiveContext } from '../../shared/lib/commands'
 import { msg, type Message } from '../../shared/lib/messages'
 
 export type DebugKind = 'node' | 'python'
@@ -247,7 +248,16 @@ let state: State = {
   config: null
 }
 const listeners = new Set<() => void>()
-const patch = (next: Partial<State>) => { state = { ...state, ...next }; for (const l of listeners) l() }
+const toContextDebugStatus = (status: DebugStatus): 'idle' | 'running' | 'stopped' =>
+  status === 'stopped' ? 'stopped' : status === 'idle' ? 'idle' : 'running'
+const patch = (next: Partial<State>) => {
+  const prevStatus = state.status
+  state = { ...state, ...next }
+  if (state.status !== prevStatus) {
+    setActiveContext({ debugStatus: toContextDebugStatus(state.status) })
+  }
+  for (const l of listeners) l()
+}
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
 export const useDebugState = (): State => useSyncExternalStore(subscribe, () => state)
 const api = () => window.nexgraph?.debug

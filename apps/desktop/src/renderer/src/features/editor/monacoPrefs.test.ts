@@ -5,11 +5,9 @@ import { editorFontSize, setEditorPrefs, zoomEditorFont } from '../../shared/lib
 type FakeEditor = { updateOptions: (options: object) => void; getModel: () => { updateOptions: (options: object) => void } }
 const fake = vi.hoisted(() => ({ editors: [] as FakeEditor[] }))
 vi.mock('monaco-editor/editor/editor.api.js', () => ({
-  editor: { getEditors: () => fake.editors },
-  KeyMod: { CtrlCmd: 1024, Shift: 512 },
-  KeyCode: { Equal: 1, Minus: 2, Digit0: 3 }
+  editor: { getEditors: () => fake.editors }
 }))
-import { installFontKeys, monacoOptions } from './monacoPrefs'
+import { monacoOptions } from './monacoPrefs'
 const BASE_OPTIONS = { parameterHints: { enabled: false }, renderValidationDecorations: 'on',
   hover: { enabled: 'on' }, cursorBlinking: 'blink', cursorStyle: 'line',
   renderLineHighlight: 'all', selectionHighlight: true }
@@ -61,17 +59,16 @@ it('applies every view toggle to all open editors', () => {
   expect(monacoOptions()).toEqual(expected)
 })
 
-it('registers editor zoom keys that reset to the configured size', () => {
-  const keys = new Map<number, () => void>()
-  const editor = { addCommand: (key: number, handler: () => void) => { keys.set(key, handler); return '' } }
-  installFontKeys(editor as never)
-  keys.get(1025)?.()
+it('zoomEditorFont updates editorFontSize and resets to the configured size', () => {
+  zoomEditorFont(1)
   expect(editorFontSize()).toBe(14)
-  keys.get(1026)?.()
-  keys.get(1026)?.()
+  expect(monacoOptions().fontSize).toBe(14)
+  zoomEditorFont(-1)
+  zoomEditorFont(-1)
   expect(editorFontSize()).toBe(12)
-  keys.get(1027)?.()
+  zoomEditorFont('reset')
   expect(editorFontSize()).toBe(13)
+  expect(monacoOptions().fontSize).toBe(13)
 })
 
 it('maps cursor, hover, signature and diagnostics settings to real Monaco options', () => {

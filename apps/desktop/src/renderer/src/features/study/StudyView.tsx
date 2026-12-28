@@ -43,9 +43,11 @@ import type {
 } from '@nexgraph/contracts/view-shell'
 import { type Dispatch, type FormEvent, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { eventToStroke, resolveKeyContext, resolvePlatformKey } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
 import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
@@ -751,6 +753,9 @@ export function StudyView({
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [notice, setNotice] = useState<Message | null>(null)
+  const studyContainerRef = useRef<HTMLDivElement>(null)
+  const glossarySearchRef = useRef<HTMLInputElement>(null)
+  const pendingGlossaryFocusRef = useRef(false)
   const onDataLoadedRef = useRef(onDataLoaded)
   onDataLoadedRef.current = onDataLoaded
 
@@ -1842,22 +1847,6 @@ export function StudyView({
     })
   }, [invDraft, onAskNex, projectId, projectName])
 
-  if (loading) {
-    return (
-      <ViewShell viewId="study" title={tr('Học dự án')}>
-        <CanvasState kind="loading" message={tr('Đang dựng lộ trình học, quiz và bảng thuật ngữ…')} />
-      </ViewShell>
-    )
-  }
-
-  if (error) {
-    return (
-      <ViewShell viewId="study" title={tr('Học dự án')}>
-        <CanvasState kind="error" message={msgText(error)} onRetry={() => setReloadSeq((n) => n + 1)} />
-      </ViewShell>
-    )
-  }
-
   const hasInvestigationContext = Boolean(
     injectedInvestigations !== undefined ||
       onLoadInvestigations ||
@@ -1883,6 +1872,166 @@ export function StudyView({
         ? 'challenges'
         : subView
   const showStoryView = storyTabActive || (hasStoryContext && !rawStudyData?.stages.length && !rawStudyData?.glossary.length && !featureLessonGroups.length && !challenges.length && !hasInvestigationContext)
+
+  type StudyTabKey = LocalStudySubView | 'story'
+  const visibleStudyTabs = useMemo<StudyTabKey[]>(() => {
+    const tabs: StudyTabKey[] = ['stages']
+    if (featureLessonGroups.length > 0) tabs.push('lessons')
+    if (challenges.length > 0) tabs.push('challenges')
+    tabs.push('glossary', 'investigation', 'story')
+    return tabs
+  }, [featureLessonGroups.length, challenges.length])
+
+  const activeTabKey: StudyTabKey = showStoryView ? 'story' : effectiveSubView
+
+  const activateStudyTab = useCallback(
+    (tab: StudyTabKey) => {
+      if (tab === 'story') setStoryTabActive(true)
+      else setSubView(tab)
+    },
+    [setSubView]
+  )
+
+  useEffect(() => {
+    if (activeTabKey !== 'glossary' || !pendingGlossaryFocusRef.current) return
+    pendingGlossaryFocusRef.current = false
+    glossarySearchRef.current?.focus()
+  }, [activeTabKey])
+
+  const focusGlossarySearch = useCallback(() => {
+    if (activeTabKey === 'glossary') {
+      glossarySearchRef.current?.focus()
+      return
+    }
+    pendingGlossaryFocusRef.current = true
+    activateStudyTab('glossary')
+  }, [activeTabKey, activateStudyTab])
+
+  const studyLocalShortcuts = useMemo<LocalShortcutMeta[]>(() => {
+    void locale
+    return [
+      { key: { win: 'alt+[', mac: 'ctrl+alt+[' }, title: tr('Bài học: Bước trước') },
+      { key: { win: 'alt+]', mac: 'ctrl+alt+]' }, title: tr('Bài học: Bước sau') },
+      { key: 'mod+enter', title: tr('Sổ điều tra: Lưu sổ điều tra') },
+      { key: '1', title: tr('Quiz / Thử thách: Chọn đáp án 1–4') },
+      { key: 'h', title: tr('Thử thách: Mở gợi ý tiếp theo') },
+      { key: { win: 'home', mac: 'mod+arrowleft' }, title: tr('Câu chuyện: Về cảnh đầu tiên') },
+      { key: { win: 'end', mac: 'mod+arrowright' }, title: tr('Câu chuyện: Tới cảnh cuối cùng') }
+    ]
+  }, [locale])
+
+  useViewShortcuts(studyContainerRef, {
+    enabled: !loading && !error && !isEmpty,
+    scopeLabel: tr('Học dự án'),
+    onLocalSearch: focusGlossarySearch,
+    onSubtabPrev: () => {
+      if (visibleStudyTabs.length <= 1) return
+      const idx = visibleStudyTabs.indexOf(activeTabKey)
+      const prevIdx = idx <= 0 ? visibleStudyTabs.length - 1 : idx - 1
+      activateStudyTab(visibleStudyTabs[prevIdx])
+    },
+    onSubtabNext: () => {
+      if (visibleStudyTabs.length <= 1) return
+      const idx = visibleStudyTabs.indexOf(activeTabKey)
+      const nextIdx = idx < 0 || idx >= visibleStudyTabs.length - 1 ? 0 : idx + 1
+      activateStudyTab(visibleStudyTabs[nextIdx])
+    },
+    onSubtabIndex: (index) => {
+      const target = visibleStudyTabs[index - 1]
+      if (target) activateStudyTab(target)
+    },
+    onCustomKey: (stroke, event) => {
+      if (activeTabKey === 'lessons' && activeLessonSteps.length > 0) {
+        const prevStroke = resolvePlatformKey({ win: 'alt+[', mac: 'ctrl+alt+[' })
+        const nextStroke = resolvePlatformKey({ win: 'alt+]', mac: 'ctrl+alt+]' })
+        if (stroke === prevStroke) {
+          setLessonStepIndex((i) => Math.max(0, i - 1))
+          setLessonRestoredNotice(null)
+          return true
+        }
+        if (stroke === nextStroke) {
+          setLessonStepIndex((i) => Math.min(activeLessonSteps.length - 1, i + 1))
+          setLessonRestoredNotice(null)
+          return true
+        }
+      }
+      if (activeTabKey === 'challenges' && activeChallenge) {
+        if (stroke === '1' || stroke === '2' || stroke === '3' || stroke === '4') {
+          const choice = activeChallenge.choices[Number(stroke) - 1]
+          if (choice) {
+            setChallengePickedNodeIds((prev) => ({ ...prev, [activeChallenge.id]: choice.node_id }))
+            return true
+          }
+        }
+        if (stroke === 'h') {
+          setChallengeHintLevels((prev) => ({
+            ...prev,
+            [activeChallenge.id]: Math.min(3, (prev[activeChallenge.id] ?? 1) + 1)
+          }))
+          return true
+        }
+      }
+      if (activeTabKey === 'stages' && activeStage && activeStage.quizzes.length > 0) {
+        if (stroke === '1' || stroke === '2' || stroke === '3' || stroke === '4') {
+          const choiceIdx = Number(stroke) - 1
+          const targetEl = event.target instanceof Element ? event.target : null
+          const focusedQuizId = targetEl?.closest<HTMLElement>('[data-quiz-id]')?.dataset.quizId
+          const targetQuiz =
+            (focusedQuizId ? activeStage.quizzes.find((q) => q.id === focusedQuizId) : undefined)
+            ?? activeStage.quizzes.find((q) => selectedAnswers[q.id] === undefined)
+            ?? activeStage.quizzes[0]
+          if (targetQuiz && choiceIdx < targetQuiz.choices.length) {
+            handleSelectQuizChoice(targetQuiz, choiceIdx, activeStage)
+            return true
+          }
+        }
+      }
+      return false
+    },
+    localShortcuts: studyLocalShortcuts
+  })
+
+  const saveInvestigationRef = useRef(handleSaveInvestigationSubmit)
+  saveInvestigationRef.current = handleSaveInvestigationSubmit
+
+  useEffect(() => {
+    if (loading || error || isEmpty || activeTabKey !== 'investigation') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return
+      if (eventToStroke(event) !== 'mod+enter') return
+      const targetEl = event.target instanceof Element ? event.target : null
+      if (targetEl?.closest('[data-keymap-recorder]')) return
+      const ctx = resolveKeyContext(event.target)
+      if (ctx.dialogOpen || ctx.editorFocus || ctx.terminalFocus || ctx.agentFocus) return
+      const container = studyContainerRef.current
+      const inside = !!(container && targetEl && container.contains(targetEl))
+      const onRoot = !targetEl || targetEl === document.body || targetEl === document.documentElement
+      if (container && !inside && !onRoot) return
+      if (!invSaveBusy) {
+        event.preventDefault()
+        event.stopPropagation()
+        void saveInvestigationRef.current()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, false)
+    return () => window.removeEventListener('keydown', onKeyDown, false)
+  }, [loading, error, isEmpty, activeTabKey, invSaveBusy])
+
+  if (loading) {
+    return (
+      <ViewShell viewId="study" title={tr('Học dự án')}>
+        <CanvasState kind="loading" message={tr('Đang dựng lộ trình học, quiz và bảng thuật ngữ…')} />
+      </ViewShell>
+    )
+  }
+
+  if (error) {
+    return (
+      <ViewShell viewId="study" title={tr('Học dự án')}>
+        <CanvasState kind="error" message={msgText(error)} onRetry={() => setReloadSeq((n) => n + 1)} />
+      </ViewShell>
+    )
+  }
 
   const toolbar = (
     <div className="study-toolbar">
@@ -1970,6 +2119,7 @@ export function StudyView({
   )
 
   return (
+    <div ref={studyContainerRef} style={{ display: 'contents' }}>
     <ViewShell
       viewId="study"
       title={tr('Học dự án')}
@@ -2169,7 +2319,7 @@ export function StudyView({
                             const evFile = q.file ?? q.evidence?.[0]?.file ?? null
                             const evLine = q.line ?? q.evidence?.[0]?.line ?? 1
                             return (
-                              <article key={q.id} className="study-quiz-item">
+                              <article key={q.id} className="study-quiz-item" data-quiz-id={q.id}>
                                 <p className="study-quiz-question">
                                   <span className="study-quiz-num">Q{qIdx + 1}.</span> {q.question}
                                 </p>
@@ -2738,6 +2888,7 @@ export function StudyView({
             <section className="study-glossary-section" aria-label={tr('Bảng thuật ngữ')}>
               <div className="study-glossary-controls">
                 <input
+                  ref={glossarySearchRef}
                   type="search"
                   className="study-search"
                   aria-label={tr('Tìm thuật ngữ trong dự án')}
@@ -3189,5 +3340,6 @@ export function StudyView({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

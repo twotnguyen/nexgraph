@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ScanInfo } from '@nexgraph/contracts/graph-types'
 import { installNexgraph, progress, project } from './test-utils'
 import { formatDate } from './shared/lib/locale'
+import { runCommand } from './shared/lib/commands'
 import App from './App'
 
 // jsdom không chạy được Monaco (thiếu matchMedia khi nạp phần gợi ý/hover); test này không mở editor.
@@ -151,5 +152,31 @@ describe('App flow after opening a project', () => {
     expect(screen.queryByRole('button', { name: 'Mở đồ thị hiện có' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Quay lại' }))
     expect(await screen.findByRole('button', { name: 'Mở thư mục…' })).toBeInTheDocument()
+  })
+
+  it('help.shortcuts mở Cheatsheet Modal trên màn hình dự án và bấm lệnh nhảy sang Cài đặt → Phím tắt lọc đúng lệnh', async () => {
+    installNexgraph()
+    render(<App />)
+    expect(await screen.findByRole('button', { name: 'Mở thư mục…' })).toBeInTheDocument()
+
+    act(() => { runCommand('help.shortcuts') })
+    const dialog = await screen.findByRole('dialog', { name: 'Bảng tra cứu nhanh phím tắt' })
+    const exportBtn = dialog.querySelector<HTMLButtonElement>('[data-command-id="graph.export"]')
+    expect(exportBtn).not.toBeNull()
+    if (!exportBtn) throw new Error('missing graph.export button')
+
+    await userEvent.click(exportBtn)
+    expect(screen.queryByRole('dialog', { name: 'Bảng tra cứu nhanh phím tắt' })).toBeNull()
+    const keymapSearch = await screen.findByRole('searchbox', { name: 'Tìm lệnh hoặc phím' }) as HTMLInputElement
+    expect(keymapSearch.value).toBe('graph.export')
+  })
+
+  it('extensions.open mở thẳng Cài đặt tại mục Extension', async () => {
+    installNexgraph()
+    render(<App />)
+    expect(await screen.findByRole('button', { name: 'Mở thư mục…' })).toBeInTheDocument()
+
+    act(() => { runCommand('extensions.open') })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Extension' })).toBeInTheDocument()
   })
 })

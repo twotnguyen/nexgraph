@@ -1,8 +1,11 @@
-import { Children, cloneElement, isValidElement, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react'
+import { Children, cloneElement, isValidElement, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { eventToStroke } from '../../shared/lib/commands'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
+import { registerActiveLocalShortcuts } from '../../shared/lib/viewShortcuts'
 import { tr } from '../../i18n/strings'
 import './licenses.css'
 
@@ -112,6 +115,28 @@ export function LicensesScreen({ onBack }: { onBack: () => void }) {
   const [doc, setDoc] = useState<{ text: string; path: string } | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const [query, setQuery] = useState('')
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  useEscapeLayer(ESCAPE_PRIORITY.DIALOG, true, onBack)
+  useEffect(() => registerActiveLocalShortcuts([
+    { key: 'escape', title: 'Đóng màn hình', scope: 'Licenses' },
+    { key: 'mod+f', title: 'Tìm trong giấy phép', scope: 'Licenses' }
+  ]), [])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('[data-keymap-recorder]')) return
+      if (eventToStroke(event) === 'mod+f') {
+        event.preventDefault()
+        event.stopPropagation()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -137,7 +162,7 @@ export function LicensesScreen({ onBack }: { onBack: () => void }) {
           <p className="muted">{tr('Phần mềm bên thứ ba và giấy phép đi kèm bản cài NexGraph.')}</p>
         </div>
         <label className="licenses-search">
-          <input type="search" aria-label={tr('Tìm trong giấy phép')} placeholder={tr('Tìm trong giấy phép…')}
+          <input ref={searchInputRef} type="search" aria-label={tr('Tìm trong giấy phép')} placeholder={tr('Tìm trong giấy phép…')}
             value={query} onChange={(event) => setQuery(event.target.value)} />
         </label>
       </header>

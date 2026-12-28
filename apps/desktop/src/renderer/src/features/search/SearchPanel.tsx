@@ -8,11 +8,13 @@ import type {
 } from '@nexgraph/contracts/semantic-search-types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { eventToStroke, isMacPlatform } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
 import { shortPath } from '../../shared/lib/formatPath'
 import { formatNumber } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
 import { useDebounced } from '../../shared/lib/useDebounced'
+import { registerActiveLocalShortcuts, type LocalShortcutMeta } from '../../shared/lib/viewShortcuts'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { isVirtualSource } from '../graph/virtualSource'
 import { buildAstPatternFromSelection } from './astPatternBuilder'
@@ -155,6 +157,11 @@ const DEFAULT_ASK_DEPTH = 2
 const DEFAULT_ASK_BUDGET = 2000
 const ASK_BUDGET_OPTIONS = [500, 1000, 2000, 4000, 8000] as const
 const AST_LANGS = ['', 'python', 'typescript', 'tsx', 'javascript', 'jsx', 'dart', 'go', 'rust', 'java', 'csharp'] as const
+const SEARCH_PANEL_LOCAL_SHORTCUTS: readonly LocalShortcutMeta[] = [
+  { key: { win: 'alt+m', mac: 'ctrl+alt+m' }, title: 'Đổi vòng chế độ tìm kiếm (Từ khoá → Ngữ nghĩa → Kết hợp)', category: 'Tìm kiếm', scope: 'SearchPanel' },
+  { key: { win: 'alt+[', mac: 'ctrl+alt+[' }, title: 'Trang lát cắt kết quả trước', category: 'Tìm kiếm', scope: 'SearchPanel' },
+  { key: { win: 'alt+]', mac: 'ctrl+alt+]' }, title: 'Trang lát cắt kết quả sau', category: 'Tìm kiếm', scope: 'SearchPanel' }
+]
 
 type ExtendedAstMatch = AstSearchMatch & {
   captures?: Record<string, string | string[]>
@@ -465,6 +472,7 @@ function SymbolSearch({ projectId, revision = 0, policyDigest, indexFingerprint,
   const [crossBusy, setCrossBusy] = useState(false)
   const [crossError, setCrossError] = useState<Message | null>(null)
   const crossSeq = useRef(0)
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   const indexMeta = semantic?.index as (SemanticSearchStatus['index'] & {
     policy_digest?: string | null
@@ -1009,9 +1017,62 @@ function SymbolSearch({ projectId, revision = 0, policyDigest, indexFingerprint,
     previousRunDiff
   }
 
+  const shortcutActionsRef = useRef({
+    cycleMode: () => {},
+    prevPage: () => {},
+    nextPage: () => {}
+  })
+  shortcutActionsRef.current = {
+    cycleMode: () => {
+      if (!semanticReady) {
+        setSearchMode('keyword')
+        return
+      }
+      const order: readonly SemanticSearchMode[] = ['keyword', 'semantic', 'hybrid']
+      setSearchMode((cur) => order[(order.indexOf(cur) + 1) % order.length] ?? 'keyword')
+    },
+    prevPage: goToPrevPage,
+    nextPage: goToNextPage
+  }
+
+  useEffect(() => registerActiveLocalShortcuts(SEARCH_PANEL_LOCAL_SHORTCUTS), [])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const panelEl = searchInputRef.current?.closest('.search-panel')
+      if (!panelEl || !(event.target instanceof Node) || !panelEl.contains(event.target)) return
+      const stroke = eventToStroke(event)
+      if (!stroke) return
+      const mac = isMacPlatform()
+      const modeStroke = mac ? 'ctrl+alt+m' : 'alt+m'
+      const prevStroke = mac ? 'ctrl+alt+[' : 'alt+['
+      const nextStroke = mac ? 'ctrl+alt+]' : 'alt+]'
+      if (stroke === modeStroke) {
+        event.preventDefault()
+        event.stopPropagation()
+        shortcutActionsRef.current.cycleMode()
+        return
+      }
+      if (stroke === prevStroke) {
+        event.preventDefault()
+        event.stopPropagation()
+        shortcutActionsRef.current.prevPage()
+        return
+      }
+      if (stroke === nextStroke) {
+        event.preventDefault()
+        event.stopPropagation()
+        shortcutActionsRef.current.nextPage()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   return (
     <>
       <input
+        ref={searchInputRef}
         type="search"
         aria-label={vi.search.label}
         placeholder={vi.search.placeholder}

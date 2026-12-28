@@ -1,3 +1,4 @@
+import type { RefObject } from 'react'
 import type { FlowKind, FlowSummary } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
@@ -9,6 +10,7 @@ interface Props {
   onSelect: (id: number) => void
   query: string
   onQueryChange: (q: string) => void
+  searchInputRef?: RefObject<HTMLInputElement | null>
   currentKind?: FlowKind
   onKindChange: (kind?: FlowKind) => void
   truncated: boolean
@@ -35,6 +37,7 @@ export function FlowList({
   onSelect,
   query,
   onQueryChange,
+  searchInputRef,
   currentKind,
   onKindChange,
   truncated,
@@ -48,6 +51,7 @@ export function FlowList({
     <aside className="flow-list-col" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
       <div className="list-header" style={{ flex: 'none' }}>
         <input
+          ref={searchInputRef}
           type="search"
           aria-label={vi.flows.search}
           className="search-box"

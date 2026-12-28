@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { GraphNode } from '@nexgraph/contracts/graph-types'
 import { vi } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 
 interface Props {
   node: GraphNode
@@ -18,13 +19,7 @@ export function NodeContextMenu({ node, x, y, onFindPath, onImpact, onExport, on
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: x, top: y })
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, true, onClose)
 
   useLayoutEffect(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 0

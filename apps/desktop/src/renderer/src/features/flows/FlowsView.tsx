@@ -1,16 +1,18 @@
 import type { FlowBoundary, FlowDetail, FlowKind, FlowList as FlowListType, GraphEdge } from '@nexgraph/contracts/graph-types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { isMacPlatform } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
 import { type Message, msgText } from '../../shared/lib/messages'
 import { useDebounced } from '../../shared/lib/useDebounced'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
-import { GraphCanvas } from '../graph/GraphCanvas'
+import { GraphCanvas, type GraphViewportHandle } from '../graph/GraphCanvas'
 import type { HighlightKind } from '../graph/kindStyle'
 import type { GraphEdgeWithEvidence } from '../graph/NodeInspector'
 import { FlowList } from './FlowList'
 import { FlowMotifsPanel } from './FlowMotifsPanel'
-import { type FlowEffectLine, type FlowGuardLine, type FlowParallelGroupBadge, FlowPlayer } from './FlowPlayer'
+import { type FlowEffectLine, type FlowGuardLine, type FlowParallelGroupBadge, FlowPlayer, type FlowPlayerHandle } from './FlowPlayer'
 import {
   type FlowReturnAnchor,
   FlowStepPanel,
@@ -93,6 +95,16 @@ export function FlowsView({
   const detailRequest = useRef(0)
   const codeRequest = useRef(0)
   const loadingMore = useRef(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const playerApiRef = useRef<FlowPlayerHandle | null>(null)
+  const canvasViewportRef = useRef<GraphViewportHandle | null>(null)
+  const handlePlayerControlsReady = useCallback((api: FlowPlayerHandle | null) => {
+    playerApiRef.current = api
+  }, [])
+  const handleCanvasViewportReady = useCallback((api: GraphViewportHandle | null) => {
+    canvasViewportRef.current = api
+  }, [])
   const listKey = JSON.stringify([projectId, revision, filter, kind])
   const offset = page?.key === listKey ? page.offset : 0
 
@@ -372,8 +384,93 @@ export function FlowsView({
     setPage({ key: listKey, offset: list.flows.length })
   }, [list, listKey, listLoading])
 
+  useViewShortcuts(rootRef, {
+    scopeLabel: 'FlowsView',
+    onZoomIn: () => canvasViewportRef.current?.zoomIn?.(),
+    onZoomOut: () => canvasViewportRef.current?.zoomOut?.(),
+    onZoomReset: () => canvasViewportRef.current?.zoomReset?.(),
+    onFit: () => canvasViewportRef.current?.fitView?.(),
+    onLocalSearch: () => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    },
+    onOpenCode: () => {
+      if (compareMode || !detail) return
+      const step = detail.steps[stepIndex]
+      const file = step?.node.file ?? activePlayerMeta?.targetFile ?? null
+      const line = step?.line ?? step?.node.line_start ?? 1
+      if (file) onOpenCode(file, line, step?.node.line_end ?? undefined)
+    },
+    onCustomKey: (stroke, event) => {
+      if (stroke === 'c') {
+        setCompareMode((cur) => !cur)
+        return true
+      }
+      if (compareMode) return false
+      if (stroke === 'm') {
+        setViewMode((cur) => (cur === 'bfs' ? 'code_order' : 'bfs'))
+        return true
+      }
+      if (!detail || detail.steps.length === 0) return false
+      if (stroke === 'arrowleft') {
+        if (stepIndex > 0) updateStepIndex(stepIndex - 1)
+        return true
+      }
+      if (stroke === 'arrowright') {
+        if (stepIndex < detail.steps.length - 1) updateStepIndex(stepIndex + 1)
+        return true
+      }
+      if (stroke === 'space') {
+        const targetEl = event.target instanceof Element ? event.target : null
+        if (targetEl?.closest('button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"], [role="checkbox"]')) {
+          return false
+        }
+        playerApiRef.current?.togglePlay()
+        return true
+      }
+      if (stroke === 'home' || (isMacPlatform() && stroke === 'mod+arrowleft')) {
+        updateStepIndex(0)
+        return true
+      }
+      if (stroke === 'end' || (isMacPlatform() && stroke === 'mod+arrowright')) {
+        updateStepIndex(detail.steps.length - 1)
+        return true
+      }
+      if (stroke === ',') {
+        playerApiRef.current?.speedDown()
+        return true
+      }
+      if (stroke === '.') {
+        playerApiRef.current?.speedUp()
+        return true
+      }
+      if (stroke === 't') {
+        playerApiRef.current?.toggleDrawer('taint')
+        return true
+      }
+      if (stroke === 'u') {
+        playerApiRef.current?.toggleDrawer('runtime')
+        return true
+      }
+      return false
+    },
+    localShortcuts: [
+      { key: 'arrowleft', title: tr('Bước trước'), scope: 'FlowsView' },
+      { key: 'arrowright', title: tr('Bước sau'), scope: 'FlowsView' },
+      { key: 'space', title: tr('Phát / Tạm dừng luồng'), scope: 'FlowsView' },
+      { key: { win: 'home', mac: 'mod+arrowleft' }, title: tr('Về bước đầu tiên'), scope: 'FlowsView' },
+      { key: { win: 'end', mac: 'mod+arrowright' }, title: tr('Tới bước cuối cùng'), scope: 'FlowsView' },
+      { key: ',', title: tr('Giảm tốc độ phát'), scope: 'FlowsView' },
+      { key: '.', title: tr('Tăng tốc độ phát'), scope: 'FlowsView' },
+      { key: 'm', title: tr('Đổi chế độ BFS ↔ Thứ tự mã'), scope: 'FlowsView' },
+      { key: 'c', title: tr('So sánh 2 luồng'), scope: 'FlowsView' },
+      { key: 't', title: tr('Mở ngăn lần dữ liệu (Taint)'), scope: 'FlowsView' },
+      { key: 'u', title: tr('Mở ngăn vết chạy runtime'), scope: 'FlowsView' }
+    ]
+  })
+
   return (
-    <div className="flows-view">
+    <div ref={rootRef} tabIndex={-1} data-shortcut-scope="canvas" className="flows-view">
       <FlowList
         flows={list.flows}
         total={list.total}
@@ -381,6 +478,7 @@ export function FlowsView({
         onSelect={handleSelectFlow}
         query={query}
         onQueryChange={setQuery}
+        searchInputRef={searchInputRef}
         currentKind={kind}
         onKindChange={setKind}
         truncated={list.truncated}
@@ -457,6 +555,7 @@ export function FlowsView({
                   if (idx >= 0) updateStepIndex(idx)
                 }}
                 onOpenCode={onOpenCode}
+                onViewportReady={handleCanvasViewportReady}
                 overlay={overlay}
                 highlights={highlights}
                 hideBackToRoot
@@ -467,6 +566,8 @@ export function FlowsView({
               activeFile={activePlayerMeta?.targetFile ?? null}
               activeLine={detail.steps[stepIndex]?.line ?? detail.steps[stepIndex]?.node.line_start ?? 1}
               onOpenCode={onOpenCode}
+              managedShortcuts
+              onControlsReady={handlePlayerControlsReady}
               count={detail.steps.length}
               index={stepIndex}
               onChange={updateStepIndex}

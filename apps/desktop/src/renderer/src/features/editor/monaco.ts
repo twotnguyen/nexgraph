@@ -54,7 +54,8 @@ import 'monaco-editor/languages/definitions/graphql/register.js'
 import { createTokenizationSupport } from 'monaco-editor/languages/features/json/tokenization.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import { currentTheme, observeTheme } from '../../shared/lib/useTheme'
-import { installFontKeys, monacoOptions } from './monacoPrefs'
+import { setActiveContext } from '../../shared/lib/commands'
+import { monacoOptions } from './monacoPrefs'
 import { mountChildOverflowWidgets, mountOverflowWidgets, overflowWidgetsHost } from './overflowWidgets'
 import { applyProjectEdits, diagnosticMarker } from './lspEdits'
 import { getDiagnostics, registerOpenBufferReader, subscribeDiagnostics } from './diagnostics'
@@ -152,6 +153,10 @@ export interface EditorHandle {
   revealPosition?(line: number, column: number): void
   /** Chọn vùng theo toạ độ 1-based của Monaco (dòng, cột). */
   selectRange?(range: { startLine: number; startColumn: number; endLine: number; endColumn: number }): void
+  focus?(): void
+  trigger?(source: string, handlerId: string, payload?: unknown): void
+  getIndentation?(): { insertSpaces: boolean; tabSize: number }
+  setIndentation?(opts: { insertSpaces: boolean; tabSize: number }): void
   runAction?(id: string): Promise<void>
   formatDocument?(): Promise<void>
   onCursor?(cb: (line: number, column: number) => void): (() => void) | undefined
@@ -386,17 +391,38 @@ for (const language of ['typescript', 'javascript', 'python']) {
   }))
 }
 
-/** Nạp monaco-vim khi cần; trả về hàm bật/tắt. */
+type VimAdapter = {
+  dispose(): void
+  on?: (event: string, cb: (payload?: { mode?: string; subMode?: string }) => void) => void
+}
+const activeVimAdapters = new Set<VimAdapter>()
+
+/** Nạp monaco-vim khi cần; trả về hàm bật/tắt và đồng bộ ngữ cảnh Vim vào keymap toàn cục. */
 function vimAttacher(editor: monaco.editor.IStandaloneCodeEditor): (status: HTMLElement | null) => void {
-  let mode: { dispose(): void } | null = null
+  let mode: VimAdapter | null = null
   let seq = 0
   return (status) => {
     const ticket = ++seq
-    mode?.dispose()
-    mode = null
-    if (!status) return
+    if (mode) {
+      activeVimAdapters.delete(mode)
+      mode.dispose()
+      mode = null
+    }
+    if (!status) {
+      if (activeVimAdapters.size === 0) setActiveContext({ vimMode: false, vimInsert: false })
+      return
+    }
     void import('monaco-vim').then(({ initVimMode }) => {
-      if (ticket === seq) mode = initVimMode(editor, status)
+      if (ticket !== seq) return
+      const adapter = initVimMode(editor, status) as VimAdapter
+      mode = adapter
+      activeVimAdapters.add(adapter)
+      setActiveContext({ vimMode: true, vimInsert: false })
+      adapter.on?.('vim-mode-change', (ev) => {
+        if (mode !== adapter) return
+        const nextMode = ev?.mode
+        setActiveContext({ vimMode: true, vimInsert: nextMode === 'insert' || nextMode === 'replace' })
+      })
     })
   }
 }
@@ -477,7 +503,6 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
     ...(font ? { fontFamily: font } : {})
   })
   const detachOverflowHost = mountOverflowWidgets(el, overflowHost)
-  installFontKeys(editor)
   if (!opts.readOnly) installContinuations(editor)
   const detachConflicts = attachConflictWidgets(editor)
   const hit = editor.createDecorationsCollection()
@@ -550,6 +575,19 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
       const range = new monaco.Range(startLine, startColumn, endLine, endColumn)
       editor.setSelection(range)
       editor.revealRangeInCenter(range)
+    },
+    focus: () => editor.focus(),
+    trigger: (source, handlerId, payload = null) => editor.trigger(source, handlerId, payload),
+    getIndentation: () => {
+      const modelOpts = editor.getModel()?.getOptions()
+      return {
+        insertSpaces: modelOpts?.insertSpaces ?? true,
+        tabSize: modelOpts?.tabSize ?? (monacoOptions().tabSize ?? 4)
+      }
+    },
+    setIndentation: ({ insertSpaces, tabSize }) => {
+      editor.getModel()?.updateOptions({ insertSpaces, tabSize, indentSize: tabSize })
+      editor.updateOptions({ tabSize } as unknown as monaco.editor.IEditorOptions)
     },
     runAction: async (id) => {
       editor.focus()
@@ -646,6 +684,7 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
 export interface MirrorHandle {
   /** Tạo bộ sưu tập decoration riêng trên model Monaco (vd taint slice). */
   createDecorationsCollection?(): TaintDecorationsCollectionLike
+  focus?(): void
   dispose(): void
   setVim(status: HTMLElement | null): void
   setReadOnly(readOnly: boolean): void
@@ -671,11 +710,11 @@ export function createMirror(
     ...(font ? { fontFamily: font } : {})
   })
   const detachOverflowHost = mountOverflowWidgets(el, overflowHost)
-  installFontKeys(editor)
   if (onOpenFile) openers.set(editor, onOpenFile)
   const setVim = vimAttacher(editor)
   const modelDisposables: monaco.IDisposable[] = []
   return {
+    focus: () => editor.focus(),
     setVim,
     setReadOnly: (value) => editor.updateOptions({ readOnly: value }),
     onDisposeModel: (cb) => { modelDisposables.push(model.onWillDispose(cb)) },

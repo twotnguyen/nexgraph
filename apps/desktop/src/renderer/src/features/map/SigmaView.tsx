@@ -5,8 +5,10 @@ import type { CSSProperties, KeyboardEvent } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type Sigma from 'sigma'
 import { tr } from '../../i18n/strings'
+import { useCommand } from '../../shared/lib/commands'
 import { DIFF_BADGE_HEX, type DiffBadgeKind } from '../../shared/lib/diffOverlay'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useLocale } from '../../shared/lib/locale'
 import { type Message, msgText } from '../../shared/lib/messages'
 import { useThemeId } from '../../shared/lib/useTheme'
@@ -150,6 +152,19 @@ interface OptionalHyperedgesApi {
   hyperedges?: (pid: string, opts?: { projection?: string }) => Promise<HyperedgeLayerData>
 }
 
+export interface SigmaViewHandle {
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomReset: () => void
+  fitView: () => void
+  toggleHulls: () => void
+  toggleHyperedges: () => void
+  toggleRoles: () => void
+  toggleTableMode: () => void
+  setTableMode: (on: boolean) => void
+  isTableMode: () => boolean
+}
+
 interface Props {
   projectId?: string
   nodes: MapNode[]
@@ -171,6 +186,10 @@ interface Props {
   showHyperedges?: boolean
   /** Thuật toán bố cục ban đầu trong ES-module Worker (`force` | `tree` | `circles` | `noverlap`). */
   initialLayout?: SigmaLayoutKind
+  /** Bật dạng bảng bàn phím ngay khi mount (dùng khi xoay vòng chế độ bằng phím V từ MapView). */
+  initialTableMode?: boolean
+  /** Đăng ký API điều khiển cho MapView (zoom/fit/hulls/hyperedges/roles/table). */
+  onControlsReady?: (api: SigmaViewHandle | null) => void
   /** Bộ chạy layout tuỳ chọn (mặc định dùng Vite ES-module Worker, cho phép test tiêm mock bất đồng bộ). */
   layoutRunner?: (req: SigmaLayoutRequest) => Promise<SigmaLayoutResponse>
   onNodeClick: (id: string) => void
@@ -351,6 +370,8 @@ export function SigmaView({
   hyperedges: externalHyperedges,
   showHyperedges,
   initialLayout = 'force',
+  initialTableMode = false,
+  onControlsReady,
   layoutRunner,
   onNodeClick,
   onEdgeClick,
@@ -367,7 +388,12 @@ export function SigmaView({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(focusNodeId)
   const [anchoredLabels, setAnchoredLabels] = useState<Set<string>>(() => new Set())
   const [collapsedCommunities, setCollapsedCommunities] = useState<Set<number>>(() => new Set())
-  const [tableMode, setTableMode] = useState(false)
+  const [tableMode, setTableMode] = useState(initialTableMode)
+  const tableModeRef = useRef(tableMode)
+  tableModeRef.current = tableMode
+  useEffect(() => {
+    setTableMode(initialTableMode)
+  }, [initialTableMode])
   const [showRolePanel, setShowRolePanel] = useState(false)
   const [simulatedHiddenIds, setSimulatedHiddenIds] = useState<Set<string>>(() => new Set())
   const [localHyperedgesOpen, setLocalHyperedgesOpen] = useState(false)
@@ -1042,9 +1068,59 @@ export function SigmaView({
     drawHulls()
   }, [theme, drawHulls])
 
-  const zoomIn = () => { void sigmaRef.current?.getCamera().animatedZoom({ factor: 1.5, duration: 180 }) }
-  const zoomOut = () => { void sigmaRef.current?.getCamera().animatedUnzoom({ factor: 1.5, duration: 180 }) }
-  const fitView = () => { void sigmaRef.current?.getCamera().animatedReset({ duration: 200 }) }
+  const zoomIn = useCallback(() => { void sigmaRef.current?.getCamera().animatedZoom({ factor: 1.5, duration: 180 }) }, [])
+  const zoomOut = useCallback(() => { void sigmaRef.current?.getCamera().animatedUnzoom({ factor: 1.5, duration: 180 }) }, [])
+  const zoomReset = useCallback(() => { void sigmaRef.current?.getCamera().animate({ ratio: 1 }, { duration: 180 }) }, [])
+  const fitView = useCallback(() => { void sigmaRef.current?.getCamera().animatedReset({ duration: 200 }) }, [])
+
+  const toggleHulls = useCallback(() => {
+    if (showCommunityHulls === undefined && hasCommunities) {
+      setLocalHulls((v) => !v)
+    }
+  }, [showCommunityHulls, hasCommunities])
+
+  const toggleHyperedges = useCallback(() => {
+    if (showHyperedges === undefined) {
+      setLocalHyperedgesOpen((v) => {
+        const next = !v
+        if (next) setShowRolePanel(false)
+        return next
+      })
+    }
+  }, [showHyperedges])
+
+  const toggleRoles = useCallback(() => {
+    setShowRolePanel((v) => {
+      const next = !v
+      if (next && showHyperedges === undefined) setLocalHyperedgesOpen(false)
+      return next
+    })
+  }, [showHyperedges])
+
+  useEffect(() => {
+    if (!onControlsReady) return
+    onControlsReady({
+      zoomIn,
+      zoomOut,
+      zoomReset,
+      fitView,
+      toggleHulls,
+      toggleHyperedges,
+      toggleRoles,
+      toggleTableMode: () => setTableMode((v) => !v),
+      setTableMode: (on) => setTableMode(on),
+      isTableMode: () => tableModeRef.current
+    })
+    return () => onControlsReady(null)
+  }, [onControlsReady, zoomIn, zoomOut, zoomReset, fitView, toggleHulls, toggleHyperedges, toggleRoles])
+
+  useCommand('canvas.zoom_in', zoomIn, !onControlsReady)
+  useCommand('canvas.zoom_out', zoomOut, !onControlsReady)
+  useCommand('canvas.zoom_reset', zoomReset, !onControlsReady)
+  useCommand('canvas.fit_to_view', fitView, !onControlsReady)
+
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, showRolePanel, () => setShowRolePanel(false))
+  useEscapeLayer(ESCAPE_PRIORITY.OVERLAY, showHyperedges === undefined && localHyperedgesOpen, () => setLocalHyperedgesOpen(false))
   const toggleAnchorTarget = (targetId: string | null) => {
     if (!targetId) return
     setAnchoredLabels((prev) => {
@@ -1084,7 +1160,7 @@ export function SigmaView({
   const controlBtnStyle: CSSProperties = { whiteSpace: 'nowrap', flexShrink: 0 }
 
   return (
-    <div className="map-stage" data-layout={layout} data-edge-hash={rawEdgeHash}>
+    <div className="map-stage sigma-container" data-shortcut-scope="canvas" data-layout={layout} data-edge-hash={rawEdgeHash}>
       <canvas
         ref={hullCanvasRef}
         className="map-hull-canvas"

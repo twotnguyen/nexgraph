@@ -12,8 +12,8 @@ export const isMenuLocale = (value: unknown): value is MenuLocale => value === '
 type Labels = {
   app: { about: string; checkUpdates: string; hide: string; hideOthers: string; showAll: string; quit: string }
   file: {
-    newWindow: string; openFile: string; openFolder: string; openRecent: string
-    saveAs: string; saveAll: string; share: string; autoSave: string
+    newWindow: string; openFile: string; openFolder: string
+    save: string; saveAs: string; saveAll: string; share: string; autoSave: string
     preferences: string; settings: string; keyboardShortcuts: string; selectTheme: string
     revertFile: string; closeEditor: string; closeFolder: string; closeWindow: string
   }
@@ -28,13 +28,13 @@ type Labels = {
   }
   view: {
     explorer: string; searchInGraph: string; changesImpact: string; git: string; debug: string
-    overview: string; architecture: string; c4: string; api: string; stack: string; infra: string; screens: string; map: string; flows: string; database: string; graph: string; report: string; history: string; study: string; upgrades: string
+    overview: string; architecture: string; c4: string; api: string; stack: string; infra: string; screens: string; map: string; flows: string; database: string; graph: string; report: string; history: string; study: string; upgrades: string; pages: string; prs: string
     toggleLeftPanel: string; toggleRightPanel: string; toggleTerminal: string; toggleAllPanels: string
     zoomPane: string; centeredLayout: string
     reload: string; toggleDevTools: string; actualSize: string; zoomIn: string; zoomOut: string; fullScreen: string
   }
-  window: { minimize: string; zoom: string; close: string; front: string }
-  help: { about: string; checkUpdates: string; licenses: string }
+  window: { minimize: string; close: string; front: string }
+  help: { about: string; checkUpdates: string; shortcuts: string; licenses: string }
 }
 
 const VI: Labels = {
@@ -43,7 +43,7 @@ const VI: Labels = {
     newWindow: 'Cửa sổ mới',
     openFile: 'Mở tệp…',
     openFolder: 'Mở thư mục…',
-    openRecent: 'Mở gần đây',
+    save: 'Lưu',
     saveAs: 'Lưu thành…',
     saveAll: 'Lưu tất cả',
     share: 'Chia sẻ',
@@ -109,6 +109,8 @@ const VI: Labels = {
     history: 'Lịch sử',
     study: 'Học dự án',
     upgrades: 'Nâng cấp',
+    pages: 'Sơ đồ',
+    prs: 'Pull request',
     toggleLeftPanel: 'Bật/tắt bảng bên trái',
     toggleRightPanel: 'Bật/tắt bảng bên phải',
     toggleTerminal: 'Bật/tắt terminal',
@@ -122,8 +124,8 @@ const VI: Labels = {
     zoomOut: 'Thu nhỏ',
     fullScreen: 'Bật/tắt toàn màn hình'
   },
-  window: { minimize: 'Thu nhỏ', zoom: 'Phóng to cửa sổ', close: 'Đóng cửa sổ', front: 'Đưa tất cả lên trước' },
-  help: { about: 'Giới thiệu NexGraph', checkUpdates: 'Kiểm tra cập nhật…', licenses: 'Giấy phép mã nguồn mở' }
+  window: { minimize: 'Thu nhỏ', close: 'Đóng cửa sổ', front: 'Đưa tất cả lên trước' },
+  help: { about: 'Giới thiệu NexGraph', checkUpdates: 'Kiểm tra cập nhật…', shortcuts: 'Phím tắt', licenses: 'Giấy phép mã nguồn mở' }
 }
 
 const EN: Labels = {
@@ -132,7 +134,7 @@ const EN: Labels = {
     newWindow: 'New Window',
     openFile: 'Open File…',
     openFolder: 'Open Folder…',
-    openRecent: 'Open Recent',
+    save: 'Save',
     saveAs: 'Save As…',
     saveAll: 'Save All',
     share: 'Share',
@@ -198,6 +200,8 @@ const EN: Labels = {
     history: 'History',
     study: 'Study',
     upgrades: 'Upgrades',
+    pages: 'Diagrams',
+    prs: 'Pull Requests',
     toggleLeftPanel: 'Toggle Left Panel',
     toggleRightPanel: 'Toggle Right Panel',
     toggleTerminal: 'Toggle Terminal',
@@ -211,8 +215,8 @@ const EN: Labels = {
     zoomOut: 'Zoom Out',
     fullScreen: 'Toggle Full Screen'
   },
-  window: { minimize: 'Minimize', zoom: 'Zoom', close: 'Close Window', front: 'Bring All to Front' },
-  help: { about: 'About NexGraph', checkUpdates: 'Check for Updates…', licenses: 'Open Source Licenses' }
+  window: { minimize: 'Minimize', close: 'Close Window', front: 'Bring All to Front' },
+  help: { about: 'About NexGraph', checkUpdates: 'Check for Updates…', shortcuts: 'Keyboard Shortcuts', licenses: 'Open Source Licenses' }
 }
 
 export const menuLabels: Record<MenuLocale, Labels> = { vi: VI, en: EN }

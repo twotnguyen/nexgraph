@@ -485,12 +485,22 @@ describe('EditorTools đi đến khai báo và định nghĩa kiểu', () => {
     await waitFor(() => expect(onError).toHaveBeenCalledWith({ key: 'Không tìm thấy định nghĩa kiểu.' }))
   })
 
-  it('có phím mặc định theo quy ước Wu và bản Anh cho lệnh, picker, thông báo', () => {
+  it('có phím mặc định chuẩn hoá mới và bản Anh cho lệnh, picker, thông báo', () => {
     setup()
-    // jsdom không phải macOS nên ⌃ thành mod; phím khai báo gốc vẫn là ⌃⌥F12 như Wu.
+    // jsdom không phải macOS nên ctrl+alt+f12 chuẩn hoá về mod+alt+f12; các lệnh LSP/cú pháp/bookmark khớp đặc tả chuẩn hoá.
     expect(COMMANDS.find((command) => command.id === 'editor.declaration')?.key).toBe('ctrl+alt+f12')
     expect(bindingFor('editor.declaration')).toBe('mod+alt+f12')
-    expect(bindingFor('editor.type_definition')).toBe('mod+f12')
+    expect(bindingFor('editor.implementation')).toBe('mod+f12')
+    expect(bindingFor('editor.references')).toBe('shift+f12')
+    expect(bindingFor('editor.type_definition')).toBe('alt+shift+f12')
+    expect(bindingFor('editor.call_hierarchy_incoming')).toBe('mod+k h')
+    expect(bindingFor('editor.call_hierarchy_outgoing')).toBe('mod+k shift+h')
+    expect(bindingFor('editor.select_larger')).toBe('alt+shift+arrowright')
+    expect(bindingFor('editor.select_smaller')).toBe('alt+shift+arrowleft')
+    expect(bindingFor('editor.next_syntax')).toBe('mod+k arrowdown')
+    expect(bindingFor('editor.previous_syntax')).toBe('mod+k arrowup')
+    expect(bindingFor('editor.next_bookmark')).toBe('alt+pagedown')
+    expect(bindingFor('editor.previous_bookmark')).toBe('alt+pageup')
     setLocale('en')
     expect(localizeCommand(must(COMMANDS.find((command) => command.id === 'editor.declaration')))).toEqual({ title: 'Go to Declaration', category: 'Editor' })
     expect(localizeCommand(must(COMMANDS.find((command) => command.id === 'editor.type_definition')))).toEqual({ title: 'Go to Type Definition', category: 'Editor' })

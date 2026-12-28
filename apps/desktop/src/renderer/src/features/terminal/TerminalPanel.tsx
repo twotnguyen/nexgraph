@@ -1,5 +1,6 @@
 import { tr } from '../../i18n/strings'
-import { bindingFor, formatKey } from '../../shared/lib/commands'
+import { eventToStroke, isMacPlatform, shortcutHint, useCommand, useKeybindings } from '../../shared/lib/commands'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from 'react'
 import { Terminal, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -94,6 +95,8 @@ function reducer(state: PanelState, action: Action): PanelState {
 type Controls = {
   focus: () => void
   clear: () => void
+  copy: () => void
+  paste: () => void
   selection: () => string
   search: (query: string, previous?: boolean, incremental?: boolean) => void
   clearSearch: () => void
@@ -123,8 +126,8 @@ const xtermTheme = () => ({
   cursor: resolveXtermColor(css('--color-text'), '#d4d4d4'),
   selectionBackground: resolveXtermColor(css('--accent-soft'), '#264f78')
 })
-const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
-const modified = (event: MouseEvent | KeyboardEvent) => mac ? event.metaKey : event.ctrlKey
+const modified = (event: MouseEvent | KeyboardEvent) => isMacPlatform() ? event.metaKey : event.ctrlKey
+const clampTerminalFontSize = (size: number) => Math.max(8, Math.min(32, Math.round(size)))
 const knownSessions = new Set<number>()
 
 function clampMenuCoords(x: number, y: number, estWidth = 170, estHeight = 136): { x: number; y: number } {
@@ -135,7 +138,7 @@ function clampMenuCoords(x: number, y: number, estWidth = 170, estHeight = 136):
   return { x: left, y: top }
 }
 
-function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, split, controls, onSelect, onClose, onReady, onExit, onError, onOpenFile }: {
+function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, split, fontZoomDelta, controls, onSelect, onClose, onReady, onExit, onError, onOpenFile }: {
   projectId: string
   tab: Tab
   title: string
@@ -144,6 +147,7 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
   hidden: boolean
   pane: number
   split: boolean
+  fontZoomDelta: number
   controls: Map<number, Controls>
   onSelect: () => void
   onClose: () => void
@@ -155,6 +159,8 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
   const host = useRef<HTMLDivElement>(null)
   const fit = useRef<FitAddon | null>(null)
   const term = useRef<Terminal | null>(null)
+  const fontZoomRef = useRef(fontZoomDelta)
+  fontZoomRef.current = fontZoomDelta
   const callbacks = useRef({ onReady, onExit, onError, onOpenFile })
   callbacks.current = { onReady, onExit, onError, onOpenFile }
 
@@ -165,7 +171,7 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
       if (modified(event)) window.open(url, '_blank', 'noopener,noreferrer')
     }
     const xterm = new Terminal({
-      fontSize: getEditorPrefs().terminalFontSize, fontFamily: css('--font-mono') || 'monospace',
+      fontSize: clampTerminalFontSize(getEditorPrefs().terminalFontSize + fontZoomRef.current), fontFamily: css('--font-mono') || 'monospace',
       cursorBlink: true, allowProposedApi: true, theme: xtermTheme(), scrollback: 5000,
       linkHandler: { activate: openUrl }
     })
@@ -210,11 +216,25 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
     })
     const stopTheme = observeTheme(() => { xterm.options.theme = xtermTheme() })
     const stopPrefs = observeEditorPrefs(() => {
-      const size = getEditorPrefs().terminalFontSize
+      const size = clampTerminalFontSize(getEditorPrefs().terminalFontSize + fontZoomRef.current)
       if (xterm.options.fontSize !== size) {
         xterm.options.fontSize = size
         fitVisible()
       }
+    })
+    // Smart Ctrl+C trên Windows/Linux: có vùng chọn thì copy và chặn SIGINT; không chọn thì gửi SIGINT cho shell.
+    xterm.attachCustomKeyEventHandler?.((event) => {
+      if (event.type !== 'keydown') return true
+      if (!isMacPlatform() && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && eventToStroke(event) === 'mod+c') {
+        const selected = xterm.getSelection()
+        if (selected) {
+          void navigator.clipboard?.writeText?.(selected)
+          xterm.clearSelection?.()
+          event.preventDefault()
+          return false
+        }
+      }
+      return true
     })
     const input = xterm.onData((data) => { if (id !== null) void api.write(id, data) })
     const resized = xterm.onResize(({ cols, rows }) => { if (id !== null) void api.resize(id, cols, rows) })
@@ -269,6 +289,17 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
     const actions: Controls = {
       focus: () => xterm.focus(),
       clear: () => xterm.clear(),
+      copy: () => {
+        const selected = xterm.getSelection()
+        if (selected) void navigator.clipboard?.writeText?.(selected)
+      },
+      paste: () => {
+        void navigator.clipboard?.readText?.().then((text) => {
+          if (!alive || !text) return
+          if (typeof xterm.paste === 'function') xterm.paste(text)
+          else if (id !== null) void api.write(id, text)
+        }).catch(() => {})
+      },
       selection: () => xterm.getSelection(),
       search: (query, previous, incremental) => {
         if (!query) return search.clearDecorations()
@@ -331,6 +362,15 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
   }, [projectId, tab.key, tab.task, tab.command, controls])
 
   useEffect(() => {
+    if (!term.current) return
+    const nextSize = clampTerminalFontSize(getEditorPrefs().terminalFontSize + fontZoomDelta)
+    if (term.current.options.fontSize !== nextSize) {
+      term.current.options.fontSize = nextSize
+      if (host.current?.offsetParent) fit.current?.fit()
+    }
+  }, [fontZoomDelta])
+
+  useEffect(() => {
     if (!visible || hidden) return
     const frame = requestAnimationFrame(() => {
       if (host.current?.offsetParent) fit.current?.fit()
@@ -341,7 +381,19 @@ function TerminalView({ projectId, tab, title, visible, focused, hidden, pane, s
 
   return (
     <div className="terminal-view" data-visible={visible || undefined} data-pane={pane} data-focused={focused || undefined}
-      style={{ order: pane }} onFocus={onSelect} onPointerDown={onSelect}>
+      style={{ order: pane }} onFocus={onSelect} onPointerDown={onSelect}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented) return
+        if (!isMacPlatform() && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && eventToStroke(event.nativeEvent) === 'mod+c') {
+          const selected = term.current?.getSelection()
+          if (selected) {
+            void navigator.clipboard?.writeText?.(selected)
+            term.current?.clearSelection?.()
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }
+      }}>
       {split && visible && <div className="terminal-pane-head">
         <span title={title}>{title}</span>
         <button type="button" className="terminal-icon" aria-label={tr('Đóng khung {title}', { title })} title={tr('Đóng khung')} onClick={onClose}><Icon name="close" size={12} /></button>
@@ -388,6 +440,8 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
   const [rename, setRename] = useState('')
   const [tabMenu, setTabMenu] = useState<{ kind: 'tab' | 'split'; key?: number; x: number; y: number } | null>(null)
   const [maximized, setMaximized] = useState(false)
+  const [fontZoomDelta, setFontZoomDelta] = useState(0)
+  useKeybindings()
   const height = useTerminalHeight()
   const drag = useRef<{ y: number; height: number } | null>(null)
   const folder = projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || projectPath || tr('Dự án')
@@ -448,11 +502,10 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
   useEffect(() => {
     if (!tabMenu) return
     const close = () => setTabMenu(null)
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
     document.addEventListener('pointerdown', close)
-    document.addEventListener('keydown', escape)
-    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape) }
+    return () => { document.removeEventListener('pointerdown', close) }
   }, [tabMenu])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, !!tabMenu, () => setTabMenu(null))
 
   const activeControls = useCallback(
     () => (state.active === null ? undefined : controls.current.get(state.active)),
@@ -479,46 +532,37 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
     }
   }, [showSearch, activeControls, query])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (hidden || !(event.target instanceof Node) || !panel.current?.contains(event.target)) return
-      if (event.key === 'Escape' && event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
-        event.preventDefault(); event.stopPropagation()
-        toggleMaximize()
-        return
-      }
-      const target = event.target instanceof Element ? event.target : null
-      if (!target?.closest('.terminal-view, .terminal-search') || !modified(event) || event.altKey) return
-      const key = event.key.toLowerCase()
-      // Trên Windows/Linux, giữ nguyên Ctrl+D (EOF) và Ctrl+K (xoá dòng); dùng Ctrl+Shift+D / Ctrl+Shift+K cho chia & xoá màn hình.
-      const paneShortcut = mac ? !event.shiftKey : event.shiftKey
-      switch (key) {
-        case 'd':
-          if (!paneShortcut || !target.closest('.terminal-view')) return
-          event.preventDefault(); event.stopPropagation()
-          splitTerminal('right')
-          break
-        case 'f':
-          if (event.shiftKey) return
-          event.preventDefault(); event.stopPropagation()
-          openSearch(!!target.closest('.terminal-view'))
-          break
-        case 'k':
-          if (!paneShortcut) return
-          event.preventDefault(); event.stopPropagation()
-          activeControls()?.clear()
-          break
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [hidden, toggleMaximize, splitTerminal, openSearch, activeControls])
+  const activeTab = state.tabs.find((tab) => tab.key === state.active)
+  const stepTab = (dir: 1 | -1) => {
+    if (state.tabs.length <= 1) return
+    const idx = state.tabs.findIndex((tab) => tab.key === state.active)
+    const base = idx < 0 ? 0 : idx
+    const target = state.tabs[(base + dir + state.tabs.length) % state.tabs.length]
+    if (target) dispatch({ type: 'select', key: target.key })
+  }
+
+  useCommand('terminal.split_right', () => splitTerminal('right'), !hidden)
+  useCommand('terminal.clear', () => activeControls()?.clear(), !hidden)
+  useCommand('terminal.copy', () => activeControls()?.copy(), !hidden)
+  useCommand('terminal.paste', () => activeControls()?.paste(), !hidden)
+  useCommand('terminal.find', () => openSearch(!!document.activeElement?.closest('.terminal-view')), !hidden)
+  useCommand('terminal.maximize', () => toggleMaximize(), !hidden)
+  useCommand('terminal.next_tab', () => stepTab(1), !hidden)
+  useCommand('terminal.prev_tab', () => stepTab(-1), !hidden)
+  useCommand('terminal.close_tab', () => { if (activeTab) closeTab(activeTab) }, !hidden)
+  useCommand('terminal.zoom_in', () => setFontZoomDelta((d) => Math.min(32 - getEditorPrefs().terminalFontSize, d + 1)), !hidden)
+  useCommand('terminal.zoom_out', () => setFontZoomDelta((d) => Math.max(8 - getEditorPrefs().terminalFontSize, d - 1)), !hidden)
+  useCommand('terminal.zoom_reset', () => setFontZoomDelta(0), !hidden)
 
   // Kho tuỳ chọn tự áp giới hạn dưới và làm tròn; ở đây chỉ chặn để panel không ăn hết cửa sổ.
   const resize = (value: number) => setTerminalHeight(Math.min(window.innerHeight - 200, value))
   const toggleRename = (tab: Tab) => { setRename(titleOf(tab)); setRenaming(tab.key) }
-  const activeTab = state.tabs.find((tab) => tab.key === state.active)
   const menuTab = tabMenu?.key === undefined ? undefined : state.tabs.find((tab) => tab.key === tabMenu.key)
+  const newHint = shortcutHint('terminal.new')
+  const splitHint = shortcutHint('terminal.split_right')
+  const findHint = shortcutHint('terminal.find')
+  const maxHint = shortcutHint('terminal.maximize')
+  const toggleHint = shortcutHint('terminal.toggle')
   return (
     <section ref={panel} className="terminal-panel" aria-label="Terminal" hidden={hidden} data-maximized={maximized || undefined}
       style={{ '--terminal-height': `${height}px` } as CSSProperties}>
@@ -561,8 +605,8 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
             </span>
           })}
         </div>
-        <button type="button" className="terminal-icon" aria-label={tr('Terminal mới')} title={tr('Terminal mới ({key})', { key: formatKey(bindingFor('terminal.new') || 'ctrl+shift+`') })} onClick={newTerminal}><Icon name="plus" size={14} /></button>
-        <button type="button" className="terminal-icon" aria-label={tr('Chia terminal')} title={tr('Chia terminal ({key})', { key: formatKey(mac ? 'mod+d' : 'ctrl+shift+d') })} disabled={state.visible.length >= 2}
+        <button type="button" className="terminal-icon" aria-label={tr('Terminal mới')} title={newHint ? tr('Terminal mới ({key})', { key: newHint }) : tr('Terminal mới')} onClick={newTerminal}><Icon name="plus" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={tr('Chia terminal')} title={splitHint ? tr('Chia terminal ({key})', { key: splitHint }) : tr('Chia terminal')} disabled={state.visible.length >= 2}
           onClick={(event) => {
             const box = event.currentTarget.getBoundingClientRect()
             const pos = clampMenuCoords(box.left, box.bottom, 160, 140)
@@ -571,12 +615,12 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
         <span className="terminal-count" aria-label={tr('Số terminal')} title={tr('Số terminal')}>{state.tabs.length}</span>
         <span className="terminal-spacer" />
         <button type="button" className="terminal-icon" aria-label={tr('Đổi tên terminal')} title={tr('Đổi tên terminal')} disabled={!activeTab} onClick={() => { if (activeTab) toggleRename(activeTab) }}><Icon name="pencil" size={14} /></button>
-        <button type="button" className="terminal-icon" aria-label={tr('Tìm trong terminal')} title={tr('Tìm trong terminal ({key})', { key: formatKey('mod+f') })} onClick={() => openSearch(true)}><Icon name="search" size={14} /></button>
-        <button type="button" className="terminal-icon" aria-label={maximized ? tr('Khôi phục terminal') : tr('Phóng to terminal')} title={`${maximized ? tr('Khôi phục') : tr('Phóng to')} terminal (${formatKey('shift+escape')})`} aria-pressed={maximized}
+        <button type="button" className="terminal-icon" aria-label={tr('Tìm trong terminal')} title={findHint ? tr('Tìm trong terminal ({key})', { key: findHint }) : tr('Tìm trong terminal')} onClick={() => openSearch(true)}><Icon name="search" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={maximized ? tr('Khôi phục terminal') : tr('Phóng to terminal')} title={maxHint ? `${maximized ? tr('Khôi phục') : tr('Phóng to')} terminal (${maxHint})` : (maximized ? tr('Khôi phục terminal') : tr('Phóng to terminal'))} aria-pressed={maximized}
           onClick={toggleMaximize}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {maximized ? <path d="M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5" /> : <path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5" />}
           </svg></button>
-        <button type="button" className="terminal-icon" aria-label={tr('Ẩn terminal')} title={tr('Ẩn terminal ({key})', { key: formatKey(bindingFor('terminal.toggle') || 'ctrl+`') })} onClick={onHide}><Icon name="close" size={14} /></button>
+        <button type="button" className="terminal-icon" aria-label={tr('Ẩn terminal')} title={toggleHint ? tr('Ẩn terminal ({key})', { key: toggleHint }) : tr('Ẩn terminal')} onClick={onHide}><Icon name="close" size={14} /></button>
       </div>
       {tabMenu && <div role="menu" className="terminal-tab-menu" style={{ left: tabMenu.x, top: tabMenu.y }}
         onPointerDown={(event) => event.stopPropagation()}>
@@ -596,14 +640,14 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
             if (event.key === 'Enter') { event.preventDefault(); activeControls()?.search(query, event.shiftKey) }
             else if (event.key === 'Escape' && !event.shiftKey) { event.preventDefault(); closeSearch() }
           }} />
-        <button type="button" className="terminal-icon terminal-search-previous" aria-label={tr('Kết quả trước')} title={tr('Kết quả trước ({key})', { key: formatKey('shift+enter') })} onClick={() => activeControls()?.search(query, true)}><Icon name="chevron" size={14} /></button>
+        <button type="button" className="terminal-icon terminal-search-previous" aria-label={tr('Kết quả trước')} title={tr('Kết quả trước ({key})', { key: isMacPlatform() ? '⇧↩' : 'Shift+Enter' })} onClick={() => activeControls()?.search(query, true)}><Icon name="chevron" size={14} /></button>
         <button type="button" className="terminal-icon terminal-search-next" aria-label={tr('Kết quả tiếp theo')} title={tr('Kết quả tiếp theo (Enter)')} onClick={() => activeControls()?.search(query)}><Icon name="chevron" size={14} /></button>
         <button type="button" className="terminal-icon" aria-label={tr('Đóng tìm kiếm')} onClick={closeSearch}><Icon name="close" size={14} /></button>
       </div>}
       <div className="terminal-body" data-axis={state.axis}>
         {state.tabs.map((tab) => <TerminalView key={tab.key} projectId={projectId} tab={tab} title={titleOf(tab)}
           visible={state.visible.includes(tab.key)} focused={tab.key === state.active} hidden={hidden}
-          pane={state.visible.indexOf(tab.key)} split={state.visible.length > 1} controls={controls.current}
+          pane={state.visible.indexOf(tab.key)} split={state.visible.length > 1} fontZoomDelta={fontZoomDelta} controls={controls.current}
           onSelect={() => dispatch({ type: 'select', key: tab.key })} onClose={() => closeTab(tab)}
           onReady={(shell) => dispatch({ type: 'ready', key: tab.key, shell })}
           onExit={(code) => dispatch({ type: 'exit', key: tab.key, code })}

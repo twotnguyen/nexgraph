@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { GRAPH_PAGE_SHORTCUT_CHANNEL } from '@nexgraph/contracts/graph-pages'
 import {
   PAGES_PARTITION, attachGraphPageWebview, bindGraphPageGuest, guestBinding, installGraphPagesProtocol,
-  navigationAllowed, pageUrl, projectFromPageUrl, wireGraphPageContents
+  matchGraphPageShortcut, navigationAllowed, pageUrl, projectFromPageUrl, wireGraphPageContents
 } from '../src/main/features/graph-pages/protocol'
 
 vi.mock('electron', () => ({ protocol: { registerSchemesAsPrivileged: vi.fn() } }))
@@ -155,5 +156,123 @@ describe('chỉ khung nhúng của tính năng được gắn vào cửa sổ', 
     const allowedFrame = { url: pageUrl('pid-1', 'GRAPH_TREE.html'), preventDefault: vi.fn() }
     frameNavigate!(allowedFrame as never)
     expect(allowedFrame.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('matchGraphPageShortcut nhận diện đúng phím điều hướng toàn cục trên Windows & macOS, bỏ qua gõ thường', () => {
+    const winForward = [
+      { type: 'keyDown', key: 'P', code: 'KeyP', control: true, shift: true },
+      { type: 'keyDown', key: 'k', code: 'KeyK', control: true },
+      { type: 'keyDown', key: 'p', code: 'KeyP', control: true },
+      { type: 'keyDown', key: 'b', code: 'KeyB', control: true },
+      { type: 'keyDown', key: 'j', code: 'KeyJ', control: true },
+      { type: 'keyDown', key: 'l', code: 'KeyL', control: true },
+      { type: 'keyDown', key: 'w', code: 'KeyW', control: true },
+      { type: 'keyDown', key: ',', code: 'Comma', control: true },
+      { type: 'keyDown', key: 'Tab', code: 'Tab', control: true },
+      { type: 'keyDown', key: 'Tab', code: 'Tab', control: true, shift: true },
+      { type: 'keyDown', key: 'F6', code: 'F6', control: true },
+      { type: 'keyDown', key: 'F6', code: 'F6', control: true, shift: true },
+      { type: 'keyDown', key: 'F11', code: 'F11' }
+    ]
+    for (const input of winForward) {
+      expect(matchGraphPageShortcut(input, 'win32'), `${input.code}`).not.toBeNull()
+    }
+    expect(matchGraphPageShortcut({ type: 'keyDown', key: 'f', code: 'KeyF', control: true, meta: true }, 'win32')).toBeNull()
+
+    const macForward = [
+      { type: 'keyDown', key: 'P', code: 'KeyP', meta: true, shift: true },
+      { type: 'keyDown', key: 'k', code: 'KeyK', meta: true },
+      { type: 'keyDown', key: 'p', code: 'KeyP', meta: true },
+      { type: 'keyDown', key: 'b', code: 'KeyB', meta: true },
+      { type: 'keyDown', key: 'j', code: 'KeyJ', meta: true },
+      { type: 'keyDown', key: 'l', code: 'KeyL', meta: true },
+      { type: 'keyDown', key: 'w', code: 'KeyW', meta: true },
+      { type: 'keyDown', key: ',', code: 'Comma', meta: true },
+      { type: 'keyDown', key: 'Tab', code: 'Tab', control: true },
+      { type: 'keyDown', key: 'Tab', code: 'Tab', control: true, shift: true },
+      { type: 'keyDown', key: 'F6', code: 'F6', control: true },
+      { type: 'keyDown', key: 'F6', code: 'F6', control: true, shift: true },
+      { type: 'keyDown', key: 'F6', code: 'F6', meta: true },
+      { type: 'keyDown', key: 'f', code: 'KeyF', control: true, meta: true }
+    ]
+    for (const input of macForward) {
+      expect(matchGraphPageShortcut(input, 'darwin'), `${input.code}`).not.toBeNull()
+    }
+    expect(matchGraphPageShortcut({ type: 'keyDown', key: 'F11', code: 'F11' }, 'darwin')).toBeNull()
+
+    // Phím gõ thường, copy/paste/find trong trang và keyUp không được chặn.
+    for (const ignored of [
+      { type: 'keyUp', key: 'k', code: 'KeyK', control: true },
+      { type: 'keyDown', key: 'p', code: 'KeyP' },
+      { type: 'keyDown', key: 'c', code: 'KeyC', control: true },
+      { type: 'keyDown', key: 'f', code: 'KeyF', control: true },
+      { type: 'keyDown', key: 'Escape', code: 'Escape' }
+    ]) {
+      expect(matchGraphPageShortcut(ignored, 'win32')).toBeNull()
+      expect(matchGraphPageShortcut(ignored, 'darwin')).toBeNull()
+    }
+  })
+
+  it('wireGraphPageContents chuyển tiếp phím toàn cục từ webview về đúng ownerWebContents và bảo toàn ranh giới owner', () => {
+    const previousPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      const listeners = new Map<string, (...args: never[]) => void>()
+      const owner = { id: 20, isDestroyed: () => false, focus: vi.fn(), send: vi.fn() }
+      const contents = {
+        id: 73,
+        hostWebContents: owner,
+        setWindowOpenHandler: vi.fn(),
+        on: (name: string, cb: (...args: never[]) => void) => listeners.set(name, cb)
+      }
+      wireGraphPageContents(contents as never, { guestId: 73, ownerId: 20, projectId: 'pid-1', root })
+      const onInput = listeners.get('before-input-event')!
+      expect(onInput).toBeTypeOf('function')
+
+      // Ctrl+K chuyển focus về cửa sổ chủ và gửi payload sạch để nhận bước 2 của chord.
+      const chordEvent = { preventDefault: vi.fn() }
+      onInput(chordEvent as never, { type: 'keyDown', key: 'k', code: 'KeyK', control: true, meta: false, alt: false, shift: false } as never)
+      expect(chordEvent.preventDefault).toHaveBeenCalledTimes(1)
+      expect(owner.focus).toHaveBeenCalledTimes(1)
+      expect(owner.send).toHaveBeenCalledWith(GRAPH_PAGE_SHORTCUT_CHANNEL, {
+        key: 'k',
+        code: 'KeyK',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false
+      })
+
+      // F11 trên Windows không cướp focus khỏi webview nhưng vẫn chuyển tiếp sang chủ.
+      owner.focus.mockClear()
+      owner.send.mockClear()
+      const fsEvent = { preventDefault: vi.fn() }
+      onInput(fsEvent as never, { type: 'keyDown', key: 'F11', code: 'F11', control: false, meta: false, alt: false, shift: false } as never)
+      expect(fsEvent.preventDefault).toHaveBeenCalledTimes(1)
+      expect(owner.focus).not.toHaveBeenCalled()
+      expect(owner.send).toHaveBeenCalledWith(GRAPH_PAGE_SHORTCUT_CHANNEL, {
+        key: 'F11',
+        code: 'F11',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false
+      })
+
+      // Phím thường không bị chặn.
+      owner.send.mockClear()
+      const normalEvent = { preventDefault: vi.fn() }
+      onInput(normalEvent as never, { type: 'keyDown', key: 'a', code: 'KeyA', control: false, meta: false, alt: false, shift: false } as never)
+      expect(normalEvent.preventDefault).not.toHaveBeenCalled()
+      expect(owner.send).not.toHaveBeenCalled()
+
+      // Owner sai id hoặc đã bị huỷ: không gửi.
+      owner.id = 99
+      const wrongOwnerEvent = { preventDefault: vi.fn() }
+      onInput(wrongOwnerEvent as never, { type: 'keyDown', key: 'p', code: 'KeyP', control: true } as never)
+      expect(owner.send).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', previousPlatform)
+    }
   })
 })

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FileContent, FileRevision, LspDiagnosticsEvent, NexGraphApi } from '@nexgraph/contracts/api'
 import { startDiagnostics } from './diagnostics'
 import type { EngineEvent } from '@nexgraph/contracts/graph-types'
@@ -12,6 +12,8 @@ const revealPosition = vi.hoisted(() => vi.fn())
 const setBookmarks = vi.hoisted(() => vi.fn())
 const setEOL = vi.hoisted(() => vi.fn())
 const setLanguage = vi.hoisted(() => vi.fn())
+const trigger = vi.hoisted(() => vi.fn())
+const setIndentation = vi.hoisted(() => vi.fn())
 const created = vi.hoisted(() => vi.fn())
 const cursorPosition = vi.hoisted(() => ({ line: 1, column: 1 }))
 const selectionChanged = vi.hoisted(() => ({ fire: () => {} }))
@@ -46,6 +48,9 @@ vi.mock('./monaco', () => ({
       setReadOnly: (v: boolean) => { ta.readOnly = v },
       getLanguage: () => opts.language,
       setLanguage,
+      trigger,
+      setIndentation,
+      getIndentation: () => ({ insertSpaces: true, tabSize: 4 }),
       createDecorationsCollection: () => ({ set: collectionSet, clear: collectionClear }),
       dispose: () => ta.remove()
     }
@@ -54,11 +59,11 @@ vi.mock('./monaco', () => ({
 
 import { EditorTab, type EditorContextGetter } from './EditorTab'
 import { clearActiveTaintSlice } from './taintSliceDecoration'
-import { setEditorPrefs } from '../../shared/lib/editorPrefs'
+import { editorFontSize, setEditorPrefs, zoomEditorFont } from '../../shared/lib/editorPrefs'
 import { setLocale } from '../../shared/lib/locale'
 import { listBookmarks, toggleBookmark } from './bookmarks'
 import { getActiveEditor } from './activeEditor'
-import { runCommand } from '../../shared/lib/commands'
+import { installKeymap, runCommand, setBinding, setPlatformOverrideForTest } from '../../shared/lib/commands'
 import { getFileSaver } from './fileSaveRegistry'
 
 const revision = (mtimeMs: number): FileRevision => ({ mtimeMs, version: `version-${mtimeMs}` })
@@ -93,17 +98,33 @@ function pending<T>() {
   return { result, finish }
 }
 
+let uninstallKeymap: (() => void) | null = null
 beforeEach(() => {
   setLocale('vi')
+  setPlatformOverrideForTest(null)
+  setBinding('editor.split_right', null)
+  setBinding('file.save', null)
   localStorage.clear()
   clearActiveTaintSlice()
   collectionSet.mockClear()
   collectionClear.mockClear()
+  trigger.mockClear()
+  setIndentation.mockClear()
+  zoomEditorFont('reset')
   setEditorPrefs({ breadcrumbs: true })
   document.body.innerHTML = '<div id="status-bar-right"></div>'
   cursorPosition.line = 1
   cursorPosition.column = 1
   selectionChanged.fire = () => {}
+  uninstallKeymap = installKeymap()
+})
+afterEach(() => {
+  uninstallKeymap?.()
+  uninstallKeymap = null
+  setPlatformOverrideForTest(null)
+  setBinding('editor.split_right', null)
+  setBinding('file.save', null)
+  zoomEditorFont('reset')
 })
 
 describe('EditorTab', () => {
@@ -870,5 +891,84 @@ describe('EditorTab taint slice decoration (G028)', () => {
     collectionClear.mockClear()
     unmount()
     expect(collectionClear).toHaveBeenCalled()
+  })
+})
+
+describe('EditorTab Wave 2B keymap & commands', () => {
+  it('trên macOS chỉ ⌘S gọi file.save, không nuốt Ctrl+S', async () => {
+    setPlatformOverrideForTest(true)
+    const { write } = setup()
+    const ta = await box()
+    await userEvent.type(ta, '!')
+    fireEvent.keyDown(ta, { key: 's', code: 'KeyS', ctrlKey: true })
+    expect(write).not.toHaveBeenCalled()
+    fireEvent.keyDown(ta, { key: 's', code: 'KeyS', metaKey: true })
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+  })
+
+  it('chuyển tiếp 6 hợp âm lõi Monaco và nối lệnh definition/peek/fold/unfold/font zoom', async () => {
+    setup()
+    const ta = await box()
+    await waitFor(() => expect(document.querySelector('[data-status-id="indentation"]')).toBeTruthy())
+    const editorWrap = document.createElement('div')
+    editorWrap.className = 'monaco-editor'
+    ta.parentElement?.appendChild(editorWrap)
+    editorWrap.appendChild(ta)
+    ta.focus()
+
+    const chords: Array<[string, string, string]> = [
+      ['0', 'Digit0', 'editor.foldAll'],
+      ['j', 'KeyJ', 'editor.unfoldAll'],
+      ['c', 'KeyC', 'editor.action.addCommentLine'],
+      ['u', 'KeyU', 'editor.action.removeCommentLine'],
+      ['f', 'KeyF', 'editor.action.formatSelection'],
+      ['i', 'KeyI', 'editor.action.showHover']
+    ]
+    for (const [key, code, actionId] of chords) {
+      fireEvent.keyDown(ta, { key: 'k', code: 'KeyK', ctrlKey: true })
+      fireEvent.keyDown(ta, { key, code, ctrlKey: true })
+      expect(trigger).toHaveBeenLastCalledWith('keyboard', actionId, null)
+    }
+
+    act(() => {
+      expect(runCommand('editor.definition')).toBe(true)
+      expect(runCommand('editor.peek_definition')).toBe(true)
+      expect(runCommand('editor.fold')).toBe(true)
+      expect(runCommand('editor.unfold')).toBe(true)
+    })
+    expect(trigger).toHaveBeenCalledWith('keyboard', 'editor.action.revealDefinition', null)
+    expect(trigger).toHaveBeenCalledWith('keyboard', 'editor.action.peekDefinition', null)
+    expect(trigger).toHaveBeenCalledWith('keyboard', 'editor.fold', null)
+    expect(trigger).toHaveBeenCalledWith('keyboard', 'editor.unfold', null)
+
+    const initialSize = editorFontSize()
+    act(() => { expect(runCommand('editor.font.zoom_in')).toBe(true) })
+    expect(editorFontSize()).toBe(initialSize + 1)
+    act(() => { expect(runCommand('editor.font.zoom_out')).toBe(true) })
+    expect(editorFontSize()).toBe(initialSize)
+    act(() => { expect(runCommand('editor.font.zoom_in')).toBe(true) })
+    act(() => { expect(runCommand('editor.font.zoom_reset')).toBe(true) })
+    expect(editorFontSize()).toBe(initialSize)
+  })
+
+  it('editor.indentation_selector mở picker thụt lề thật và áp dụng vào model options', async () => {
+    setup()
+    await box()
+    await waitFor(() => expect(document.querySelector('[data-status-id="indentation"]')).toBeTruthy())
+    act(() => { expect(runCommand('editor.indentation_selector')).toBe(true) })
+    const dialog = await screen.findByRole('dialog', { name: 'Chọn kiểu thụt lề (indent)' })
+    await userEvent.click(within(dialog).getByText('Tabs: 2'))
+    expect(setIndentation).toHaveBeenCalledWith({ insertSpaces: false, tabSize: 2 })
+    expect(document.querySelector('[data-status-id="indentation"]')?.textContent).toBe('Tabs: 2')
+  })
+
+  it('shortcutHint ẩn cặp ngoặc khi phím bị gỡ khỏi keymap', async () => {
+    setBinding('editor.split_right', '')
+    setBinding('file.save', '')
+    installNexgraph({ fs: { read: vi.fn(async () => content()), write: vi.fn() } })
+    render(<EditorTab projectId="p1" file="src/math.ts" line={1} onClose={vi.fn()} onDirtyChange={vi.fn()} onSplit={vi.fn()} />)
+    await box()
+    expect(screen.getByRole('button', { name: 'Chia đôi sang phải' }).title).toBe('Chia đôi sang phải')
+    expect(screen.getByRole('button', { name: 'Lưu' }).title).toBe('Lưu')
   })
 })

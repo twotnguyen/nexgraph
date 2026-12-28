@@ -734,6 +734,9 @@ describe('WorkspaceScreen: editor tabs', () => {
     const next = String(Math.min(Number(handle.getAttribute('aria-valuemax')), before + 20))
     fireEvent.keyDown(handle, { key: 'ArrowLeft' })
     expect(handle).toHaveAttribute('aria-valuenow', next)
+    // Khi khung chat đang mở nhưng focus ngoài chat: Ctrl+L lần 1 đưa focus vào ô soạn, lần 2 mới đóng.
+    fireEvent.keyDown(document, { key: 'l', ctrlKey: true })
+    expect(screen.getByPlaceholderText(/Hỏi về dự án/)).toHaveFocus()
     fireEvent.keyDown(document, { key: 'l', ctrlKey: true })
     expect(screen.queryByRole('separator', { name: 'Độ rộng trợ lý AI' })).toBeNull()
     fireEvent.keyDown(document, { key: 'l', ctrlKey: true })

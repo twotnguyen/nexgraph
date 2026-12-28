@@ -1,6 +1,7 @@
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import type { ArchEvidence } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { useLocale } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
 
@@ -54,13 +55,7 @@ const confidenceBadgeText = (level: ArchEvidence['edge']['confidence'], score?: 
 
 export function EvidencePopover({ items, loading, error, title, onOpenNode, onOpenCode, onClose }: Props) {
   useLocale()
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscapeLayer(ESCAPE_PRIORITY.MENU, true, onClose)
 
   const shown = useMemo(() => visibleEvidence(items), [items])
 

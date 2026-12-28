@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { tr, vi } from '../../i18n/strings'
+import { eventToStroke, isMacPlatform } from '../../shared/lib/commands'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { RuntimeTraceImportPanel } from './RuntimeTraceImportPanel'
 import { TaintSlicePanel } from './TaintSlicePanel'
 
@@ -30,6 +32,14 @@ export interface FlowParallelGroupBadge {
 
 export type FlowLineFilter = 'all' | 'guards' | 'effects'
 
+export interface FlowPlayerHandle {
+  togglePlay: () => void
+  speedDown: () => void
+  speedUp: () => void
+  toggleDrawer: (kind: 'taint' | 'runtime') => void
+  closeDrawer: () => void
+}
+
 export interface Props {
   count: number
   index: number
@@ -54,6 +64,10 @@ export interface Props {
   activeFile?: string | null
   activeLine?: number | null
   onOpenCode?: (file: string, line: number, lineEnd?: number, column?: number) => void
+  /** Tắt phím tắt nội bộ trên .player-bar khi FlowsView đã điều phối toàn khung nhìn. */
+  managedShortcuts?: boolean
+  /** Đăng ký API điều khiển player (play/pause, tốc độ, drawer) cho phím tắt toàn FlowsView. */
+  onControlsReady?: (api: FlowPlayerHandle | null) => void
 }
 
 export const SPEEDS = [
@@ -78,7 +92,9 @@ export function FlowPlayer({
   projectId,
   activeFile,
   activeLine,
-  onOpenCode
+  onOpenCode,
+  managedShortcuts = false,
+  onControlsReady
 }: Props) {
   const [playing, setPlaying] = useState(false)
   const [speedMs, setSpeedMs] = useState(1500)
@@ -112,14 +128,48 @@ export function FlowPlayer({
     return () => clearInterval(timer)
   }, [playing, speedMs, count, onChange])
 
-  const togglePlay = () => {
-    if (!playing && index >= count - 1) {
-      onChange(0)
-    }
-    setPlaying(!playing)
-  }
+  const togglePlay = useCallback(() => {
+    setPlaying((cur) => {
+      if (!cur && indexRef.current >= count - 1) {
+        onChange(0)
+      }
+      return !cur
+    })
+  }, [count, onChange])
+
+  const speedDown = useCallback(() => {
+    setSpeedMs((cur) => {
+      const idx = SPEEDS.findIndex((s) => s.ms === cur)
+      const nextIdx = Math.max(0, (idx === -1 ? 1 : idx) - 1)
+      return SPEEDS[nextIdx].ms
+    })
+  }, [])
+
+  const speedUp = useCallback(() => {
+    setSpeedMs((cur) => {
+      const idx = SPEEDS.findIndex((s) => s.ms === cur)
+      const nextIdx = Math.min(SPEEDS.length - 1, (idx === -1 ? 1 : idx) + 1)
+      return SPEEDS[nextIdx].ms
+    })
+  }, [])
+
+  const toggleDrawer = useCallback((kind: 'taint' | 'runtime') => {
+    if (!projectId) return
+    setActiveDrawer((cur) => (cur === kind ? null : kind))
+  }, [projectId])
+
+  const closeDrawer = useCallback(() => setActiveDrawer(null), [])
+
+  useEscapeLayer(ESCAPE_PRIORITY.OVERLAY, activeDrawer !== null, closeDrawer)
+
+  useEffect(() => {
+    if (!onControlsReady) return
+    onControlsReady({ togglePlay, speedDown, speedUp, toggleDrawer, closeDrawer })
+    return () => onControlsReady(null)
+  }, [onControlsReady, togglePlay, speedDown, speedUp, toggleDrawer, closeDrawer])
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (managedShortcuts) return
     const target = e.target as HTMLElement | null
     if (
       target &&
@@ -130,15 +180,34 @@ export function FlowPlayer({
     ) {
       return
     }
-    if (e.key === 'ArrowRight') {
+    const stroke = eventToStroke(e.nativeEvent)
+    if (stroke === 'arrowright') {
       e.preventDefault()
       if (index < count - 1) onChange(index + 1)
-    } else if (e.key === 'ArrowLeft') {
+    } else if (stroke === 'arrowleft') {
       e.preventDefault()
       if (index > 0) onChange(index - 1)
-    } else if (e.key === ' ') {
+    } else if (stroke === 'space') {
       e.preventDefault()
       togglePlay()
+    } else if (stroke === 'home' || (isMacPlatform() && stroke === 'mod+arrowleft')) {
+      e.preventDefault()
+      if (count > 0) onChange(0)
+    } else if (stroke === 'end' || (isMacPlatform() && stroke === 'mod+arrowright')) {
+      e.preventDefault()
+      if (count > 0) onChange(count - 1)
+    } else if (stroke === ',') {
+      e.preventDefault()
+      speedDown()
+    } else if (stroke === '.') {
+      e.preventDefault()
+      speedUp()
+    } else if (stroke === 't') {
+      e.preventDefault()
+      toggleDrawer('taint')
+    } else if (stroke === 'u') {
+      e.preventDefault()
+      toggleDrawer('runtime')
     }
   }
 

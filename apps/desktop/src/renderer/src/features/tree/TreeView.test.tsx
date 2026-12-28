@@ -8,6 +8,8 @@ import type { LspDiagnosticsEvent, ProjectDirectory } from '@nexgraph/contracts/
 import { emptyChanges, installNexgraph } from '../../test-utils'
 import { startDiagnostics } from '../editor/diagnostics'
 import { setLocale, useLocale } from '../../shared/lib/locale'
+import { setPlatformOverrideForTest } from '../../shared/lib/commands'
+import { getActiveLocalShortcuts } from '../../shared/lib/viewShortcuts'
 import { TreeView } from './TreeView'
 
 const gnode = (id: string, kind: NodeKind, label: string, line: number | null = null): GraphNode => ({ id, kind, label, qualified_name: label,
@@ -34,7 +36,7 @@ const neighbors = vi.fn(async (_p: string, q: { node: string }) => {
   return hood(gnode(q.node, 'file', q.node), [])
 })
 
-afterEach(() => setLocale('vi'))
+afterEach(() => { setLocale('vi'); setPlatformOverrideForTest(null) })
 
 /** Cha theo dõi locale như App thật: đổi ngôn ngữ thì cây vẽ lại. */
 function LocaleHost({ render }: { render: () => ReactNode }) {
@@ -414,6 +416,88 @@ describe('TreeView', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Lọc cây tệp' }), { target: { value: 'readme' } })
     expect(screen.getByRole('treeitem', { name: 'README.md' })).toBeInTheDocument()
     expect(screen.queryByRole('treeitem', { name: 'app.ts' })).toBeNull()
+  })
+
+  it('Wave 2B: sửa bug macOS Option (eventToStroke), bổ sung phím cục bộ A/Shift+A/R/Mod+F///Mod+Shift+Left/⌘↑↓/⌘⌫ và sự kiện reveal-active-file', async () => {
+    const list = vi.fn(async (_pid: string, dir?: string): Promise<ProjectDirectory> => {
+      if (dir === 'src') return { entries: [{ path: 'src/deep.ts', name: 'deep.ts', kind: 'file' }], truncated: false }
+      return {
+        entries: [
+          { path: 'src', name: 'src', kind: 'directory' },
+          { path: 'a.txt', name: 'a.txt', kind: 'file' },
+          { path: 'z.txt', name: 'z.txt', kind: 'file' }
+        ],
+        truncated: false
+      }
+    })
+    const reveal = vi.fn(async () => {})
+    const trash = vi.fn(async () => {})
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    installNexgraph({ fs: { list, createFile: vi.fn(), createDir: vi.fn(), reveal, trash } })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(<TreeView projectId="p-w2b" projectPath="/repo" compact onOpenNode={() => {}} onOpenCode={() => {}} />)
+    const itemA = await screen.findByRole('treeitem', { name: 'a.txt' })
+    const itemZ = screen.getByRole('treeitem', { name: 'z.txt' })
+    expect(getActiveLocalShortcuts().some((s) => s.scope === 'TreeView')).toBe(true)
+
+    // macOS Option tạo ký tự chết (®, ç, Ç) nhưng eventToStroke đọc e.code nên vẫn khớp 100%
+    setPlatformOverrideForTest(true)
+    itemA.focus()
+    fireEvent.keyDown(itemA, { key: '®', code: 'KeyR', metaKey: true, altKey: true })
+    await waitFor(() => expect(reveal).toHaveBeenCalledWith('p-w2b', 'a.txt'))
+    fireEvent.keyDown(itemA, { key: 'ç', code: 'KeyC', metaKey: true, altKey: true })
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('/repo/a.txt'))
+    fireEvent.keyDown(itemA, { key: 'Ç', code: 'KeyC', metaKey: true, altKey: true, shiftKey: true })
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('a.txt'))
+
+    // macOS ⌘↓ / ⌘↑ nhảy cuối / đầu cây và ⌘⌫ chuyển vào Thùng rác kiểu Finder
+    fireEvent.keyDown(itemA, { key: 'ArrowDown', code: 'ArrowDown', metaKey: true })
+    await waitFor(() => expect(document.activeElement).toBe(itemZ))
+    fireEvent.keyDown(itemZ, { key: 'ArrowUp', code: 'ArrowUp', metaKey: true })
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('treeitem', { name: 'src' })))
+    itemA.focus()
+    fireEvent.keyDown(itemA, { key: 'Backspace', code: 'Backspace', metaKey: true })
+    await waitFor(() => expect(trash).toHaveBeenCalledWith('p-w2b', 'a.txt'))
+
+    // Phím cục bộ: A (tệp mới), Shift+A (thư mục mới), / và Mod+F (focus lọc), R (làm mới), Mod+Shift+← (thu gọn tất cả)
+    setPlatformOverrideForTest(false)
+    itemZ.focus()
+    fireEvent.keyDown(itemZ, { key: 'a', code: 'KeyA' })
+    expect(screen.getByRole('textbox', { name: 'Tệp mới' })).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Tệp mới' }), { key: 'Escape', code: 'Escape' })
+
+    itemZ.focus()
+    fireEvent.keyDown(itemZ, { key: 'A', code: 'KeyA', shiftKey: true })
+    expect(screen.getByRole('textbox', { name: 'Thư mục mới' })).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Thư mục mới' }), { key: 'Escape', code: 'Escape' })
+
+    itemZ.focus()
+    fireEvent.keyDown(itemZ, { key: '/', code: 'Slash' })
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Lọc cây tệp' }))
+
+    itemZ.focus()
+    fireEvent.keyDown(itemZ, { key: 'f', code: 'KeyF', ctrlKey: true })
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Lọc cây tệp' }))
+
+    const listCallsBefore = list.mock.calls.length
+    itemZ.focus()
+    fireEvent.keyDown(itemZ, { key: 'r', code: 'KeyR' })
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(listCallsBefore))
+
+    // Sự kiện nexgraph:reveal-active-file mở thư mục cha và focus tệp đích
+    act(() => {
+      window.dispatchEvent(new CustomEvent('nexgraph:reveal-active-file', { detail: { path: 'src/deep.ts' } }))
+    })
+    const deep = await screen.findByRole('treeitem', { name: 'deep.ts' })
+    expect(deep).toBeVisible()
+    await waitFor(() => expect(document.activeElement).toBe(deep))
+
+    // Ctrl+Shift+← thu gọn tất cả thư mục
+    fireEvent.keyDown(deep, { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true, shiftKey: true })
+    await waitFor(() => expect(screen.queryByRole('treeitem', { name: 'deep.ts' })).toBeNull())
+    confirm.mockRestore()
   })
 
 })

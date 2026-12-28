@@ -1,8 +1,11 @@
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import type { UpgradeCategory, UpgradeEvidence, UpgradeStatus, UpgradeSuggestion } from '@nexgraph/contracts/advisor-types'
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import { tr } from '../../i18n/strings'
+import { eventToStroke, resolveKeyContext } from '../../shared/lib/commands'
 import { Icon } from '../../shared/ui/icons'
+
+const INTERACTIVE_ENTER_SELECTOR = 'button, a[href], summary, [role="button"], [role="link"], [role="tab"]'
 
 interface SuggestionCardProps {
   suggestion: UpgradeSuggestion
@@ -98,10 +101,58 @@ export function SuggestionCard({
   const canNavigate = (ev: UpgradeEvidence): boolean =>
     Boolean(ev.verified && (ev.file || ev.node_id || (suggestion.category === 'database' && onOpenDatabase)))
 
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    const ctx = resolveKeyContext(event.target)
+    if (ctx.inputFocus || ctx.dialogOpen) return
+    const stroke = eventToStroke(event)
+    if (!stroke) return
+    const targetEl = event.target instanceof Element ? event.target : null
+
+    switch (stroke) {
+      case 'enter': {
+        if (targetEl?.closest(INTERACTIVE_ENTER_SELECTOR)) return
+        const firstEv = suggestion.evidence.find(canNavigate)
+        if (firstEv) {
+          event.preventDefault()
+          event.stopPropagation()
+          handleEvidenceClick(firstEv)
+        } else if (suggestion.category === 'database' && onOpenDatabase) {
+          event.preventDefault()
+          event.stopPropagation()
+          onOpenDatabase()
+        }
+        return
+      }
+      case 'p':
+        event.preventDefault()
+        event.stopPropagation()
+        onAskNex(buildNexPrompt(suggestion, 'plan'), { mode: 'plan', context: advisorContext })
+        return
+      case 'e':
+        event.preventDefault()
+        event.stopPropagation()
+        onAskNex(buildNexPrompt(suggestion, 'edit'), { mode: 'edit', context: advisorContext })
+        return
+      case 'd':
+        event.preventDefault()
+        event.stopPropagation()
+        if (!updating && !isDone) onSetStatus(suggestion.id, 'done')
+        return
+      case 'x':
+        event.preventDefault()
+        event.stopPropagation()
+        if (!updating && !isDismissed) onSetStatus(suggestion.id, 'dismissed')
+        return
+    }
+  }
+
   return (
     <article
       className={`adv-card is-tier-${suggestion.tier}${isDone ? ' is-done' : ''}${isDismissed ? ' is-dismissed' : ''}`}
       data-suggestion-id={suggestion.id}
+      tabIndex={0}
+      onKeyDown={handleCardKeyDown}
     >
       <header className="adv-card-head">
         <div className="adv-card-badges">

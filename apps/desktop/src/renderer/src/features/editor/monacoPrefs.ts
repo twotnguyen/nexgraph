@@ -1,5 +1,5 @@
 import * as monaco from 'monaco-editor/editor/editor.api.js'
-import { editorFontSize, getEditorPrefs, observeEditorPrefs, zoomEditorFont } from '../../shared/lib/editorPrefs'
+import { editorFontSize, getEditorPrefs, observeEditorPrefs } from '../../shared/lib/editorPrefs'
 
 type EditorOptions = monaco.editor.IEditorOptions & { tabSize?: number; 'semanticHighlighting.enabled'?: boolean }
 const CURSOR_STYLE = { bar: 'line', block: 'block', underline: 'underline' } as const
@@ -41,10 +41,3 @@ const stop = observeEditorPrefs(() => {
   previous = next
 })
 import.meta.hot?.dispose(stop)
-
-export function installFontKeys(editor: monaco.editor.IStandaloneCodeEditor): void {
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Equal, () => zoomEditorFont(1))
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Equal, () => zoomEditorFont(1))
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Minus, () => zoomEditorFont(-1))
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Digit0, () => zoomEditorFont('reset'))
-}

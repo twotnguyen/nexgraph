@@ -11,8 +11,9 @@
  * Dữ liệu do engine suy ra từ các liên kết mã ↔ bảng lúc lập chỉ mục; dự án chưa lập chỉ mục lại sau khi cập nhật sẽ trống.
  */
 import type { DbCrudGroup, DbCrudRow, DbCrudTable } from '@nexgraph/contracts/db-types'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../shared/lib/escapeStack'
 import { msgText } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
 import {
@@ -46,6 +47,8 @@ export interface CrudMatrixModeProps {
   /** Ô đang mở chi tiết lúc rời thẻ, để quay lại còn nguyên. */
   initialCell?: DbCrudCell | null
   onCellChange?: (cell: DbCrudCell | null) => void
+  /** Tín hiệu xoay trục CRUD khi nhấn phím X từ DatabaseView. */
+  transposeSignal?: number
 }
 
 const GROUPS: readonly { id: DbCrudGroup; label: () => string }[] = [
@@ -87,7 +90,8 @@ export function CrudMatrixMode({
   onOpenCode,
   onResetFilters,
   initialCell = null,
-  onCellChange
+  onCellChange,
+  transposeSignal
 }: CrudMatrixModeProps) {
   const { data, loading, error, reload } = useDbData('crudMatrix', projectId, refreshKey, group)
   const [showUncovered, setShowUncovered] = useState(false)
@@ -97,6 +101,22 @@ export function CrudMatrixMode({
     setCell(cell)
     onCellChange?.(cell)
   }
+
+  const prevTransposeSig = useRef(transposeSignal)
+  useEffect(() => {
+    if (transposeSignal !== undefined && transposeSignal !== prevTransposeSig.current) {
+      prevTransposeSig.current = transposeSignal
+      setTransposed((v) => !v)
+    }
+  }, [transposeSignal])
+
+  const hasDetailCell = useMemo(() => {
+    if (!data || data.status === 'empty' || !selectedCell) return false
+    const row = data.rows.find((r) => r.id === selectedCell.rowId)
+    return Boolean(row?.cells[selectedCell.tableId])
+  }, [data, selectedCell])
+
+  useEscapeLayer(ESCAPE_PRIORITY.LIGHTBOX, hasDetailCell, () => setSelectedCell(null))
 
   const view = useMemo(
     () => (data ? buildCrudView(data, { visibleTableIds, showUncovered }) : null),
@@ -193,13 +213,6 @@ export function CrudMatrixMode({
     <section
       className="db-doc-area db-crud"
       aria-label={tr('Ma trận CRUD')}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !detailCell) return
-        // Esc ở đây chỉ đóng chi tiết của ô, không thoát toàn khung.
-        event.preventDefault()
-        event.stopPropagation()
-        setSelectedCell(null)
-      }}
     >
       <header className="db-doc-head">
         <div>

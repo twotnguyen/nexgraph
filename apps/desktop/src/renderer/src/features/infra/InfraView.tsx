@@ -13,11 +13,13 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { formatNumber, getLocale } from '../../shared/lib/locale'
 import { type Message, msg, msgText } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
 import { breakablePath, type ViewAskContext, ViewShell } from '../../shared/ui/ViewShell'
@@ -752,6 +754,22 @@ export function InfraView({
     [onCrossLink, onOpenTab]
   )
 
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEscapeLayer(ESCAPE_PRIORITY.OVERLAY, releaseModeOpen, () => setReleaseModeOpen(false))
+
+  useViewShortcuts(rootRef, {
+    enabled: !loading && !error,
+    scopeLabel: 'Hạ tầng & Cấu hình',
+    onLocalSearch: () => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    },
+    onToggleAnomaly: () => setMissingOnly((v) => !v),
+    onToggleInspector: () => setReleaseModeOpen((v) => !v)
+  })
+
   if (loading) {
     return (
       <ViewShell viewId="infra" title={tr('Hạ tầng & Cấu hình')}>
@@ -802,6 +820,7 @@ export function InfraView({
       </button>
       {!isEmpty && (
         <input
+          ref={searchInputRef}
           type="search"
           className="infra-search"
           aria-label={tr('Tìm biến môi trường hoặc tệp sử dụng')}
@@ -814,6 +833,11 @@ export function InfraView({
   )
 
   return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minWidth: 0, minHeight: 0, flex: 1 }}
+    >
     <ViewShell
       viewId="infra"
       title={tr('Hạ tầng & Cấu hình')}
@@ -1434,5 +1458,6 @@ export function InfraView({
         </div>
       )}
     </ViewShell>
+    </div>
   )
 }

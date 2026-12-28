@@ -9,7 +9,7 @@ import { vi, tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 import { shortPath } from '../../shared/lib/formatPath'
-import { bindingFor, formatKey } from '../../shared/lib/commands'
+import { shortcutHint, useKeybindings } from '../../shared/lib/commands'
 import './welcome.css'
 import './projects.css'
 
@@ -257,6 +257,9 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
     openDroppedFile(file)
   }
 
+  useKeybindings()
+  const openFolderShortcut = shortcutHint('folder.open')
+  const openSettingsShortcut = shortcutHint('settings.open')
   return (
     <main
       className="screen projects-page welcome-page projects-wu"
@@ -280,7 +283,7 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
           <button ref={openButton} type="button" className="welcome-row" disabled={!engineReady || pending !== null} onClick={() => open()}>
             <Icon name="folder" size={18} />
             <span>{pending === 'open' ? tr('Đang mở…') : vi.projects.open}</span>
-            {bindingFor('folder.open') && <kbd className="welcome-kbd" aria-hidden="true">{formatKey(bindingFor('folder.open'))}</kbd>}
+            {openFolderShortcut && <kbd className="welcome-kbd" aria-hidden="true">{openFolderShortcut}</kbd>}
           </button>
           <button type="button" className="welcome-row" disabled={!engineReady || pending !== null} onClick={() => setCloneUrl((v) => v ?? '')}>
             <Icon name="download" size={18} />
@@ -290,7 +293,7 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
             <button type="button" className="welcome-row" onClick={onOpenSettings}>
               <Icon name="sliders" size={18} />
               <span>{vi.projects.settings}</span>
-              {bindingFor('settings.open') && <kbd className="welcome-kbd" aria-hidden="true">{formatKey(bindingFor('settings.open'))}</kbd>}
+              {openSettingsShortcut && <kbd className="welcome-kbd" aria-hidden="true">{openSettingsShortcut}</kbd>}
             </button>
           )}
           {cloneUrl !== null && (

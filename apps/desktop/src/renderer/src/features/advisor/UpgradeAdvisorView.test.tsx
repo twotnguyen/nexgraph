@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AdvisorReport, UpgradeSuggestion } from '@nexgraph/contracts/advisor-types'
 import { emptyAdvisorReport, installNexgraph } from '../../test-utils'
+import { registerHandler, setPlatformOverrideForTest } from '../../shared/lib/commands'
 import { setLocale } from '../../shared/lib/locale'
 import { UpgradeAdvisorView } from './UpgradeAdvisorView'
 
-afterEach(() => { setLocale('vi') })
+afterEach(() => { setLocale('vi'); setPlatformOverrideForTest(null) })
 
 const sampleSuggestions: UpgradeSuggestion[] = [
   {
@@ -260,5 +261,99 @@ describe('UpgradeAdvisorView', () => {
     await userEvent.click(cancelBtn)
     expect(cancel).toHaveBeenCalledWith('p1')
     expect(await screen.findByRole('button', { name: 'Phân tích sâu bằng AI (Nex)' })).toBeInTheDocument()
+  })
+
+  it('phím tắt Advisor: Ctrl+Alt+Enter chạy/huỷ AI, / & Mod+F lọc, ? mở Cheatsheet, thẻ gợi ý hỗ trợ Enter/P/E/D/X', async () => {
+    setPlatformOverrideForTest(false)
+    let rejectAnalyze!: (e: unknown) => void
+    const analyze = vi.fn(() => new Promise<AdvisorReport>((_res, rej) => { rejectAnalyze = rej }))
+    const cancel = vi.fn(async () => {
+      rejectAnalyze(Object.assign(new Error('Đã hủy'), { code: 'ai_cancelled' }))
+    })
+    const setStatus = vi.fn(async (_pid: string, id: string, status: 'open' | 'done' | 'dismissed') =>
+      sampleReport({ suggestions: sampleSuggestions.map((s) => (s.id === id ? { ...s, status } : s)) })
+    )
+    const onOpenCode = vi.fn()
+    const onOpenNode = vi.fn()
+    const onAskNex = vi.fn()
+    const onOpenShortcuts = vi.fn()
+    const unregisterCheatsheet = registerHandler('help.shortcuts', onOpenShortcuts)
+
+    installNexgraph({
+      advisor: { get: vi.fn(async () => sampleReport()), analyze, cancel, setStatus }
+    })
+
+    const { container } = render(
+      <UpgradeAdvisorView
+        projectId="p1"
+        projectName="demo"
+        onOpenCode={onOpenCode}
+        onOpenNode={onOpenNode}
+        onAskNex={onAskNex}
+      />
+    )
+    await screen.findByText('Bổ sung kiểm thử cho 2 điểm vào')
+
+    const advisorRoot = container.querySelector('.advisor-view') as HTMLElement
+    // / và Ctrl+F focus ô lọc; ? mở bảng phím tắt.
+    fireEvent.keyDown(advisorRoot, { key: '/', code: 'Slash' })
+    const searchInput = screen.getByRole('searchbox', { name: 'Lọc gợi ý nâng cấp' })
+    expect(searchInput).toHaveFocus()
+
+    // Khi đang ở ô lọc (inputFocus), phím đơn P/E/D/X không kích hoạt hành động thẻ.
+    fireEvent.keyDown(searchInput, { key: 'p', code: 'KeyP' })
+    expect(onAskNex).not.toHaveBeenCalled()
+
+    // Lọc bằng chữ
+    await userEvent.type(searchInput, 'vòng lặp')
+    expect(screen.queryByText('Bổ sung kiểm thử cho 2 điểm vào')).not.toBeInTheDocument()
+    expect(screen.getByText('Phá vỡ 1 vòng lặp phụ thuộc import')).toBeInTheDocument()
+    await userEvent.clear(searchInput)
+    expect(screen.getByText('Bổ sung kiểm thử cho 2 điểm vào')).toBeInTheDocument()
+
+    // Mod+F từ thẻ vẫn focus lại ô lọc.
+    const firstCard = container.querySelector('[data-suggestion-id="rule:t1:test_gaps"]') as HTMLElement
+    firstCard.focus()
+    fireEvent.keyDown(firstCard, { key: 'f', code: 'KeyF', ctrlKey: true })
+    expect(searchInput).toHaveFocus()
+
+    // Focus thẻ gợi ý: ? mở cheatsheet, Enter mở bằng chứng, P lập kế hoạch, E nhờ sửa, D xong, X bỏ qua.
+    firstCard.focus()
+    fireEvent.keyDown(firstCard, { key: '?', code: 'Slash', shiftKey: true })
+    expect(onOpenShortcuts).toHaveBeenCalledOnce()
+
+    fireEvent.keyDown(firstCard, { key: 'Enter', code: 'Enter' })
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders.py', 18)
+
+    fireEvent.keyDown(firstCard, { key: 'p', code: 'KeyP' })
+    expect(onAskNex).toHaveBeenLastCalledWith(
+      expect.stringContaining('Bổ sung kiểm thử cho 2 điểm vào'),
+      expect.objectContaining({ mode: 'plan' })
+    )
+
+    fireEvent.keyDown(firstCard, { key: 'e', code: 'KeyE' })
+    expect(onAskNex).toHaveBeenLastCalledWith(
+      expect.stringContaining('Bổ sung kiểm thử cho 2 điểm vào'),
+      expect.objectContaining({ mode: 'edit' })
+    )
+
+    fireEvent.keyDown(firstCard, { key: 'd', code: 'KeyD' })
+    await waitFor(() => expect(setStatus).toHaveBeenCalledWith('p1', 'rule:t1:test_gaps', 'done', { scope: 'all', lang: 'vi' }))
+
+    const secondCard = container.querySelector('[data-suggestion-id="rule:t2:import_cycles"]') as HTMLElement
+    secondCard.focus()
+    fireEvent.keyDown(secondCard, { key: 'x', code: 'KeyX' })
+    await waitFor(() => expect(setStatus).toHaveBeenCalledWith('p1', 'rule:t2:import_cycles', 'dismissed', { scope: 'all', lang: 'vi' }))
+
+    // Ctrl+Alt+Enter chạy phân tích sâu AI, bấm lần nữa để hủy.
+    fireEvent.keyDown(advisorRoot, { key: 'Enter', code: 'Enter', ctrlKey: true, altKey: true })
+    await waitFor(() => expect(analyze).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('button', { name: 'Hủy phân tích AI' })).toBeInTheDocument()
+
+    fireEvent.keyDown(advisorRoot, { key: 'Enter', code: 'Enter', ctrlKey: true, altKey: true })
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith('p1'))
+    expect(await screen.findByRole('button', { name: 'Phân tích sâu bằng AI (Nex)' })).toBeInTheDocument()
+
+    unregisterCheatsheet()
   })
 })

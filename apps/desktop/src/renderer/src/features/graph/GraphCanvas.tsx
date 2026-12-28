@@ -22,8 +22,11 @@ import { HIGHLIGHT_COLORS, kindLabel, kindStyle, type HighlightKind } from './ki
 import { CodeCardBoard, FocusPinnedCodeCard, type FocusCallSiteItem } from './CodeCardNode'
 import { EdgeEvidenceDrawer, type GraphEdgeWithEvidence } from './NodeInspector'
 import { isVirtualSource } from './virtualSource'
+import { useCommand } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/lib/escapeStack'
 import { msgText, type Message } from '../../shared/lib/messages'
+import { useViewShortcuts } from '../../shared/lib/viewShortcuts'
 import './graph-layout.css'
 
 const LIMIT = 2000 // không bao giờ vẽ quá ~2.000 nút (spec §5.9)
@@ -71,6 +74,10 @@ export interface GraphOverlayPayload {
 
 export interface GraphViewportHandle {
   getViewport: () => Viewport
+  zoomIn?: () => void
+  zoomOut?: () => void
+  zoomReset?: () => void
+  fitView?: () => void
 }
 
 export interface GraphCameraSnapshot {
@@ -200,11 +207,17 @@ function GraphViewportBridge({
   onViewportReady?: (api: GraphViewportHandle | null) => void
   restoreViewport?: (Viewport & { seq: number }) | null
 }) {
-  const { getViewport, setViewport } = useReactFlow()
+  const { getViewport, setViewport, zoomIn, zoomOut, zoomTo, fitView } = useReactFlow()
   useEffect(() => {
-    onViewportReady?.({ getViewport })
+    onViewportReady?.({
+      getViewport,
+      zoomIn: () => { void zoomIn({ duration: 120 }) },
+      zoomOut: () => { void zoomOut({ duration: 120 }) },
+      zoomReset: () => { void zoomTo(1, { duration: 120 }) },
+      fitView: () => { void fitView({ padding: 0.14, duration: 120 }) }
+    })
     return () => onViewportReady?.(null)
-  }, [getViewport, onViewportReady])
+  }, [getViewport, zoomIn, zoomOut, zoomTo, fitView, onViewportReady])
   useEffect(() => {
     if (!restoreViewport) return
     void setViewport({ x: restoreViewport.x, y: restoreViewport.y, zoom: restoreViewport.zoom })
@@ -308,6 +321,7 @@ export function GraphCanvas({
   const [focusCopied, setFocusCopied] = useState(false)
   const [isolatedNodeId, setIsolatedNodeId] = useState<string | null>(null)
   const [listMode, setListMode] = useState(false)
+  const [maximized, setMaximized] = useState(false)
   const [cameraStack, setCameraStack] = useState<GraphCameraSnapshot[]>([])
   const [internalRestoreViewport, setInternalRestoreViewport] = useState<(Viewport & { seq: number }) | null>(null)
   const restoreSeqRef = useRef(0)
@@ -1577,10 +1591,149 @@ export function GraphCanvas({
   }, [startNodeId, overlay, activeOverlayPageIndex, changeOverlayPage, onClearOverlay, onBackToRoot, hideBackToRoot, locale, view, focusMode, codeCardsMode, seedCardNode, setFocusMode, setFocusBackStack, setFocusSelection, onAskSelection, multiSelectMode, multiSelectedNodes, cameraStack.length, handleCameraBack, pushCameraSnapshot, activeFocusId, isolatedNodeId, listMode])
 
   const showFilterBar = !hideBackToRoot && !codeCardsMode && Boolean(view && view.raw.size > 0)
+  const shortcutsEnabled = !hideBackToRoot
+
+  const handleZoomIn = useCallback(() => { internalViewportRef.current?.zoomIn?.() }, [])
+  const handleZoomOut = useCallback(() => { internalViewportRef.current?.zoomOut?.() }, [])
+  const handleZoomReset = useCallback(() => { internalViewportRef.current?.zoomReset?.() }, [])
+  const handleFitView = useCallback(() => { internalViewportRef.current?.fitView?.() }, [])
+
+  useCommand('canvas.zoom_in', handleZoomIn, Boolean(view))
+  useCommand('canvas.zoom_out', handleZoomOut, Boolean(view))
+  useCommand('canvas.zoom_reset', handleZoomReset, Boolean(view))
+  useCommand('canvas.fit_to_view', handleFitView, Boolean(view))
+
+  useEscapeLayer(ESCAPE_PRIORITY.FULLSCREEN, maximized, () => setMaximized(false))
+  useEscapeLayer(ESCAPE_PRIORITY.INSPECTOR, Boolean(selectedEdge), () => setSelectedEdge(null))
+  useEscapeLayer(ESCAPE_PRIORITY.OVERLAY, codeCardsMode, () => setCodeCardsMode(false))
+
+  const handleResetToRoot = useCallback(() => {
+    onClearOverlay?.()
+    setFocusMode(false)
+    setFocusOverrideId(null)
+    setFocusBackStack([])
+    setFocusSelection(null)
+    setSelectedEdge(null)
+    setCodeCardsMode(false)
+    setMultiSelectedIds([])
+    setIsolatedNodeId(null)
+    setCameraStack([])
+    setInternalRestoreViewport(null)
+    setCenter(startNodeId)
+    onBackToRoot?.()
+    internalViewportRef.current?.fitView?.()
+  }, [onClearOverlay, setFocusMode, setFocusBackStack, setFocusSelection, startNodeId, onBackToRoot])
+
+  const hasOverlayPages = Boolean(overlay?.pages && overlay.pages.length > 1)
+
+  useViewShortcuts(box, {
+    enabled: shortcutsEnabled,
+    scopeLabel: 'GraphCanvas',
+    onFullscreen: () => setMaximized((v) => !v),
+    onZoomIn: handleZoomIn,
+    onZoomOut: handleZoomOut,
+    onZoomReset: handleZoomReset,
+    onFit: handleFitView,
+    onCameraBack: () => {
+      if (focusMode && focusBackStack.length > 0) {
+        void handleFocusGoBack()
+      } else if (cameraStack.length > 0) {
+        handleCameraBack()
+      }
+    },
+    onResetView: handleResetToRoot,
+    onOpenCode: () => {
+      if (activeFocusNode?.file && !isVirtualSource(activeFocusNode.file) && onOpenCode) {
+        onOpenCode(activeFocusNode.file, Math.max(1, activeFocusNode.line_start ?? 1), activeFocusNode.line_end ?? undefined)
+      }
+    },
+    onToggleInspector: () => {
+      const inspectorOpen = insetRight > 0 || Boolean(document.querySelector('aside.inspector:not(.is-empty)'))
+      if (inspectorOpen) {
+        onPaneClick?.()
+      } else if (activeFocusNode) {
+        onSelect?.(activeFocusNode)
+      }
+    },
+    onPagePrev: hasOverlayPages && activeOverlayPageIndex > 0
+      ? () => changeOverlayPage(activeOverlayPageIndex - 1)
+      : undefined,
+    onPageNext: hasOverlayPages && overlay?.pages && activeOverlayPageIndex < overlay.pages.length - 1
+      ? () => changeOverlayPage(activeOverlayPageIndex + 1)
+      : undefined,
+    onCustomKey: {
+      'shift+i': () => {
+        if (!activeFocusId) return
+        if (isolatedNodeId === null) {
+          pushCameraSnapshot({ selection: activeFocusId })
+          setInternalRestoreViewport(null)
+          setIsolatedNodeId(activeFocusId)
+        } else {
+          setIsolatedNodeId(null)
+        }
+      },
+      t: () => {
+        if (!view || view.raw.size === 0) return
+        pushCameraSnapshot()
+        setInternalRestoreViewport(null)
+        setCodeCardsMode(false)
+        setFocusMode((v) => !v)
+      },
+      c: () => {
+        if (seedCardNode) setCodeCardsMode((v) => !v)
+      },
+      l: () => {
+        if (view && view.raw.size > 0) setListMode((v) => !v)
+      },
+      s: () => {
+        if (view && view.raw.size > 0) setMultiSelectMode((v) => !v)
+      },
+      a: () => {
+        if (!onAskSelection) return
+        const targets = multiSelectedNodes.length > 0 ? multiSelectedNodes : activeFocusNode ? [activeFocusNode] : []
+        if (targets.length > 0) onAskSelection(targets)
+      },
+      n: () => {
+        if (activeFocusNode) {
+          onSelect?.(activeFocusNode)
+          window.setTimeout(() => {
+            window.dispatchEvent(new Event('nexgraph:graph-focus-memory'))
+          }, 0)
+        }
+      },
+      b: () => {
+        if (selectedEdge) {
+          setSelectedEdge(null)
+          return
+        }
+        if (!view || view.rawEdges.length === 0) return
+        const matchingEdge = (activeFocusId
+          ? view.rawEdges.find((e) => e.source === activeFocusId || e.target === activeFocusId)
+          : null) ?? view.rawEdges[0]
+        if (matchingEdge) {
+          setSelectedEdge({
+            edge: matchingEdge,
+            sourceNode: view.raw.get(matchingEdge.source) ?? null,
+            targetNode: view.raw.get(matchingEdge.target) ?? null
+          })
+        }
+      }
+    },
+    localShortcuts: [
+      { key: 'shift+i', title: tr('Cô lập nút đang chọn (1 vòng)'), scope: 'GraphCanvas' },
+      { key: 't', title: tr('Chế độ Tập trung 3 cột'), scope: 'GraphCanvas' },
+      { key: 'c', title: tr('Bật/tắt Thẻ mã (Code Cards)'), scope: 'GraphCanvas' },
+      { key: 'l', title: tr('Chuyển dạng Danh sách'), scope: 'GraphCanvas' },
+      { key: 's', title: tr('Chế độ Chọn nhiều nút'), scope: 'GraphCanvas' },
+      { key: 'a', title: tr('Hỏi AI Nex về các nút đang chọn'), scope: 'GraphCanvas' },
+      { key: 'n', title: tr('Ghi nhớ / ghi chú cho nút'), scope: 'GraphCanvas' },
+      { key: 'b', title: tr('Mở bằng chứng cạnh'), scope: 'GraphCanvas' }
+    ]
+  })
 
   if (codeCardsMode && view && seedCardNode) {
     return (
-      <div className="graph-canvas" ref={box}>
+      <div className={`graph-canvas${maximized ? ' is-maximized' : ''}`} data-shortcut-scope="canvas" tabIndex={-1} ref={box}>
         <CodeCardBoard
           projectId={projectId}
           seedNode={seedCardNode}
@@ -1598,7 +1751,7 @@ export function GraphCanvas({
   const lastBackEntry = focusBackStack.length > 0 ? focusBackStack[focusBackStack.length - 1] : null
 
   return (
-    <div className="graph-canvas" ref={box} style={canvasStyle} aria-busy={loading && !error}>
+    <div className={`graph-canvas${maximized ? ' is-maximized' : ''}`} data-shortcut-scope="canvas" tabIndex={-1} ref={box} style={canvasStyle} aria-busy={loading && !error}>
       {toolbar}
       {showFilterBar && (
         <div className="graph-filter-bar" role="toolbar" aria-label={tr('Bộ lọc đồ thị')}>

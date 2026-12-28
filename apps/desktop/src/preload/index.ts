@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AppMenuAction, NexGraphApi } from '@nexgraph/contracts/api'
+import type { GraphPageShortcutEvent } from '@nexgraph/contracts/graph-pages'
 import type { EngineStatus } from '@nexgraph/contracts/engine-status'
 import type { UpdateState } from '@nexgraph/contracts/update-types'
 import type { EngineEvent } from '@nexgraph/contracts/graph-types'
@@ -55,12 +56,15 @@ const api: NexGraphApi = {
     openNew: () => call('window:open-new'),
     // Khớp `usesCustomTitlebar` ở main/app/titlebar.ts.
     customTitlebar: process.platform !== 'darwin',
-    setTitlebarColors: (colors) => call('window:titlebar-colors', colors)
+    setTitlebarColors: (colors) => call('window:titlebar-colors', colors),
+    toggleFullscreen: () => call('window:toggle-fullscreen'),
+    zoom: (action) => call('window:zoom', action)
   },
   menu: {
     onAction: (cb) => subscribe<AppMenuAction>('app-menu:action', cb),
     setLocale: (locale) => call('app-menu:set-locale', locale),
-    popup: (at) => call('app-menu:popup', at)
+    popup: (at) => call('app-menu:popup', at),
+    syncAccelerators: (accelerators) => call('app-menu:sync-accelerators', accelerators)
   },
   licenses: { read: () => call('licenses:read') },
   app: { version: () => call('app:version') },
@@ -229,7 +233,8 @@ const api: NexGraphApi = {
     loadDirectEditDraft: (pid, diagramId) => call('graph-pages:diagram-draft-load', pid, diagramId),
     clearDirectEditDraft: (pid, diagramId) => call('graph-pages:diagram-draft-clear', pid, diagramId),
     story: (pid, opts) => call('graph-pages:story', pid, opts),
-    onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb)
+    onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb),
+    onShortcut: (cb) => subscribe<GraphPageShortcutEvent>('graph-pages:shortcut', cb)
   },
   workspace: {
     tabPrefs: (pid) => call('workspace:tab-prefs', pid),

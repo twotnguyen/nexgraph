@@ -8,7 +8,7 @@ import { useVimMode } from '../../shared/lib/editorPrefs'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { tr } from '../../i18n/strings'
-import { bindingFor, formatKey } from '../../shared/lib/commands'
+import { setActiveContext, shortcutHint, useCommand, useKeybindings } from '../../shared/lib/commands'
 import './editor-tab.css'
 
 export type { SemanticTwinBlock, SemanticTwinData }
@@ -209,6 +209,39 @@ export function SplitEditor({
     if (controlledMode === undefined) setInternalMode(next)
     onModeChange?.(next)
   }
+  useKeybindings()
+  const splitHint = shortcutHint('editor.split_right')
+
+  useEffect(() => {
+    setActiveContext({ splitOpen: true })
+    return () => { setActiveContext({ splitOpen: false }) }
+  }, [])
+
+  useCommand('editor.split_toggle_mode', () => {
+    setMode(mode === 'mirror' ? 'twin' : 'mirror')
+  })
+  useCommand('editor.focus_split_left', () => {
+    if (activeEditor?.handle.focus) {
+      activeEditor.handle.focus()
+      return
+    }
+    const leftPane = document.querySelector<HTMLElement>('.editor-tab:not(.editor-side)')
+    const target = leftPane?.querySelector<HTMLElement>('.monaco-editor textarea, textarea, [tabindex]') ?? leftPane
+    target?.focus()
+  })
+  useCommand('editor.focus_split_right', () => {
+    if (mode === 'mirror') {
+      if (mirror.current?.focus) {
+        mirror.current.focus()
+        return
+      }
+      const target = host.current?.querySelector<HTMLElement>('.monaco-editor textarea, textarea, [tabindex]') ?? host.current
+      target?.focus()
+      return
+    }
+    const target = twinScrollRef.current?.querySelector<HTMLElement>('button:not(:disabled), [tabindex]') ?? twinScrollRef.current
+    target?.focus()
+  })
 
   // Ở chế độ Giải mã (không ghim twin tĩnh), đồng bộ theo tệp đang active ở khung trái.
   const effectiveFile = mode === 'twin' && twin === undefined && activeEditor?.file ? activeEditor.file : file
@@ -474,7 +507,7 @@ export function SplitEditor({
             type="button"
             className="ws-icon-button"
             aria-label={tr('Đóng khung chia đôi')}
-            title={tr('Đóng khung chia đôi ({key})', { key: formatKey(bindingFor('editor.split_right') || 'mod+\\') })}
+            title={splitHint ? tr('Đóng khung chia đôi ({key})', { key: splitHint }) : tr('Đóng khung chia đôi')}
             onClick={onClose}
           >
             <Icon name="close" size={15} />
@@ -496,6 +529,7 @@ export function SplitEditor({
         <div
           ref={twinScrollRef}
           className="semantic-twin-pane"
+          tabIndex={-1}
           onScroll={handleTwinScroll}
           style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}
         >

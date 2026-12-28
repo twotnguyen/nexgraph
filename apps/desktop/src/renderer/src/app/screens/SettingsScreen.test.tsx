@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installNexgraph, must } from '../../test-utils'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ModelInfo } from '@nexgraph/contracts/agent-types'
 import { SettingsScreen } from './SettingsScreen'
+import { setBinding, setPlatformOverrideForTest } from '../../shared/lib/commands'
 import { isStatusItemHidden, setStatusItemHidden } from '../../shared/lib/layoutPrefs'
 import { STATUS_BAR_ITEMS } from '../../shared/lib/statusBarRegistry'
 import { setLocale } from '../../shared/lib/locale'
@@ -348,6 +349,39 @@ describe('SettingsScreen', () => {
     expect(baseUrl).toHaveValue('https://generativelanguage.googleapis.com/v1beta')
     await userEvent.click(screen.getByRole('button', { name: 'OpenAI-compatible' }))
     expect(baseUrl).toHaveValue('https://api.openai.com/v1')
+  })
+
+  it('Esc đóng Cài đặt (nhưng không đóng khi đang ghi phím), Ctrl+F focus ô tìm, và gợi ý phím dùng shortcutHint động', async () => {
+    setPlatformOverrideForTest(false)
+    setBinding('agent.toggle', null)
+    try {
+      installNexgraph()
+      const onBack = vi.fn()
+      render(<SettingsScreen onBack={onBack} />)
+
+      // Ctrl+F focus vào ô tìm kiếm cài đặt
+      fireEvent.keyDown(window, { key: 'f', code: 'KeyF', ctrlKey: true })
+      expect(screen.getByRole('searchbox', { name: 'Tìm cài đặt' })).toHaveFocus()
+
+      // Khi đang ghi phím trong KeymapEditor, Esc chỉ huỷ recorder, không đóng Cài đặt
+      const row = must(document.querySelector<HTMLTableRowElement>('tr[data-command-id="agent.toggle"]'))
+      fireEvent.click(within(row).getByRole('button', { name: 'Đổi' }))
+      const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })
+      fireEvent.keyDown(recorder, { key: 'Escape', code: 'Escape' })
+      expect(onBack).not.toHaveBeenCalled()
+
+      // Gỡ phím agent.toggle -> mô tả không còn hiện Ctrl+L cũ
+      expect(screen.getByText(/Ẩn\/hiện bằng Ctrl\+L/)).toBeInTheDocument()
+      act(() => { setBinding('agent.toggle', '') })
+      expect(screen.queryByText(/Ẩn\/hiện bằng Ctrl\+L/)).toBeNull()
+
+      // Khi không ghi phím, Esc đóng màn Cài đặt
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+      expect(onBack).toHaveBeenCalledOnce()
+    } finally {
+      setBinding('agent.toggle', null)
+      setPlatformOverrideForTest(null)
+    }
   })
 })
 

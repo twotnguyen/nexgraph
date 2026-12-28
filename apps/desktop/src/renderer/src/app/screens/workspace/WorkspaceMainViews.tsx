@@ -47,6 +47,7 @@ import { FileView } from '../../../features/viewers/FileView'
 import { MarkdownPreview } from '../../../features/viewers/MarkdownPreview'
 import { MultiBufferView } from '../../../features/viewers/MultiBufferView'
 import { tr } from '../../../i18n/strings'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../shared/lib/escapeStack'
 import { getLocale } from '../../../shared/lib/locale'
 import { type Message, msgText } from '../../../shared/lib/messages'
 import { LegacyViewFrame } from '../../../shared/ui/LegacyViewFrame'
@@ -321,6 +322,12 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
     setPinDraft('')
   }, [previewHandleId])
 
+  useEscapeLayer(
+    ESCAPE_PRIORITY.LIGHTBOX,
+    Boolean(previewOverlay) && !p.hidden,
+    () => closePreviewOverlay(p.projectId)
+  )
+
   // J10 (PageInert): đặt thuộc tính `inert` lên mọi vùng nền khi mở preview overlay để bàn phím/screen reader không lọt ra sau.
   useEffect(() => {
     if (!previewOverlay) return
@@ -340,16 +347,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       }
     }
     overlayDialogRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closePreviewOverlay(p.projectId)
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
     return () => {
-      document.removeEventListener('keydown', onKeyDown)
       for (const { el, hadAttr, prevInert } of touched) {
         el.inert = prevInert
         if (!hadAttr) el.removeAttribute('inert')
@@ -358,7 +356,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       previousFocusRef.current = null
       if (prev?.isConnected) prev.focus()
     }
-  }, [previewOverlay, p.projectId])
+  }, [previewOverlay])
   useEffect(() => {
     const editor = p.activeEditor
     const sideFile = p.side
